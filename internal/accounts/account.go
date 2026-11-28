@@ -29,6 +29,13 @@ const (
 	AuthOAuth    AuthMethod = "oauth2"
 )
 
+type CredentialBackend string
+
+const (
+	CredentialSecretService CredentialBackend = "secret-service"
+	CredentialVault         CredentialBackend = "vault"
+)
+
 type Endpoint struct {
 	Host         string     `json:"host"`
 	Port         int        `json:"port"`
@@ -55,15 +62,16 @@ type MailboxPolicy struct {
 }
 
 type Account struct {
-	ID            string        `json:"id"`
-	Revision      uint64        `json:"revision"`
-	Enabled       bool          `json:"enabled"`
-	DisplayName   string        `json:"display_name"`
-	SenderAliases []string      `json:"sender_aliases"`
-	PrimarySender string        `json:"primary_sender"`
-	IMAP          *Endpoint     `json:"imap,omitempty"`
-	SMTP          *Endpoint     `json:"smtp,omitempty"`
-	MailboxPolicy MailboxPolicy `json:"mailbox_policy"`
+	CredentialBackend CredentialBackend `json:"credential_backend,omitempty"`
+	ID                string            `json:"id"`
+	Revision          uint64            `json:"revision"`
+	Enabled           bool              `json:"enabled"`
+	DisplayName       string            `json:"display_name"`
+	SenderAliases     []string          `json:"sender_aliases"`
+	PrimarySender     string            `json:"primary_sender"`
+	IMAP              *Endpoint         `json:"imap,omitempty"`
+	SMTP              *Endpoint         `json:"smtp,omitempty"`
+	MailboxPolicy     MailboxPolicy     `json:"mailbox_policy"`
 }
 
 var (
@@ -99,6 +107,11 @@ func validText(value string, maximum int, required bool) bool {
 func Normalize(account Account) (Account, error) {
 	if !mailref.ValidUUID(account.ID) || !validText(account.DisplayName, 256, true) {
 		return Account{}, invalid("account requires a canonical UUID and bounded display name")
+	}
+	switch account.CredentialBackend {
+	case "", CredentialSecretService, CredentialVault:
+	default:
+		return Account{}, invalid("unsupported credential storage backend")
 	}
 	aliases, err := normalizeAliases(account.SenderAliases, account.PrimarySender)
 	if err != nil {

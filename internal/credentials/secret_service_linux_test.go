@@ -1,0 +1,417 @@
+package credentials
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+
+	"mailcli/internal/statepaths"
+)
+
+const testKeyringAccount = "5C8348B6-F0C7-45C6-86B7-D839B241A7A1"
+const testKeyringValue = "fixture mail password"
+
+func TestSecretServiceRejectsRemoteOrMalformedBusAddresses(t *testing.T) {
+	for _, address := range []string{
+		"tcp:host=localhost,port=4711",
+		"unix:path=relative",
+		"unix:path=/tmp/path;tcp:host=localhost",
+		"unix:path=/tmp/bad%00",
+	} {
+		t.Run(address, func(t *testing.T) {
+			t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
+			service := NewSecretService(statepaths.Paths{Data: t.TempDir()})
+			if err := service.Probe(context.Background()); !errors.Is(err, ErrUntrustedBus) {
+				t.Fatalf("untrusted bus was probed: %v", err)
+			}
+		})
+	}
+}
+
+func TestSecretServiceMissingBusDoesNotCreateState(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(root, "unavailable-bus"))
+	service := NewSecretService(statepaths.Paths{Data: filepath.Join(root, "data")})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := service.Probe(ctx); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("unavailable bus: %v", err)
+	}
+	if _, err := os.Stat(service.lockRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no-bus probe created state: %v", err)
+	}
+}
+
+func TestSecretServiceDiscoveryBoundsAStalledHandshake(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "bus")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+socket)
+	service := NewSecretService(statepaths.Paths{Data: t.TempDir()})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	// A real socket can connect successfully while its peer never completes
+	// D-Bus authentication. The connect deadline must cover that exchange.
+	if err := service.Probe(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stalled bus authentication: %v", err)
+	}
+	canceled, stop := context.WithCancel(context.Background())
+	stop()
+	if err := service.Probe(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled bus authentication: %v", err)
+	}
+}
+
+func keyringFixtureSlot(t *testing.T) Slot {
+	t.Helper()
+	account := testAccount(t)
+	account.ID = testKeyringAccount
+	slot, err := SlotFor(account, IMAP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slot
+}
+
+func TestSecretServiceNativeRoundTrip(t *testing.T) {
+	data := os.Getenv("MAILCLI_TEST_KEYRING_DATA")
+	if data == "" {
+		t.Skip("run the explicit isolated Secret Service integration test")
+	}
+	if !filepath.IsAbs(data) || os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		t.Fatal("integration requires the disposable Secret Service session")
+	}
+	service := NewSecretService(statepaths.Paths{Data: data})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := service.Probe(ctx); err != nil {
+		t.Fatal(err)
+	}
+	slot := keyringFixtureSlot(t)
+	created, err := service.Replace(ctx, slot, 0, Value{Password: testKeyringValue}, false)
+	if err != nil || created.Revision != 1 {
+		t.Fatalf("keyring creation: revision=%d, error=%v", created.Revision, err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(ctx, executable, "-test.run=^TestSecretServiceNativeReopenProcess$")
+	child.Env = append(os.Environ(), "MAILCLI_TEST_KEYRING_REOPEN=1")
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("new credential reader: %v\n%s", err, output)
+	}
+
+	var workers sync.WaitGroup
+	outcomes := make(chan error, 2)
+	for _, replacement := range []string{"fixture replacement A", "fixture replacement B"} {
+		workers.Go(func() {
+			_, err := service.Replace(ctx, slot, created.Revision, Value{Password: replacement}, false)
+			outcomes <- err
+		})
+	}
+	workers.Wait()
+	close(outcomes)
+	successes := 0
+	for err := range outcomes {
+		if err == nil {
+			successes++
+		} else if !errors.Is(err, ErrConflict) {
+			t.Fatal(err)
+		}
+	}
+	record, err := service.Read(ctx, slot, false)
+	if err != nil || successes != 1 || record.Revision != 2 ||
+		(record.Value.Password != "fixture replacement A" && record.Value.Password != "fixture replacement B") {
+		t.Fatalf("keyring rotation: successes=%d, revision=%d, error=%v", successes, record.Revision, err)
+	}
+	if err := service.Delete(ctx, slot, record.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Read(ctx, slot, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted credential lookup: %v", err)
+	}
+}
+
+func TestSecretServiceNativeReopenProcess(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_KEYRING_REOPEN") != "1" {
+		return
+	}
+	service := NewSecretService(statepaths.Paths{Data: os.Getenv("MAILCLI_TEST_KEYRING_DATA")})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := service.Read(ctx, keyringFixtureSlot(t), false)
+	if err != nil || result.Revision != 1 || result.Value.Password != testKeyringValue {
+		t.Fatalf("process reopen: revision=%d, error=%v", result.Revision, err)
+	}
+}
+
+func TestSecretServiceNativeSeparateSession(t *testing.T) {
+	data := os.Getenv("MAILCLI_TEST_KEYRING_DATA")
+	if data == "" {
+		t.Skip("run the explicit isolated Secret Service integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	service := NewSecretService(statepaths.Paths{Data: data})
+	slot := keyringFixtureSlot(t)
+	if _, err := service.Replace(ctx, slot, 0, Value{Password: testKeyringValue}, false); err != nil {
+		t.Fatal(err)
+	}
+	secondRoot := t.TempDir()
+	runtimeRoot, dataRoot := filepath.Join(secondRoot, "runtime"), filepath.Join(secondRoot, "keyrings")
+	for _, dir := range []string{runtimeRoot, dataRoot} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := os.Getenv("MAILCLI_TEST_KEYRING_PROVIDER")
+	if provider == "" {
+		provider = "gnome-keyring-daemon"
+	}
+	child := exec.CommandContext(ctx, "dbus-run-session", "--", "bash", "-c", `
+set -euo pipefail
+"$MAILCLI_TEST_KEYRING_PROVIDER" --foreground --unlock --components=secrets <<< "fixture keyring unlock phrase" &
+daemon=$!
+trap 'kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true' EXIT
+gdbus wait --session --timeout 8 org.freedesktop.secrets
+"$1" -test.run='^TestSecretServiceNativeSeparateSessionProcess$'
+`, "keyring-fixture", executable)
+	child.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+runtimeRoot, "XDG_DATA_HOME="+dataRoot,
+		"MAILCLI_TEST_KEYRING_DATA="+filepath.Join(secondRoot, "profiles"),
+		"MAILCLI_TEST_KEYRING_PROVIDER="+provider, "MAILCLI_TEST_KEYRING_SEPARATE=1")
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("separate Secret Service session: %v\n%s", err, output)
+	}
+	old, err := service.Read(ctx, slot, false)
+	if err != nil || old.Revision != 1 || old.Value.Password != testKeyringValue {
+		t.Fatalf("separate session touched an existing credential: revision=%d, error=%v", old.Revision, err)
+	}
+	if err := service.Delete(ctx, slot, old.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSecretServiceNativeSeparateSessionProcess(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_KEYRING_SEPARATE") != "1" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	service := NewSecretService(statepaths.Paths{Data: os.Getenv("MAILCLI_TEST_KEYRING_DATA")})
+	slot := keyringFixtureSlot(t)
+	if _, err := service.Read(ctx, slot, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign session credential lookup: %v", err)
+	}
+	record, err := service.Replace(ctx, slot, 0, Value{Password: "unrelated keyring fixture"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Delete(ctx, slot, record.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSecretServiceNativeBusOwnerChange(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_KEYRING_DATA") == "" {
+		t.Skip("run the explicit isolated Secret Service integration test")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, "dbus-run-session", "--", executable, "-test.run=^TestSecretServiceNativeOwnerChangeProcess$")
+	child.Env = append(os.Environ(), "MAILCLI_TEST_KEYRING_OWNER_CHANGE=1")
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("native D-Bus owner change: %v\n%s", err, output)
+	}
+}
+
+func TestSecretServiceNativeOwnerChangeProcess(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_KEYRING_OWNER_CHANGE") != "1" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	first, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := first.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	owner, err := first.RequestName(serviceName, dbus.NameFlagDoNotQueue)
+	if err != nil || owner != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("first owner: %v, %v", owner, err)
+	}
+	session, err := connectLocalBus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := session.conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := first.ReleaseName(serviceName); err != nil {
+		t.Fatal(err)
+	}
+	second, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := second.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	owner, err = second.RequestName(serviceName, dbus.NameFlagDoNotQueue)
+	if err != nil || owner != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("replacement owner: %v, %v", owner, err)
+	}
+	if err := session.verifyOwner(ctx); !errors.Is(err, ErrServiceOwnerChange) {
+		t.Fatalf("owner replacement: %v", err)
+	}
+}
+
+func TestSecretServiceNativeRejectsForeignUser(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_KEYRING_OTHER_USER") != "1" {
+		t.Skip("run the isolated Secret Service test with a second OS user")
+	}
+	root, err := os.MkdirTemp("", "mailcli-keyring-peer-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
+	// Only the test executable is reachable by the second uid. The real
+	// keyring files and credential locks stay in the private fixture root.
+	if err := os.Chmod(root, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Open(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := original.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	childExecutable := filepath.Join(root, "credential-probe")
+	copied, err := os.OpenFile(childExecutable, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o555)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, copyErr := io.Copy(copied, original)
+	if err := errors.Join(copyErr, copied.Close()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, "sudo", "-n", "-u", "nobody", "--", "env",
+		"DBUS_SESSION_BUS_ADDRESS="+os.Getenv("DBUS_SESSION_BUS_ADDRESS"),
+		"MAILCLI_TEST_KEYRING_FOREIGN_PROBE=1", childExecutable, "-test.run=^TestSecretServiceNativeForeignProbeProcess$")
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("foreign user probe: %v\n%s", err, output)
+	}
+}
+
+func TestSecretServiceNativeForeignProbeProcess(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_KEYRING_FOREIGN_PROBE") != "1" {
+		return
+	}
+	if _, err := connectLocalBus(context.Background()); !errors.Is(err, ErrUntrustedBus) && !errors.Is(err, ErrServiceConnection) {
+		t.Fatalf("foreign process could use another user's session: %v", err)
+	}
+}
+
+func TestSecretServiceNativeAmbiguityAndLockedResult(t *testing.T) {
+	data := os.Getenv("MAILCLI_TEST_KEYRING_DATA")
+	if data == "" {
+		t.Skip("run the explicit isolated Secret Service integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	service := NewSecretService(statepaths.Paths{Data: data})
+	slot, err := SlotFor(testAccount(t), IMAP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Replace(ctx, slot, 0, Value{Password: testKeyringValue}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus, err := connectLocalBus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bus.conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	item, err := bus.findItem(ctx, slot, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection, err := bus.defaultCollection(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := encode(slot, Record{Revision: 1, Value: Value{Password: "second test credential"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(value)
+	if err := bus.writeItem(ctx, slot, collection, "", value); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Read(ctx, slot, false); !errors.Is(err, ErrAmbiguous) {
+		t.Fatalf("duplicate keyring attributes: %v", err)
+	}
+	if err := bus.deleteItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	var locked []dbus.ObjectPath
+	var prompt dbus.ObjectPath
+	err = bus.conn.Object(bus.owner, servicePath).CallWithContext(ctx,
+		secretServiceInterface+".Lock", 0, []dbus.ObjectPath{collection}).Store(&locked, &prompt)
+	if err != nil || prompt != "/" || len(locked) != 1 || locked[0] != collection {
+		t.Fatalf("fixture keyring could not be locked: %v", err)
+	}
+	if _, err := service.Read(ctx, slot, false); !errors.Is(err, ErrLocked) {
+		t.Fatalf("noninteractive locked keyring lookup: %v", err)
+	}
+}

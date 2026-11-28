@@ -11,6 +11,34 @@ import (
 
 const lockWait = 2 * time.Second
 
+// WithLock serializes operations that publish through a backend other than a
+// private file. It does not open or modify a document with the same name.
+func WithLock(ctx context.Context, directory, name string, operation func() error) (resultErr error) {
+	if !validRequest(name, 1) || operation == nil {
+		return errors.New("invalid private operation lock")
+	}
+	root, err := openDirectory(ctx, directory, true)
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
+	lock, err := acquireLock(ctx, root, name)
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
+	if err := verifyDirectory(ctx, directory, root); err != nil {
+		return err
+	}
+	if err := sameEntry(int(root.Fd()), name+".lock", lock); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return operation()
+}
+
 func acquireLock(ctx context.Context, directory *os.File, name string) (*os.File, error) {
 	file, err := openPrivate(directory, name+".lock", unix.O_RDWR|unix.O_CREAT)
 	if err != nil {

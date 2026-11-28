@@ -15,11 +15,32 @@ GOARCH="$(go env GOHOSTARCH)"
 export CGO_ENABLED=0 GOOS=linux GOARCH
 
 go build -mod=readonly ./...
-go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths
+go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials
 go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "${TEST_ROOT}"' EXIT
+if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
+  mkdir -m 700 "${TEST_ROOT}/runtime" "${TEST_ROOT}/keyrings" "${TEST_ROOT}/profiles"
+  KEYRING_STATUS=0
+  KEYRING_RESULT="$(
+    XDG_RUNTIME_DIR="${TEST_ROOT}/runtime" XDG_DATA_HOME="${TEST_ROOT}/keyrings" \
+      MAILCLI_TEST_KEYRING_DATA="${TEST_ROOT}/profiles" dbus-run-session -- bash -c '
+      set -euo pipefail
+      gnome-keyring-daemon --foreground --unlock --components=secrets <<< "fixture keyring unlock phrase" &
+      daemon=$!
+      trap "kill ${daemon} 2>/dev/null || true; wait ${daemon} 2>/dev/null || true" EXIT
+      gdbus wait --session --timeout 8 org.freedesktop.secrets
+      go test -mod=readonly -count=1 -run "^TestSecretServiceNative" ./internal/credentials
+    ' 2>&1
+  )" || KEYRING_STATUS=$?
+  if grep -Fq 'fixture mail password' <<<"${KEYRING_RESULT}"; then
+    printf 'The Secret Service fixture exposed a credential in output\n' >&2
+    exit 1
+  fi
+  printf '%s\n' "${KEYRING_RESULT}"
+  [[ "${KEYRING_STATUS}" == 0 ]]
+fi
 MAILCLI_BUILD_OUTPUT="${TEST_ROOT}/mailcli" scripts/build/build.sh
 "$TEST_ROOT/mailcli" help | grep -F 'capabilities:'
 MANIFEST="$("$TEST_ROOT/mailcli" capabilities --json)"

@@ -24,9 +24,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Install the Secret Service fixture provider
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gnome-keyring
       - name: Verify native Linux platform
         env:
           EXPECTED_MACHINE: ${{ matrix.machine }}
+          MAILCLI_TEST_SECRET_SERVICE: "1"
+          MAILCLI_TEST_KEYRING_OTHER_USER: "1"
         run: |
           test "$(uname -s)" = Linux
           test "$(uname -m)" = "$EXPECTED_MACHINE"
