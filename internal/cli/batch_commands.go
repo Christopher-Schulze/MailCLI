@@ -153,8 +153,8 @@ func runBatch(
 	if err != nil {
 		return failCommand("batch", *jsonOutput, err, stdout, stderr)
 	}
-	if linuxMirrorAvailable && request.Operation != mail.BatchOperationRead && request.Operation != mail.BatchOperationAttachmentSave {
-		return failCommand("batch", *jsonOutput, &mail.ValidationError{Message: "Linux batches currently support read and attachment_save"}, stdout, stderr)
+	if mail.OfflineRead(ctx) && request.Operation != mail.BatchOperationRead && request.Operation != mail.BatchOperationAttachmentSave {
+		return failCommand("batch", *jsonOutput, &mail.ValidationError{Message: "--offline applies only to read and attachment_save"}, stdout, stderr)
 	}
 	if err := prepareBatchReadProjection(&request, *maxBytes); err != nil {
 		return failCommand("batch", *jsonOutput, err, stdout, stderr)

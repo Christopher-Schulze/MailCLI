@@ -45,7 +45,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 	for _, contract := range commandContracts {
 		if commandAvailable(contract) {
 			allCommands = append(allCommands, contract.ID)
-			if linuxMirrorAvailable && linuxReadCommand(contract.ID) {
+			if linuxMirrorAvailable && (linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID)) {
 				linuxReadCommands = append(linuxReadCommands, contract.ID)
 			}
 		}
@@ -86,6 +86,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 					}
 				case "mailbox_catalog_incomplete":
 					commands = append(commands, "sync")
+					commands = append(commands, errorScopeMutation...)
 				case "oauth_registration_unavailable", "oauth_invalid_binding", "oauth_denied", "oauth_reauthorization_required",
 					"oauth_refresh_uncertain", "oauth_refresh_busy":
 					for _, read := range linuxReadCommands {

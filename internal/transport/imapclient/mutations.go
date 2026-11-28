@@ -12,6 +12,15 @@ import (
 
 // SetFlags adds and removes IMAP flags on a message.
 func (c *Client) SetFlags(ctx context.Context, cfg transport.ImapConfig, mailbox string, uid uint32, expectedUIDValidity uint32, addFlags, removeFlags []string) (transport.MutationEvidence, error) {
+	return c.setFlags(ctx, cfg, mailbox, uid, expectedUIDValidity, addFlags, removeFlags, false)
+}
+
+// SetBoundFlags negotiates conditional STORE when the mailbox supports it.
+func (c *Client) SetBoundFlags(ctx context.Context, cfg transport.ImapConfig, mailbox string, uid uint32, expectedUIDValidity uint32, addFlags, removeFlags []string) (transport.MutationEvidence, error) {
+	return c.setFlags(ctx, cfg, mailbox, uid, expectedUIDValidity, addFlags, removeFlags, true)
+}
+
+func (c *Client) setFlags(ctx context.Context, cfg transport.ImapConfig, mailbox string, uid uint32, expectedUIDValidity uint32, addFlags, removeFlags []string, bound bool) (transport.MutationEvidence, error) {
 	ev := transport.MutationEvidence{
 		OperationID: transport.MutationOperationID("STORE", cfg.Username, mailbox, uid, expectedUIDValidity,
 			"+FLAGS "+strings.Join(addFlags, " ")+" -FLAGS "+strings.Join(removeFlags, " ")),
@@ -31,7 +40,7 @@ func (c *Client) SetFlags(ctx context.Context, cfg transport.ImapConfig, mailbox
 	}
 	defer release()
 
-	info, err := c.ensureSelectedFresh(ctx, ps, mailbox)
+	info, err := c.selectMutationSource(ctx, ps, mailbox, bound)
 	if err != nil {
 		return ev, err
 	}
@@ -41,6 +50,23 @@ func (c *Client) SetFlags(ctx context.Context, cfg transport.ImapConfig, mailbox
 
 	ev.UIDValidity = info.uidvalidity
 	return c.setFlagsAndVerify(ctx, ps.sess, ev, addFlags, removeFlags, info.permissions)
+}
+
+func (c *Client) selectMutationSource(ctx context.Context, ps *pooledSession, mailbox string, bound bool) (selectInfo, error) {
+	if bound && !ps.sess.capabilitiesKnown {
+		if err := c.refreshCapabilities(ctx, ps.sess); err != nil {
+			return selectInfo{}, err
+		}
+	}
+	if !bound || !ps.sess.condstore {
+		return c.ensureSelectedFresh(ctx, ps, mailbox)
+	}
+	ps.selected, ps.uidvalidity = "", 0
+	info, err := c.selectFlagInfo(ctx, ps.sess, ps.sess.nextTag(), mailbox, true)
+	if err == nil {
+		ps.selected, ps.uidvalidity = mailbox, info.uidvalidity
+	}
+	return info, err
 }
 
 // checkUIDValidity rejects an identity-sensitive operation before it runs when
@@ -107,13 +133,13 @@ func (c *Client) doCommandResponse(ctx context.Context, sess *session, cmd strin
 }
 
 func (c *Client) CopyMessage(ctx context.Context, cfg transport.ImapConfig, srcMailbox string, uid uint32, expectedUIDValidity uint32, dstMailbox string) (transport.MutationEvidence, error) {
-	ev, _, err := c.copyMessage(ctx, cfg, srcMailbox, uid, expectedUIDValidity, dstMailbox, "")
+	ev, _, err := c.copyMessage(ctx, cfg, srcMailbox, uid, expectedUIDValidity, dstMailbox, "", 0)
 	return ev, err
 }
 
 // CopyMessageIfAbsent implements transport.GuardedCopier.
 func (c *Client) CopyMessageIfAbsent(ctx context.Context, cfg transport.ImapConfig, srcMailbox string, uid uint32, expectedUIDValidity uint32, dstMailbox string, messageID string) (transport.MutationEvidence, transport.DestinationMatch, error) {
-	return c.copyMessage(ctx, cfg, srcMailbox, uid, expectedUIDValidity, dstMailbox, messageID)
+	return c.copyMessage(ctx, cfg, srcMailbox, uid, expectedUIDValidity, dstMailbox, messageID, 0)
 }
 
 // destinationMatch looks for messageID in the destination on the mutation
@@ -133,7 +159,7 @@ func (c *Client) destinationMatch(ctx context.Context, ps *pooledSession, dstMai
 	return transport.DestinationMatch{UID: uid, UIDValidity: validity, Count: count}, nil
 }
 
-func (c *Client) copyMessage(ctx context.Context, cfg transport.ImapConfig, srcMailbox string, uid uint32, expectedUIDValidity uint32, dstMailbox string, guardMessageID string) (transport.MutationEvidence, transport.DestinationMatch, error) {
+func (c *Client) copyMessage(ctx context.Context, cfg transport.ImapConfig, srcMailbox string, uid uint32, expectedUIDValidity uint32, dstMailbox string, guardMessageID string, destinationValidity uint32) (transport.MutationEvidence, transport.DestinationMatch, error) {
 	ev := transport.MutationEvidence{
 		OperationID:         transport.MutationOperationID("COPY", cfg.Username, srcMailbox, uid, expectedUIDValidity, dstMailbox),
 		Outcome:             transport.MutationOutcomeNotStarted,
@@ -153,6 +179,15 @@ func (c *Client) copyMessage(ctx context.Context, cfg transport.ImapConfig, srcM
 		return ev, match, err
 	}
 	defer release()
+	if destinationValidity != 0 {
+		info, err := c.ensureSelectedFresh(ctx, ps, dstMailbox)
+		if err != nil {
+			return ev, match, err
+		}
+		if err := checkUIDValidity(destinationValidity, info.uidvalidity); err != nil {
+			return ev, match, err
+		}
+	}
 	if guardMessageID != "" {
 		match, err = c.destinationMatch(ctx, ps, dstMailbox, guardMessageID)
 		if err != nil {
@@ -171,6 +206,15 @@ func (c *Client) copyMessage(ctx context.Context, cfg transport.ImapConfig, srcM
 	}
 	ev.UIDValidity = info.uidvalidity
 
+	if destinationValidity != 0 {
+		state, err := c.fetchFlagResult(ctx, ps.sess, uid, info.uidvalidity, &info.permissions)
+		if err != nil {
+			return ev, match, err
+		}
+		if !state.observation.observed || state.observation.missing {
+			return ev, match, &transport.TransportError{Code: transport.CodeIMAPMessageNotFound, Message: "source UID could not be verified before COPY"}
+		}
+	}
 	quotedDestination, err := safeQuoteIMAP(dstMailbox)
 	if err != nil {
 		return ev, match, err
@@ -185,6 +229,21 @@ func (c *Client) copyMessage(ctx context.Context, cfg transport.ImapConfig, srcM
 	if err := applyCopyUIDEvidence(&ev, responseCodes, uid); err != nil {
 		ev.Outcome = transport.MutationOutcomeUnknown
 		return ev, match, copyOutcomeUnknown(ev, err)
+	}
+	if destinationValidity != 0 {
+		ev.DestinationUID, ev.DestinationUIDValidity = 0, 0
+		if ev.CopyDestinationUID == 0 {
+			ev.Outcome = transport.MutationOutcomeUnknown
+			return ev, match, copyOutcomeUnknown(ev, errors.New("the completed UID COPY response omitted its destination UID mapping"))
+		}
+	}
+	if destinationValidity != 0 && ev.CopyDestinationUID != 0 {
+		if err := c.verifyTransferDestination(ctx, ps, &ev, "", destinationValidity); err != nil {
+			ev.Outcome = transport.MutationOutcomePartial
+			appendMutationEffect(&ev, "copy")
+			return ev, match, copyOutcomeUnknown(ev, err)
+		}
+		ev.DestinationUID, ev.DestinationUIDValidity = ev.CopyDestinationUID, ev.CopyUIDValidity
 	}
 	ev.Outcome = transport.MutationOutcomeCompleted
 	return ev, match, nil
@@ -379,10 +438,29 @@ func (c *Client) MoveMessage(ctx context.Context, cfg transport.ImapConfig, srcM
 		return evidence, err
 	}
 	defer release()
-	return c.moveMessage(ctx, ps, srcMailbox, uid, expectedUIDValidity, dstMailbox, messageID)
+	return c.moveMessage(ctx, ps, srcMailbox, uid, expectedUIDValidity, dstMailbox, messageID, 0)
 }
 
-func (c *Client) moveMessage(ctx context.Context, ps *pooledSession, srcMailbox string, uid uint32, expectedUIDValidity uint32, dstMailbox, messageID string) (transport.MutationEvidence, error) {
+// TransferBoundMessage verifies both generations and requires a COPYUID mapping
+// before any fallback is allowed to flag the source as deleted.
+func (c *Client) TransferBoundMessage(ctx context.Context, cfg transport.ImapConfig, source string, uid, sourceValidity uint32,
+	destination string, destinationValidity uint32, copyOnly bool) (transport.MutationEvidence, error) {
+	if destinationValidity == 0 {
+		return transport.MutationEvidence{Outcome: transport.MutationOutcomeNotStarted}, checkUIDValidity(destinationValidity, destinationValidity)
+	}
+	if copyOnly {
+		evidence, _, err := c.copyMessage(ctx, cfg, source, uid, sourceValidity, destination, "", destinationValidity)
+		return evidence, err
+	}
+	ps, release, err := c.acquireMutation(ctx, cfg)
+	if err != nil {
+		return transport.MutationEvidence{Outcome: transport.MutationOutcomeNotStarted}, err
+	}
+	defer release()
+	return c.moveMessage(ctx, ps, source, uid, sourceValidity, destination, "", destinationValidity)
+}
+
+func (c *Client) moveMessage(ctx context.Context, ps *pooledSession, srcMailbox string, uid uint32, expectedUIDValidity uint32, dstMailbox, messageID string, destinationValidity uint32) (transport.MutationEvidence, error) {
 	ev := transport.MutationEvidence{
 		OperationID:         transport.MutationOperationID("MOVE", ps.key.username, srcMailbox, uid, expectedUIDValidity, dstMailbox),
 		Outcome:             transport.MutationOutcomeNotStarted,
@@ -411,10 +489,19 @@ func (c *Client) moveMessage(ctx context.Context, ps *pooledSession, srcMailbox 
 			return ev, err
 		}
 	}
-	if !sess.moveSupported && messageID == "" {
+	boundDestination := destinationValidity != 0
+	if !sess.moveSupported && messageID == "" && !boundDestination {
 		return ev, &transport.TransportError{Code: transport.CodeIMAPMessageUIDUnknown, Message: "COPY fallback requires an independent source Message-ID; no transfer was dispatched"}
 	}
-	var destinationValidity uint32
+	if boundDestination {
+		info, err := c.ensureSelectedFresh(ctx, ps, dstMailbox)
+		if err != nil {
+			return ev, err
+		}
+		if err := checkUIDValidity(destinationValidity, info.uidvalidity); err != nil {
+			return ev, err
+		}
+	}
 	if messageID != "" {
 		if _, err := c.ensureSelectedFresh(ctx, ps, dstMailbox); err != nil {
 			return ev, moveOutcomeUnknown(ev, err)
@@ -464,6 +551,9 @@ func (c *Client) moveMessage(ctx context.Context, ps *pooledSession, srcMailbox 
 		if err := applyCopyUIDEvidence(&ev, codes, uid); err != nil {
 			return ev, moveOutcomeUnknown(ev, err)
 		}
+		if boundDestination {
+			ev.DestinationUID, ev.DestinationUIDValidity = 0, 0
+		}
 		if sess.dirty {
 			return ev, moveOutcomeUnknown(ev, commandErr)
 		}
@@ -473,6 +563,9 @@ func (c *Client) moveMessage(ctx context.Context, ps *pooledSession, srcMailbox 
 		}
 		destinationErr := c.verifyTransferDestination(ctx, ps, &ev, messageID, destinationValidity)
 		if destinationErr == nil {
+			if boundDestination {
+				ev.DestinationUID, ev.DestinationUIDValidity = ev.CopyDestinationUID, ev.CopyUIDValidity
+			}
 			appendMutationEffect(&ev, "copy")
 			if removed && sourceErr == nil {
 				appendMutationEffect(&ev, "move")
@@ -502,6 +595,9 @@ func (c *Client) moveMessage(ctx context.Context, ps *pooledSession, srcMailbox 
 			ev.Outcome = transport.MutationOutcomeUnknown
 			return ev, moveOutcomeUnknown(ev, errors.Join(err, proofErr))
 		}
+		if boundDestination {
+			ev.DestinationUID, ev.DestinationUIDValidity = 0, 0
+		}
 		if ev.CopyUIDValidity != 0 && ev.CopyUIDValidity == destinationValidity {
 			appendMutationEffect(&ev, "copy")
 		}
@@ -513,7 +609,16 @@ func (c *Client) moveMessage(ctx context.Context, ps *pooledSession, srcMailbox 
 		}
 		return transferCommandError(ev, copyStatus, copyText, copyDispatched, err)
 	}
-	if ev.CopyUIDValidity != 0 {
+	if boundDestination {
+		err = c.verifyTransferDestination(ctx, ps, &ev, "", destinationValidity)
+		if err == nil {
+			ev.DestinationUID, ev.DestinationUIDValidity = ev.CopyDestinationUID, ev.CopyUIDValidity
+		} else {
+			ev.Outcome = transport.MutationOutcomePartial
+			appendMutationEffect(&ev, "copy")
+			return ev, moveOutcomeUnknown(ev, err)
+		}
+	} else if ev.CopyUIDValidity != 0 {
 		err = checkUIDValidity(destinationValidity, ev.CopyUIDValidity)
 	} else {
 		err = c.verifyTransferDestination(ctx, ps, &ev, messageID, destinationValidity)
@@ -523,7 +628,7 @@ func (c *Client) moveMessage(ctx context.Context, ps *pooledSession, srcMailbox 
 		return ev, moveOutcomeUnknown(ev, err)
 	}
 	appendMutationEffect(&ev, "copy")
-	info, err = c.ensureSelectedFresh(ctx, ps, srcMailbox)
+	info, err = c.selectMutationSource(ctx, ps, srcMailbox, boundDestination)
 	if err == nil {
 		err = checkUIDValidity(ev.UIDValidity, info.uidvalidity)
 	}
@@ -626,6 +731,9 @@ func (c *Client) verifyTransferDestination(ctx context.Context, ps *pooledSessio
 		if !result.observation.seenUID || result.observation.missing {
 			return fmt.Errorf("COPYUID destination UID is absent")
 		}
+		if result.observation.observed {
+			ev.DestinationFlags = append([]string{}, result.observation.flags...)
+		}
 		return nil
 	}
 	if messageID == "" {
@@ -686,7 +794,7 @@ func (c *Client) DeleteMessage(ctx context.Context, cfg transport.ImapConfig, sr
 		}
 	}
 
-	ev, err := c.moveMessage(ctx, ps, srcMailbox, uid, expectedUIDValidity, trashBox, messageID)
+	ev, err := c.moveMessage(ctx, ps, srcMailbox, uid, expectedUIDValidity, trashBox, messageID, 0)
 	if err != nil {
 		return ev, err
 	}

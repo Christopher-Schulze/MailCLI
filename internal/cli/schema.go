@@ -108,7 +108,7 @@ func readEmbeddedCommandSchema(
 	switch {
 	case commandID == "send.setup":
 		compact, err = schemaWithLinuxFlags(compact, runtime.GOOS == "linux")
-	case commandID == "sync", commandID == "messages.new", linuxReadCommand(commandID):
+	case commandID == "sync", commandID == "messages.new", linuxReadCommand(commandID), linuxMailboxMutation(commandID):
 		compact, err = schemaWithLinuxFlags(compact, linuxMirrorAvailable)
 	}
 	if err != nil {
@@ -131,7 +131,6 @@ func schemaWithLinuxFlags(source json.RawMessage, includeLinux bool) (json.RawMe
 		Constraints      []json.RawMessage `json:"constraints"`
 		LinuxFlags       []json.RawMessage `json:"linux_flags,omitempty"`
 		LinuxConstraints []json.RawMessage `json:"linux_constraints,omitempty"`
-		LinuxOperations  json.RawMessage   `json:"linux_operations,omitempty"`
 	}
 	if err := json.Unmarshal(source, &parameters); err != nil {
 		return nil, err
@@ -139,45 +138,14 @@ func schemaWithLinuxFlags(source json.RawMessage, includeLinux bool) (json.RawMe
 	if includeLinux {
 		parameters.Flags = append(parameters.Flags, parameters.LinuxFlags...)
 		parameters.Constraints = append(parameters.Constraints, parameters.LinuxConstraints...)
-		if len(parameters.LinuxOperations) != 0 {
-			input, err := restrictBatchOperations(parameters.JSONInput, parameters.LinuxOperations)
-			if err != nil {
-				return nil, err
-			}
-			parameters.JSONInput = input
-		}
 	}
 	parameters.LinuxFlags = nil
 	parameters.LinuxConstraints = nil
-	parameters.LinuxOperations = nil
 	encoded, err := json.Marshal(parameters)
 	if err != nil {
 		return nil, err
 	}
 	return normalizeSchemaJSON(encoded)
-}
-
-func restrictBatchOperations(source, operations json.RawMessage) (json.RawMessage, error) {
-	var input map[string]json.RawMessage
-	if err := json.Unmarshal(source, &input); err != nil {
-		return nil, err
-	}
-	var fields []map[string]json.RawMessage
-	if err := json.Unmarshal(input["fields"], &fields); err != nil {
-		return nil, err
-	}
-	for _, field := range fields {
-		if string(field["name"]) == `"operation"` {
-			field["values"] = operations
-			updated, err := json.Marshal(fields)
-			if err != nil {
-				return nil, err
-			}
-			input["fields"] = updated
-			return json.Marshal(input)
-		}
-	}
-	return nil, fmt.Errorf("batch schema is missing its Linux operation field")
 }
 
 func schemaFileIdentity(entry fs.DirEntry) (string, string, error) {

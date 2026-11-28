@@ -43,7 +43,8 @@ func runMessageMark(
 	addOptionalBoolFlag(flags, "junk", "junk status", &request.Junk)
 	allowDraft := flags.Bool("allow-draft", false, "allow mutation when the source message is a draft")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	request.Ref = *ref
@@ -119,7 +120,8 @@ func runMessageTransfer(
 		allowDraft = flags.Bool("allow-draft", false, "allow moving a source message that is a draft")
 	}
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	request := mail.TransferMessageRequest{
@@ -157,7 +159,8 @@ func runMessageDelete(
 	confirm := flags.Bool("confirm", false, "confirm the deletion")
 	allowDraft := flags.Bool("allow-draft", false, "allow deleting a source message that is a draft")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	if !*confirm {

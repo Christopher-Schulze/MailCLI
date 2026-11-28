@@ -18,8 +18,6 @@ import (
 	"mailcli/internal/transport/imapclient"
 )
 
-const linuxReferenceLibraryPrefix = "linux:"
-
 var errOfflineSource = &mail.OperationError{Code: "offline_source_unavailable", Message: "the requested source is unavailable in the local Linux mirror"}
 
 type LinuxReadGateway struct {
@@ -113,7 +111,7 @@ func (gateway *LinuxReadGateway) readTarget(ctx context.Context, value string) (
 		return mirrorReadTarget{}, err
 	}
 	if gateway.store == nil || ref.ExpectedStoreUUID != gateway.identity.StoreID ||
-		ref.LibraryID != linuxReferenceLibraryPrefix+gateway.identity.ReferenceEpoch {
+		ref.LibraryID != mailref.LinuxReferenceLibraryPrefix+gateway.identity.ReferenceEpoch {
 		return mirrorReadTarget{}, mirrorStaleReference()
 	}
 	profile, err := gateway.profiles.Find(ref.AccountID)
@@ -232,7 +230,7 @@ func (gateway *LinuxReadGateway) remoteReadConfig(ctx context.Context, target mi
 
 func (gateway *LinuxReadGateway) localRef(box LinuxMirrorMailbox, member LinuxMirrorMembership) (string, error) {
 	return mailref.EncodeMessage(mailref.Message{
-		AccountID: box.AccountID, MailboxPath: mirrorReadPath(box), LibraryID: linuxReferenceLibraryPrefix + gateway.identity.ReferenceEpoch,
+		AccountID: box.AccountID, MailboxPath: mirrorReadPath(box), LibraryID: mailref.LinuxReferenceLibraryPrefix + gateway.identity.ReferenceEpoch,
 		ExpectedStoreUUID: gateway.identity.StoreID, ExpectedStoreMailboxID: box.ID, ExpectedIMAPUID: member.Key.UID,
 		ExpectedIMAPUIDValidity: box.UIDValidity, ExpectedMessageID: member.Header.MessageID,
 	})

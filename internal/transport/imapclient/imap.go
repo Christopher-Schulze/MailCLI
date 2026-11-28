@@ -406,6 +406,10 @@ type selectInfo struct {
 }
 
 func (c *Client) doSelectInfo(ctx context.Context, sess *session, tag, mbox string) (selectInfo, error) {
+	return c.selectFlagInfo(ctx, sess, tag, mbox, false)
+}
+
+func (c *Client) selectFlagInfo(ctx context.Context, sess *session, tag, mbox string, conditional bool) (selectInfo, error) {
 	var info selectInfo
 	if err := c.setDeadline(ctx, sess); err != nil {
 		return info, wrapCommandIOError(ctx, err, "IMAP SELECT deadline")
@@ -413,6 +417,9 @@ func (c *Client) doSelectInfo(ctx context.Context, sess *session, tag, mbox stri
 	quotedMailbox, err := safeQuoteIMAP(mbox)
 	if err != nil {
 		return info, err
+	}
+	if conditional {
+		quotedMailbox += " (CONDSTORE)"
 	}
 	if err := c.writeLine(sess, tag+" SELECT "+quotedMailbox); err != nil {
 		return info, wrapCommandIOError(ctx, err, "IMAP SELECT write")
@@ -444,11 +451,18 @@ func (c *Client) doSelectInfo(ctx context.Context, sess *session, tag, mbox stri
 		if err == nil {
 			err = info.observeFlagCode(code)
 		}
+		if err == nil && conditional {
+			err = info.permissions.observeConditionalSelection(code)
+		}
 		if err != nil {
 			sess.dirty = true
 			return info, &transport.TransportError{Code: transport.CodeIMAPResponseMalformed, Message: "IMAP SELECT metadata malformed", Err: err}
 		}
 		if isTaggedCompletion {
+			if conditional && !info.permissions.modSeqReported {
+				sess.dirty = true
+				return info, &transport.TransportError{Code: transport.CodeIMAPResponseMalformed, Message: "conditional IMAP SELECT omitted modification sequence state"}
+			}
 			return info, nil
 		}
 		if strings.HasPrefix(line, "* ") {

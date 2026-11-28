@@ -72,7 +72,8 @@ func commandAvailable(contract commandContract) bool {
 		return !contract.linuxOnly
 	}
 	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" ||
-		contract.ID == "send.setup" || (linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new" || linuxReadCommand(contract.ID)))
+		contract.ID == "send.setup" || (linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new" ||
+		linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID)))
 }
 
 func commandNeedsSignalFor(contract commandContract) bool {
@@ -121,6 +122,15 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline,
 		})
 	}
+	if linuxMirrorAvailable && linuxMailboxMutation(contract.ID) {
+		contract.storeDependency = "linux-mail-store"
+		contract.limitRefs = []string{"mutation_transport", "imap_connections_per_account", "maximum_imap_connections_per_account"}
+		contract.dependencies = []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfOnline},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfOnline},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
+		}
+	}
 	if linuxMirrorAvailable && linuxReadCommand(contract.ID) {
 		contract.storeDependency = "linux-mail-store"
 		contract.dependencies = nil
@@ -132,6 +142,11 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			contract.dependencies = []commandDependency{
 				{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfOnline},
 				{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfOnline},
+			}
+		case "batch":
+			contract.dependencies = []commandDependency{
+				{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfBatchItemRequiresIMAP},
+				{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfBatchItemRequiresIMAP},
 			}
 		default:
 			contract.dependencies = []commandDependency{

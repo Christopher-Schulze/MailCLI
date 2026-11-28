@@ -333,7 +333,10 @@ func (s *Service) MarkMessage(ctx context.Context, request MarkMessageRequest) (
 	if request.Read == nil && request.Flagged == nil && request.Junk == nil {
 		return MessageSummary{}, validationError("at least one message state is required")
 	}
-	return s.gateway.MarkMessage(ctx, request)
+	if mutator, ok := s.reads.(MailboxMutator); ok {
+		return mutator.MarkMessage(ctx, request)
+	}
+	return MessageSummary{}, unavailableMailboxMutation()
 }
 
 // MessageState reads the verified server-side flag snapshot for one message
@@ -358,15 +361,24 @@ func (s *Service) TransferMessage(ctx context.Context, request TransferMessageRe
 	if request.Ref == "" || request.DestinationMailbox == "" {
 		return MessageSummary{}, validationError("message ref and destination mailbox ref are required")
 	}
-	return s.gateway.TransferMessage(ctx, request)
+	if mutator, ok := s.reads.(MailboxMutator); ok {
+		return mutator.TransferMessage(ctx, request)
+	}
+	return MessageSummary{}, unavailableMailboxMutation()
 }
 
 func (s *Service) DeleteMessage(ctx context.Context, request DeleteMessageRequest) (DeleteResult, error) {
 	if request.Ref == "" {
 		return DeleteResult{}, validationError("message ref is required")
 	}
-	result, err := s.gateway.DeleteMessage(ctx, request)
-	return result, err
+	if mutator, ok := s.reads.(MailboxMutator); ok {
+		return mutator.DeleteMessage(ctx, request)
+	}
+	return DeleteResult{}, unavailableMailboxMutation()
+}
+
+func unavailableMailboxMutation() error {
+	return &OperationError{Code: "imap_mutation_failed", Message: "the mailbox mutation backend is unavailable"}
 }
 
 func (s *Service) Sync(ctx context.Context, accountRef string) (SyncResult, error) {

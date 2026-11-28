@@ -104,6 +104,8 @@ type MutationEvidence struct {
 	// observed after COPY. They are zero when the destination was not checked.
 	DestinationUIDValidity uint32
 	DestinationUID         uint32
+	// DestinationFlags is populated for a verified COPYUID destination.
+	DestinationFlags []string
 	// COPYUID is the optional RFC 3501 response code returned by COPY. The raw
 	// response is retained even when its UID mapping cannot be trusted.
 	CopyUIDResponse    string

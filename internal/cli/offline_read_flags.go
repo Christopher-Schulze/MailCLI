@@ -9,3 +9,11 @@ func linuxReadCommand(id string) bool {
 	}
 	return false
 }
+
+func linuxMailboxMutation(id string) bool {
+	switch id {
+	case "messages.mark", "messages.move", "messages.copy", "messages.delete":
+		return true
+	}
+	return false
+}

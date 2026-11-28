@@ -6,8 +6,34 @@ import (
 )
 
 type flagPermissions struct {
-	present bool
-	flags   []string
+	present        bool
+	flags          []string
+	modSeqReported bool
+	modSeq         uint64
+}
+
+func (permissions *flagPermissions) observeConditionalSelection(code string) error {
+	name, value, _ := strings.Cut(code, " ")
+	var sequence uint64
+	switch strings.ToUpper(name) {
+	case "HIGHESTMODSEQ":
+		var err error
+		sequence, err = parseStatusUint(value, 64)
+		if err != nil || sequence == 0 {
+			return errors.New("invalid conditional SELECT HIGHESTMODSEQ")
+		}
+	case "NOMODSEQ":
+		if value != "" {
+			return errors.New("invalid conditional SELECT NOMODSEQ")
+		}
+	default:
+		return nil
+	}
+	if permissions.modSeqReported && permissions.modSeq != sequence {
+		return errors.New("contradictory conditional SELECT modification sequence")
+	}
+	permissions.modSeq, permissions.modSeqReported = sequence, true
+	return nil
 }
 
 type flagChanges struct {

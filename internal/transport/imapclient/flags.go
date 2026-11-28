@@ -18,6 +18,7 @@ const (
 type flagObservation struct {
 	sequence uint32
 	flags    []string
+	modSeq   uint64
 	seenUID  bool
 	observed bool
 	missing  bool
@@ -27,6 +28,7 @@ type flagCommandResult struct {
 	status      string
 	response    string
 	observation flagObservation
+	modified    bool
 }
 
 func validateFlagChanges(addFlags, removeFlags []string) error {
@@ -128,7 +130,7 @@ func (c *Client) setFlagsAndVerify(ctx context.Context, sess *session, ev transp
 
 func (c *Client) prepareFlagChanges(ctx context.Context, sess *session, ev transport.MutationEvidence, requested flagChanges, permissions *flagPermissions) (transport.MutationEvidence, flagChanges, error) {
 	needed := requested
-	if ev.FlagsState != transport.FlagObservationObserved && (requested.touchesJunk() || permissions.unsupported(requested) != "") {
+	if permissions.modSeq != 0 || ev.FlagsState != transport.FlagObservationObserved && (requested.touchesJunk() || permissions.unsupported(requested) != "") {
 		ev.FlagsSource = "FETCH"
 		result, err := c.fetchFlagResult(ctx, sess, ev.UID, ev.UIDValidity, permissions)
 		ev.ServerResponse = result.response
@@ -145,6 +147,13 @@ func (c *Client) prepareFlagChanges(ctx context.Context, sess *session, ev trans
 			ev, err = flagPreflightFailure(ev, &transport.TransportError{Code: code, Message: "target flags unavailable before STORE"})
 			return ev, needed, err
 		}
+		if permissions.modSeq != 0 {
+			if result.observation.modSeq == 0 {
+				ev, err = flagPreflightFailure(ev, errors.New("UID FETCH omitted the conditional flag revision"))
+				return ev, needed, err
+			}
+			permissions.modSeq = result.observation.modSeq
+		}
 	}
 	if ev.FlagsState == transport.FlagObservationObserved {
 		needed = requested.pending(ev.ActualFlags)
@@ -159,6 +168,10 @@ func (c *Client) prepareFlagChanges(ctx context.Context, sess *session, ev trans
 func (c *Client) performFlagChange(ctx context.Context, sess *session, ev transport.MutationEvidence, phase flagChanges, permissions *flagPermissions) (transport.MutationEvidence, error) {
 	previouslyCompleted := ev.Outcome == transport.MutationOutcomePartial
 	result, err := c.storeFlagChange(ctx, sess, &ev, phase, permissions)
+	if result.modified {
+		return c.rejectedFlagResult(ctx, sess, ev, previouslyCompleted, permissions,
+			errors.New("the server applied no change because the selected flag revision was superseded"))
+	}
 	if err != nil {
 		if result.status == "NO" || result.status == "BAD" {
 			return c.rejectedFlagResult(ctx, sess, ev, previouslyCompleted, permissions, err)
@@ -194,7 +207,11 @@ func (c *Client) storeFlagChange(ctx context.Context, sess *session, ev *transpo
 	tag := sess.nextTag()
 	ev.Outcome, ev.FlagsSource = transport.MutationOutcomeAttempted, "STORE"
 	ev.FlagsState, ev.ActualFlags = transport.FlagObservationUnverified, nil
-	command := fmt.Sprintf("%s UID STORE %d %s (%s)", tag, ev.UID, operation, strings.Join(flags, " "))
+	var modifier string
+	if permissions.modSeq != 0 {
+		modifier = fmt.Sprintf(" (UNCHANGEDSINCE %d)", permissions.modSeq)
+	}
+	command := fmt.Sprintf("%s UID STORE %d%s %s (%s)", tag, ev.UID, modifier, operation, strings.Join(flags, " "))
 	if err := c.writeLine(sess, command); err != nil {
 		return flagCommandResult{}, err
 	}
@@ -239,7 +256,11 @@ func (c *Client) fetchFlagResult(ctx context.Context, sess *session, uid, uidval
 		return flagCommandResult{}, err
 	}
 	tag := sess.nextTag()
-	if err := c.writeLine(sess, fmt.Sprintf("%s UID FETCH %d (UID FLAGS)", tag, uid)); err != nil {
+	attributes := "UID FLAGS"
+	if permissions.modSeq != 0 {
+		attributes += " MODSEQ"
+	}
+	if err := c.writeLine(sess, fmt.Sprintf("%s UID FETCH %d (%s)", tag, uid, attributes)); err != nil {
 		return flagCommandResult{}, err
 	}
 	return c.readFlagResult(ctx, sess, tag, uid, uidvalidity, permissions)
@@ -261,7 +282,7 @@ func (c *Client) verifyFlagResult(ctx context.Context, sess *session, ev transpo
 	if observation.missing {
 		return missingFlagResult(ev)
 	}
-	if !observation.observed {
+	if !observation.observed || permissions.modSeq != 0 && observation.modSeq == 0 {
 		ev.FlagsSource = "FETCH"
 		result, err := c.fetchFlagResult(ctx, sess, ev.UID, ev.UIDValidity, permissions)
 		if err != nil {
@@ -275,6 +296,12 @@ func (c *Client) verifyFlagResult(ctx context.Context, sess *session, ev transpo
 	}
 	if ev.FlagsState != transport.FlagObservationObserved {
 		return unknownFlagResult(ev, errors.New("target UID was returned without complete FLAGS proof"))
+	}
+	if permissions.modSeq != 0 {
+		if observation.modSeq < permissions.modSeq {
+			return unknownFlagResult(ev, errors.New("the verified flag revision is missing or older than the precondition"))
+		}
+		permissions.modSeq = observation.modSeq
 	}
 	return completeFlagResult(ev, addFlags, removeFlags)
 }
@@ -385,12 +412,26 @@ func (c *Client) readFlagResult(ctx context.Context, sess *session, tag string, 
 			}
 			result.status = status
 			result.response = strings.TrimPrefix(line, tag+" ")
+			code, err := flagResponseCode(line, tag)
+			if err != nil {
+				return result, malformedTaggedCommandResponse(sess, "flag command", err)
+			}
+			name, value, _ := strings.Cut(code, " ")
+			if strings.EqualFold(name, "MODIFIED") {
+				rejectedUID, err := parsePositiveUIDValue(value)
+				if permissions.modSeq == 0 || err != nil || rejectedUID != uid || result.observation.observed {
+					result.status = ""
+					return result, malformedTaggedCommandResponse(sess, "conditional STORE", errors.New("invalid single-UID MODIFIED result"))
+				}
+				result.modified = true
+				return result, nil
+			}
 			if result.status == "OK" {
 				return result, nil
 			}
 			return result, &transport.TransportError{Code: transport.CodeIMAPMutationFailed, Message: "IMAP flag command failed: " + result.response}
 		}
-		if err := result.observation.consume(line, literals, uid); err != nil {
+		if err := result.observation.consume(line, literals, uid, permissions.modSeq != 0); err != nil {
 			sess.dirty = true
 			return result, &transport.TransportError{Code: transport.CodeIMAPResponseMalformed, Message: "IMAP flag observation malformed", Err: err}
 		}
@@ -421,9 +462,9 @@ func flagResponseValidity(line, tag string, expected uint32, permissions *flagPe
 	return checkUIDValidity(expected, observed)
 }
 
-func (observation *flagObservation) consume(line string, literals [][]byte, uid uint32) error {
+func (observation *flagObservation) consume(line string, literals [][]byte, uid uint32, conditional bool) error {
 	if isFetchResponseCandidate(line) {
-		response, err := parseFetchResponse(line, literals)
+		response, err := parseFetchResponseFields(line, literals, conditional)
 		if err != nil {
 			return err
 		}
@@ -437,6 +478,7 @@ func (observation *flagObservation) consume(line string, literals [][]byte, uid 
 			observation.sequence, observation.seenUID = response.sequence, true
 			if response.flagsPresent {
 				observation.flags, observation.observed = response.flags, true
+				observation.modSeq = response.metadata.modSeq
 			}
 			return nil
 		}

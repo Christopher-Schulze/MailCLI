@@ -56,6 +56,16 @@
       "description": "emit JSON"
     }
   ],
+  "linux_flags": [
+    {
+      "name": "--unlock-fd",
+      "value_type": "integer",
+      "takes_value": true,
+      "value_required": true,
+      "minimum": 3,
+      "description": "dedicated descriptor holding the service vault identity for an online mailbox change"
+    }
+  ],
   "positional_arguments": [
     "REF"
   ],

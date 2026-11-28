@@ -106,7 +106,7 @@ func GuidanceForError(command string, err error) OperationGuidance {
 	}
 	var mutation *transport.MutationOutcomeError
 	if errors.As(err, &mutation) &&
-		(mutation.Evidence.IsStore() || mutation.Evidence.Command == "COPY" || mutation.Evidence.Command == "MOVE") {
+		(mutation.Evidence.IsStore() || mutation.Evidence.Command == "COPY" || mutation.Evidence.Command == "MOVE" || mutation.Evidence.Command == "DELETE") {
 		return guidanceForMutationUnknown(err)
 	}
 	if rejection, rejected := transport.TaggedIMAPRejection(err); rejected {

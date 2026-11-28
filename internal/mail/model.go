@@ -965,12 +965,16 @@ type ListMessagesRequest struct {
 
 type Gateway interface {
 	ReadGateway
+	MailboxMutator
 	Probe(ctx context.Context, live bool) DiagnosticReport
 	SaveDraft(ctx context.Context, draft Draft) (MessageSummary, error)
+	Sync(ctx context.Context, accountRef string) error
+}
+
+type MailboxMutator interface {
 	MarkMessage(ctx context.Context, request MarkMessageRequest) (MessageSummary, error)
 	TransferMessage(ctx context.Context, request TransferMessageRequest) (MessageSummary, error)
 	DeleteMessage(ctx context.Context, request DeleteMessageRequest) (DeleteResult, error)
-	Sync(ctx context.Context, accountRef string) error
 }
 
 type FallbackGateway interface {

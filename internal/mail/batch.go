@@ -144,7 +144,8 @@ func (s *Service) ExecuteBatch(ctx context.Context, request BatchRequest) (Batch
 	if s == nil || s.reads == nil {
 		return BatchResult{}, &OperationError{Code: "mail_service_unavailable", Message: "mail service is unavailable"}
 	}
-	if request.Operation != BatchOperationRead && request.Operation != BatchOperationAttachmentSave && (s.gateway == nil || OfflineRead(ctx)) {
+	_, canMutate := s.reads.(MailboxMutator)
+	if request.Operation != BatchOperationRead && request.Operation != BatchOperationAttachmentSave && (!canMutate || OfflineRead(ctx)) {
 		return BatchResult{}, &ValidationError{Message: "this invocation can only read messages or export attachments"}
 	}
 	concurrency, err := validateBatchRequest(request)

@@ -172,7 +172,7 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 		switch {
 		case id == "send.setup":
 			linuxEnabled = runtime.GOOS == "linux"
-		case id == "sync", id == "messages.new", linuxReadCommand(id):
+		case id == "sync", id == "messages.new", linuxReadCommand(id), linuxMailboxMutation(id):
 			linuxEnabled = linuxMirrorAvailable
 		default:
 			t.Fatalf("%s has undeclared Linux schema flags", id)
@@ -213,8 +213,6 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 		schema["flags"] = projectionFieldMetadata(t, schema["flags"], "--fields")
 	}
 	if id == "batch" {
-		linuxOperations := schema["linux_operations"]
-		delete(schema, "linux_operations")
 		var input map[string]json.RawMessage
 		if err := json.Unmarshal(schema["json_input"], &input); err != nil {
 			t.Fatal(err)
@@ -222,22 +220,6 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 		input["item_fields"] = projectionFieldMetadata(t, input["item_fields"], "fields")
 		if defaultsFields, exists := input["defaults_fields"]; exists {
 			input["defaults_fields"] = projectionFieldMetadata(t, defaultsFields, "fields")
-		}
-		if linuxMirrorAvailable {
-			var fields []map[string]json.RawMessage
-			if err := json.Unmarshal(input["fields"], &fields); err != nil {
-				t.Fatal(err)
-			}
-			for _, field := range fields {
-				if len(linuxOperations) != 0 && string(field["name"]) == `"operation"` {
-					field["values"] = linuxOperations
-				}
-			}
-			encoded, err := json.Marshal(fields)
-			if err != nil {
-				t.Fatal(err)
-			}
-			input["fields"] = encoded
 		}
 		encoded, err := json.Marshal(input)
 		if err != nil {

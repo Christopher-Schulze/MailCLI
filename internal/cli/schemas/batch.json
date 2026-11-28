@@ -52,14 +52,16 @@
   ],
   "linux_constraints": [
     {
-      "kind": "enum",
+      "kind": "conditional",
+      "flags": [
+        "--offline"
+      ],
       "fields": [
         "operation"
       ],
-      "description": "Linux supports the read and attachment_save batch operations."
+      "description": "--offline applies only to read and attachment_save."
     }
   ],
-  "linux_operations": ["read", "attachment_save"],
   "positional_arguments": [],
   "json_input": {
     "flag": "--input",

@@ -206,20 +206,37 @@ func capabilities() (capabilityManifest, error) {
 	if err != nil {
 		return capabilityManifest{}, err
 	}
+	batchOperations := []string{
+		mail.BatchOperationRead, mail.BatchOperationAttachmentSave, mail.BatchOperationMark,
+		mail.BatchOperationMove, mail.BatchOperationCopy, mail.BatchOperationDelete,
+	}
 	if runtime.GOOS == "linux" {
+		limits := capabilityLimits{
+			Platform: runtime.GOOS, Architecture: runtime.GOARCH,
+			selectedRefs: []string{
+				"platform", "architecture", "background_process", "owns_mail_index",
+				"visible_compose_handoff", "visible_attachment_handoff",
+			},
+		}
+		if linuxMirrorAvailable {
+			limits.MutationTransport = "imap"
+			limits.BatchOperations = batchOperations
+			limits.DefaultBatchConcurrency = mail.DefaultBatchConcurrency
+			limits.MaximumBatchConcurrency = mail.MaximumBatchConcurrency
+			limits.MaximumBatchItems = mail.MaximumBatchItems
+			limits.MaximumBatchInputBytes = mail.MaximumBatchInputBytes
+			limits.IMAPConnectionsPerAccount = imapclient.DefaultMaxConnectionsPerAccount
+			limits.MaximumIMAPConnectionsPerAccount = imapclient.MaximumConnectionsPerAccount
+			limits.selectedRefs = append(limits.selectedRefs, "mutation_transport", "batch_operations", "default_batch_concurrency",
+				"maximum_batch_concurrency", "maximum_batch_items", "maximum_batch_input_bytes",
+				"imap_connections_per_account", "maximum_imap_connections_per_account")
+		}
 		return capabilityManifest{
 			SchemaVersion: capabilitySchemaVersion,
 			Name:          name,
 			Version:       version,
 			Commands:      commands,
-			Limits: capabilityLimits{
-				Platform:     runtime.GOOS,
-				Architecture: runtime.GOARCH,
-				selectedRefs: []string{
-					"platform", "architecture", "background_process", "owns_mail_index",
-					"visible_compose_handoff", "visible_attachment_handoff",
-				},
-			},
+			Limits:        limits,
 		}, nil
 	}
 
@@ -250,14 +267,11 @@ func capabilities() (capabilityManifest, error) {
 			MaximumDraftAttachmentBytes: mail.MaximumDraftAttachmentBytes,
 			MaximumComposeBodyBytes:     mail.MaximumComposeBodyBytes,
 			MaximumRawSourceBytes:       mail.MaximumRawSourceBytes,
-			BatchOperations: []string{
-				string(mail.BatchOperationRead), string(mail.BatchOperationAttachmentSave), string(mail.BatchOperationMark),
-				string(mail.BatchOperationMove), string(mail.BatchOperationCopy), string(mail.BatchOperationDelete),
-			},
-			DefaultBatchConcurrency: mail.DefaultBatchConcurrency,
-			MaximumBatchConcurrency: mail.MaximumBatchConcurrency,
-			MaximumBatchItems:       mail.MaximumBatchItems,
-			MaximumBatchInputBytes:  mail.MaximumBatchInputBytes,
+			BatchOperations:             batchOperations,
+			DefaultBatchConcurrency:     mail.DefaultBatchConcurrency,
+			MaximumBatchConcurrency:     mail.MaximumBatchConcurrency,
+			MaximumBatchItems:           mail.MaximumBatchItems,
+			MaximumBatchInputBytes:      mail.MaximumBatchInputBytes,
 			OutputProjection: outputProjectionCapability{
 				ViewFlag:                  "--view",
 				FieldsFlag:                "--fields",

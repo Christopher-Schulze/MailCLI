@@ -1,11 +1,14 @@
 package mailref
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
 )
+
+const LinuxReferenceLibraryPrefix = "linux:"
 
 // MessageIdentity excludes token versions and mutable verification hints.
 type MessageIdentity struct {
@@ -14,12 +17,32 @@ type MessageIdentity struct {
 	MailboxID int64
 	MessageID int64
 	LibraryID string
+	Path      string
+	Validity  uint32
+	UID       uint32
 }
 
 func MessageIdentityKey(token string) (MessageIdentity, error) {
+	if IsServerRef(token) {
+		ref, err := DecodeServer(token)
+		if err != nil {
+			return MessageIdentity{}, err
+		}
+		if ref.Scope == nil {
+			return MessageIdentity{}, &invalidReferenceError{err: errors.New("server message reference lacks a Linux store binding")}
+		}
+		return MessageIdentity{AccountID: ref.AccountID, StoreUUID: ref.Scope.StoreUUID,
+			LibraryID: LinuxReferenceLibraryPrefix + ref.Scope.ReferenceEpoch, Path: mailboxIdentityPath(ref.MailboxPath, false),
+			Validity: ref.UIDValidity, UID: ref.UID}, nil
+	}
 	message, err := DecodeMessage(token)
 	if err != nil {
 		return MessageIdentity{}, err
+	}
+	if message.IsStoreBound() && strings.HasPrefix(message.LibraryID, LinuxReferenceLibraryPrefix) {
+		return MessageIdentity{AccountID: message.AccountID, StoreUUID: message.ExpectedStoreUUID,
+			LibraryID: message.LibraryID, Path: mailboxIdentityPath(message.MailboxPath, false),
+			Validity: message.ExpectedIMAPUIDValidity, UID: message.ExpectedIMAPUID}, nil
 	}
 	key := MessageIdentity{
 		AccountID: message.AccountID, StoreUUID: message.ExpectedStoreUUID,
@@ -41,12 +64,18 @@ func MailboxIdentityKey(token string) (MailboxIdentity, error) {
 	if err != nil {
 		return MailboxIdentity{}, err
 	}
+	return MailboxIdentity{AccountID: mailbox.AccountID, Path: mailboxIdentityPath(mailbox.Path, true)}, nil
+}
+
+func mailboxIdentityPath(components []string, normalize bool) string {
 	var path strings.Builder
-	for _, component := range mailbox.Path {
-		component = norm.NFC.String(component)
+	for _, component := range components {
+		if normalize {
+			component = norm.NFC.String(component)
+		}
 		path.WriteString(strconv.Itoa(len(component)))
 		path.WriteByte(':')
 		path.WriteString(component)
 	}
-	return MailboxIdentity{AccountID: mailbox.AccountID, Path: path.String()}, nil
+	return path.String()
 }

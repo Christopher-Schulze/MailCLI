@@ -31,33 +31,7 @@ func (c *Client) MarkMessage(ctx context.Context, request mail.MarkMessageReques
 		}
 	}
 
-	var addFlags []string
-	var removeFlags []string
-
-	if request.Read != nil {
-		if *request.Read {
-			addFlags = append(addFlags, "\\Seen")
-		} else {
-			removeFlags = append(removeFlags, "\\Seen")
-		}
-	}
-	if request.Flagged != nil {
-		if *request.Flagged {
-			addFlags = append(addFlags, "\\Flagged")
-		} else {
-			removeFlags = append(removeFlags, "\\Flagged")
-		}
-	}
-	if request.Junk != nil {
-		if *request.Junk {
-			addFlags = append(addFlags, "$Junk")
-			removeFlags = append(removeFlags, "$NotJunk")
-		} else {
-			addFlags = append(addFlags, "$NotJunk")
-			removeFlags = append(removeFlags, "$Junk")
-		}
-	}
-
+	addFlags, removeFlags := imapFlagChanges(request)
 	ev, err := imapOp.SetFlags(ctx, target.cfg, target.imapMailbox, target.uid, target.uidvalidity, addFlags, removeFlags)
 	if shouldRetryFlagMutation(err, ev) {
 		retried, retryErr := c.resolveImapTargetForMutation(ctx, request.Ref)
@@ -120,4 +94,31 @@ func (c *Client) MarkMessage(ctx context.Context, request mail.MarkMessageReques
 		summary.StalenessNote = "server flags are not verified; summary booleans retain local cached values"
 	}
 	return summary, err
+}
+
+func imapFlagChanges(request mail.MarkMessageRequest) (addFlags, removeFlags []string) {
+	if request.Read != nil {
+		if *request.Read {
+			addFlags = append(addFlags, "\\Seen")
+		} else {
+			removeFlags = append(removeFlags, "\\Seen")
+		}
+	}
+	if request.Flagged != nil {
+		if *request.Flagged {
+			addFlags = append(addFlags, "\\Flagged")
+		} else {
+			removeFlags = append(removeFlags, "\\Flagged")
+		}
+	}
+	if request.Junk != nil {
+		if *request.Junk {
+			addFlags = append(addFlags, "$Junk")
+			removeFlags = append(removeFlags, "$NotJunk")
+		} else {
+			addFlags = append(addFlags, "$NotJunk")
+			removeFlags = append(removeFlags, "$Junk")
+		}
+	}
+	return addFlags, removeFlags
 }

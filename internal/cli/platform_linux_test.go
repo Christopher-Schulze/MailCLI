@@ -17,7 +17,8 @@ func linuxDiscoveryCommandIDs() []string {
 	if linuxMirrorAvailable {
 		return []string{"capabilities", "version", "batch", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
 			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
-			"attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "send.setup", "messages.reply", "messages.forward", "sync"}
+			"attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "send.setup", "messages.reply", "messages.forward",
+			"messages.mark", "messages.move", "messages.copy", "messages.delete", "sync"}
 	}
 	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove", "send.setup"}
 }

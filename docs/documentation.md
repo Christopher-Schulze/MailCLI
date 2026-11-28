@@ -1015,9 +1015,9 @@ A 2026-09-07 Mail 16 probe opened the expected visible compose without sending a
 
 ## Mailbox mutations and batch
 
-Mutations (`messages mark`, `messages move`, `messages copy`, `messages delete`) execute over IMAP directly and return typed server-truth evidence; they never touch the Apple Events gate.
-They use store-bound identity with the locally verified RFC Message-ID when present, and server writes do not update Mail's local index until it syncs.
-Mutation identity resolution loads the referenced active account with the same bounded Sent-history evidence as account listing, falls back to the complete catalog for inactive-account errors, shares one binding snapshot per invocation and reloads credentials per attempt.
+Mutations (`messages mark`, `messages move`, `messages copy`, `messages delete`) execute over IMAP directly and return typed server-truth evidence.
+On macOS they use store-bound identity with the locally verified RFC Message-ID when present. Mail's local index reflects those server changes after Mail synchronizes.
+On macOS, mutation identity resolution loads the referenced active account with the same bounded Sent-history evidence as account listing, falls back to the complete catalog for inactive-account errors, shares one binding snapshot per invocation and reloads credentials per attempt.
 Resolution errors are `account_reference_corrupt`, `account_reference_version_unsupported`, mixed `account_reference_invalid`, `account_disabled`, `account_identity_missing` and `account_degraded`; messages expose only short SHA-256 fingerprints of invalid references.
 
 ### Mark
@@ -1036,7 +1036,7 @@ Unsupported required changes return `imap_flags_unsupported` with the observatio
 Guidance reports `effect_certainty:none` before STORE or after a first definitive rejection, `partial` after a verified phase, and `unknown` when the outcome is unavailable; every failure requires inspecting state and permissions before another mutation.
 A successful observation describes the state at completion, not a guarantee against later changes by other clients.
 
-### Copy, move and delete
+### Copy, move and delete on macOS
 
 Transfers supplement a verified local UID with the Message-ID from the bounded local header block even when the reference omits it. If that source is unavailable, a supported bounded IMAP header read can supply it without fetching the body. Flag-only mutations retain their direct UID path. A genuinely absent Message-ID still cannot guard COPY or the MOVE fallback; native MOVE without one continues to require verified COPYUID evidence.
 
@@ -1058,6 +1058,18 @@ A later flag failure returns `imap_move_outcome_unknown` with partial COPY evide
 `messages delete` moves to the account's Trash after `--confirm` and returns `delete_result`; a message already in Trash returns `message_already_trashed`.
 Permanent irreversible deletion is not offered.
 
+### Linux mailbox mutations
+
+Linux uses the account's local IMAP credentials and a synchronized source membership bound to the installation, profile, mailbox generation and UID. Both local references and Linux-scoped server references can identify that membership. Run `sync --account ACCOUNT` before mutating a source absent from the mirror. A destination must be a mailbox ref from the same account. The current server catalog and destination generation must agree with the synchronized identity. Trash requires a unique selectable IMAP `\Trash` or an explicit profile role override. Deleting requires `--confirm`. Any mark, move or delete of a draft requires `--allow-draft`.
+
+The account's synchronization lock serializes MailCLI mutations and sync across processes. Accounts use independent locks. Linux opens configured credentials before waiting for that lock and verifies the profile again before dispatch. A service vault can use the configured supervisor credential directory. Individual commands also accept `--unlock-fd` for the vault identity descriptor. Mailbox changes require online access.
+
+Before a change, SQLite records its stable operation ID, bound source, requested flags or destination, and preflight observations. After the server responds, a separate commit records the evidence before a local projection transaction. A restarted command can finish a pending projection using that evidence. An indeterminate dispatch remains in the journal with its operation ID and independently proved phases. Repeating the same transfer observes or returns its recorded outcome without another transfer. A preflight refusal or a proven no-effect response leaves the command eligible for another attempt. A completed mark checks current flags again.
+
+Linux projects exact observed flags, verified source removals and destinations identified by a single-source `COPYUID` in the expected generation. A new destination enters the local list when its flags and membership are proved or when sync observes it. A newer local observation takes precedence over an older pending projection. A Message-ID alone never proves a transferred membership. A tagged COPY acknowledgement without a destination UID mapping leaves the effect unresolved. When MOVE falls back to COPY, a verified destination `COPYUID` is required before changing source flags. If UID EXPUNGE is unsupported, the result reports partial completion and retains the source flag evidence and unrelated deleted messages. The command never uses mailbox-wide expunge.
+
+Mailboxes with modification sequences use CONDSTORE for flag changes. Each STORE uses the exact previously observed revision via `UNCHANGEDSINCE`. A concurrent change can reject that phase without overwriting the other client's flags. Any earlier proved effects remain in the journal. See [RFC 7162](https://www.rfc-editor.org/rfc/rfc7162#section-3.1.3).
+
 ### Batch
 
 `mailcli batch --input FILE|-` accepts one JSON object with an `operation` (`read`, `attachment_save`, `mark`, `move`, `copy` or `delete`) and an ordered `items` array.
@@ -1066,8 +1078,9 @@ Each item has a unique trimmed `id` and a store-bound `ref`; attachment saves al
 A `delete` batch requires the invocation's `--confirm`, which every other operation rejects, and `--concurrency` overrides the request's worker limit.
 The request is capped at 16 MiB, 100 items, and eight workers (default two).
 Capabilities publish these bounds as `limits.batch_operations`, `default_batch_concurrency`, `maximum_batch_concurrency`, `maximum_batch_items` and `maximum_batch_input_bytes`.
-Before dispatch, every item, duplicate ID, attachment destination and operation-specific ref is validated: mark, move and delete need unique sources compared by decoded message identity (account, store UUID, store mailbox ID and message or library ID), copy may repeat a source only across distinct destinations compared by account and NFC-normalized path, and conflict errors name item IDs without ref values.
+Before dispatch, every item, duplicate ID, attachment destination and operation-specific ref is validated. Mark, move and delete need unique sources. macOS compares decoded store identity. Linux compares the account, store epoch, exact mailbox path, UIDVALIDITY and UID. Copy may repeat a source across distinct destinations compared by account and NFC-normalized path. Conflict errors name item IDs without ref values.
 Items then run on the invocation's single store and transport graph through the same single-operation paths.
+On Linux, `--offline` applies to read and attachment-save batches. Online items share credential resolution for the same account revision and use the same account lock and journal as their single-command equivalents.
 
 Results keep input order under `data.batch_result`; each item has `state` (`completed`, `failed`, `skipped`, `skipped_budget` or `uncertain`) and, when applicable, `error.code`, `error.message`, `retryable` and the same guidance, and mutation items carry the same `message_state` or `delete_result` evidence as single commands.
 `batch_canceled` marks an item that never started. An active canceled mutation is `failed` when transport evidence proves `not_started` or `rejected` with no completed effects; missing, partial or unknown dispatch evidence remains `uncertain` and must not be replayed. Mutation aliases use the same effect guidance as their single-command counterparts.

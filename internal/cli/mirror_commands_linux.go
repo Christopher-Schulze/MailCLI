@@ -182,30 +182,45 @@ type linuxReadAccessKey struct{}
 type linuxReadAccess struct {
 	unlock      int
 	interactive bool
-	mu          sync.Mutex
-	configs     map[string]transport.ImapConfig
+	prompt      sync.Mutex
+	configs     sync.Map
+}
+
+type linuxReadCredentialKey struct {
+	account  string
+	revision uint64
+}
+
+type linuxReadCredential struct {
+	ready  chan struct{}
+	config transport.ImapConfig
+	err    error
 }
 
 func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jsonOutput *bool, stdout, stderr io.Writer) (context.Context, int) {
 	id := strings.ReplaceAll(flags.Name(), " ", ".")
-	offline := flags.Bool("offline", false, "read from the Linux mirror without network or credential access")
+	var offline bool
+	if !linuxMailboxMutation(id) {
+		flags.BoolVar(&offline, "offline", false, "read from the Linux mirror without network or credential access")
+	}
 	access := &linuxReadAccess{unlock: -1}
 	switch id {
 	case "messages.get", "messages.raw", "messages.state", "attachments.list", "attachments.save",
 		"drafts.open", "drafts.adopt", "messages.reply", "messages.forward":
 		flags.IntVar(&access.unlock, "unlock-fd", -1, "dedicated descriptor holding the service vault identity for an online read")
+	case "messages.mark", "messages.move", "messages.copy", "messages.delete":
+		flags.IntVar(&access.unlock, "unlock-fd", -1, "dedicated descriptor holding the service vault identity for an online mailbox change")
 	}
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return ctx, code
 	}
-	if access.unlock != -1 && (*offline || access.unlock < 3) {
-		return ctx, failCommand(id, *jsonOutput, &mail.ValidationError{Message: "--unlock-fd requires an online read and a descriptor of at least 3"}, stdout, stderr)
+	if access.unlock != -1 && (offline || access.unlock < 3) {
+		return ctx, failCommand(id, *jsonOutput, &mail.ValidationError{Message: "--unlock-fd requires online access and a descriptor of at least 3"}, stdout, stderr)
 	}
-	if *offline {
+	if offline {
 		return mail.WithOfflineRead(ctx), -1
 	}
 	access.interactive = !*jsonOutput
-	access.configs = make(map[string]transport.ImapConfig)
 	return context.WithValue(ctx, linuxReadAccessKey{}, access), -1
 }
 
@@ -216,26 +231,40 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 	if !ok || mail.OfflineRead(ctx) {
 		return transport.ImapConfig{}, &commandError{code: "offline_source_unavailable", message: "online mail access is disabled for this invocation"}
 	}
-	access.mu.Lock()
-	defer access.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return transport.ImapConfig{}, err
-	}
-	if config, exists := access.configs[profile.ID]; exists {
-		return config, nil
 	}
 	if access.unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
 		return transport.ImapConfig{}, &mail.ValidationError{Message: "--unlock-fd requires a service vault account"}
 	}
-	backend, err := openLinuxCredentialBackend(ctx, paths, profile, access.unlock, access.interactive, false)
-	if err != nil {
-		return transport.ImapConfig{}, linuxAccountFailure(err)
+	entry := &linuxReadCredential{ready: make(chan struct{})}
+	if existing, loaded := access.configs.LoadOrStore(linuxReadCredentialKey{profile.ID, profile.Revision}, entry); loaded {
+		entry = existing.(*linuxReadCredential)
+		select {
+		case <-ctx.Done():
+			return transport.ImapConfig{}, ctx.Err()
+		case <-entry.ready:
+			if err := ctx.Err(); err != nil {
+				return transport.ImapConfig{}, err
+			}
+			return entry.config, entry.err
+		}
 	}
-	config, err := linuxMirrorIMAPConfig(ctx, paths, profile, backend, access.interactive)
-	if err == nil {
-		access.configs[profile.ID] = config
+	defer close(entry.ready)
+	var backend credentials.Store
+	if access.interactive && profile.CredentialBackend == accounts.CredentialVault && profile.Vault != nil && profile.Vault.Mode == accounts.VaultInteractive {
+		access.prompt.Lock()
+		backend, entry.err = openLinuxCredentialBackend(ctx, paths, profile, access.unlock, true, false)
+		access.prompt.Unlock()
+	} else {
+		backend, entry.err = openLinuxCredentialBackend(ctx, paths, profile, access.unlock, access.interactive, false)
 	}
-	return config, err
+	if entry.err != nil {
+		entry.err = linuxAccountFailure(entry.err)
+		return entry.config, entry.err
+	}
+	entry.config, entry.err = linuxMirrorIMAPConfig(ctx, paths, profile, backend, access.interactive)
+	return entry.config, entry.err
 }
 
 func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirrorCommandOptions) (_ mail.SyncResult, resultErr error) {

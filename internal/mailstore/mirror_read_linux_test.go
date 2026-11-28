@@ -65,7 +65,9 @@ func TestLinuxMirrorReadReferencesAndPagination(t *testing.T) {
 	}{
 		{"other account", func(ref *mailref.Message) { ref.AccountID = mirrorFixtureAccountB }},
 		{"other store", func(ref *mailref.Message) { ref.ExpectedStoreUUID = mirrorFixtureAccountB }},
-		{"other epoch", func(ref *mailref.Message) { ref.LibraryID = linuxReferenceLibraryPrefix + mirrorFixtureAccountA }},
+		{"other epoch", func(ref *mailref.Message) {
+			ref.LibraryID = mailref.LinuxReferenceLibraryPrefix + mirrorFixtureAccountA
+		}},
 		{"other folder", func(ref *mailref.Message) { ref.MailboxPath = []string{"Archive"} }},
 	} {
 		t.Run(test.name, func(t *testing.T) {

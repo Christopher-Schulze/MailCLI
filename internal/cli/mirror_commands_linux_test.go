@@ -497,6 +497,7 @@ type mirrorFixtureMessage struct {
 	uid    int
 	modseq int
 	seen   bool
+	flags  []string
 	header string
 	source string
 }
@@ -517,6 +518,23 @@ type linuxMirrorFixture struct {
 	requests     int
 	truncateNext bool
 	partialList  bool
+	pause        *mirrorFixturePause
+	mutations    *mirrorFixtureMutations
+}
+
+type mirrorFixtureMutations struct {
+	copyCount    int
+	storeCount   int
+	expungeCount int
+	nativeMove   bool
+	uidExpunge   bool
+	discardReply bool
+	noCopyUID    bool
+	restrict     bool
+	duplicate    bool
+	condstore    bool
+	conflict     bool
+	sentName     string
 	pause        *mirrorFixturePause
 }
 
@@ -622,6 +640,14 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 	if fixture.qresync {
 		capabilities += " QRESYNC"
 	}
+	fixture.mu.Lock()
+	if fixture.mutations != nil && fixture.mutations.nativeMove {
+		capabilities += " MOVE"
+	}
+	if fixture.mutations != nil && fixture.mutations.condstore {
+		capabilities += " CONDSTORE"
+	}
+	fixture.mu.Unlock()
 	if _, err := fmt.Fprintf(writer, "* OK [CAPABILITY %s] fixture\r\n", capabilities); err != nil {
 		return err
 	}
@@ -653,6 +679,12 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			fixture.mu.Lock()
 			partial := fixture.partialList
 			fixture.partialList = false
+			trash := fixture.mutations != nil
+			duplicateTrash := trash && fixture.mutations.duplicate
+			sent := "Sent"
+			if trash && fixture.mutations.sentName != "" {
+				sent = fixture.mutations.sentName
+			}
 			fixture.mu.Unlock()
 			if partial {
 				if _, err := fmt.Fprintf(writer, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n%s NO partial catalog\r\n", tag); err != nil {
@@ -663,8 +695,14 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 				}
 				continue
 			}
-			_, err = fmt.Fprint(writer, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n"+
-				"* LIST (\\Sent) \"/\" \"Sent\"\r\n* LIST (\\Noselect) \"/\" \"Parent\"\r\n")
+			_, err = fmt.Fprintf(writer, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n"+
+				"* LIST (\\Sent) \"/\" %q\r\n* LIST (\\Noselect) \"/\" \"Parent\"\r\n", sent)
+			if err == nil && trash {
+				_, err = fmt.Fprint(writer, "* LIST (\\Trash) \"/\" \"Trash\"\r\n")
+			}
+			if err == nil && duplicateTrash {
+				_, err = fmt.Fprint(writer, "* LIST (\\Trash) \"/\" \"DuplicateTrash\"\r\n")
+			}
 		case "ENABLE":
 			if args != "QRESYNC" || !fixture.qresync {
 				return errors.New("unexpected fixture ENABLE")
@@ -688,7 +726,15 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 		case "FETCH":
 			err = fixture.writeInventory(writer, selected, args)
 		case "UID":
-			if strings.Contains(args, "BODY.PEEK[]<") {
+			if !strings.HasPrefix(args, "FETCH ") {
+				if err := fixture.writeMutation(writer, tag, selected, args); err != nil {
+					return err
+				}
+				if err := writer.Flush(); err != nil {
+					return err
+				}
+				continue
+			} else if strings.Contains(args, "BODY.PEEK[]<") {
 				err = fixture.writeSource(writer, selected, args)
 			} else {
 				err = fixture.writeSingleRead(writer, selected, args)
@@ -730,10 +776,19 @@ func (fixture *linuxMirrorFixture) writeSelection(writer *bufio.Writer, name, mo
 	if _, err := fmt.Fprintf(writer, "* %d EXISTS\r\n* OK [UIDVALIDITY %d]\r\n* OK [UIDNEXT %d]\r\n", len(box.messages), box.validity, box.next); err != nil {
 		return err
 	}
+	fixture.mu.Lock()
+	restrict := fixture.mutations != nil && fixture.mutations.restrict
+	condstore := fixture.mutations != nil && fixture.mutations.condstore
+	fixture.mu.Unlock()
+	if restrict {
+		if _, err := fmt.Fprint(writer, "* OK [PERMANENTFLAGS (\\Seen)] fixture restricted flags\r\n"); err != nil {
+			return err
+		}
+	}
 	if modifier == "" {
 		return nil
 	}
-	if !fixture.qresync {
+	if !fixture.qresync && !condstore {
 		return errors.New("client used unavailable extensions")
 	}
 	if _, err := fmt.Fprintf(writer, "* OK [HIGHESTMODSEQ %d]\r\n", box.modseq); err != nil {
@@ -848,7 +903,8 @@ func (fixture *linuxMirrorFixture) writeSingleRead(writer *bufio.Writer, name, a
 			return fmt.Errorf("fixture received an invalid excerpt bound: %s", attributes)
 		}
 	}
-	if attributes != "UID FLAGS)" && attributes != "BODY.PEEK[])" && attributes != "BODY.PEEK[HEADER])" && excerptLimit == 0 {
+	if attributes != "UID FLAGS)" && attributes != "UID FLAGS MODSEQ)" &&
+		attributes != "BODY.PEEK[])" && attributes != "BODY.PEEK[HEADER])" && excerptLimit == 0 {
 		return fmt.Errorf("fixture received an unexpected single read %q", args)
 	}
 	for index, item := range fixture.snapshot(name).messages {
@@ -857,6 +913,10 @@ func (fixture *linuxMirrorFixture) writeSingleRead(writer *bufio.Writer, name, a
 		}
 		if attributes == "UID FLAGS)" {
 			_, err := fmt.Fprintf(writer, "* %d FETCH (UID %d FLAGS (%s))\r\n", index+1, uid, fixtureMirrorFlags(item))
+			return err
+		}
+		if attributes == "UID FLAGS MODSEQ)" {
+			_, err := fmt.Fprintf(writer, "* %d FETCH (UID %d FLAGS (%s) MODSEQ (%d))\r\n", index+1, uid, fixtureMirrorFlags(item), item.modseq)
 			return err
 		}
 		if excerptLimit > 0 {
@@ -888,8 +948,133 @@ func (fixture *linuxMirrorFixture) writeSingleRead(writer *bufio.Writer, name, a
 }
 
 func fixtureMirrorFlags(item mirrorFixtureMessage) string {
+	flags := slices.Clone(item.flags)
 	if item.seen {
-		return "\\Seen"
+		flags = append(flags, "\\Seen")
 	}
-	return ""
+	return strings.Join(flags, " ")
+}
+
+func (fixture *linuxMirrorFixture) writeMutation(writer *bufio.Writer, tag, source, args string) error {
+	operation, rest, _ := strings.Cut(args, " ")
+	first, tail, _ := strings.Cut(rest, " ")
+	fixture.mu.Lock()
+	mutation := fixture.mutations
+	var pause *mirrorFixturePause
+	if mutation != nil && (operation == "COPY" || operation == "MOVE" || operation == "STORE") {
+		pause, mutation.pause = mutation.pause, nil
+	}
+	fixture.mu.Unlock()
+	if pause != nil {
+		close(pause.ready)
+		select {
+		case <-pause.release:
+		case <-time.After(12 * time.Second):
+			return errors.New("mailbox mutation fixture barrier timed out")
+		}
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	box := fixture.boxes[source]
+	if mutation == nil || box == nil {
+		return fmt.Errorf("unexpected UID operation %q with no mutation fixture", operation)
+	}
+	uid, _ := strconv.Atoi(first)
+	index := slices.IndexFunc(box.messages, func(message mirrorFixtureMessage) bool { return message.uid == uid })
+	var response string
+	switch operation {
+	case "COPY", "MOVE":
+		mutation.copyCount++
+		destination := fixture.boxes[strings.Trim(tail, "\"")]
+		if index < 0 || destination == nil || destination == box {
+			_, err := fmt.Fprintf(writer, "%s NO transfer refused\r\n", tag)
+			return err
+		}
+		item := box.messages[index]
+		item.uid = destination.next
+		destination.messages = append(destination.messages, item)
+		destination.next++
+		if operation == "MOVE" {
+			box.messages = slices.Delete(box.messages, index, index+1)
+		}
+		if mutation.discardReply {
+			mutation.discardReply = false
+			return io.EOF
+		}
+		if !mutation.noCopyUID {
+			response = fmt.Sprintf("[COPYUID %d %d %d] ", destination.validity, uid, item.uid)
+		}
+	case "STORE":
+		mutation.storeCount++
+		var conditional int
+		if modifier, remaining, found := strings.Cut(tail, ") "); found && strings.HasPrefix(modifier, "(UNCHANGEDSINCE ") {
+			var err error
+			conditional, err = strconv.Atoi(strings.TrimPrefix(modifier, "(UNCHANGEDSINCE "))
+			if err != nil || conditional < 1 || !mutation.condstore {
+				return errors.New("unexpected or malformed UNCHANGEDSINCE modifier")
+			}
+			tail = remaining
+		}
+		if mutation.condstore && conditional == 0 {
+			return errors.New("the mutation omitted the negotiated conditional modifier")
+		}
+		change, flagList, _ := strings.Cut(tail, " (")
+		if index >= 0 {
+			item := &box.messages[index]
+			if mutation.conflict {
+				box.modseq++
+				item.modseq = box.modseq
+				item.flags = append(slices.Clone(item.flags), "$External")
+				mutation.conflict = false
+			}
+			if conditional != 0 && conditional < item.modseq {
+				_, err := fmt.Fprintf(writer, "%s OK [MODIFIED %d] concurrent flag change\r\n", tag, uid)
+				return err
+			}
+			for _, flag := range strings.Fields(strings.TrimSuffix(flagList, ")")) {
+				if flag == "\\Seen" {
+					item.seen = strings.HasPrefix(change, "+")
+				} else if strings.HasPrefix(change, "+") && !slices.Contains(item.flags, flag) {
+					item.flags = append(slices.Clone(item.flags), flag)
+				} else if strings.HasPrefix(change, "-") {
+					item.flags = slices.DeleteFunc(slices.Clone(item.flags), func(current string) bool { return flag == current })
+				}
+			}
+			box.modseq++
+			item.modseq = box.modseq
+			modSeq := ""
+			if conditional != 0 {
+				modSeq = fmt.Sprintf(" MODSEQ (%d)", item.modseq)
+			}
+			if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d FLAGS (%s)%s)\r\n", index+1, uid, fixtureMirrorFlags(*item), modSeq); err != nil {
+				return err
+			}
+		}
+	case "EXPUNGE":
+		mutation.expungeCount++
+		if !mutation.uidExpunge {
+			_, err := fmt.Fprintf(writer, "%s BAD UID EXPUNGE unsupported\r\n", tag)
+			return err
+		}
+		if index >= 0 && slices.Contains(box.messages[index].flags, "\\Deleted") {
+			box.messages = slices.Delete(box.messages, index, index+1)
+		}
+	case "SEARCH":
+		if first != "DELETED" {
+			return errors.New("a bound transfer attempted Message-ID-based proof")
+		}
+		var deleted []string
+		for _, message := range box.messages {
+			if slices.Contains(message.flags, "\\Deleted") {
+				deleted = append(deleted, strconv.Itoa(message.uid))
+			}
+		}
+		if _, err := fmt.Fprintf(writer, "* SEARCH %s\r\n", strings.Join(deleted, " ")); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unexpected UID mutation fixture operation %q", operation)
+	}
+	_, err := fmt.Fprintf(writer, "%s OK %sdone\r\n", tag, response)
+	return err
 }
