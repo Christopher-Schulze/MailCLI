@@ -21,22 +21,29 @@ go test -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transp
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "${TEST_ROOT}"' EXIT
-if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
-  mkdir -m 700 "${TEST_ROOT}/runtime" "${TEST_ROOT}/keyrings" "${TEST_ROOT}/profiles"
-  KEYRING_STATUS=0
-  KEYRING_RESULT="$(
-    XDG_RUNTIME_DIR="${TEST_ROOT}/runtime" XDG_DATA_HOME="${TEST_ROOT}/keyrings" \
-      MAILCLI_TEST_KEYRING_DATA="${TEST_ROOT}/profiles" dbus-run-session -- bash -c '
+run_secret_service_fixture() {
+  local FIXTURE_ROOT="${TEST_ROOT}/$1"
+  mkdir -m 700 "${FIXTURE_ROOT}" &&
+    mkdir -m 700 "${FIXTURE_ROOT}/runtime" "${FIXTURE_ROOT}/keyrings" "${FIXTURE_ROOT}/profiles" || return
+  XDG_RUNTIME_DIR="${FIXTURE_ROOT}/runtime" XDG_DATA_HOME="${FIXTURE_ROOT}/keyrings" \
+    MAILCLI_TEST_KEYRING_DATA="${FIXTURE_ROOT}/profiles" dbus-run-session -- bash -c '
       set -euo pipefail
       gnome-keyring-daemon --foreground --unlock --components=secrets <<< "fixture keyring unlock phrase" &
       daemon=$!
       trap "kill ${daemon} 2>/dev/null || true; wait ${daemon} 2>/dev/null || true" EXIT
       gdbus wait --session --timeout 8 org.freedesktop.secrets
-      go test -mod=readonly -count=1 -run "^TestSecretServiceNative" ./internal/credentials
-      go test -mod=readonly -count=1 -run "^TestLinuxAccountNativeBackendSwitch$" ./internal/cli
-    ' 2>&1
+      go test -mod=readonly -count=1 -run "$2" "$1"
+    ' bash "$2" "$3"
+}
+
+if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
+  # The adapter tests intentionally leave their disposable collection locked.
+  KEYRING_STATUS=0
+  KEYRING_RESULT="$(
+    run_secret_service_fixture adapter ./internal/credentials '^TestSecretServiceNative' 2>&1 &&
+      run_secret_service_fixture migration ./internal/cli '^TestLinuxAccountNativeBackendSwitch$' 2>&1
   )" || KEYRING_STATUS=$?
-  if grep -Fq 'fixture mail password' <<<"${KEYRING_RESULT}"; then
+  if grep -Fq -e 'fixture mail password' -e 'fixture private password moved between backends' <<<"${KEYRING_RESULT}"; then
     printf 'The Secret Service fixture exposed a credential in output\n' >&2
     exit 1
   fi
