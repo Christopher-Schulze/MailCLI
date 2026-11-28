@@ -2,7 +2,7 @@
 
 ## Linux
 
-Use advertised `accounts setup` for protected credentials and `accounts list --json` for readiness. Inspect the saved revision before retrying a write.
+Use a signed binary for the host CPU. Run `doctor --json`. Discover `accounts.setup` via capabilities. Use Secret Service or the encrypted vault. `update` preserves XDG data and the optional skill.
 
 ## macOS
 

@@ -1,6 +1,6 @@
 # MailCLI
 
-Local Apple Mail access for the shell and coding agents.
+Local mail access for the shell and coding agents. MailCLI uses Apple Mail on macOS and its own IMAP mirror on Linux.
 
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20silicon-000000?logo=apple)](#compatibility)
@@ -29,6 +29,12 @@ cd MailCLI
 ```
 
 The source installer uses the same rollback-safe transaction; a first argument or `MAILCLI_SKILL_DESTINATION` selects other destinations. Every new binary, from a source build or an update, asks once for Keychain access; choose Always Allow. The release binary is ad-hoc signed, not notarized; if Gatekeeper blocks the verified binary, remove only its quarantine attribute with `xattr -d com.apple.quarantine ~/.local/bin/mailcli`.
+
+### Linux
+
+MailCLI runs on Linux amd64 and arm64 from a verified static executable. It stores profiles, the local mail mirror, drafts and credentials on the Linux machine. A desktop can use its existing Secret Service. An SSH-only host can use the built-in encrypted file vault. Start with `mailcli doctor --json` and `mailcli accounts setup`.
+
+Use the Linux archive for your CPU when it is available in a signed release. Verify `SHA256SUMS.sig` against the trusted MailCLI signing key before checking the archive hash. You can do both on a trusted workstation, then transfer just the verified executable to `~/.local/bin/mailcli`. The package installer also supports a custom prefix and an optional agent skill. An installed Linux binary uses `mailcli update --check --json` to check availability and `mailcli update` to apply a signed binary update. The [Linux installation instructions](docs/documentation.md#linux-installation-and-updates) cover verification, source builds and the exact host requirements.
 
 ## First commands
 
@@ -64,7 +70,7 @@ Direct reads and mutations add no work to the Mail.app process. The bounded inte
 | Composition | `drafts create`, `list`, `inspect`, `preview`, `edit`, `update`, `handoff`, `handoff-reconcile`, `open`, `adopt`, `discard`, `prune`, `reconcile` | Plain, Markdown, or safe HTML drafts, claim reconciliation, and visible compose handoff; scripted native save is unavailable |
 | Sending | `send setup`, `drafts send` | Stores an app-specific password in the Keychain once, then delivers reviewed drafts over SMTP/IMAP with `--expected-revision REVISION --confirm` |
 | Synchronization | `sync` | `--check` compares server and local counts over IMAP; without `--check` asks Mail.app to synchronize |
-| Maintenance | `update` | Verifies a pinned Ed25519 signature and checksum, then replaces binary and skill with rollback; `--check` only reports whether a newer release exists |
+| Maintenance | `update` | `--check` reports release availability. Applying an update verifies the Ed25519 signature and checksum, replaces the executable with rollback, and refreshes the canonical skill on macOS. |
 
 Agents request contracts with `mailcli capabilities --for COMMAND_ID --json`, a comma-separated list for a workflow, or `--for 'messages.*'` for a family. The envelope is schema version 1; the nested `data.capabilities.schema_version` is 2 and is authoritative for effects, confirmation, typed `{kind,target,condition}` dependencies, result states, and limits. Scoped output links full parameter schemas through `schema_ref.resolve`; `--schemas` inlines them and `--outputs` adds output schemas and the error catalog with meaning and recovery guidance per code. Cache the contract per `contract_sha256`; `mailcli version --json` reports the same digest for a cheap cache check. Help text is for humans and is never parsed as capability data. See [for agents](docs/documentation.md#for-agents).
 
@@ -109,11 +115,11 @@ See the [architecture chapter](docs/documentation.md#architecture) for package b
 
 The exact newer Envelope Index profile `4/90006/3901.200.71.1.16` is accepted after all required schema checks and reported as `unverified`. This compatibility path has generated adapter-test coverage and a community report of successful core reads on macOS 27.2.1; nonempty attachment metadata and attachment export remain unvalidated on that host. Other newer format generations remain unsupported. See [store access](docs/documentation.md#store-access) for the reported test scope and remaining limitations.
 
-The macOS release uses the Keychain for credentials, Apple's Envelope Index and `.emlx` files for reads, and AppKit or Apple Events for optional native integrations. Downloaded mail stays readable while Mail.app is closed. Local lists and searches show new mail once Mail.app updates its store. `messages new` can inspect the newest 100 server messages immediately. An unsupported store version or schema fails closed. The Linux source build provides CLI discovery and standalone account setup with separate IMAP and SMTP verification. See [Linux account setup](docs/documentation.md#linux-account-setup).
+The macOS release uses the Keychain for credentials, Apple's Envelope Index and `.emlx` files for reads, and AppKit or Apple Events for optional native integrations. Downloaded mail stays readable while Mail.app is closed. Local lists and searches show new mail once Mail.app updates its store. `messages new` can inspect the newest 100 server messages immediately. An unsupported store version or schema fails closed. Native Linux builds use a local SQLite mirror and support standalone IMAP and SMTP. See [Linux account setup](docs/documentation.md#linux-account-setup).
 
 ## After installation
 
-Both installers put the binary at `~/.local/bin/mailcli` and the skill at `~/.agents/skills/mailcli` by default, staged, verified, and committed with rollback. Add `~/.local/bin` to your `PATH` if needed. Start a new agent session afterwards so the skill is discovered.
+The macOS installers put the binary at `~/.local/bin/mailcli` and the skill at `~/.agents/skills/mailcli` by default, staged, verified, and committed with rollback. Linux uses the same default binary path and installs the skill when requested. Add `~/.local/bin` to your `PATH` if needed. Start a new agent session after installing the skill so it is discovered.
 
 Missing destination directories, including `~/.agents/skills`, are created automatically. Installation does not configure Mail accounts, change permissions or install a SQL database: MailCLI uses Apple's existing Mail store. For a new user, run `mailcli doctor --json` first. If it reports `mail_store_not_initialized`, open Mail.app, configure the intended account and let the initial download finish. Grant Full Disk Access to the calling app when requested, rerun `doctor`, then discover accounts with `mailcli accounts list --json`. The bundled skill gives the agent these steps; credentials for direct operations are configured separately with the local `mailcli send setup` prompt. Existing working installations need no setup rerun.
 

@@ -28,6 +28,10 @@ func acquireUpdateLock(ctx context.Context, homeDirectory string) (*os.File, err
 		return nil, contextualUpdateFailure("update_lock_failed", "resolve home directory", err)
 	}
 	stateRoot := filepath.Join(resolvedHome, "Library", "Application Support", "MailCLI")
+	return acquireUpdateLockAt(ctx, stateRoot)
+}
+
+func acquireUpdateLockAt(ctx context.Context, stateRoot string) (*os.File, error) {
 	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
 		return nil, contextualUpdateFailure("update_lock_failed", "create update state directory", err)
 	}
@@ -151,7 +155,7 @@ func installVerifiedArchive(
 			)
 		}
 	}()
-	packageRoot := filepath.Join(temporaryRoot, fmt.Sprintf("mailcli_%s_darwin_arm64", latestVersion))
+	packageRoot := filepath.Join(temporaryRoot, updateArchiveRoot(environment, latestVersion))
 	if err := extractReleaseArchive(archive, temporaryRoot, filepath.Base(packageRoot)); err != nil {
 		return updateInstallOutcome{}, err
 	}
@@ -160,6 +164,9 @@ func installVerifiedArchive(
 		return updateInstallOutcome{}, contextualUpdateFailure("update_package_invalid", "verify release binary", errors.Join(ctx.Err(), err))
 	}
 	installerPath := filepath.Join(packageRoot, "install.sh")
+	if environment.operatingSystem == "linux" {
+		installerPath = packageBinary
+	}
 	if err := reporter.step("Installing mailcli "+latestVersion, func() error {
 		outcome.attempted = true
 		return environment.installPackage(ctx, installerPath, environment.executablePath, environment.homeDirectory, installationLock)
@@ -243,7 +250,7 @@ func extractReleaseEntry(
 	expectedRoot string,
 ) error {
 	cleanName := path.Clean(header.Name)
-	if cleanName == "." || path.IsAbs(cleanName) || cleanName == ".." || strings.HasPrefix(cleanName, "../") {
+	if cleanName != strings.TrimSuffix(header.Name, "/") || cleanName == "." || path.IsAbs(cleanName) || cleanName == ".." || strings.HasPrefix(cleanName, "../") {
 		return updateFailure("update_package_invalid", "release archive contains an unsafe path")
 	}
 	if cleanName != expectedRoot && !strings.HasPrefix(cleanName, expectedRoot+"/") {

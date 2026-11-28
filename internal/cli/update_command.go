@@ -214,7 +214,7 @@ func defaultUpdateEnvironment() (updateEnvironment, error) {
 	if err != nil {
 		return updateEnvironment{}, contextualUpdateFailure("update_install_failed", "resolve user home directory", err)
 	}
-	return updateEnvironment{
+	environment := updateEnvironment{
 		client: &http.Client{
 			Timeout:       2 * time.Minute,
 			CheckRedirect: secureUpdateRedirect,
@@ -227,7 +227,17 @@ func defaultUpdateEnvironment() (updateEnvironment, error) {
 		verifyInstallation: verifyInstalledBinary,
 		urlPolicy:          githubUpdateURLPolicy(),
 		releasePublicKey:   publicKey,
-	}, nil
+	}
+	if environment.operatingSystem == "linux" {
+		environment.verifyPackage = func(ctx context.Context, binaryPath, expectedVersion string) error {
+			if err := verifyStaticLinuxELF(binaryPath, runtime.GOARCH); err != nil {
+				return err
+			}
+			return verifyBinaryVersion(ctx, binaryPath, expectedVersion)
+		}
+		environment.installPackage = runPortableBinaryInstaller
+	}
+	return environment, nil
 }
 
 func secureUpdateRedirect(request *http.Request, via []*http.Request) error {
@@ -253,9 +263,11 @@ func performUpdate(
 	environment updateEnvironment,
 	reporter *updateReporter,
 ) (updateResult, error) {
-	if environment.operatingSystem != "darwin" || environment.architecture != "arm64" {
+	darwinARM64 := environment.operatingSystem == "darwin" && environment.architecture == "arm64"
+	linuxNative := environment.operatingSystem == "linux" && (environment.architecture == "amd64" || environment.architecture == "arm64")
+	if !darwinARM64 && !linuxNative {
 		return updateResult{}, updateFailure(
-			"update_unsupported_platform", "self-update requires darwin/arm64",
+			"update_unsupported_platform", "self-update requires macOS arm64 or Linux amd64/arm64",
 		)
 	}
 	result, archive, err := prepareUpdate(ctx, environment, reporter)
@@ -291,6 +303,12 @@ func prepareUpdate(
 	}
 	if environment.checkOnly {
 		available := comparison < 0
+		if available && environment.operatingSystem == "linux" {
+			archiveName := updateArchiveRoot(environment, latestVersion) + ".tar.gz"
+			if _, _, _, err := validatedUpdateAssetURLs(environment, release, archiveName); err != nil {
+				return updateResult{}, nil, err
+			}
+		}
 		result.UpdateAvailable = &available
 		return result, nil, nil
 	}
@@ -313,7 +331,11 @@ func installUpdate(
 	result updateResult,
 	archive []byte,
 ) (resultOut updateResult, resultErr error) {
-	installationLock, err := acquireUpdateLock(ctx, environment.homeDirectory)
+	acquireLock := acquireUpdateLock
+	if environment.operatingSystem == "linux" {
+		acquireLock = acquirePortableUpdateLock
+	}
+	installationLock, err := acquireLock(ctx, environment.homeDirectory)
 	if err != nil {
 		return updateResult{}, err
 	}
@@ -329,6 +351,12 @@ func installUpdateWithLock(
 	archive []byte,
 	installationLock *os.File,
 ) (updateResult, error) {
+	if environment.operatingSystem == "linux" {
+		info, err := os.Lstat(environment.executablePath)
+		if err != nil || !ownedUpdatePath(info, true) {
+			return updateResult{}, updateFailure("update_install_failed", "the existing Linux binary is not an owned executable regular file")
+		}
+	}
 	installedVersion, err := environment.readInstalledVersion(ctx, environment.executablePath)
 	if err != nil {
 		return updateResult{}, contextualUpdateFailure("update_install_failed", "read installed version", errors.Join(ctx.Err(), err))
@@ -400,7 +428,7 @@ func downloadUpdateAssets(
 	release updateRelease,
 	latestVersion string,
 ) ([]byte, error) {
-	archiveName := fmt.Sprintf("mailcli_%s_darwin_arm64.tar.gz", latestVersion)
+	archiveName := updateArchiveRoot(environment, latestVersion) + ".tar.gz"
 	archiveURL, checksumURL, signatureURL, err := validatedUpdateAssetURLs(environment, release, archiveName)
 	if err != nil {
 		return nil, err
@@ -408,6 +436,14 @@ func downloadUpdateAssets(
 	checksums, _, err := downloadAndVerifyUpdateManifest(ctx, environment, checksumURL, signatureURL, reporter)
 	if err != nil {
 		return nil, err
+	}
+	if environment.operatingSystem == "linux" {
+		if err := verifyLinuxReleaseManifest(checksums, latestVersion); err != nil {
+			return nil, err
+		}
+		if _, err := checksumForArchive(archiveName, string(checksums)); err != nil {
+			return nil, contextualUpdateFailure("update_checksum_invalid", "verify Linux release manifest", err)
+		}
 	}
 	return downloadAndVerifyUpdateArchive(ctx, environment, archiveURL, archiveName, latestVersion, checksums, reporter)
 }

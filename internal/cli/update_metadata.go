@@ -11,6 +11,10 @@ import (
 	"strings"
 )
 
+func updateArchiveRoot(environment updateEnvironment, releaseVersion string) string {
+	return fmt.Sprintf("mailcli_%s_%s_%s", releaseVersion, environment.operatingSystem, environment.architecture)
+}
+
 func fetchLatestRelease(ctx context.Context, environment updateEnvironment) (updateRelease, []byte, error) {
 	if err := environment.urlPolicy.validate(environment.metadataURL); err != nil {
 		return updateRelease{}, nil, contextualUpdateFailure("update_check_failed", "invalid release metadata URL", err)

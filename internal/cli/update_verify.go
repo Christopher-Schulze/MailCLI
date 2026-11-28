@@ -5,13 +5,61 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"debug/elf"
 	"debug/macho"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 )
+
+func verifyLinuxReleaseManifest(checksums []byte, releaseVersion string) error {
+	prefix := "mailcli_" + releaseVersion + "_"
+	seen := make(map[string]bool, 3)
+	for line := range strings.Lines(string(checksums)) {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || len(fields[0]) != sha256.Size*2 {
+			return updateFailure("update_checksum_invalid", "invalid entry in signed release manifest")
+		}
+		if _, err := hex.DecodeString(fields[0]); err != nil {
+			return updateFailure("update_checksum_invalid", "invalid digest in signed release manifest")
+		}
+		asset := strings.TrimPrefix(fields[1], "*")
+		switch asset {
+		case prefix + "linux_amd64.tar.gz", prefix + "linux_arm64.tar.gz", prefix + "darwin_arm64.tar.gz":
+		default:
+			return updateFailure("update_checksum_invalid", "unexpected artifact in signed release manifest")
+		}
+		if seen[asset] {
+			return updateFailure("update_checksum_invalid", "duplicate artifact in signed release manifest")
+		}
+		seen[asset] = true
+	}
+	return nil
+}
+
+func verifyStaticLinuxELF(binaryPath, architecture string) (resultErr error) {
+	expected := elf.EM_X86_64
+	if architecture == "arm64" {
+		expected = elf.EM_AARCH64
+	}
+	file, err := elf.Open(binaryPath)
+	if err != nil {
+		return fmt.Errorf("open Linux ELF: %w", err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	if file.Class != elf.ELFCLASS64 || file.Data != elf.ELFDATA2LSB || file.Machine != expected || file.Type != elf.ET_EXEC || file.Entry == 0 {
+		return fmt.Errorf("release binary does not match the expected static Linux %s ELF", architecture)
+	}
+	for _, segment := range file.Progs {
+		if segment.Type == elf.PT_INTERP || segment.Type == elf.PT_DYNAMIC {
+			return fmt.Errorf("release ELF requires a dynamic loader or dynamic libraries")
+		}
+	}
+	return nil
+}
 
 func verifyReleaseChecksum(archiveName string, archive []byte, checksums []byte) error {
 	expected, err := checksumForArchive(archiveName, string(checksums))

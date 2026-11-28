@@ -238,7 +238,7 @@ func TestMirrorCLIProcess(t *testing.T) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx = WithLinuxMirror(ctx, func(ctx context.Context, paths statepaths.Paths, write bool) (LinuxMirrorBackend, error) {
 		return mailstore.OpenLinuxMirrorForCommand(ctx, paths, write)
-	}, mailstore.LinuxMirrorErrorCode)
+	}, mailstore.LinuxMirrorErrorCode, mailstore.ProbeLinuxSQLite)
 	gateway := mailstore.NewLinuxReadGateway(ConfigureLinuxReadTransport)
 	send, closeSend := NewLinuxSendTransport()
 	code := Run(ctx, mail.NewServiceWithReadTransport(gateway, send), os.Args[delimiter+1:], os.Stdout, os.Stderr)

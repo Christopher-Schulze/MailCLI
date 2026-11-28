@@ -15,7 +15,7 @@ import (
 
 func linuxDiscoveryCommandIDs() []string {
 	if linuxMirrorAvailable {
-		return []string{"capabilities", "version", "doctor", "batch", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
+		return []string{"capabilities", "version", "update", "doctor", "batch", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
 			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
 			"attachments.list", "attachments.save", "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update",
 			"drafts.open", "drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "drafts.prune", "messages.reply", "messages.forward",

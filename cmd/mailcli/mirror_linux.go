@@ -15,7 +15,7 @@ import (
 func withLinuxMirror(ctx context.Context) context.Context {
 	return cli.WithLinuxMirror(ctx, func(ctx context.Context, paths statepaths.Paths, write bool) (cli.LinuxMirrorBackend, error) {
 		return mailstore.OpenLinuxMirrorForCommand(ctx, paths, write)
-	}, mailstore.LinuxMirrorErrorCode)
+	}, mailstore.LinuxMirrorErrorCode, mailstore.ProbeLinuxSQLite)
 }
 
 func linuxReadService() (*mail.Service, func() error) {

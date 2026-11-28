@@ -1,6 +1,6 @@
 ---
 name: mailcli
-description: Read/search, draft/reply/forward/send, save attachments, organize and sync configured macOS Mail accounts through MailCLI. Not for unrelated prose or provider login.
+description: Read, search, draft, send and organize mail with MailCLI on macOS or Linux.
 ---
 
 # MailCLI
@@ -32,7 +32,7 @@ Add `--json` to every call and check `ok` and the exit code. Copy refs, cursors 
 
 ## Choose the execution boundary
 
-Never read Mail's private files or databases or script the Mail UI. MailCLI has no index or refresh command.
+Use the published commands to access private mail and storage. On Linux, `sync --index-only` rebuilds coverage from retained mail when requested. On macOS, never script the Mail UI or read its private database directly.
 
 ## Workflows
 

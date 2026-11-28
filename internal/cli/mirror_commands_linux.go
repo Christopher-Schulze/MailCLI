@@ -39,14 +39,16 @@ type LinuxMirrorBackend interface {
 type linuxMirrorBinding struct {
 	open      func(context.Context, statepaths.Paths, bool) (LinuxMirrorBackend, error)
 	errorCode func(error) string
+	probeSQL  func(context.Context) (string, error)
 }
 
 type linuxMirrorContextKey struct{}
 
 // WithLinuxMirror binds the binary's native store to one CLI invocation.
 func WithLinuxMirror(ctx context.Context,
-	open func(context.Context, statepaths.Paths, bool) (LinuxMirrorBackend, error), classify func(error) string) context.Context {
-	return context.WithValue(ctx, linuxMirrorContextKey{}, linuxMirrorBinding{open: open, errorCode: classify})
+	open func(context.Context, statepaths.Paths, bool) (LinuxMirrorBackend, error), classify func(error) string,
+	probeSQLite func(context.Context) (string, error)) context.Context {
+	return context.WithValue(ctx, linuxMirrorContextKey{}, linuxMirrorBinding{open: open, errorCode: classify, probeSQL: probeSQLite})
 }
 
 type linuxMirrorCommand struct {

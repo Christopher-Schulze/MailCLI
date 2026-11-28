@@ -36,7 +36,7 @@ It reads Mail's local store, creates structured review drafts, and performs expl
 - Missing content can require targeted IMAP hydration; local inbox coverage does not prove remote freshness.
 - Mark, move, copy and delete run over IMAP and return typed server evidence.
 - Reviewed drafts are sent over SMTP with a Sent copy over IMAP; an accepted submission is never repeated.
-- MailCLI keeps no separate mail corpus, search index, daemon, watcher or background process, and never writes Mail's Envelope Index; its only mail-derived cache holds IMAP-fetched excerpts of at most 1,000 runes (see [Commands](#commands)).
+- On macOS, MailCLI reads Apple's Envelope Index and keeps a mail-derived cache of IMAP-fetched excerpts of at most 1,000 runes. On Linux, it keeps its own SQLite mirror and can run a foreground watcher by explicit invocation.
 - Every data-bearing command returns one versioned JSON envelope with typed errors and one recommended `next` action.
 
 JSON is the default for pipes and files, human text for terminals.
@@ -61,25 +61,26 @@ The companion skill in `skills/mailcli` routes intents to commands and guides; s
 
 ## Install and update
 
-Install the latest release with the HTTPS bootstrap in the repository README, or build a verified source checkout with `./scripts/build/install-local.sh`.
+On macOS, install the latest release with the HTTPS bootstrap in the repository README, or build a verified source checkout with `./scripts/build/install-local.sh`.
 Both paths install the matching binary and companion skill together; the binary defaults to `~/.local/bin/mailcli` and the skill to `~/.agents/skills/mailcli`.
 An agent host must discover that skill directory or a supported link to it.
-`mailcli update` verifies and installs the latest signed release with rollback and refreshes the canonical skill installation.
+`mailcli update` verifies and installs the latest signed release with rollback. The macOS updater also refreshes the canonical skill installation.
 `mailcli update --check` fetches only the release metadata and reports `update_available`; it never downloads, locks, installs or changes the contract identity.
 Check an installation with `mailcli version --json` and `mailcli doctor --json`.
 [Release and distribution](#release-and-distribution) specifies signing, verification, rollback and destination rules.
+See [Linux installation and updates](#linux-installation-and-updates) for standalone Linux binaries, verification and optional skill installation.
 
 ### Agent skill
 
 The skill uses a compact `skills/mailcli/SKILL.md` entrypoint and seven operational guides under `skills/mailcli/references/`.
 Agents read the guide for the current action and request `capabilities --for COMMAND_ID --json` for one command or `capabilities --for ID,ID,... --json` for a known multi-command workflow; family discovery is for an unknown command set.
-Source and release installations copy the entire skill tree; skill discovery is host-specific, see the [agent skill installation paths](../README.md#agent-skill).
-Self-update ignores skill-destination overrides and refreshes the canonical installation: a host-supported link follows that target, while a separate copy requires its original installer and destination override.
+macOS source and release installations copy the entire skill tree. Linux installation includes the skill when explicitly selected. Skill discovery is host-specific. See the [agent skill installation paths](../README.md#agent-skill).
+macOS self-update refreshes the canonical skill installation. A host-supported link follows that target, while a separate copy requires its original installer and destination override. Linux self-update replaces the binary.
 `./scripts/tests/report-skill-drift.sh --repository PATH --installed PATH` compares an installed skill read-only and reports match, missing, mismatch or unstable state with reconciliation guidance.
 
 ## Setup
 
-Requirements are macOS on Apple silicon, `/System/Applications/Mail.app`, `/usr/bin/osascript` and at least one account already configured in Mail.app.
+The steps in this section require macOS on Apple silicon, `/System/Applications/Mail.app`, `/usr/bin/osascript` and at least one account already configured in Mail.app. For native Linux profiles, see [Linux account setup](#linux-account-setup).
 
 The installer creates missing binary and skill directories, including `~/.agents/skills`; it installs no SQL database and does not configure Mail accounts or grant permissions. On first use, the bundled skill directs the agent to its setup guide and `mailcli doctor --json`. An absent Mail directory or a readable directory without a generation returns `mail_store_not_initialized` with `next.do:ask_user`: ask the user to open Mail.app, configure the intended account and finish its initial download, then rerun doctor. Inaccessible directories, incomplete stores and unsupported generations keep their distinct failure evidence. Let the user choose among discovered accounts when their intent is ambiguous; never create Apple's store or guess account settings. Existing working installations need no setup rerun.
 
@@ -119,7 +120,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
   Example: `mailcli version --json`. Output: `name`, `version`, `contract_sha256`.
 - `doctor`: inspect platform, Mail store, send bindings, permissions and optional live Mail access; main flags `--live`, `--diagnostics`.
   Example: `mailcli doctor --json`. Output: `checks`, `timings`.
-- `update`: verify a pinned Ed25519 release signature and checksum, then install binary and skill with rollback; main flags `--check` (read-only: report `update_available`, `updated` stays false), `--json`.
+- `update`: verifies the Ed25519 signature and checksum, then installs the binary with rollback. On macOS it also refreshes the canonical skill. The main flags are `--check` and `--json`. A check reports `update_available` and leaves `updated` false.
   Example: `mailcli update --check --json`. Output: `update_result`.
 - `sync`: without `--check` ask Mail.app to synchronize; with `--check` compare local and server mailbox identities and counts over IMAP without Mail.app; main flags `--account`, `--check`, `--require-complete`.
   Example: `mailcli sync --check --account ACCOUNT_REF --json`.
@@ -1196,7 +1197,7 @@ HTML keeps a bounded semantic allowlist, removes active and remote resources and
 
 ## Platform and compatibility
 
-The supported product target is macOS on Apple silicon (`darwin/arm64`).
+MailCLI has a macOS Apple silicon (`darwin/arm64`) backend and a standalone Linux backend.
 The verified development host is macOS 15.6.1 with Mail 16.0 build 3826.700.81 and the exact Go version pinned in `go.mod`.
 The Linux development entry point starts without an account, graphical session or session keyring. Build it on Linux with the pinned Go toolchain and a C compiler using `scripts/build/build.sh`, then run `bin/mailcli help` and `bin/mailcli capabilities --json`. The native build links SQLite and FTS5. A cross-build selected with `GOOS=linux GOARCH=amd64` or `GOOS=linux GOARCH=arm64` provides the Go-only discovery and account setup surface.
 The native Linux development build provides account setup, synchronization, mailbox and message reads, attachment export, and draft source reads and derivation. Run `mailcli capabilities --json` for the commands available in that artifact. Known unavailable commands return `unsupported_platform` before opening the store, contacting a provider or launching an editor or compose process. The two visible Apple compose handoff commands are specific to macOS.
@@ -1204,6 +1205,26 @@ Run `bash scripts/tests/run-linux-platform-tests.sh` with Go, a C compiler, Bash
 Linux storage resolves a `mailcli` subdirectory under each absolute XDG root. Defaults are `~/.config`, `~/.local/share`, `~/.local/state` and `~/.cache`. The account catalog is a versioned `accounts.json` under the config root, bound to the data root's persistent `store-id`. Account entries contain endpoint settings and opaque credential references. Catalog updates require the expected account revision, owner-private files and directories, and local filesystem locking. Discovery does not create these roots.
 The Linux Secret Service adapter uses an existing user session bus owned by the invoking OS user. It opens an encrypted Secret Service session and scopes lookup to opaque account and slot IDs. The record binds authentication to the configured mail endpoints. A missing bus, locked keyring and missing slot are distinct results. Batch use cannot open an unlock prompt. Run the optional integration fixture with `MAILCLI_TEST_SECRET_SERVICE=1 bash scripts/tests/run-linux-platform-tests.sh`, using GNOME Keyring, D-Bus and gdbus as test dependencies. The application adapter uses its linked Go client.
 The Linux file vault keeps age-encrypted records in the user-private data root. Interactive unlock reads a passphrase on a protected terminal. A service can receive a distinct X25519 identity through a dedicated inherited descriptor or a named supervisor credential under `CREDENTIALS_DIRECTORY`. The configured public recipient binds that identity to the expected key. Keep the identity or passphrase separately from ciphertext and from backups of the mail data. Recovery without the unlock material requires entering the account credential again or authorizing the provider again. The vault implementation is linked into the binary.
+
+### Linux installation and updates
+
+The Linux package names are `mailcli_VERSION_linux_amd64.tar.gz` for x86-64 and `mailcli_VERSION_linux_arm64.tar.gz` for AArch64. Install the archive for your CPU when a signed release provides it. The native binary includes its own SQLite and FTS5, and runs as an unprivileged user with the system CA bundle, DNS, `/proc` and writable private local storage. Its normal runtime needs the executable. A desktop keyring, editor or service manager participates only when you choose a workflow that uses one.
+
+Download the matching archive, `SHA256SUMS` and `SHA256SUMS.sig` from the same tagged GitHub release. Verify the manifest using a previously trusted MailCLI checkout or a signing verifier with the independently trusted Ed25519 key in `internal/releaseauth/key.go`. Run the following from a trusted checkout with `downloads` set to the absolute download directory and `archive` set to the exact filename.
+
+```sh
+go run -mod=readonly ./cmd/mailcli-release-sign verify \
+  --input "$downloads/SHA256SUMS" --signature "$downloads/SHA256SUMS.sig"
+(cd "$downloads" && awk -v asset="$archive" '$2 == asset { print }' SHA256SUMS | sha256sum --check)
+```
+
+Extract the verified archive into a new directory. On the Linux target, run its `install.sh` for a binary-only install in `~/.local/bin`, or use `install.sh --prefix /absolute/user/path --with-skill` to also install the optional skill. Use `--skill-only` to add the verified skill later. The installer refuses existing destinations. On a minimal target you can verify and extract the package on a trusted workstation and transfer only `bin/mailcli`. Place it at a new owned executable path and compare the transferred file's SHA-256 with the verified extracted file. Run `~/.local/bin/mailcli version --json` directly when that directory is absent from `PATH`.
+
+`mailcli update --check --json` reads release metadata and checks for the matching Linux asset. `mailcli update` verifies the signed checksum manifest, exact archive and staged executable before activating it on the same filesystem as the installed binary. It keeps account data and any independently installed skill in place. The binary remains either the previous verified installation or the complete candidate through atomic activation. If verification after activation fails, the installer attempts an atomic rollback. Inspect the emitted binary path and version after any interrupted update before retrying. A hard interruption can leave a private `.mailcli-update-*` directory beside the executable with `previous` holding the original binary. The installation lock lives in the private Linux state root.
+
+Release production uses the Go toolchain pinned by `go.mod`, Zig 0.17.1, GNU tar and binutils on Linux. The producer uses `CGO_ENABLED=1`, SQLite FTS5, conservative CPU targets and a static musl external link. With `MAILCLI_RELEASE_DIRECTORY` set to a new absolute directory and `MAILCLI_RELEASE_SIGNING_KEY` set to the authorized key file, run `scripts/release/build-linux-release.sh VERSION`. Append `amd64` or `arm64` to build one target. A full release may include its independently built Darwin archive via `MAILCLI_DARWIN_RELEASE_ARCHIVE` so all three filenames are in the same manifest. Public OAuth registration values may be supplied through `MAILCLI_PUBLIC_GOOGLE_CLIENT_ID`, `MAILCLI_PUBLIC_MICROSOFT_CLIENT_ID` and `MAILCLI_PUBLIC_MICROSOFT_DIRECTORY`. [Zig toolchain downloads and checksums](https://ziglang.org/download/index.json)
+
+Run `scripts/tests/run-linux-distribution-tests.sh` on each supported CPU to verify the packaged ELF, signature, clean installation, linked SQLite FTS5, real local TLS mail flows and update preservation. `doctor --json` reports the SQLite version and source ID and runs an in-memory FTS5 insert and query even on a fresh installation. The manual GitHub Linux workflow runs those package checks on native Ubuntu amd64 and arm64 and starts the same bytes in an Alpine musl userspace. See [Linux backup and recovery](#linux-backup-and-recovery) for data retention and uninstall.
 
 ### Linux account setup
 

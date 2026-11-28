@@ -17,7 +17,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             machine: aarch64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -40,3 +40,26 @@ jobs:
           uname -smr
           if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
           bash scripts/tests/run-linux-platform-tests.sh
+      - name: Verify signed native Linux distribution and Alpine userspace
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          MAILCLI_TEST_ALPINE_ROOTFS: "1"
+          MAILCLI_TEST_MIRROR_SYSCALLS: "1"
+        run: |
+          set -euo pipefail
+          VERSION=0.17.1
+          case "$EXPECTED_MACHINE" in
+            aarch64) DIGEST=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
+            x86_64) DIGEST=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
+            *) exit 2 ;;
+          esac
+          COMPILER="zig-${EXPECTED_MACHINE}-linux-${VERSION}"
+          TOOLCHAIN="$(mktemp -d "$RUNNER_TEMP/mailcli-zig.XXXXXXXX")"
+          trap 'rm -rf -- "$TOOLCHAIN"' EXIT
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 \
+            --max-filesize 65000000 --output "$TOOLCHAIN/$COMPILER.tar.xz" "https://ziglang.org/download/$VERSION/$COMPILER.tar.xz"
+          printf '%s  %s\n' "$DIGEST" "$TOOLCHAIN/$COMPILER.tar.xz" | sha256sum --check
+          tar -xJf "$TOOLCHAIN/$COMPILER.tar.xz" -C "$TOOLCHAIN"
+          export MAILCLI_ZIG="$TOOLCHAIN/$COMPILER/zig" ZIG_GLOBAL_CACHE_DIR="$TOOLCHAIN/cache"
+          if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
+          bash scripts/tests/run-linux-distribution-tests.sh

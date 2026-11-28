@@ -68,6 +68,16 @@ func runLinuxDoctor(ctx context.Context, args []string, stdout, stderr io.Writer
 
 func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, statepaths.Paths, []accounts.Account) {
 	checks := []mail.Check{{Name: "platform", Status: "pass", Detail: "Native Linux mail backend is available."}}
+	binding, bound := ctx.Value(linuxMirrorContextKey{}).(linuxMirrorBinding)
+	if bound && binding.probeSQL != nil {
+		detail, err := binding.probeSQL(ctx)
+		if err != nil {
+			checks = append(checks, mail.Check{Name: "sqlite_runtime", Status: "fail", Code: "linux_mail_store_unavailable",
+				Detail: "Install the verified native Linux binary with the supported SQLite core and FTS5."})
+		} else {
+			checks = append(checks, mail.Check{Name: "sqlite_runtime", Status: "pass", Detail: detail})
+		}
+	}
 	roots, err := x509.SystemCertPool()
 	if err != nil || roots == nil || roots.Equal(x509.NewCertPool()) {
 		checks = append(checks, mail.Check{Name: "tls_trust", Status: "fail", Code: "linux_trust_store_unavailable",
@@ -126,8 +136,7 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	if check := inspectLinuxSendClaims(ctx, paths); check.Name != "" {
 		checks = append(checks, check)
 	}
-	binding, ok := ctx.Value(linuxMirrorContextKey{}).(linuxMirrorBinding)
-	if !ok || binding.open == nil {
+	if !bound || binding.open == nil {
 		return append(checks, mail.Check{Name: "mirror", Status: "skip", Detail: "The local SQLite diagnostic adapter is unavailable."}), paths, profiles
 	}
 	store, err := binding.open(ctx, paths, false)

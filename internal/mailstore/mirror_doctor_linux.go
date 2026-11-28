@@ -9,11 +9,36 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mattn/go-sqlite3"
 	"golang.org/x/sys/unix"
 
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 )
+
+// ProbeLinuxSQLite verifies the SQLite core shipped in this executable in
+// memory, even before the first account or mail database exists.
+func ProbeLinuxSQLite(ctx context.Context) (detail string, resultErr error) {
+	version, number, source := sqlite3.Version()
+	if number < mirrorMinimumSQLite {
+		return "", fmt.Errorf("%w: SQLite %s predates the required WAL fix", ErrLinuxMirrorSchema, version)
+	}
+	db := sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{}, dsn: ":memory:"})
+	defer func() { resultErr = errors.Join(resultErr, db.Close()) }()
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `CREATE VIRTUAL TABLE build_probe USING fts5(content);
+INSERT INTO build_probe (content) VALUES ('mailcli runtime');`); err != nil {
+		return "", err
+	}
+	var matched string
+	if err := db.QueryRowContext(ctx, `SELECT content FROM build_probe WHERE build_probe MATCH 'mailcli'`).Scan(&matched); err != nil {
+		return "", err
+	}
+	if matched != "mailcli runtime" {
+		return "", ErrLinuxMirrorSchema
+	}
+	return fmt.Sprintf("SQLite %s, source %s. In-memory FTS5 insert and query passed.", version, source), nil
+}
 
 // LocalDiagnostics reports aggregate, local evidence. It opens neither
 // original messages nor network sessions and does not migrate the store.
