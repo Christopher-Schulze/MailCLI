@@ -14,7 +14,7 @@ func Remove(ctx context.Context, directory, name string, maximum int64, check fu
 	if !validRequest(name, maximum) || check == nil {
 		return errors.New("invalid private document removal")
 	}
-	root, err := openDirectory(ctx, directory, false)
+	root, err := OpenDirectory(ctx, directory, false)
 	if err != nil {
 		return err
 	}

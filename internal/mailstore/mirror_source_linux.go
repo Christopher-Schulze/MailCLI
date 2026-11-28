@@ -1,0 +1,164 @@
+//go:build cgo
+
+package mailstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"os"
+
+	"golang.org/x/sys/unix"
+
+	"mailcli/internal/mail"
+	"mailcli/internal/privatefile"
+)
+
+const LinuxMirrorMaximumSource = int64(1 << 30)
+
+var (
+	ErrLinuxMirrorSourceLimit    = errors.New("Linux mail source exceeds the size limit")
+	ErrLinuxMirrorSourceQuota    = errors.New("Linux mail account has reached its raw source budget")
+	ErrLinuxMirrorSourceMissing  = errors.New("Linux mail source is unavailable")
+	ErrLinuxMirrorSourceCorrupt  = errors.New("Linux mail source failed verification")
+	ErrLinuxMirrorSourceConflict = errors.New("different source bytes are already committed for this Linux mail membership")
+)
+
+type mirrorSourceSnapshot struct {
+	revision     int64
+	accountBytes int64
+	hash         string
+}
+
+func sourceSnapshot(ctx context.Context, database mirrorQueryer, key LinuxMirrorMessageKey, revision int64) (mirrorSourceSnapshot, error) {
+	var current mirrorSourceSnapshot
+	err := database.QueryRowContext(ctx, `SELECT b.revision, a.source_bytes, COALESCE(m.source_hash, '')
+FROM mirror_memberships m JOIN mirror_mailboxes b ON b.account_id = m.account_id AND b.id = m.mailbox_id
+AND b.uid_validity = m.uid_validity AND b.selectable = 1
+JOIN mirror_accounts a ON a.id = m.account_id
+WHERE m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ? AND m.uid = ?`,
+		key.AccountID, key.MailboxID, key.UIDValidity, key.UID).Scan(&current.revision, &current.accountBytes, &current.hash)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && current.revision != revision) {
+		return mirrorSourceSnapshot{}, ErrLinuxMirrorStale
+	}
+	return current, classifyMirrorError(err)
+}
+
+// CommitSource checks the current observation twice, then attaches only durable
+// exact source bytes. Zero byteCeiling leaves account usage unrestricted.
+func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessageKey, revision int64, source io.Reader, length, byteCeiling int64) (string, error) {
+	if store.readOnly {
+		return "", ErrLinuxMirrorReadOnly
+	}
+	if !key.valid() || revision < 1 || source == nil || length < 0 || byteCeiling < 0 {
+		return "", errors.New("invalid Linux mail source publication")
+	}
+	if length > LinuxMirrorMaximumSource {
+		return "", ErrLinuxMirrorSourceLimit
+	}
+	if err := store.verifyFiles(ctx); err != nil {
+		return "", classifyMirrorError(err)
+	}
+	before, err := sourceSnapshot(ctx, store.database, key, revision)
+	if err != nil {
+		return "", err
+	}
+	if before.hash == "" && byteCeiling > 0 && length > byteCeiling-before.accountBytes {
+		return "", ErrLinuxMirrorSourceQuota
+	}
+	hash, err := privatefile.PublishBlob(ctx, store.root, key.AccountID, source, length)
+	if err != nil {
+		return "", classifyMirrorError(err)
+	}
+	err = store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
+		current, err := sourceSnapshot(ctx, transaction, key, revision)
+		if err != nil {
+			return err
+		}
+		if current.hash != "" {
+			if current.hash != hash {
+				return ErrLinuxMirrorSourceConflict
+			}
+			return nil
+		}
+		var sourceLength int64
+		err = transaction.QueryRowContext(ctx, `SELECT octet_length FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,
+			key.AccountID, hash).Scan(&sourceLength)
+		if errors.Is(err, sql.ErrNoRows) {
+			if byteCeiling > 0 && length > byteCeiling-current.accountBytes {
+				return ErrLinuxMirrorSourceQuota
+			}
+			if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_sources VALUES (?, ?, ?)`, key.AccountID, hash, length); err != nil {
+				return err
+			}
+			if _, err := transaction.ExecContext(ctx, `UPDATE mirror_accounts SET source_bytes = source_bytes + ? WHERE id = ?`,
+				length, key.AccountID); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else if sourceLength != length {
+			return ErrLinuxMirrorSourceCorrupt
+		}
+		_, err = transaction.ExecContext(ctx, `UPDATE mirror_memberships SET source_hash = ?, raw_state = 'complete'
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`,
+			hash, key.AccountID, key.MailboxID, key.UIDValidity, key.UID)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return hash, nil
+}
+
+// CommitRawGap records independent coverage for a source that has not been
+// attached. A delayed gap cannot erase a concurrently committed source.
+func (store *LinuxMirror) CommitRawGap(ctx context.Context, key LinuxMirrorMessageKey, revision int64, state LinuxMirrorRawState) error {
+	switch state {
+	case LinuxMirrorRawMissing, LinuxMirrorRawOversize, LinuxMirrorRawDeferred, LinuxMirrorRawUnavailable:
+	default:
+		return errors.New("invalid Linux mail raw coverage state")
+	}
+	if !key.valid() || revision < 1 {
+		return errors.New("invalid Linux mail raw coverage update")
+	}
+	return store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
+		current, err := sourceSnapshot(ctx, transaction, key, revision)
+		if err != nil || current.hash != "" {
+			return err
+		}
+		_, err = transaction.ExecContext(ctx, `UPDATE mirror_memberships SET raw_state = ?
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`,
+			state, key.AccountID, key.MailboxID, key.UIDValidity, key.UID)
+		return err
+	})
+}
+
+// RawSource returns verified original bytes for one active account membership.
+func (store *LinuxMirror) RawSource(ctx context.Context, key LinuxMirrorMessageKey) ([]byte, error) {
+	membership, err := store.Membership(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if membership.RawState != LinuxMirrorRawComplete {
+		return nil, ErrLinuxMirrorSourceMissing
+	}
+	if membership.SourceLength > mail.MaximumRawSourceBytes {
+		return nil, ErrLinuxMirrorSourceLimit
+	}
+	payload, err := privatefile.ReadBlob(ctx, store.root, key.AccountID, membership.SourceHash,
+		membership.SourceLength, mail.MaximumRawSourceBytes)
+	if errors.Is(err, privatefile.ErrBlobHash) || errors.Is(err, privatefile.ErrBlobLength) ||
+		errors.Is(err, privatefile.ErrUnsafe) || errors.Is(err, privatefile.ErrChanged) ||
+		errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+		return nil, errors.Join(ErrLinuxMirrorSourceCorrupt, err)
+	}
+	if err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	if err := store.verifyFiles(ctx); err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	return payload, nil
+}

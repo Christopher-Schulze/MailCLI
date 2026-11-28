@@ -17,7 +17,7 @@ func WithLock(ctx context.Context, directory, name string, operation func() erro
 	if !validRequest(name, 1) || operation == nil {
 		return errors.New("invalid private operation lock")
 	}
-	root, err := openDirectory(ctx, directory, true)
+	root, err := OpenDirectory(ctx, directory, true)
 	if err != nil {
 		return err
 	}

@@ -18,6 +18,7 @@ go build -mod=readonly ./...
 go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials
 go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 go test -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
+CGO_ENABLED=1 go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/mailstore -run '^TestLinuxMirror' -v
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "${TEST_ROOT}"' EXIT

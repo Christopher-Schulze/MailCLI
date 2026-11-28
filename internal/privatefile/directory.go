@@ -12,7 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openDirectory(ctx context.Context, path string, create bool) (*os.File, error) {
+// OpenDirectory pins an owner-private directory after checking every path
+// component without following symlinks. The caller owns the returned handle.
+func OpenDirectory(ctx context.Context, path string, create bool) (*os.File, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) == "/" || strings.ContainsRune(path, 0) {
 		return nil, errors.New("private directory must have an absolute non-root path")
 	}
@@ -135,7 +137,7 @@ func verifyDocumentIdentity(root *os.File, name string, expected *unix.Stat_t) e
 }
 
 func verifyDirectory(ctx context.Context, path string, pinned *os.File) error {
-	current, err := openDirectory(ctx, path, false)
+	current, err := OpenDirectory(ctx, path, false)
 	if err != nil {
 		return errors.Join(ErrChanged, err)
 	}

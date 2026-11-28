@@ -1,0 +1,180 @@
+//go:build cgo
+
+package mailstore
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"mailcli/internal/mailref"
+)
+
+const (
+	mirrorSchemaVersion = 1
+	mirrorApplicationID = 0x4d434c49
+)
+
+const mirrorSchemaSQL = `
+CREATE TABLE mirror_identity (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    store_id TEXT NOT NULL,
+    reference_epoch TEXT NOT NULL,
+    index_generation INTEGER NOT NULL CHECK (index_generation > 0)
+) STRICT;
+CREATE TABLE mirror_accounts (
+    id TEXT PRIMARY KEY,
+    source_bytes INTEGER NOT NULL DEFAULT 0 CHECK (source_bytes >= 0)
+) STRICT;
+CREATE TABLE mirror_mailboxes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL REFERENCES mirror_accounts(id),
+    server_name TEXT NOT NULL,
+    delimiter TEXT NOT NULL,
+    roles TEXT NOT NULL,
+    selectable INTEGER NOT NULL CHECK (selectable IN (0, 1)),
+    uid_validity INTEGER NOT NULL CHECK (uid_validity BETWEEN 0 AND 4294967295),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    observed_at INTEGER,
+    checkpoint_uid INTEGER CHECK (checkpoint_uid BETWEEN 1 AND 4294967295),
+    inventory_complete INTEGER NOT NULL DEFAULT 0 CHECK (inventory_complete IN (0, 1)),
+    UNIQUE (account_id, id),
+    UNIQUE (account_id, server_name)
+) STRICT;
+CREATE TABLE mirror_mailbox_generations (
+    account_id TEXT NOT NULL,
+    mailbox_id INTEGER NOT NULL,
+    uid_validity INTEGER NOT NULL CHECK (uid_validity BETWEEN 1 AND 4294967295),
+    PRIMARY KEY (account_id, mailbox_id, uid_validity),
+    FOREIGN KEY (account_id, mailbox_id) REFERENCES mirror_mailboxes(account_id, id)
+) STRICT;
+CREATE TABLE mirror_sources (
+    account_id TEXT NOT NULL REFERENCES mirror_accounts(id),
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    octet_length INTEGER NOT NULL CHECK (octet_length BETWEEN 0 AND 1073741824),
+    PRIMARY KEY (account_id, sha256)
+) STRICT;
+CREATE TABLE mirror_memberships (
+    account_id TEXT NOT NULL,
+    mailbox_id INTEGER NOT NULL,
+    uid_validity INTEGER NOT NULL CHECK (uid_validity BETWEEN 1 AND 4294967295),
+    uid INTEGER NOT NULL CHECK (uid BETWEEN 1 AND 4294967295),
+    internal_date INTEGER,
+    flags TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    provider_object_id TEXT,
+    headers BLOB NOT NULL CHECK (length(headers) <= 65536),
+    observed_revision INTEGER NOT NULL CHECK (observed_revision > 0),
+    source_hash TEXT,
+    raw_state TEXT NOT NULL DEFAULT 'missing' CHECK (raw_state IN ('missing', 'complete', 'oversize', 'deferred', 'unavailable')),
+    parse_state TEXT NOT NULL DEFAULT 'pending' CHECK (parse_state IN ('pending', 'complete', 'partial', 'invalid')),
+    index_generation INTEGER NOT NULL DEFAULT 0 CHECK (index_generation >= 0),
+    CHECK ((raw_state = 'complete') = (source_hash IS NOT NULL)),
+    CHECK (parse_state = 'pending' OR source_hash IS NOT NULL),
+    CHECK (index_generation = 0 OR parse_state = 'complete'),
+    PRIMARY KEY (account_id, mailbox_id, uid_validity, uid),
+    FOREIGN KEY (account_id, mailbox_id, uid_validity) REFERENCES mirror_mailbox_generations(account_id, mailbox_id, uid_validity),
+    FOREIGN KEY (account_id, source_hash) REFERENCES mirror_sources(account_id, sha256)
+) STRICT;
+CREATE INDEX mirror_memberships_mailbox_date
+    ON mirror_memberships(account_id, mailbox_id, uid_validity, internal_date DESC, uid DESC);
+CREATE INDEX mirror_memberships_account_date
+    ON mirror_memberships(account_id, internal_date DESC, mailbox_id, uid_validity, uid);
+CREATE TABLE mirror_relations (
+    account_id TEXT NOT NULL,
+    mailbox_id INTEGER NOT NULL,
+    uid_validity INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    kind TEXT NOT NULL CHECK (kind IN ('reference', 'in_reply_to')),
+    message_id TEXT NOT NULL,
+    evidence_state TEXT NOT NULL CHECK (evidence_state IN ('observed', 'partial', 'unresolved')),
+    PRIMARY KEY (account_id, mailbox_id, uid_validity, uid, kind, ordinal),
+    FOREIGN KEY (account_id, mailbox_id, uid_validity, uid)
+        REFERENCES mirror_memberships(account_id, mailbox_id, uid_validity, uid) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE mirror_attachments (
+    account_id TEXT NOT NULL,
+    mailbox_id INTEGER NOT NULL,
+    uid_validity INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    part TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    evidence_state TEXT NOT NULL CHECK (evidence_state IN ('observed', 'partial', 'unresolved')),
+    PRIMARY KEY (account_id, mailbox_id, uid_validity, uid, part),
+    FOREIGN KEY (account_id, mailbox_id, uid_validity, uid)
+        REFERENCES mirror_memberships(account_id, mailbox_id, uid_validity, uid) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE mirror_effects (
+    account_id TEXT NOT NULL REFERENCES mirror_accounts(id),
+    operation_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    phase TEXT NOT NULL,
+    certainty TEXT NOT NULL CHECK (certainty IN ('none', 'complete', 'partial', 'unknown')),
+    evidence BLOB NOT NULL CHECK (length(evidence) <= 1048576),
+    PRIMARY KEY (account_id, operation_id)
+) STRICT;`
+
+type LinuxMirrorIdentity struct {
+	StoreID         string
+	ReferenceEpoch  string
+	IndexGeneration int64
+}
+
+type mirrorQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readMirrorIdentity(ctx context.Context, database mirrorQueryer, storeID string) (LinuxMirrorIdentity, error) {
+	var identity LinuxMirrorIdentity
+	var application, version int
+	if err := database.QueryRowContext(ctx, "PRAGMA application_id").Scan(&application); err != nil {
+		return identity, err
+	}
+	if err := database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return identity, err
+	}
+	if version != mirrorSchemaVersion || application != mirrorApplicationID {
+		return identity, fmt.Errorf("%w: application id %d, schema version %d", ErrLinuxMirrorSchema, application, version)
+	}
+	if err := database.QueryRowContext(ctx, `SELECT store_id, reference_epoch, index_generation
+FROM mirror_identity WHERE singleton = 1`).Scan(&identity.StoreID, &identity.ReferenceEpoch, &identity.IndexGeneration); err != nil {
+		return identity, err
+	}
+	if identity.StoreID != storeID || !mailref.ValidUUID(identity.ReferenceEpoch) || identity.IndexGeneration < 1 {
+		return LinuxMirrorIdentity{}, ErrLinuxMirrorIdentity
+	}
+	return identity, nil
+}
+
+func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID string) error {
+	var application, version, objects int
+	if err := transaction.QueryRowContext(ctx, "PRAGMA application_id").Scan(&application); err != nil {
+		return err
+	}
+	if err := transaction.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if application != 0 || version != 0 {
+		_, err := readMirrorIdentity(ctx, transaction, storeID)
+		return err
+	}
+	if err := transaction.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil {
+		return err
+	}
+	if objects != 0 {
+		return ErrLinuxMirrorSchema
+	}
+	epoch, err := mailref.NewUUID()
+	if err != nil {
+		return err
+	}
+	if _, err := transaction.ExecContext(ctx, mirrorSchemaSQL); err != nil {
+		return err
+	}
+	if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_identity VALUES (1, ?, ?, 1)`, storeID, epoch); err != nil {
+		return err
+	}
+	_, err = transaction.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = %d", mirrorApplicationID, mirrorSchemaVersion))
+	return err
+}

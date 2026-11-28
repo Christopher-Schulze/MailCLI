@@ -36,7 +36,7 @@ func Read(ctx context.Context, directory, name string, maximum int64) (payload [
 	if !validRequest(name, maximum) {
 		return nil, errors.New("invalid private document name or bound")
 	}
-	root, err := openDirectory(ctx, directory, false)
+	root, err := OpenDirectory(ctx, directory, false)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func Update(ctx context.Context, directory, name string, maximum int64, transfor
 	if !validRequest(name, maximum) || transform == nil {
 		return errors.New("invalid private document update")
 	}
-	root, err := openDirectory(ctx, directory, true)
+	root, err := OpenDirectory(ctx, directory, true)
 	if err != nil {
 		return err
 	}
