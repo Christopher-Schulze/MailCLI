@@ -185,8 +185,9 @@ type attachmentProjection struct {
 }
 
 type messageListPageProjection struct {
-	Messages   []messagePageItemProjection `json:"messages"`
-	NextCursor string                      `json:"next_cursor,omitempty"`
+	Messages      []messagePageItemProjection `json:"messages"`
+	NextCursor    string                      `json:"next_cursor,omitempty"`
+	LocalCoverage *mail.MessageListCoverage   `json:"local_coverage,omitempty"`
 }
 
 type messageThreadProjection struct {
@@ -720,7 +721,7 @@ func projectMessageListPage(page mail.MessagePage, fields map[string]struct{}) *
 			messages[index] = projectMessageSummary(message, fields)
 		}
 	}
-	return rawResponsePage(messageListPageProjection{Messages: messages, NextCursor: page.NextCursor})
+	return rawResponsePage(messageListPageProjection{Messages: messages, NextCursor: page.NextCursor, LocalCoverage: page.LocalCoverage})
 }
 
 func projectSearchPage(page mail.SearchPage, fields map[string]struct{}) *json.RawMessage {

@@ -94,7 +94,10 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	epoch, err := paths.RestoreEpoch(ctx)
 	if err != nil {
 		checks = append(checks, mail.Check{Name: "restore", Status: "fail", Code: "restore_quarantine", Detail: statepaths.ErrRestoreMarker.Error()})
-	} else if epoch != "" {
+		return checks, paths, nil
+	}
+	restoreCheckIndex := len(checks)
+	if epoch != "" {
 		checks = append(checks, mail.Check{Name: "restore", Status: "pass", Detail: "The recovery marker binds this store to a fresh reference epoch. Historical effect evidence is retained."})
 	}
 	catalog, err := accounts.NewStore(paths).Load(ctx)
@@ -120,7 +123,14 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 		checks = append(checks, mail.Check{Name: "accounts", Status: "pass", Detail: fmt.Sprintf("%d account profiles selected.", len(profiles))})
 	}
 	for _, profile := range profiles {
-		checks = append(checks, localLinuxCredentialChecks(ctx, paths, profile)...)
+		accountRef, err := mailref.EncodeAccount(profile.ID)
+		if err != nil {
+			checks = append(checks, mail.Check{Name: "accounts", Status: "fail", Code: "account_configuration_failed",
+				Detail: "An account cannot be represented by a valid account reference."})
+			return checks, paths, nil
+		}
+		prefix := "account/" + accountRef + "/"
+		checks = append(checks, localLinuxCredentialChecks(ctx, paths, profile, prefix)...)
 		if epoch == "" {
 			continue
 		}
@@ -129,7 +139,7 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 			if errors.Is(err, statepaths.ErrRestoreMarker) {
 				detail = statepaths.ErrRestoreMarker.Error()
 			}
-			checks = append(checks, mail.Check{Name: "account/" + profile.ID + "/restore", Status: "warn",
+			checks = append(checks, mail.Check{Name: prefix + "restore", Status: "warn",
 				Code: "restore_quarantine", Detail: detail})
 		}
 	}
@@ -152,6 +162,15 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 		}
 		err = errors.Join(err, store.Close())
 	}
+	if errors.Is(err, statepaths.ErrRestoreMarker) {
+		check := mail.Check{Name: "restore", Status: "fail", Code: "restore_quarantine", Detail: statepaths.ErrRestoreMarker.Error()}
+		if epoch != "" {
+			checks[restoreCheckIndex] = check
+		} else {
+			checks = append(checks, check)
+		}
+		return checks, paths, nil
+	}
 	if err != nil {
 		checks = append(checks, mail.Check{Name: "mirror", Status: "fail", Code: "linux_mail_store_unavailable",
 			Detail: "Verify the database schema and owner permissions. Place the intact mirror on a local filesystem with SQLite locking if it is on a network mount."})
@@ -159,8 +178,7 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	return checks, paths, profiles
 }
 
-func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, profile accounts.Account) []mail.Check {
-	name := "account/" + profile.ID + "/"
+func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, profile accounts.Account, name string) []mail.Check {
 	if !profile.Enabled {
 		return []mail.Check{{Name: name + "credential_policy", Status: "skip", Detail: "Account disabled. Existing local mail remains available."}}
 	}
@@ -190,9 +208,9 @@ func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, pro
 			}
 		case accounts.CredentialSecretService:
 			check.Detail = "Secret Service configured. Use --live in an unlocked desktop session to verify the entry."
-			if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+			if err := credentials.InspectSecretServiceSocket(); err != nil {
 				check.Status, check.Code = "warn", "account_credential_store_unavailable"
-				check.Detail = "No session bus is declared. Run in the desktop session or configure a local service vault."
+				check.Detail = "The local session bus socket is unavailable or untrusted. Run in the desktop session or use a local service vault."
 			}
 		default:
 			check.Status, check.Code, check.Detail = "warn", "account_credential_missing", "Choose a private credential store with accounts setup."
@@ -251,7 +269,13 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 	}()
 	smtp := smtpclient.New()
 	for _, profile := range profiles {
-		prefix := "account/" + profile.ID + "/"
+		accountRef, err := mailref.EncodeAccount(profile.ID)
+		if err != nil {
+			checks = append(checks, mail.Check{Name: "accounts", Status: "fail", Code: "account_configuration_failed",
+				Detail: "An account cannot be represented by a valid account reference."})
+			continue
+		}
+		prefix := "account/" + accountRef + "/"
 		if !profile.Enabled || ctx.Err() != nil || profile.IMAP == nil && profile.SMTP == nil {
 			checks = append(checks, mail.Check{Name: prefix + "live", Status: "skip", Detail: "No enabled endpoint was probed within the diagnostic deadline."})
 			continue
@@ -310,6 +334,9 @@ func linuxLiveCheck(name string, err error) mail.Check {
 		detail = "The OAuth provider deferred authentication. Wait for its retry window before running another live probe."
 	case "restore_quarantine":
 		detail = statepaths.ErrRestoreAccount.Error()
+		if errors.Is(err, statepaths.ErrRestoreMarker) {
+			detail = statepaths.ErrRestoreMarker.Error()
+		}
 	case transport.CodeIMAPAuthFailed, transport.CodeSMTPAuthFailed:
 		detail = "The endpoint rejected authorization. Check credential validity and protocol policy."
 	case transport.CodeIMAPTimeout, transport.CodeSMTPTimeout, "operation_canceled", "operation_timeout":

@@ -122,6 +122,8 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			}
 			contract.effectClass = "local-write"
 			contract.resultStates = []string{"resumable", "checked_complete", "checked_incomplete", "index_refreshed", "watch_stopped"}
+			contract.limitRefs = append(slices.Clone(contract.limitRefs), "imap_operation_contract",
+				"imap_concurrent_read_operations", "imap_exclusive_operations")
 		}
 		contract.dependencies = append(contract.dependencies, commandDependency{
 			Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline,

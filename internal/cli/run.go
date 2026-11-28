@@ -152,6 +152,15 @@ func newErrorData(command string, data responseData, err error) *errorData {
 	if command == "send.setup" {
 		guidance = sendSetupErrorGuidance(guidance, data, err)
 	}
+	if runtime.GOOS == "linux" && guidance.EffectCertainty == mail.EffectNone {
+		if instruction, found := linuxRepairInstructions[code]; found {
+			guidance.Recovery.Instruction = instruction
+		}
+	}
+	if runtime.GOOS == "linux" && code == "restore_quarantine" && guidance.Recovery.Command == "" {
+		guidance.Retryability, guidance.ReplayAllowed = mail.RetryObserveRequired, false
+		guidance.Recovery = linuxRestoreRecovery()
+	}
 	if command == "update" {
 		result := data.UpdateResult
 		if result == nil || result.FailedPhase == "" {
@@ -215,6 +224,15 @@ func newErrorData(command string, data responseData, err error) *errorData {
 		Limit: limit, ObservedAtLeast: observedAtLeast, UnclaimedSpool: unclaimedSpool,
 		outputSize: outputSize, environmentRepair: errors.Is(err, fs.ErrPermission) || transport.IsConfigurationFailure(err), callerCanceled: errors.Is(err, context.Canceled),
 	}
+}
+
+func linuxRestoreRecovery() mail.RecoveryGuidance {
+	command := "accounts.list"
+	if linuxMirrorAvailable {
+		command = "doctor"
+	}
+	return mail.RecoveryGuidance{Action: mail.RecoveryInspect, Command: command, Args: []string{"--json"},
+		Instruction: "Inspect the local restore and preserve historical operation evidence before repeating a write."}
 }
 
 func draftInspectRecovery(ref string, includeFullView bool) mail.RecoveryGuidance {

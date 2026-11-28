@@ -14,6 +14,7 @@ import (
 
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
 )
 
 // ProbeLinuxSQLite verifies the SQLite core shipped in this executable in
@@ -78,7 +79,11 @@ func (store *LinuxMirror) LocalDiagnostics(ctx context.Context, profiles []accou
 }
 
 func (store *LinuxMirror) appendAccountDiagnostics(ctx context.Context, checks []mail.Check, profile accounts.Account, filesystem unix.Statfs_t) ([]mail.Check, error) {
-	prefix := "account/" + profile.ID + "/"
+	accountRef, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		return checks, err
+	}
+	prefix := "account/" + accountRef + "/"
 	reserve := uint64(linuxSyncFreeSpaceReserve)
 	if profile.MailboxPolicy.FreeSpaceReserveBytes != nil {
 		reserve = *profile.MailboxPolicy.FreeSpaceReserveBytes
@@ -115,7 +120,7 @@ func (store *LinuxMirror) appendAccountDiagnostics(ctx context.Context, checks [
 	}
 	var observedAt int64
 	var selected, complete int
-	err := store.database.QueryRowContext(ctx, `SELECT c.observed_at, c.selected_mailboxes, (
+	err = store.database.QueryRowContext(ctx, `SELECT c.observed_at, c.selected_mailboxes, (
 SELECT count(*) FROM json_each(c.entries) entry
 JOIN mirror_mailboxes b ON b.account_id = c.account_id AND b.server_name = json_extract(entry.value, '$.server_name')
 WHERE json_extract(entry.value, '$.selected') = 1 AND b.catalog_state = 'listed' AND b.inventory_complete = 1)
@@ -128,7 +133,7 @@ FROM mirror_sync_catalog c WHERE c.account_id = ?`, profile.ID).Scan(&observedAt
 	switch {
 	case observedAt == 0:
 		coverage.Status, coverage.Detail = "skip", "No local account checkpoint exists. Run sync with this account."
-	case complete != selected || time.Since(time.Unix(observedAt, 0)) > 24*time.Hour:
+	case complete != selected || time.Since(time.Unix(observedAt, 0)) > linuxInventoryFreshnessAge:
 		coverage.Status, coverage.Code = "warn", CodeLinuxMirrorChanged
 		coverage.Detail += " Run sync or sync --check to refresh coverage."
 	}

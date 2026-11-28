@@ -30,6 +30,27 @@ type localBus struct {
 	owner string
 }
 
+// InspectSecretServiceSocket checks a filesystem bus address without dialing
+// or looking up the keyring. Abstract addresses can only be checked on connect.
+func InspectSecretServiceSocket() error {
+	uid := os.Geteuid()
+	address, err := localBusAddress(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), uid)
+	if err != nil || strings.HasPrefix(address, "@") {
+		return err
+	}
+	var info unix.Stat_t
+	if err := unix.Stat(address, &info); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrServiceUnavailable
+		}
+		return ErrServiceConnection
+	}
+	if info.Mode&unix.S_IFMT != unix.S_IFSOCK || info.Uid != uint32(uid) {
+		return ErrUntrustedBus
+	}
+	return nil
+}
+
 func connectLocalBus(ctx context.Context) (*localBus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

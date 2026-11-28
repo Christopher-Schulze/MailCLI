@@ -1022,6 +1022,13 @@ func writeMessagePage(stdout io.Writer, command string, page mail.MessagePage, j
 	if jsonOutput {
 		return writeSuccess(stdout, command, responseData{Page: messageResponsePage(&page)})
 	}
+	if coverage := page.LocalCoverage; coverage != nil {
+		writeFormat(stdout, "local_coverage\t%s\tcomplete_inventories=%d/%d", coverage.State, coverage.CompleteInventories, coverage.ScopedInventories)
+		if coverage.AgeSeconds != nil {
+			writeFormat(stdout, "\tage_seconds=%d", *coverage.AgeSeconds)
+		}
+		writeLine(stdout)
+	}
 	rows := make([][]string, 0, len(page.Messages))
 	for _, message := range page.Messages {
 		rows = append(rows, []string{message.Ref, message.DateReceived, message.Sender, message.Subject})

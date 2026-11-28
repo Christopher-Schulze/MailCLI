@@ -466,13 +466,9 @@ func newLinuxReviewedSendFixture(t *testing.T) (string, *linuxMirrorFixture, *li
 
 func TestLinuxMirrorDoctorProbesTogetherWithoutSending(t *testing.T) {
 	_, _, smtp, account, run := newLinuxReviewedSendFixture(t)
-	identity, err := mailref.DecodeAccount(account)
-	if err != nil {
-		t.Fatal(err)
-	}
 	diagnostic := run(0, nil, "doctor", "--account", account, "--live")
-	if !hasLinuxDoctorCheck(diagnostic, "account/"+identity.AccountID+"/imap", "pass") ||
-		!hasLinuxDoctorCheck(diagnostic, "account/"+identity.AccountID+"/smtp", "pass") {
+	if !hasLinuxDoctorCheck(diagnostic, "account/"+account+"/imap", "pass") ||
+		!hasLinuxDoctorCheck(diagnostic, "account/"+account+"/smtp", "pass") {
 		t.Fatalf("live doctor did not prove both independent legs: %+v", diagnostic.Data.Checks)
 	}
 	if data, delivered := smtp.snapshot(); data != 0 || len(delivered) != 0 {

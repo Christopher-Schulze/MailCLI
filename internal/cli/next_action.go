@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"runtime"
 	"strings"
 
 	"mailcli/internal/mail"
@@ -59,15 +60,24 @@ func failureNextAction(failure *errorData, previous *nextAction) *nextAction {
 	case guidance.EffectCertainty != mail.EffectNone:
 	case canceled:
 		next.Do, next.Why = "stop", "The caller canceled the operation; do not restart it automatically."
+	case runtime.GOOS == "linux" && failure.Code == "restore_quarantine":
 	case guidance.Retryability == mail.RetryTerminal:
 		next.Do, next.Why = "stop", boundedWhy("Stop: ", failure.Message)
 		if why, found := terminalWhy[failure.Code]; found {
 			next.Why = why
 		}
+		if runtime.GOOS == "linux" && failure.Code == "update_unsupported_platform" {
+			next.Why = "Self-update requires a native Linux build for amd64 or arm64."
+		}
 	case failure.environmentRepair || environmentFailure(failure.Code) || (previous != nil && previous.Do == "ask_user"):
 		next.Do, next.Why = "ask_user", genericEnvironmentRepairWhy
 		if why, found := environmentRepairWhy[failure.Code]; found {
 			next.Why = why
+		}
+		if runtime.GOOS == "linux" {
+			if why, found := linuxRepairInstructions[failure.Code]; found {
+				next.Why = why
+			}
 		}
 	case failure.Code == confirmationRequiredCode:
 		next.Do, next.Why = "ask_user", "Ask the user to authorize this action, then rerun with --confirm."
@@ -155,6 +165,21 @@ var environmentRepairWhy = map[string]string{
 	"safe_search_unavailable":            fullDiskAccessWhy,
 	"safe_message_listing_unavailable":   fullDiskAccessWhy,
 	"mail_store_preferences_invalid":     "Ask the user to open Mail.app and restore a valid account configuration, then retry.",
+}
+
+var linuxRepairInstructions = map[string]string{
+	"account_disabled":               "Inspect the Linux profile with accounts list and enable the account through accounts setup.",
+	"account_degraded":               "Inspect profile readiness with accounts list and correct the affected endpoint or credential.",
+	"special_use_mailbox_unresolved": "Correct the account's IMAP mailbox roles and refresh its Linux mirror with sync.",
+	"transport_unsupported_provider": "Configure the Linux profile's verified IMAP and SMTP endpoints through accounts setup.",
+	"ambiguous_reference":            "Resolve one account and exact mailbox with accounts list and mailboxes resolve before using a fresh ref.",
+	"stale_cursor":                   "Restart the local listing without the stale cursor and continue from its new next_cursor.",
+	"mailbox_uidvalidity_changed":    "Synchronize the changed mailbox before resolving a new message reference.",
+	"message_source_missing":         "Synchronize the mailbox or retry the read online with access to the configured IMAP account.",
+	"content_incomplete":             "Obtain complete MIME through sync or a verified online read before repeating the export.",
+	"raw_source_partial":             "Obtain a verified complete RFC source through sync or an online read before repeating the export.",
+	"adopt_source_incomplete":        "Synchronize the source draft or obtain complete MIME with a verified online read before adopting.",
+	"attachment_not_downloaded":      "Synchronize the source message or allow verified online hydration before retrying the attachment save.",
 }
 
 func environmentFailure(code string) bool {

@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -27,6 +28,12 @@ import (
 func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	root := t.TempDir()
 	fixture, port, ca := newLinuxMirrorFixture(t, root, false)
+	empty := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list")
+	var page mail.MessagePage
+	if empty.Data.Page == nil || json.Unmarshal(*empty.Data.Page, &page) != nil || page.LocalCoverage == nil ||
+		page.LocalCoverage.State != "unobserved" || page.LocalCoverage.AgeSeconds != nil || len(page.Messages) != 0 {
+		t.Fatalf("empty mirror must identify unobserved local coverage: %+v", page)
+	}
 	attachment := []byte{0, 0x80, 0xff, 0x13, 0, 0x42, 0x0a}
 	header := "From: =?ISO-8859-1?Q?Ren=E9?= <sender@example.invalid>\r\n" +
 		"To: reader@example.invalid\r\nReply-To: reply@example.invalid\r\n" +
@@ -104,9 +111,29 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	fixture.mu.Unlock()
 
 	listing := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list")
-	var page mail.MessagePage
+	page = mail.MessagePage{}
 	if listing.Data.Page == nil || json.Unmarshal(*listing.Data.Page, &page) != nil || len(page.Messages) != 20 || page.NextCursor == "" {
 		t.Fatalf("metadata listing did not return the default page of 20: %+v", listing.Data.Page)
+	}
+	if coverage := page.LocalCoverage; coverage == nil || coverage.State != "fresh" || coverage.ScopedInventories != 1 ||
+		coverage.ObservedInventories != 1 || coverage.CompleteInventories != 1 || coverage.AgeSeconds == nil || *coverage.AgeSeconds > 120 {
+		t.Fatalf("the synchronized inbox did not report its observed coverage: %+v", coverage)
+	}
+	database, err := sql.Open("sqlite3", filepath.Join(root, "data", "mailcli", "mirror", "mail.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := time.Now().Add(-48 * time.Hour).Unix()
+	_, setErr := database.ExecContext(t.Context(), "UPDATE mirror_mailboxes SET observed_at = ?", observed)
+	if err := database.Close(); err != nil || setErr != nil {
+		t.Fatalf("set the fixture's local observation time: %v / %v", setErr, err)
+	}
+	stale := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list", "--fields", "subject")
+	var projected mail.MessagePage
+	if stale.Data.Page == nil || json.Unmarshal(*stale.Data.Page, &projected) != nil || projected.LocalCoverage == nil ||
+		projected.LocalCoverage.State != "stale" || projected.LocalCoverage.OldestObservedAt != time.Unix(observed, 0).UTC().Format(time.RFC3339) ||
+		projected.LocalCoverage.AgeSeconds == nil || *projected.LocalCoverage.AgeSeconds < int64((48*time.Hour)/time.Second) {
+		t.Fatalf("the projected list did not retain stale local coverage: %+v", projected.LocalCoverage)
 	}
 	more := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list", "--cursor", page.NextCursor)
 	page = mail.MessagePage{}

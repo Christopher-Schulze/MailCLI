@@ -347,7 +347,7 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if afterLive == afterLocal || !hasLinuxDoctorCheck(live, "account/"+id.AccountID+"/imap", "pass") ||
+	if afterLive == afterLocal || !hasLinuxDoctorCheck(live, "account/"+account+"/imap", "pass") ||
 		len(live.Data.Timings) != 2 {
 		t.Fatalf("live readiness did not distinguish the receiving leg: %+v", live.Data.Checks)
 	}
@@ -376,11 +376,12 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 	reserve := uint64(1 << 50)
 	profile.MailboxPolicy.FreeSpaceReserveBytes = &reserve
 	profile.MailboxPolicy.MaximumStoredBytes = 1
-	if _, err := profiles.Upsert(t.Context(), profile, profile.Revision); err != nil {
+	profile, err = profiles.Upsert(t.Context(), profile, profile.Revision)
+	if err != nil {
 		t.Fatal(err)
 	}
 	limited := run(1, nil, "doctor", "--account", account)
-	prefix := "account/" + id.AccountID + "/"
+	prefix := "account/" + account + "/"
 	if !hasLinuxDoctorCheck(limited, prefix+"disk", "fail") || !hasLinuxDoctorCheck(limited, prefix+"source_budget", "warn") {
 		t.Fatalf("doctor missed the exhausted local storage budget: %+v", limited.Data.Checks)
 	}
@@ -390,6 +391,23 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 		return check.Name == prefix+"imap" && check.Status == "fail" && check.Code == "account_credential_unlock_required"
 	}) {
 		t.Fatalf("live doctor did not identify the unavailable key: %+v", missing.Data.Checks)
+	}
+	profile.Vault, profile.CredentialBackend = nil, accounts.CredentialSecretService
+	if _, err := profiles.Upsert(t.Context(), profile, profile.Revision); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	fallback := run(1, nil, "doctor", "--account", account)
+	socket, err := os.Stat(fmt.Sprintf("/run/user/%d/bus", os.Geteuid()))
+	wantStatus := "warn"
+	if err == nil && socket.Mode()&os.ModeSocket != 0 {
+		metadata, ok := socket.Sys().(*syscall.Stat_t)
+		if ok && metadata.Uid == uint32(os.Geteuid()) {
+			wantStatus = "skip"
+		}
+	}
+	if !hasLinuxDoctorCheck(fallback, prefix+"imap_credential", wantStatus) {
+		t.Fatalf("local doctor misreported the fallback session bus: %+v", fallback.Data.Checks)
 	}
 	fixture.mu.Lock()
 	defer fixture.mu.Unlock()

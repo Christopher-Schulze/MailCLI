@@ -210,9 +210,43 @@ func capabilities() (capabilityManifest, error) {
 		mail.BatchOperationRead, mail.BatchOperationAttachmentSave, mail.BatchOperationMark,
 		mail.BatchOperationMove, mail.BatchOperationCopy, mail.BatchOperationDelete,
 	}
+	projection := outputProjectionCapability{
+		ViewFlag:                  "--view",
+		FieldsFlag:                "--fields",
+		MaxBytesFlag:              "--max-bytes",
+		ExportFlag:                "--export",
+		MessageViews:              []string{outputViewMetadata, outputViewPlain, outputViewFull},
+		DraftViews:                []string{outputViewMetadata, outputViewPlain, outputViewFull},
+		AttachmentViews:           []string{outputViewMetadata, outputViewFull},
+		RawViews:                  []string{outputViewFull},
+		MessageFields:             projectionFieldNames(projectionTargetMessage),
+		DraftFields:               projectionFieldNames(projectionTargetDraft),
+		AttachmentFields:          projectionFieldNames(projectionTargetAttachment),
+		RawFields:                 projectionFieldNames(projectionTargetRaw),
+		DraftListFields:           projectionFieldNames(projectionTargetDraftList),
+		DraftListCoreFields:       projectionCoreFieldNames(projectionTargetDraftList),
+		DraftListOptionalFields:   projectionOptionalFieldNames(projectionTargetDraftList),
+		ListPageFields:            projectionFieldNames(projectionTargetListPage),
+		SearchPageFields:          projectionFieldNames(projectionTargetSearchPage),
+		MessageDefaultView:        defaultMessageOutputView,
+		DraftDefaultView:          defaultDraftOutputView,
+		AttachmentDefaultView:     outputViewMetadata,
+		RawDefaultView:            defaultRawOutputView,
+		DefaultJSONBytes:          defaultJSONOutputBytes,
+		MaximumJSONBytes:          maximumJSONOutputBytes,
+		MaximumContentExportBytes: maximumContentExportBytes,
+		ExportCommands:            []string{"messages.get", "messages.raw", "drafts.inspect"},
+	}
+	checkPolicy := &syncCheckPolicy{
+		IncompleteIsSuccessfulResult:      true,
+		DefaultIncompleteExitCode:         0,
+		RequireCompleteFlag:               "--require-complete",
+		RequireCompleteIncompleteExitCode: syncCheckIncompleteExitCode,
+	}
 	if runtime.GOOS == "linux" {
 		limits := capabilityLimits{
 			Platform: runtime.GOOS, Architecture: runtime.GOARCH,
+			OwnsMailIndex: linuxMirrorAvailable, OutputProjection: projection,
 			MaximumPageSize: mail.MaximumPageLimit, MaximumDraftInputBytes: maximumDraftInputBytes,
 			MaximumDraftSubjectBytes: mail.MaximumDraftSubjectBytes, MaximumDraftBodyBytes: mail.MaximumDraftBodyBytes,
 			MaximumDraftRecipients: mail.MaximumDraftRecipients, MaximumDraftAttachments: mail.MaximumDraftAttachments,
@@ -224,7 +258,9 @@ func capabilities() (capabilityManifest, error) {
 				"maximum_draft_recipients", "maximum_draft_attachments", "maximum_draft_attachment_bytes",
 			},
 		}
+		var linuxCheckPolicy *syncCheckPolicy
 		if linuxMirrorAvailable {
+			linuxCheckPolicy = checkPolicy
 			limits.MutationTransport = "imap"
 			limits.SendTransport = "smtp"
 			limits.RawMIMERead, limits.RawMIMESend = true, true
@@ -236,17 +272,28 @@ func capabilities() (capabilityManifest, error) {
 			limits.MaximumBatchInputBytes = mail.MaximumBatchInputBytes
 			limits.IMAPConnectionsPerAccount = imapclient.DefaultMaxConnectionsPerAccount
 			limits.MaximumIMAPConnectionsPerAccount = imapclient.MaximumConnectionsPerAccount
-			limits.selectedRefs = append(limits.selectedRefs, "mutation_transport", "batch_operations", "default_batch_concurrency",
-				"maximum_batch_concurrency", "maximum_batch_items", "maximum_batch_input_bytes",
-				"imap_connections_per_account", "maximum_imap_connections_per_account",
-				"send_transport", "raw_mime_send", "raw_mime_read", "maximum_raw_source_bytes")
+			limits.MaximumIMAPListResponseBytes = imapclient.MaxListOperationResponseBytes
+			limits.MaximumIMAPListResponseLines = imapclient.MaxListOperationResponseLines
+			limits.MaximumIMAPListMailboxes = imapclient.MaxListOperationMailboxes
+			limits.IMAPOperationContract = imapclient.OperationContracts()
+			limits.IMAPConcurrentReadOperations = imapOperationsWithConcurrency(limits.IMAPOperationContract, imapclient.OperationConcurrencySharedAccount)
+			limits.IMAPExclusiveOperations = imapOperationsWithConcurrency(limits.IMAPOperationContract, imapclient.OperationConcurrencyExclusiveAccount)
+			limits.SearchPaginationConsistency = mail.SearchConsistencyBestEffort
+			limits.SearchCursorDetectsIndexDrift = true
+			limits.SearchCandidateCountDefault = "observed_lower_bound"
+			limits.SearchExactCountBounded = true
+			limits.selectedRefs = append(limits.selectedRefs, "output_projection", "raw_mime_send", "raw_mime_read", "maximum_raw_source_bytes")
+		}
+		for _, command := range commands {
+			limits.selectedRefs = append(limits.selectedRefs, command.LimitRefs...)
 		}
 		return capabilityManifest{
-			SchemaVersion: capabilitySchemaVersion,
-			Name:          name,
-			Version:       version,
-			Commands:      commands,
-			Limits:        limits,
+			SchemaVersion:   capabilitySchemaVersion,
+			Name:            name,
+			Version:         version,
+			Commands:        commands,
+			Limits:          limits,
+			SyncCheckPolicy: linuxCheckPolicy,
 		}, nil
 	}
 
@@ -260,55 +307,29 @@ func capabilities() (capabilityManifest, error) {
 			Platform: "darwin", Architecture: "arm64",
 			OwnsMailIndex: false, BackgroundProcess: false,
 			RawMIMERead: true, RawMIMESend: true, ComposeWrite: false,
-			ComposeAttachmentWrite:      false,
-			VisibleComposeHandoff:       true,
-			VisibleAttachmentHandoff:    true,
-			SendTransport:               "smtp",
-			MutationTransport:           "imap",
-			SupportedProviders:          transport.SupportedProviders(),
-			UnsupportedProviderCode:     transport.CodeUnsupportedProvider,
-			ProviderSupportDescription:  transport.ProviderSupportDescription(),
-			MaximumPageSize:             mail.MaximumPageLimit,
-			MaximumDraftInputBytes:      maximumDraftInputBytes,
-			MaximumDraftSubjectBytes:    mail.MaximumDraftSubjectBytes,
-			MaximumDraftBodyBytes:       mail.MaximumDraftBodyBytes,
-			MaximumDraftRecipients:      mail.MaximumDraftRecipients,
-			MaximumDraftAttachments:     mail.MaximumDraftAttachments,
-			MaximumDraftAttachmentBytes: mail.MaximumDraftAttachmentBytes,
-			MaximumComposeBodyBytes:     mail.MaximumComposeBodyBytes,
-			MaximumRawSourceBytes:       mail.MaximumRawSourceBytes,
-			BatchOperations:             batchOperations,
-			DefaultBatchConcurrency:     mail.DefaultBatchConcurrency,
-			MaximumBatchConcurrency:     mail.MaximumBatchConcurrency,
-			MaximumBatchItems:           mail.MaximumBatchItems,
-			MaximumBatchInputBytes:      mail.MaximumBatchInputBytes,
-			OutputProjection: outputProjectionCapability{
-				ViewFlag:                  "--view",
-				FieldsFlag:                "--fields",
-				MaxBytesFlag:              "--max-bytes",
-				ExportFlag:                "--export",
-				MessageViews:              []string{outputViewMetadata, outputViewPlain, outputViewFull},
-				DraftViews:                []string{outputViewMetadata, outputViewPlain, outputViewFull},
-				AttachmentViews:           []string{outputViewMetadata, outputViewFull},
-				RawViews:                  []string{outputViewFull},
-				MessageFields:             projectionFieldNames(projectionTargetMessage),
-				DraftFields:               projectionFieldNames(projectionTargetDraft),
-				AttachmentFields:          projectionFieldNames(projectionTargetAttachment),
-				RawFields:                 projectionFieldNames(projectionTargetRaw),
-				DraftListFields:           projectionFieldNames(projectionTargetDraftList),
-				DraftListCoreFields:       projectionCoreFieldNames(projectionTargetDraftList),
-				DraftListOptionalFields:   projectionOptionalFieldNames(projectionTargetDraftList),
-				ListPageFields:            projectionFieldNames(projectionTargetListPage),
-				SearchPageFields:          projectionFieldNames(projectionTargetSearchPage),
-				MessageDefaultView:        defaultMessageOutputView,
-				DraftDefaultView:          defaultDraftOutputView,
-				AttachmentDefaultView:     outputViewMetadata,
-				RawDefaultView:            defaultRawOutputView,
-				DefaultJSONBytes:          defaultJSONOutputBytes,
-				MaximumJSONBytes:          maximumJSONOutputBytes,
-				MaximumContentExportBytes: maximumContentExportBytes,
-				ExportCommands:            []string{"messages.get", "messages.raw", "drafts.inspect"},
-			},
+			ComposeAttachmentWrite:           false,
+			VisibleComposeHandoff:            true,
+			VisibleAttachmentHandoff:         true,
+			SendTransport:                    "smtp",
+			MutationTransport:                "imap",
+			SupportedProviders:               transport.SupportedProviders(),
+			UnsupportedProviderCode:          transport.CodeUnsupportedProvider,
+			ProviderSupportDescription:       transport.ProviderSupportDescription(),
+			MaximumPageSize:                  mail.MaximumPageLimit,
+			MaximumDraftInputBytes:           maximumDraftInputBytes,
+			MaximumDraftSubjectBytes:         mail.MaximumDraftSubjectBytes,
+			MaximumDraftBodyBytes:            mail.MaximumDraftBodyBytes,
+			MaximumDraftRecipients:           mail.MaximumDraftRecipients,
+			MaximumDraftAttachments:          mail.MaximumDraftAttachments,
+			MaximumDraftAttachmentBytes:      mail.MaximumDraftAttachmentBytes,
+			MaximumComposeBodyBytes:          mail.MaximumComposeBodyBytes,
+			MaximumRawSourceBytes:            mail.MaximumRawSourceBytes,
+			BatchOperations:                  batchOperations,
+			DefaultBatchConcurrency:          mail.DefaultBatchConcurrency,
+			MaximumBatchConcurrency:          mail.MaximumBatchConcurrency,
+			MaximumBatchItems:                mail.MaximumBatchItems,
+			MaximumBatchInputBytes:           mail.MaximumBatchInputBytes,
+			OutputProjection:                 projection,
 			SenderIdentityScanLimit:          mail.DefaultSenderIdentityScanLimit,
 			MaximumSenderIdentityScanLimit:   mail.MaximumSenderIdentityScanLimit,
 			SearchPaginationConsistency:      mail.SearchConsistencyBestEffort,
@@ -343,12 +364,7 @@ func capabilities() (capabilityManifest, error) {
 				string(mail.DirectOpsReasonUnsupportedProvider),
 			},
 		},
-		SyncCheckPolicy: &syncCheckPolicy{
-			IncompleteIsSuccessfulResult:      true,
-			DefaultIncompleteExitCode:         0,
-			RequireCompleteFlag:               "--require-complete",
-			RequireCompleteIncompleteExitCode: syncCheckIncompleteExitCode,
-		},
+		SyncCheckPolicy: checkPolicy,
 		DraftSavePolicy: &draftSavePolicy{
 			NewNativeSave:       "rejected_before_mail_contact",
 			LegacyClaimHandling: "reconcile_only",

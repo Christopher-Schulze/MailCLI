@@ -701,9 +701,10 @@ func TestCapabilitiesSelectedCommandsPreserveFullContract(t *testing.T) {
 	} {
 		_, _, scoped := captureCapabilitiesJSON(t, "--for", scope.selector, "--json")
 		policies := scoped.Data.Capabilities
-		if (policies.SyncCheckPolicy != nil) != scope.sync || (policies.DraftSavePolicy != nil) != scope.save ||
+		wantSavePolicy := scope.save && runtime.GOOS != "linux"
+		if (policies.SyncCheckPolicy != nil) != scope.sync || (policies.DraftSavePolicy != nil) != wantSavePolicy ||
 			scope.sync && !reflect.DeepEqual(policies.SyncCheckPolicy, full.SyncCheckPolicy) ||
-			scope.save && !reflect.DeepEqual(policies.DraftSavePolicy, full.DraftSavePolicy) {
+			wantSavePolicy && !reflect.DeepEqual(policies.DraftSavePolicy, full.DraftSavePolicy) {
 			t.Fatalf("--for %s policies: sync=%+v draft=%+v", scope.selector, policies.SyncCheckPolicy, policies.DraftSavePolicy)
 		}
 	}

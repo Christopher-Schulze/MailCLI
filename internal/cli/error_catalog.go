@@ -65,6 +65,8 @@ func buildErrorCatalog() []errorCatalogEntry {
 		} else if runtime.GOOS == "linux" {
 			commands = slices.DeleteFunc(slices.Clone(commands), func(command string) bool { return !slices.Contains(allCommands, command) })
 			switch definition.Code {
+			case "account_disabled":
+				definition.Meaning = "The target Linux account profile is disabled."
 			case "account_not_found", "account_binding_changed":
 				commands = append(commands, "accounts.setup", "accounts.authorize", "accounts.remove")
 			case "account_configuration_failed", "account_credential_missing", "account_credential_unlock_required",
@@ -169,6 +171,8 @@ func catalogRecovery(command, code string) *errorCatalogRecovery {
 		return fromRuntime(guidance.Recovery)
 	}
 	switch {
+	case runtime.GOOS == "linux" && code == "restore_quarantine":
+		return fromRuntime(linuxRestoreRecovery())
 	case code == "draft_revision_conflict":
 		return fromRuntime(draftInspectRecovery("REF", true))
 	case slices.Contains([]string{"draft_revision_unavailable", "smtp_source_invalid"}, code),

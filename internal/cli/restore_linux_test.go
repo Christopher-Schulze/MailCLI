@@ -210,7 +210,7 @@ func TestLinuxMirrorRestoreDiagnosesDamagedLocalData(t *testing.T) {
 		t.Fatal(err)
 	}
 	ca := filepath.Join(source, "mirror-ca.pem")
-	for _, fault := range []string{"missing and corrupt objects", "corrupt database", "future database schema"} {
+	for _, fault := range []string{"missing and corrupt objects", "corrupt database", "future database schema", "invalid restore marker"} {
 		t.Run(fault, func(t *testing.T) {
 			restored := coldRestoreLinuxFixture(t, source)
 			mirror := filepath.Join(restored, "data", "mailcli", "mirror")
@@ -240,7 +240,7 @@ func TestLinuxMirrorRestoreDiagnosesDamagedLocalData(t *testing.T) {
 				offlineLinuxJSON(t, restored, ca, 0, false, "sync", "--index-only", "--rebuild-index")
 				diagnosis := offlineLinuxJSON(t, restored, ca, 0, true, "doctor", "--account", account)
 				if !slices.ContainsFunc(diagnosis.Data.Checks, func(c mail.Check) bool {
-					return c.Name == "account/"+identity.AccountID+"/sources" && c.Status == "warn" &&
+					return c.Name == "account/"+account+"/sources" && c.Status == "warn" &&
 						strings.Contains(c.Detail, "1 missing, 1 corrupt")
 				}) {
 					t.Fatalf("local diagnostics did not report the corrupted and missing coverage: %+v", diagnosis.Data.Checks)
@@ -263,6 +263,23 @@ func TestLinuxMirrorRestoreDiagnosesDamagedLocalData(t *testing.T) {
 				if err := db.Close(); err != nil || setErr != nil {
 					t.Fatalf("set future schema: %v / %v", setErr, err)
 				}
+			case "invalid restore marker":
+				marker := filepath.Join(restored, "data", "mailcli", "restore.pending")
+				if err := os.WriteFile(marker, []byte("invalid fixture marker\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				diagnosis := offlineLinuxJSON(t, restored, ca, 1, false, "doctor", "--live", "--account", account)
+				if diagnosis.Error == nil || diagnosis.Error.Code != "restore_quarantine" ||
+					!hasLinuxDoctorCheck(diagnosis, "restore", "fail") || slices.ContainsFunc(diagnosis.Data.Checks, func(c mail.Check) bool {
+					return c.Name == "mirror" || strings.HasPrefix(c.Name, "account/")
+				}) {
+					t.Fatalf("invalid restore marker did not stop the live probe at the typed diagnosis: %+v", diagnosis)
+				}
+				if diagnosis.Next == nil || diagnosis.Next.Do != "check_state" || diagnosis.Next.Command != "doctor" ||
+					!slices.Equal(diagnosis.Next.Args, []string{"--json"}) || diagnosis.Error.Guidance == nil || diagnosis.Error.Guidance.ReplayAllowed {
+					t.Fatalf("unsafe restore recovery advice: %+v", diagnosis.Next)
+				}
+				return
 			}
 			before := restoreFixtureDigest(t, databasePath)
 			diagnosis := offlineLinuxJSON(t, restored, ca, 1, true, "doctor", "--account", account)

@@ -19,7 +19,10 @@ import (
 	"mailcli/internal/mailref"
 )
 
-const linuxListCursorVersion = 4
+const (
+	linuxListCursorVersion     = 4
+	linuxInventoryFreshnessAge = 24 * time.Hour
+)
 
 func (gateway *LinuxReadGateway) readProfiles(accountRef string) ([]accounts.Account, error) {
 	if accountRef == "" {
@@ -114,48 +117,54 @@ AND m.mailbox_id = b.id AND m.present = 1`, accountID, name).Scan(&row.LocalMess
 	return classifyMirrorError(err)
 }
 
-func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, accountRef string) ([]LinuxMirrorMailbox, error) {
+func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, accountRef string) ([]LinuxMirrorMailbox, int, error) {
 	if strings.HasPrefix(selector, "mbx_") {
 		box, err := mailref.DecodeMailbox(selector)
 		if err != nil || !mailref.ValidUUID(box.AccountID) {
-			return nil, mirrorInvalidReference("supply a valid Linux mailbox reference")
+			return nil, 0, mirrorInvalidReference("supply a valid Linux mailbox reference")
 		}
 		if accountRef != "" {
 			required, err := gateway.readProfiles(accountRef)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			if required[0].ID != box.AccountID {
-				return nil, &mail.ValidationError{Message: "mailbox ref does not belong to --account"}
+				return nil, 0, &mail.ValidationError{Message: "mailbox ref does not belong to --account"}
 			}
 		}
 		accountRef, err = mailref.EncodeAccount(box.AccountID)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	profiles, err := gateway.readProfiles(accountRef)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var boxes []LinuxMirrorMailbox
-	matches := 0
+	matches, scoped := 0, 0
 	for _, profile := range profiles {
 		if accountRef == "" && !profile.Enabled {
 			continue
 		}
+		if selector == "" {
+			scoped++
+		}
 		catalog, err := gateway.store.cachedMirrorCatalog(ctx, profile.ID)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		entry, err := recentMirrorMailbox(profile, catalog, selector)
 		if errors.Is(err, ErrLinuxMirrorNotFound) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		matches++
+		if selector != "" {
+			scoped++
+		}
 		if !entry.Selected {
 			continue
 		}
@@ -164,7 +173,7 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if box.Selectable {
 			boxes = append(boxes, box)
@@ -172,11 +181,11 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 	}
 	if selector != "" && matches != 1 {
 		if matches == 0 {
-			return nil, operationError("not_found", "the selected mailbox is absent from the Linux mirror catalog")
+			return nil, 0, operationError("not_found", "the selected mailbox is absent from the Linux mirror catalog")
 		}
-		return nil, &mail.ValidationError{Message: "mailbox selection matches more than one account; pass --account"}
+		return nil, 0, &mail.ValidationError{Message: "mailbox selection matches more than one account; pass --account"}
 	}
-	return boxes, nil
+	return boxes, scoped, nil
 }
 
 func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.ListMessagesRequest) (mail.MessagePage, error) {
@@ -187,7 +196,7 @@ func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.
 	if err := gateway.load(ctx); err != nil {
 		return page, err
 	}
-	boxes, err := gateway.listMailboxes(ctx, request.MailboxRef, request.AccountRef)
+	boxes, scoped, err := gateway.listMailboxes(ctx, request.MailboxRef, request.AccountRef)
 	if err != nil {
 		return page, err
 	}
@@ -221,6 +230,7 @@ func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.
 		return page, err
 	}
 	if len(boxes) == 0 {
+		page.LocalCoverage = linuxListCoverage(boxes, scoped, time.Now())
 		return page, nil
 	}
 	clause, args := "", []any{string(selected)}
@@ -242,7 +252,47 @@ WHERE m.present = 1`+clause+` ORDER BY m.internal_date DESC, m.mailbox_id DESC, 
 	if err != nil {
 		return page, classifyMirrorError(err)
 	}
-	return gateway.readListPage(rows, byID, request.Limit, fingerprint)
+	page, err = gateway.readListPage(rows, byID, request.Limit, fingerprint)
+	page.LocalCoverage = linuxListCoverage(boxes, scoped, time.Now())
+	return page, err
+}
+
+func linuxListCoverage(boxes []LinuxMirrorMailbox, scoped int, now time.Time) *mail.MessageListCoverage {
+	coverage := &mail.MessageListCoverage{ScopedInventories: scoped}
+	var oldest time.Time
+	for _, box := range boxes {
+		if box.ObservedAt == nil || *box.ObservedAt <= 0 {
+			continue
+		}
+		observed := time.Unix(*box.ObservedAt, 0).UTC()
+		if observed.After(now) {
+			continue
+		}
+		coverage.ObservedInventories++
+		if box.Inventory.Complete {
+			coverage.CompleteInventories++
+		}
+		if oldest.IsZero() || observed.Before(oldest) {
+			oldest = observed
+		}
+	}
+	if oldest.IsZero() {
+		coverage.State = "unobserved"
+		return coverage
+	}
+	age := now.Sub(oldest)
+	seconds := int64(age / time.Second)
+	coverage.AgeSeconds = &seconds
+	coverage.OldestObservedAt = oldest.Format(time.RFC3339)
+	switch {
+	case coverage.CompleteInventories < scoped:
+		coverage.State = "partial"
+	case age > linuxInventoryFreshnessAge:
+		coverage.State = "stale"
+	default:
+		coverage.State = "fresh"
+	}
+	return coverage
 }
 
 const mirrorReadRowColumns = `m.account_id, m.mailbox_id, m.uid_validity, m.uid, m.internal_date,

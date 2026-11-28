@@ -251,7 +251,8 @@ func (builder *outputSchemaBuilder) structFields(value reflect.Type) ([]outputNo
 			continue
 		}
 		if !linuxMirrorAvailable && ((value == reflect.TypeFor[mail.SyncResult]() && name == "linux") ||
-			(value == reflect.TypeFor[mail.MailboxDelta]() && (name == "linux" || name == "identity_matches"))) {
+			(value == reflect.TypeFor[mail.MailboxDelta]() && (name == "linux" || name == "identity_matches")) ||
+			(value == reflect.TypeFor[messageListPageProjection]() && name == "local_coverage")) {
 			continue
 		}
 		fieldType := outputFieldType(value, name, field.Type)

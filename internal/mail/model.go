@@ -942,8 +942,19 @@ type Message struct {
 }
 
 type MessagePage struct {
-	Messages   []MessageSummary `json:"messages"`
-	NextCursor string           `json:"next_cursor,omitempty"`
+	Messages      []MessageSummary     `json:"messages"`
+	NextCursor    string               `json:"next_cursor,omitempty"`
+	LocalCoverage *MessageListCoverage `json:"local_coverage,omitempty"`
+}
+
+// MessageListCoverage describes the recorded local inventories for a list scope.
+type MessageListCoverage struct {
+	State               string `json:"state"`
+	ScopedInventories   int    `json:"scoped_inventories"`
+	ObservedInventories int    `json:"observed_inventories"`
+	CompleteInventories int    `json:"complete_inventories"`
+	OldestObservedAt    string `json:"oldest_observed_at,omitempty"`
+	AgeSeconds          *int64 `json:"age_seconds,omitempty"`
 }
 
 type MessageThreadRequest struct {
