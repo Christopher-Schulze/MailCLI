@@ -1,6 +1,7 @@
 package credentials
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -340,8 +342,42 @@ func TestSecretServiceNativeRejectsForeignUser(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
+	socket := filepath.Join(root, "foreign-test-bus")
+	broker := exec.CommandContext(ctx, "dbus-daemon", "--session", "--nofork", "--nopidfile",
+		"--address=unix:path="+socket, "--print-address=1")
+	startup, err := broker.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.Start(); err != nil {
+		if closeErr := startup.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		var exit *exec.ExitError
+		if err := broker.Wait(); err != nil && !errors.As(err, &exit) {
+			t.Error(err)
+		}
+	}()
+	line, err := bufio.NewReader(startup).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := strings.TrimSpace(line)
+	if err := os.Chmod(socket, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
+	// The owner can complete D-Bus authentication. This bus deliberately has
+	// no keyring so the other user must be rejected before service discovery.
+	if _, err := connectLocalBus(ctx); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("own-user control could not reach the fixture bus: %v", err)
+	}
 	child := exec.CommandContext(ctx, "sudo", "-n", "-u", "nobody", "--", "env",
-		"DBUS_SESSION_BUS_ADDRESS="+os.Getenv("DBUS_SESSION_BUS_ADDRESS"),
+		"DBUS_SESSION_BUS_ADDRESS="+address,
 		"MAILCLI_TEST_KEYRING_FOREIGN_PROBE=1", childExecutable, "-test.run=^TestSecretServiceNativeForeignProbeProcess$")
 	if output, err := child.CombinedOutput(); err != nil {
 		t.Fatalf("foreign user probe: %v\n%s", err, output)
@@ -352,7 +388,7 @@ func TestSecretServiceNativeForeignProbeProcess(t *testing.T) {
 	if os.Getenv("MAILCLI_TEST_KEYRING_FOREIGN_PROBE") != "1" {
 		return
 	}
-	if _, err := connectLocalBus(context.Background()); !errors.Is(err, ErrUntrustedBus) && !errors.Is(err, ErrServiceConnection) {
+	if _, err := connectLocalBus(context.Background()); !errors.Is(err, ErrUntrustedBus) {
 		t.Fatalf("foreign process could use another user's session: %v", err)
 	}
 }
