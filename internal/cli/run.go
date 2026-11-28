@@ -371,6 +371,12 @@ func Run(
 	stdout = trackedStdout
 	stderr = trackedStderr
 
+	if contract, _ := commandContractForArgs(args); contract != nil && !commandAvailable(*contract) {
+		return failCommand(contract.ID, jsonOutput, &commandError{
+			code: "unsupported_platform", message: "command is unavailable on Linux. Run mailcli capabilities for supported commands.",
+		}, stdout, stderr)
+	}
+
 	if profile, known := mailService.StoreProfile(); known {
 		invocationStoreProfile = &profile
 		defer func() { invocationStoreProfile = nil }()
@@ -499,7 +505,7 @@ func RequiresMailService(args []string) bool {
 		return false
 	}
 	contract, commandArgs := commandContractForArgs(args)
-	return contract != nil && !helpOnly(commandArgs) && commandRequiresMailService(*contract, commandArgs)
+	return contract != nil && commandAvailable(*contract) && !helpOnly(commandArgs) && commandRequiresMailService(*contract, commandArgs)
 }
 
 func RequiresSignalContext(args []string) bool {
@@ -508,7 +514,7 @@ func RequiresSignalContext(args []string) bool {
 		return false
 	}
 	contract, commandArgs := commandContractForArgs(args)
-	if contract == nil || helpOnly(commandArgs) {
+	if contract == nil || !commandAvailable(*contract) || helpOnly(commandArgs) {
 		return false
 	}
 	return commandNeedsSignalFor(*contract) || commandRequiresMailService(*contract, commandArgs)
@@ -520,7 +526,7 @@ func RequiresMainThread(args []string) bool {
 		return false
 	}
 	contract, commandArgs := commandContractForArgs(args)
-	return contract != nil && !helpOnly(commandArgs) && commandNeedsMainThreadFor(*contract)
+	return contract != nil && commandAvailable(*contract) && !helpOnly(commandArgs) && commandNeedsMainThreadFor(*contract)
 }
 
 func draftReconcileCommandRequired(args []string) bool {

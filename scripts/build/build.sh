@@ -5,6 +5,24 @@ MAILCLI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${MAILCLI_ROOT}/scripts/utils/check-go-toolchain.sh"
 check_go_toolchain "${MAILCLI_ROOT}"
 MAILCLI_BINARY_OUTPUT="${MAILCLI_BUILD_OUTPUT:-${MAILCLI_ROOT}/bin/mailcli}"
+MAILCLI_BUILD_OS="${GOOS:-$(go env GOHOSTOS)}"
+
+case "${MAILCLI_BUILD_OS}" in
+  linux)
+    # At the platform boundary stage only CLI discovery is available. The
+    # Linux store build will select its SQLite toolchain when wired in.
+    CGO_ENABLED=0 GOOS=linux go -C "${MAILCLI_ROOT}" build -mod=readonly \
+      -buildvcs=false -trimpath -ldflags='-s -w' -o "${MAILCLI_BINARY_OUTPUT}" ./cmd/mailcli
+    file "${MAILCLI_BINARY_OUTPUT}"
+    exit 0
+    ;;
+  darwin)
+    ;;
+  *)
+    printf 'Unsupported build target: %s\n' "${MAILCLI_BUILD_OS}" >&2
+    exit 2
+    ;;
+esac
 
 mkdir -p "$(dirname "${MAILCLI_BINARY_OUTPUT}")"
 # go build leaves an up-to-date output untouched, which would keep a binary

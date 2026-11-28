@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -195,6 +196,23 @@ func capabilities() (capabilityManifest, error) {
 	if err != nil {
 		return capabilityManifest{}, err
 	}
+	if runtime.GOOS == "linux" {
+		return capabilityManifest{
+			SchemaVersion: capabilitySchemaVersion,
+			Name:          name,
+			Version:       version,
+			Commands:      commands,
+			Limits: capabilityLimits{
+				Platform:     runtime.GOOS,
+				Architecture: runtime.GOARCH,
+				selectedRefs: []string{
+					"platform", "architecture", "background_process", "owns_mail_index",
+					"visible_compose_handoff", "visible_attachment_handoff",
+				},
+			},
+		}, nil
+	}
+
 	imapContract := imapclient.OperationContracts()
 	manifest := capabilityManifest{
 		SchemaVersion: capabilitySchemaVersion,
@@ -422,6 +440,13 @@ func runCapabilityErrors(spec string, selectors repeatableStringFlag, otherView 
 		}
 	}
 	catalog := errorCatalog()
+	if runtime.GOOS == "linux" {
+		commands, err := publishedCommandCapabilities()
+		if err != nil {
+			return failCommand("capabilities", jsonOutput, err, stdout, stderr)
+		}
+		catalog = errorCatalogFor(commands)
+	}
 	scoped := len(selectors) == 1
 	if scoped {
 		selected, err := resolveCapabilityCommands(selectors[0])

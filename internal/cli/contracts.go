@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -59,7 +60,11 @@ func commandRequiresMailService(contract commandContract, args []string) bool {
 }
 
 func commandIsPublished(contract commandContract) bool {
-	return contract.published
+	return contract.published && commandAvailable(contract)
+}
+
+func commandAvailable(contract commandContract) bool {
+	return runtime.GOOS != "linux" || contract.ID == "capabilities" || contract.ID == "version"
 }
 
 func commandNeedsSignalFor(contract commandContract) bool {
@@ -607,7 +612,7 @@ func commandFamilyChoices(family string) []string {
 	prefix := family + "."
 	choices := make([]string, 0)
 	for _, contract := range commandContracts {
-		if !strings.HasPrefix(contract.ID, prefix) {
+		if !commandAvailable(contract) || !strings.HasPrefix(contract.ID, prefix) {
 			continue
 		}
 		choice := strings.TrimPrefix(contract.ID, prefix)
@@ -621,7 +626,7 @@ func commandFamilyChoices(family string) []string {
 func commandFamilyContract(family string) *commandContract {
 	prefix := family + "."
 	for index := range commandContracts {
-		if strings.HasPrefix(commandContracts[index].ID, prefix) {
+		if commandAvailable(commandContracts[index]) && strings.HasPrefix(commandContracts[index].ID, prefix) {
 			return &commandContracts[index]
 		}
 	}
@@ -647,6 +652,9 @@ func commandRootContracts() []commandContract {
 	roots := make([]commandContract, 0, len(commandContracts))
 	seen := make(map[string]struct{}, len(commandContracts))
 	for _, contract := range commandContracts {
+		if !commandAvailable(contract) {
+			continue
+		}
 		parts := strings.SplitN(contract.ID, ".", 2)
 		if _, exists := seen[parts[0]]; exists {
 			continue

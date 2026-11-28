@@ -18,7 +18,6 @@ import (
 	"mailcli/internal/cli"
 	"mailcli/internal/keychain"
 	"mailcli/internal/mail"
-	"mailcli/internal/mailapp"
 	"mailcli/internal/mailstore"
 	"mailcli/internal/transport/imapclient"
 	"mailcli/internal/transport/smtpclient"
@@ -26,12 +25,6 @@ import (
 
 func main() {
 	os.Exit(run())
-}
-
-func run() int {
-	return runWithFallbackFactory(func() mail.FallbackGateway {
-		return mailapp.NewClient()
-	})
 }
 
 func runWithFallbackFactory(newFallback func() mail.FallbackGateway) int {

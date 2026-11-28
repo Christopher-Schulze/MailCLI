@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package cli
 
@@ -9,6 +9,8 @@ import (
 )
 
 var osStdin = os.Stdin
+
+func isTerminal(_ int) bool { return false }
 
 func readPasswordLine(ctx context.Context, prompt string) (string, error) {
 	if err := ctx.Err(); err != nil {

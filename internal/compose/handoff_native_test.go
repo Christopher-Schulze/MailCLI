@@ -17,7 +17,7 @@ func TestHandoffSuccessWithoutAppKit(t *testing.T) {
 		return `{"ok":true,"opened":true,"mail_application":"com.apple.mail","dispatched":true}`, nil
 	}
 
-	result, err := Handoff(context.Background(), Request{Recipients: []string{"a@example.com"}})
+	result, err := handoffWithDispatch(context.Background(), Request{Recipients: []string{"a@example.com"}}, nil)
 	if err != nil {
 		t.Fatalf("Handoff() error = %v", err)
 	}
@@ -40,7 +40,7 @@ func TestHandoffNormalizesEmptyCollectionsForNativeContract(t *testing.T) {
 		return `{"ok":true,"opened":true,"mail_application":"com.apple.mail","dispatched":true}`, nil
 	}
 
-	if _, err := Handoff(context.Background(), Request{}); err != nil {
+	if _, err := handoffWithDispatch(context.Background(), Request{}, nil); err != nil {
 		t.Fatalf("Handoff() error = %v", err)
 	}
 }
@@ -58,7 +58,7 @@ func TestHandoffEscapesEmbeddedNULBeforeNativeCall(t *testing.T) {
 		return `{"ok":true,"opened":true,"dispatched":true}`, nil
 	}
 
-	if _, err := Handoff(context.Background(), Request{Subject: "before\x00after"}); err != nil {
+	if _, err := handoffWithDispatch(context.Background(), Request{Subject: "before\x00after"}, nil); err != nil {
 		t.Fatalf("Handoff() error = %v", err)
 	}
 }
@@ -70,7 +70,7 @@ func TestHandoffNativeErrorWithoutAppKit(t *testing.T) {
 		return "", context.DeadlineExceeded
 	}
 
-	if _, err := Handoff(context.Background(), Request{Recipients: []string{"a@example.com"}}); err != context.DeadlineExceeded {
+	if _, err := handoffWithDispatch(context.Background(), Request{Recipients: []string{"a@example.com"}}, nil); err != context.DeadlineExceeded {
 		t.Errorf("Handoff() error = %v, want deadline", err)
 	}
 }
@@ -82,7 +82,7 @@ func TestHandoffNativeFailureJSONWithoutAppKit(t *testing.T) {
 		return `{"ok":false,"code":"compose_failed","message":"native failed"}`, nil
 	}
 
-	_, err := Handoff(context.Background(), Request{Recipients: []string{"a@example.com"}})
+	_, err := handoffWithDispatch(context.Background(), Request{Recipients: []string{"a@example.com"}}, nil)
 	if err == nil {
 		t.Fatal("Handoff() error = nil")
 	}

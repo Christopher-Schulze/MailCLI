@@ -6,8 +6,6 @@ import (
 	"os"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type updateReporter struct {
@@ -108,8 +106,7 @@ func writerIsTerminal(writer io.Writer) bool {
 	if !ok {
 		return false
 	}
-	_, err := unix.IoctlGetTermios(int(fileDescriptor), unix.TIOCGETA)
-	return err == nil
+	return isTerminal(int(fileDescriptor))
 }
 
 func writerFileDescriptor(writer io.Writer) (uintptr, bool) {

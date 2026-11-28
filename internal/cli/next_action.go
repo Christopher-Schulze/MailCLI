@@ -99,7 +99,6 @@ var terminalWhy = map[string]string{
 	"message_already_trashed":        "The message is already in Trash; nothing to do.",
 	"compose_automation_unsupported": "Scripted Mail compose is unavailable; use drafts create and drafts send, or drafts handoff.",
 	"update_unsupported_platform":    "Self-update supports only macOS on Apple silicon; stop.",
-	"unsupported_platform":           "This platform cannot provide the required safe file access; stop.",
 }
 
 // boundedWhy keeps next.why to one line of at most 120 runes.

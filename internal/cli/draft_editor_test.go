@@ -9,11 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 	"mailcli/internal/mail"
@@ -37,43 +37,6 @@ func TestDraftEditorUsesInjectedWriters(t *testing.T) {
 			}
 		})
 	}
-}
-
-func openEditorTestTerminal(t *testing.T) (*os.File, *os.File) {
-	t.Helper()
-	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := master.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-			t.Error(err)
-		}
-	})
-	for _, request := range []uint{unix.TIOCPTYGRANT, unix.TIOCPTYUNLK} {
-		if err := unix.IoctlSetInt(int(master.Fd()), request, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var name [128]byte
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), unix.TIOCPTYGNAME, uintptr(unsafe.Pointer(&name[0])))
-	if errno != 0 {
-		t.Fatal(errno)
-	}
-	end := bytes.IndexByte(name[:], 0)
-	if end < 1 {
-		t.Fatal("invalid PTY slave name")
-	}
-	slave, err := os.OpenFile(string(name[:end]), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := slave.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	return master, slave
 }
 
 func TestDraftEditorTerminalIOAndRestoration(t *testing.T) {
@@ -182,7 +145,7 @@ func TestDraftEditorTerminalHelperProcess(t *testing.T) {
 		return
 	}
 	root := os.Getenv("MAILCLI_TEST_EDITOR_ROOT")
-	initial, err := unix.IoctlGetTermios(0, unix.TIOCGETA)
+	initial, err := unix.IoctlGetTermios(0, editorTestGetTermios)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,12 +181,19 @@ func TestDraftEditorTerminalHelperProcess(t *testing.T) {
 			args = append(args, "--editor-arg="+argument)
 		}
 	}
-	code := Run(context.Background(), service, args, output, diagnostics)
+	var code int
+	if runtime.GOOS == "linux" {
+		// Exercise the real editor handler before Linux publishes draft commands.
+		// The public Linux dispatch guard has separate tests.
+		code = runDraftEdit(context.Background(), service, args[2:], output, diagnostics)
+	} else {
+		code = Run(context.Background(), service, args, output, diagnostics)
+	}
 	group, err := unix.IoctlGetInt(0, unix.TIOCGPGRP)
 	if err != nil || group != syscall.Getpgrp() {
 		t.Fatalf("foreground not restored: group=%d error=%v", group, err)
 	}
-	current, err := unix.IoctlGetTermios(0, unix.TIOCGETA)
+	current, err := unix.IoctlGetTermios(0, editorTestGetTermios)
 	if err != nil || *current != *initial {
 		t.Fatalf("terminal settings not restored: initial=%+v current=%+v error=%v", initial, current, err)
 	}

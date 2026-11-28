@@ -31,7 +31,9 @@ func embeddedCommandSchemaCatalog() (map[string]json.RawMessage, error) {
 func publishedCommandSchemaIDs() []string {
 	ids := make([]string, 0, len(commandContracts))
 	for _, contract := range commandContracts {
-		if commandIsPublished(contract) {
+		// Every artifact embeds the canonical schema set. Platform-specific
+		// discovery filters the catalog only after validating that set.
+		if contract.published {
 			ids = append(ids, contract.ID)
 		}
 	}

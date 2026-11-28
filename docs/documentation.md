@@ -1165,7 +1165,9 @@ HTML keeps a bounded semantic allowlist, removes active and remote resources and
 
 The supported product target is macOS on Apple silicon (`darwin/arm64`).
 The verified development host is macOS 15.6.1 with Mail 16.0 build 3826.700.81 and the exact Go version pinned in `go.mod`.
-SMTP and IMAP are independent of macOS, but there is no Linux or Windows credential backend, account configuration, message-discovery adapter or installer.
+The Linux development entry point starts without an account, graphical session or session keyring. Build it on Linux with the pinned Go toolchain using `scripts/build/build.sh`, then run `bin/mailcli help` and `bin/mailcli capabilities --json`. Use `GOOS=linux GOARCH=amd64` or `GOOS=linux GOARCH=arm64` to select a cross-build.
+The currently available Linux commands are `version` and `capabilities`, plus help. Known unavailable commands return `unsupported_platform` before opening the store, contacting a provider or launching an editor or compose process. The two visible Apple compose handoff commands are specific to macOS.
+Run `bash scripts/tests/run-linux-platform-tests.sh` with Go, Bash, jq and a terminal editor on a native Linux development host. The separate manual `linux-platform` GitHub Actions workflow runs this same command on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64) from a fresh checkout.
 The Keychain requires Darwin with CGO; other builds return `keychain_unsupported` for credential operations.
 
 | Operation | Mail.app process required | Remaining platform/data dependency |
