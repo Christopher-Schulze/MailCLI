@@ -2,6 +2,7 @@ package mailref
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -210,6 +211,23 @@ func (r *binaryReader) finish() error {
 		r.fail("binary ref has %d trailing bytes", len(r.data))
 	}
 	return r.err
+}
+
+// NewUUID builds a version 4 UUID in the canonical reference encoding.
+func NewUUID() (string, error) {
+	var raw [uuidRawBytes]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate mail identity: %w", err)
+	}
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	return formatUUID(raw[:]), nil
+}
+
+// ValidUUID reports whether value uses the canonical UUID encoding.
+func ValidUUID(value string) bool {
+	_, valid := parseCanonicalUUID(value)
+	return valid
 }
 
 func parseCanonicalUUID(value string) ([uuidRawBytes]byte, bool) {

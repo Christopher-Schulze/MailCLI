@@ -15,7 +15,7 @@ GOARCH="$(go env GOHOSTARCH)"
 export CGO_ENABLED=0 GOOS=linux GOARCH
 
 go build -mod=readonly ./...
-go test -mod=readonly -count=1 ./internal/compose
+go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths
 go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 
 TEST_ROOT="$(mktemp -d)"
