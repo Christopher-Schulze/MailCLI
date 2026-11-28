@@ -117,6 +117,9 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			contract.effectClass = "local-write"
 			contract.resultStates = []string{"resumable", "checked_complete", "checked_incomplete", "index_refreshed"}
 		}
+		contract.dependencies = append(contract.dependencies, commandDependency{
+			Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline,
+		})
 	}
 	if linuxMirrorAvailable && linuxReadCommand(contract.ID) {
 		contract.storeDependency = "linux-mail-store"
@@ -135,6 +138,11 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 				{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfOnlineSourceMissing},
 				{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfOnlineSourceMissing},
 			}
+		}
+		if len(contract.dependencies) != 0 {
+			contract.dependencies = append(contract.dependencies, commandDependency{
+				Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline,
+			})
 		}
 	}
 	return commandCapability{
@@ -235,6 +243,17 @@ var commandContracts = []commandContract{
 			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPConfigured},
 		},
 		resultStates: []string{"configured", "uncommitted"}, linuxOnly: true, published: true, requiresSignal: true,
+	},
+	{
+		ID: "accounts.authorize", helpDescription: "Authorize a Linux account with Google or Microsoft",
+		effectClass: "local-write", confirmation: "none", storeDependency: "account-config",
+		dependencies: []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionAlways},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPConfigured},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPConfigured},
+		},
+		resultStates: []string{"authorized", "uncommitted"}, linuxOnly: true, published: true, requiresSignal: true,
 	},
 	{
 		ID: "accounts.remove", helpDescription: "Disable an account and retire its owned credentials",
@@ -645,6 +664,8 @@ func init() {
 			commandContracts[index].familyHandler = runAccounts
 		case "accounts.setup":
 			commandContracts[index].handler = runPlatformAccountsSetup
+		case "accounts.authorize":
+			commandContracts[index].handler = runPlatformAccountsAuthorize
 		case "accounts.remove":
 			commandContracts[index].handler = runPlatformAccountsRemove
 		case "mailboxes.list":

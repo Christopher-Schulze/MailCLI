@@ -1,0 +1,272 @@
+package mailoauth
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestGoogleOAuthLoopbackBindsStateIssuerAndPKCE(t *testing.T) {
+	var requests atomic.Int32
+	var challenge atomic.Pointer[string]
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		if err := request.ParseForm(); err != nil {
+			t.Error(err)
+			return
+		}
+		verifier := sha256.Sum256([]byte(request.Form.Get("code_verifier")))
+		if request.Method != http.MethodPost || request.Form.Get("client_id") != "fixture.apps.googleusercontent.com" ||
+			request.Form.Get("grant_type") != "authorization_code" || request.Form.Get("code") != "valid-one-time-code" ||
+			challenge.Load() == nil || base64.RawURLEncoding.EncodeToString(verifier[:]) != *challenge.Load() ||
+			!strings.HasPrefix(request.Form.Get("redirect_uri"), "http://127.0.0.1:") {
+			t.Error("the provider did not receive the bound credential exchange")
+		}
+		fixtureOAuthToken(t, writer)
+	}))
+	t.Cleanup(server.Close)
+	provider := fixtureGoogleOAuth(t, server)
+	var callback string
+	token, err := provider.Authorize(t.Context(), AuthorizationRequest{LoginHint: "reader@example.invalid"}, func(action Challenge) error {
+		authorization, err := url.Parse(action.URL)
+		if err != nil {
+			return err
+		}
+		values := authorization.Query()
+		encodedChallenge := values.Get("code_challenge")
+		challenge.Store(&encodedChallenge)
+		callback = values.Get("redirect_uri")
+		if values.Get("scope") != googleMailScope || values.Get("code_challenge_method") != "S256" ||
+			values.Get("access_type") != "offline" || values.Get("login_hint") != "reader@example.invalid" || action.CallbackPort == 0 {
+			return errors.New("the browser authorization omitted required parameters")
+		}
+		state := values.Get("state")
+		for _, invalid := range []url.Values{
+			{"state": {"wrong-state"}, "code": {"bad"}},
+			{"state": {state}, "code": {"bad"}, "iss": {"https://other.example.invalid"}},
+			{"state": {state, state}, "code": {"bad"}},
+			{"state": {state}, "code": {"bad", "duplicate"}},
+		} {
+			if err := fixtureOAuthCallback(callback, invalid, http.StatusBadRequest); err != nil {
+				return err
+			}
+		}
+		if requests.Load() != 0 {
+			return errors.New("an unverified callback sent the authorization code to the provider")
+		}
+		return fixtureOAuthCallback(callback, url.Values{"state": {state}, "iss": {provider.Issuer()}, "code": {"valid-one-time-code"}}, http.StatusOK)
+	})
+	if err != nil || token == nil || token.AccessToken != "fixture-access-token" || token.RefreshToken != "fixture-refresh-token" || requests.Load() != 1 {
+		t.Fatalf("expected one qualified token exchange: %v, requests=%d", err, requests.Load())
+	}
+	if err := fixtureOAuthCallback(callback, url.Values{}, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGoogleOAuthDenialCancellationAndRedirect(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		callback string
+		cancel   bool
+		redirect bool
+		want     string
+	}{
+		{"denied", "denied", false, false, CodeDenied},
+		{"canceled", "", true, false, ""},
+		{"expired or used", "valid", false, false, CodeReauthorizationRequired},
+		{"redirect", "valid", false, true, CodeUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests, redirected atomic.Int32
+			sink := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Add(1) }))
+			t.Cleanup(sink.Close)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				requests.Add(1)
+				if test.redirect {
+					http.Redirect(writer, request, sink.URL, http.StatusTemporaryRedirect)
+					return
+				}
+				writer.Header().Set("Content-Type", "application/json")
+				writer.WriteHeader(http.StatusBadRequest)
+				if err := json.NewEncoder(writer).Encode(map[string]string{"error": "invalid_grant", "error_description": "secret-visible-only-to-provider"}); err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(server.Close)
+			provider := fixtureGoogleOAuth(t, server)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, err := provider.Authorize(ctx, AuthorizationRequest{}, func(action Challenge) error {
+				if test.cancel {
+					cancel()
+					return nil
+				}
+				address, err := url.Parse(action.URL)
+				if err != nil {
+					return err
+				}
+				values := url.Values{"state": {address.Query().Get("state")}}
+				if test.callback == "denied" {
+					values.Set("error", "access_denied")
+				} else {
+					values.Set("code", "valid")
+				}
+				return fixtureOAuthCallback(address.Query().Get("redirect_uri"), values, http.StatusOK)
+			})
+			var outcome *Error
+			if test.cancel {
+				if !errors.Is(err, context.Canceled) || requests.Load() != 0 {
+					t.Fatalf("canceled consent reached the provider: %v", err)
+				}
+			} else if !errors.As(err, &outcome) || outcome.Code != test.want {
+				t.Fatalf("OAuth result has wrong error code: %v, want %s", err, test.want)
+			}
+			if redirected.Load() != 0 || (test.callback == "denied" && requests.Load() != 0) || strings.Contains(err.Error(), "secret-visible-only-to-provider") {
+				t.Fatalf("authorization crossed an untrusted boundary, leaked a provider response, or exchanged a denied code: %v", err)
+			}
+		})
+	}
+}
+
+func TestMicrosoftOAuthDeviceHonorsSlowDown(t *testing.T) {
+	var polls atomic.Int32
+	var first atomic.Int64
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if err := request.ParseForm(); err != nil {
+			t.Error(err)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		if request.URL.Path == "/device" {
+			if request.Form.Get("scope") != "offline_access "+microsoftIMAPScope+" "+microsoftSMTPScope {
+				t.Error("device authorization scopes differ from the selected protocols")
+			}
+			if err := json.NewEncoder(writer).Encode(map[string]any{"device_code": "device-fixture", "user_code": "ABCD-EFGH",
+				"verification_uri": "https://www.microsoft.com/devicelogin", "expires_in": 30, "interval": 1}); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if request.Form.Get("device_code") != "device-fixture" || request.Form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" {
+			t.Error("polling was not bound to the original device challenge")
+		}
+		if polls.Add(1) == 1 {
+			first.Store(time.Now().UnixNano())
+			writer.WriteHeader(http.StatusBadRequest)
+			if err := json.NewEncoder(writer).Encode(map[string]string{"error": "slow_down"}); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if elapsed := time.Since(time.Unix(0, first.Load())); elapsed < 5500*time.Millisecond {
+			t.Errorf("provider slow_down did not extend the poll interval: %v", elapsed)
+		}
+		fixtureOAuthToken(t, writer)
+	}))
+	t.Cleanup(server.Close)
+	provider, err := New(Microsoft, Registration{ClientID: "11111111-1111-4111-8111-111111111111"}, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.config.Endpoint.DeviceAuthURL = server.URL + "/device"
+	provider.config.Endpoint.TokenURL = server.URL + "/token"
+	provider.httpClient = server.Client()
+	token, err := provider.Authorize(t.Context(), AuthorizationRequest{}, func(action Challenge) error {
+		if action.UserCode != "ABCD-EFGH" || action.URL != "https://www.microsoft.com/devicelogin" || action.CallbackPort != 0 {
+			return errors.New("device challenge did not preserve its bounded user instructions")
+		}
+		return nil
+	})
+	if err != nil || token == nil || token.RefreshToken != "fixture-refresh-token" || polls.Load() != 2 {
+		t.Fatalf("device authorization failed: %v; polls=%d", err, polls.Load())
+	}
+}
+
+func TestMicrosoftOAuthDeviceRejectsUntrustedLinksAndStopsOnExpiry(t *testing.T) {
+	for _, test := range []struct {
+		name, verification, want string
+		shown                    bool
+	}{
+		{"untrusted verification origin", "https://www.microsoft.com.example.invalid/devicelogin", CodeUnavailable, false},
+		{"valid challenge expires before a poll", "https://www.microsoft.com/devicelogin", CodeExpired, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var polls atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path == "/token" {
+					polls.Add(1)
+					fixtureOAuthToken(t, writer)
+					return
+				}
+				writer.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(writer).Encode(map[string]any{"device_code": "short-lived-device-fixture", "user_code": "ABCD",
+					"verification_uri": test.verification, "expires_in": 1, "interval": 5}); err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(server.Close)
+			provider, err := New(Microsoft, Registration{ClientID: "11111111-1111-4111-8111-111111111111"}, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider.config.Endpoint.DeviceAuthURL = server.URL + "/device"
+			provider.config.Endpoint.TokenURL = server.URL + "/token"
+			provider.httpClient = server.Client()
+			var shown bool
+			_, err = provider.Authorize(t.Context(), AuthorizationRequest{}, func(Challenge) error {
+				shown = true
+				return nil
+			})
+			var outcome *Error
+			if !errors.As(err, &outcome) || outcome.Code != test.want || shown != test.shown || polls.Load() != 0 {
+				t.Fatalf("unexpected device outcome: %v, shown=%t, polls=%d", err, shown, polls.Load())
+			}
+		})
+	}
+}
+
+func fixtureGoogleOAuth(t *testing.T, server *httptest.Server) Provider {
+	t.Helper()
+	provider, err := New(Google, Registration{ClientID: "fixture.apps.googleusercontent.com"}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.config.Endpoint.TokenURL = server.URL
+	provider.httpClient = server.Client()
+	return provider
+}
+
+func fixtureOAuthToken(t *testing.T, writer http.ResponseWriter) {
+	t.Helper()
+	writer.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(writer).Encode(map[string]any{"access_token": "fixture-access-token", "refresh_token": "fixture-refresh-token",
+		"token_type": "Bearer", "expires_in": 3600}); err != nil {
+		t.Error(err)
+	}
+}
+
+func fixtureOAuthCallback(address string, values url.Values, expected int) error {
+	client := &http.Client{Timeout: 2 * time.Second}
+	response, err := client.Get(address + "?" + values.Encode())
+	if expected == 0 && err != nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != expected {
+		return errors.Join(fmt.Errorf("callback status %d, want %d", response.StatusCode, expected), response.Body.Close())
+	}
+	return response.Body.Close()
+}

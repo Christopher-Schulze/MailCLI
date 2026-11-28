@@ -251,6 +251,10 @@ func linuxMailReadiness(ctx context.Context, profile accounts.Account, kind cred
 			ImplicitTLS: endpoint.TLSMode == accounts.TLSImplicit,
 		})
 	}
+	return linuxTransportReadiness(err)
+}
+
+func linuxTransportReadiness(err error) accounts.LegReadiness {
 	if err == nil {
 		return accounts.LegReadiness{State: accounts.LegReady}
 	}

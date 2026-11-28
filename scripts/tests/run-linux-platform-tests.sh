@@ -15,7 +15,7 @@ GOARCH="$(go env GOHOSTARCH)"
 export CGO_ENABLED=0 GOOS=linux GOARCH
 
 go build -mod=readonly ./...
-go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials
+go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials ./internal/mailoauth
 go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 go test -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
 go test -mod=readonly -count=1 ./internal/transport/imapclient -run '^TestMirrorIMAP'

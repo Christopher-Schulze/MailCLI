@@ -10,6 +10,7 @@ import (
 	"mailcli/internal/accounts"
 	"mailcli/internal/credentials"
 	"mailcli/internal/mail"
+	"mailcli/internal/mailoauth"
 	"mailcli/internal/mailref"
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
@@ -208,6 +209,10 @@ func linuxAccountFailure(cause error) error {
 	var commandFailure *commandError
 	if errors.As(cause, &commandFailure) {
 		return commandFailure
+	}
+	var oauthFailure *mailoauth.Error
+	if errors.As(cause, &oauthFailure) {
+		return &commandError{code: oauthFailure.Code, message: oauthFailure.Message}
 	}
 	var publication *privatefile.PublicationError
 	result := &commandError{code: "account_configuration_failed", message: "account configuration could not be read or saved", cause: cause}

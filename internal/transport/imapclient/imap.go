@@ -2,13 +2,12 @@
 // direct mailbox reads, mutations and the Sent copy of a sent message.
 //
 // It provides a per-account pooled session (implicit TLS on the configured
-// port, LOGIN with quoted credentials, optional UTF8=ACCEPT) and these
+// port or verified STARTTLS, LOGIN or XOAUTH2, optional UTF8=ACCEPT) and these
 // operations: mailbox LIST and STATUS, SELECT, UID SEARCH and message identity
 // resolution by Message-ID, UID FETCH of flags, headers, excerpt prefixes and
 // complete sources (always BODY.PEEK), UID STORE, COPY, MOVE (with a verified
 // COPY plus flag plus UID EXPUNGE fallback), delete to Trash, APPEND of a sent
-// message and a cross-process per-account mutation lock. STARTTLS and
-// AUTHENTICATE are not implemented.
+// message and a cross-process per-account mutation lock.
 //
 // Response parsing is intentionally bounded: untagged "* ..." lines,
 // continuation "+ ..." lines, and a final tagged "tag OK|NO|BAD ..." line.
@@ -290,6 +289,8 @@ type session struct {
 	qresyncAttempted  bool
 	qresyncEnabled    bool
 	objectID          bool
+	xoauth2           bool
+	saslInitial       bool
 	// dirty marks an IO-level failure (read, write, deadline, cancel): the
 	// connection state is no longer trustworthy and the pooled session must
 	// be discarded. Protocol rejections (NO/BAD) do not set it.
@@ -299,6 +300,7 @@ type session struct {
 func (sess *session) observeCapabilities(tokens []string) bool {
 	protocol, move, utf8Accept, utf8Only, startTLS := false, false, false, false, false
 	condstore, qresync, objectID := false, false, false
+	xoauth2, saslInitial := false, false
 	for _, token := range tokens {
 		if !validFlagAtom(token) {
 			return false
@@ -318,6 +320,10 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 			qresync = true
 		case "OBJECTID":
 			objectID = true
+		case "AUTH=XOAUTH2":
+			xoauth2 = true
+		case "SASL-IR":
+			saslInitial = true
 		case "UTF8=ACCEPT":
 			utf8Accept = true
 		case "UTF8=ONLY":
@@ -331,6 +337,7 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 	sess.utf8Accept, sess.utf8Only = utf8Accept, utf8Only
 	sess.startTLSSupported = startTLS
 	sess.condstore, sess.qresync, sess.objectID = condstore || qresync, qresync, objectID
+	sess.xoauth2, sess.saslInitial = xoauth2, saslInitial
 	return true
 }
 
@@ -371,12 +378,21 @@ func (c *Client) connect(ctx context.Context, cfg transport.ImapConfig) (*sessio
 			return nil, err
 		}
 	}
-	if err := c.doLogin(ctx, sess, sess.nextTag(), cfg); err != nil {
+	var authErr error
+	if cfg.AccessToken != "" {
+		authErr = c.authenticateXOAUTH2(ctx, sess, cfg)
+	} else {
+		authErr = c.doLogin(ctx, sess, sess.nextTag(), cfg)
+	}
+	if authErr != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, authErr
 	}
 	if err := c.enableUTF8(ctx, sess); err != nil {
 		_ = conn.Close()
+		if cfg.AccessToken != "" {
+			return nil, &transport.TransportError{Code: transport.ErrorCode(err), Message: "IMAP capabilities could not be verified after XOAUTH2", Err: ctx.Err()}
+		}
 		return nil, err
 	}
 	return sess, nil

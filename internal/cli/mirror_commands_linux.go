@@ -15,6 +15,7 @@ import (
 	"mailcli/internal/accounts"
 	"mailcli/internal/credentials"
 	"mailcli/internal/mail"
+	"mailcli/internal/mailoauth"
 	"mailcli/internal/mailref"
 	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
@@ -139,22 +140,41 @@ func (command linuxMirrorCommand) configure(ctx context.Context, profile account
 	if err != nil {
 		return transport.ImapConfig{}, linuxAccountFailure(err)
 	}
-	return linuxMirrorIMAPConfig(ctx, profile, backend, command.options.interactive)
+	return linuxMirrorIMAPConfig(ctx, command.paths, profile, backend, command.options.interactive)
 }
 
-func linuxMirrorIMAPConfig(ctx context.Context, profile accounts.Account, backend credentials.Store, interactive bool) (transport.ImapConfig, error) {
+func linuxMirrorIMAPConfig(ctx context.Context, paths statepaths.Paths, profile accounts.Account, backend credentials.Store, interactive bool) (transport.ImapConfig, error) {
+	if profile.IMAP == nil {
+		return transport.ImapConfig{}, &commandError{code: "account_imap_unavailable", message: "the account has no IMAP endpoint"}
+	}
+	config := linuxIMAPEndpointConfig(profile)
+	if profile.IMAP.AuthMethod == accounts.AuthOAuth {
+		for _, name := range []mailoauth.ProviderName{mailoauth.Google, mailoauth.Microsoft} {
+			if !mailoauth.MailEndpoint(name, profile.IMAP, false) {
+				continue
+			}
+			provider, err := newLinuxOAuthProvider(name, true, false)
+			if err != nil {
+				return transport.ImapConfig{}, linuxAccountFailure(err)
+			}
+			access, err := credentials.RefreshOAuth(ctx, paths, backend, profile, credentials.IMAP, provider, interactive)
+			if err != nil {
+				return transport.ImapConfig{}, linuxAccountFailure(err)
+			}
+			config.AccessToken, config.OAuthRevision = access.Token, access.Revision
+			return config, nil
+		}
+		return transport.ImapConfig{}, &commandError{code: mailoauth.CodeInvalidBinding, message: "the configured IMAP endpoint does not accept a registered OAuth grant"}
+	}
 	record, err := credentials.Resolve(ctx, backend, profile, credentials.IMAP, false, interactive)
 	if err != nil {
 		return transport.ImapConfig{}, linuxAccountFailure(err)
 	}
-	if profile.IMAP == nil || profile.IMAP.AuthMethod != accounts.AuthPassword || record.Value.Password == "" {
-		return transport.ImapConfig{}, &commandError{code: "account_imap_unavailable", message: "this Linux build requires a saved IMAP password"}
+	if profile.IMAP.AuthMethod != accounts.AuthPassword || record.Value.Password == "" {
+		return transport.ImapConfig{}, &commandError{code: "account_imap_unavailable", message: "the account needs an authorized IMAP credential"}
 	}
-	endpoint := profile.IMAP
-	return transport.ImapConfig{
-		Host: endpoint.Host, Port: endpoint.Port, Username: endpoint.Username, Password: record.Value.Password,
-		RequireStartTLS: endpoint.TLSMode == accounts.TLSStart, ProfileID: profile.ID, ProfileRevision: profile.Revision,
-	}, nil
+	config.Password = record.Value.Password
+	return config, nil
 }
 
 type linuxReadAccessKey struct{}
@@ -211,7 +231,7 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 	if err != nil {
 		return transport.ImapConfig{}, linuxAccountFailure(err)
 	}
-	config, err := linuxMirrorIMAPConfig(ctx, profile, backend, access.interactive)
+	config, err := linuxMirrorIMAPConfig(ctx, paths, profile, backend, access.interactive)
 	if err == nil {
 		access.configs[profile.ID] = config
 	}
@@ -344,7 +364,7 @@ func initialLinuxMirrorPreview(ctx context.Context, paths statepaths.Paths, prof
 	}
 	previewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	config, err := linuxMirrorIMAPConfig(previewCtx, profile, backend, interactive)
+	config, err := linuxMirrorIMAPConfig(previewCtx, paths, profile, backend, interactive)
 	if err != nil {
 		return "pending"
 	}

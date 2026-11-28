@@ -66,7 +66,11 @@ func buildErrorCatalog() []errorCatalogEntry {
 			commands = slices.DeleteFunc(slices.Clone(commands), func(command string) bool { return !slices.Contains(allCommands, command) })
 			switch definition.Code {
 			case "account_not_found", "account_binding_changed":
-				commands = append(commands, "accounts.setup", "accounts.remove")
+				commands = append(commands, "accounts.setup", "accounts.authorize", "accounts.remove")
+			case "account_configuration_failed", "account_credential_missing", "account_credential_unlock_required",
+				"account_credential_store_unavailable", "account_credential_publication_unknown", "account_credential_retirement_pending",
+				"account_publication_unknown", "account_probe_failed":
+				commands = append(commands, "accounts.authorize")
 			}
 			if linuxMirrorAvailable {
 				switch definition.Code {
@@ -82,6 +86,15 @@ func buildErrorCatalog() []errorCatalogEntry {
 					}
 				case "mailbox_catalog_incomplete":
 					commands = append(commands, "sync")
+				case "oauth_registration_unavailable", "oauth_invalid_binding", "oauth_denied", "oauth_reauthorization_required",
+					"oauth_refresh_uncertain", "oauth_refresh_busy":
+					for _, read := range linuxReadCommands {
+						switch read {
+						case "mailboxes.list", "mailboxes.resolve", "messages.thread", "messages.search", "messages.filter":
+						default:
+							commands = append(commands, read)
+						}
+					}
 				}
 			}
 			if len(commands) == 0 {

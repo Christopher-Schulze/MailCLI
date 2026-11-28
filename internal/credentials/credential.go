@@ -75,11 +75,21 @@ func SlotFor(account accounts.Account, protocol Protocol) (Slot, error) {
 }
 
 type OAuthGrant struct {
-	Provider     string   `json:"provider"`
-	ClientID     string   `json:"client_id"`
-	RefreshToken string   `json:"refresh_token"`
-	Scopes       []string `json:"scopes"`
+	Provider     string            `json:"provider"`
+	ClientID     string            `json:"client_id"`
+	Issuer       string            `json:"issuer,omitempty"`
+	RefreshToken string            `json:"refresh_token"`
+	Scopes       []string          `json:"scopes"`
+	RefreshState oauthRefreshState `json:"refresh_state,omitempty"`
 }
+
+type oauthRefreshState string
+
+const (
+	oauthRefreshReady   oauthRefreshState = ""
+	oauthRefreshPending oauthRefreshState = "pending"
+	oauthRefreshInvalid oauthRefreshState = "invalid"
+)
 
 type Value struct {
 	Password string      `json:"password,omitempty"`
@@ -193,7 +203,8 @@ func validRecord(slot Slot, record Record) bool {
 			!strings.ContainsRune(value.Password, 0)
 	case accounts.AuthOAuth:
 		return value.Password == "" && value.OAuth != nil && value.OAuth.Provider != "" &&
-			value.OAuth.ClientID != "" && value.OAuth.RefreshToken != ""
+			value.OAuth.ClientID != "" && value.OAuth.RefreshToken != "" && len(value.OAuth.RefreshToken) <= 32<<10 &&
+			(value.OAuth.RefreshState == oauthRefreshReady || value.OAuth.RefreshState == oauthRefreshPending || value.OAuth.RefreshState == oauthRefreshInvalid)
 	default:
 		return false
 	}

@@ -16,6 +16,7 @@ type SubmitConfig struct {
 	Port        int
 	Username    string
 	Password    string
+	AccessToken string
 	ImplicitTLS bool
 }
 
@@ -25,6 +26,8 @@ type ImapConfig struct {
 	Port            int
 	Username        string
 	Password        string
+	AccessToken     string
+	OAuthRevision   uint64
 	RequireStartTLS bool
 	ProfileID       string
 	ProfileRevision uint64

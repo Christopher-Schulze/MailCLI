@@ -28,3 +28,9 @@ func runPlatformAccountsRemove(_ context.Context, _ *mail.Service, args []string
 		code: "unsupported_platform", message: "standalone account removal requires Linux",
 	}, stdout, stderr)
 }
+
+func runPlatformAccountsAuthorize(_ context.Context, _ *mail.Service, args []string, stdout, stderr io.Writer) int {
+	return failCommand("accounts.authorize", JSONOutputRequested(args), &commandError{
+		code: "unsupported_platform", message: "standalone account authorization requires Linux",
+	}, stdout, stderr)
+}

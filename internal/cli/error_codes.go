@@ -296,6 +296,15 @@ var linuxAccountErrorDefinitions = []errorCodeDefinition{
 	{"account_credential_retirement_pending", "The profile update committed and an old owned credential still requires retirement.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_publication_unknown", "The last durable Linux account profile revision must be observed before retrying.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_probe_failed", "Neither configured protocol passed authenticated TLS verification.", []string{"accounts.setup", "send.setup"}},
+	{"account_probe_not_observed", "The configured protocol had no readiness observation in this authorization.", []string{"accounts.authorize"}},
+	{"oauth_registration_unavailable", "This build lacks the selected registered public OAuth client.", []string{"accounts.authorize", "sync", "messages.new"}},
+	{"oauth_invalid_binding", "The selected account, protocol or endpoint does not match the OAuth provider binding.", []string{"accounts.authorize", "sync", "messages.new"}},
+	{"oauth_denied", "The provider or its policy denied the requested mail authorization.", []string{"accounts.authorize", "sync", "messages.new"}},
+	{"oauth_authorization_expired", "The one-time authorization expired.", []string{"accounts.authorize"}},
+	{"oauth_provider_unavailable", "The selected OAuth provider did not complete authorization.", []string{"accounts.authorize"}},
+	{"oauth_reauthorization_required", "The saved grant is invalid, revoked, or belongs to another registration.", []string{"accounts.authorize", "sync", "messages.new"}},
+	{"oauth_refresh_uncertain", "The saved grant requires reauthorization before another exchange can be attempted.", []string{"sync", "messages.new"}},
+	{"oauth_refresh_busy", "Another process currently owns the saved grant refresh.", []string{"sync", "messages.new"}},
 }
 
 var linuxMirrorErrorDefinitions = []errorCodeDefinition{

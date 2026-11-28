@@ -357,6 +357,25 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 	result := mail.OperationGuidance{Phase: mail.OperationPhaseValidation, EffectCertainty: mail.EffectNone,
 		Retryability: mail.RetryUserInputRequired, Recovery: mail.RecoveryGuidance{Action: mail.RecoveryCorrect}}
 	switch code {
+	case "oauth_registration_unavailable":
+		result.Retryability = mail.RetryTerminal
+		result.Recovery.Instruction = "Use a build with the provider's qualified MailCLI registration."
+		return result, true
+	case "oauth_reauthorization_required", "oauth_refresh_uncertain":
+		result.Phase = mail.OperationPhaseRead
+		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryCorrect, Command: "accounts.authorize",
+			Instruction: "Authorize the account again before attempting another exchange."}
+		if code == "oauth_refresh_uncertain" {
+			result.EffectCertainty = mail.EffectUnknown
+		}
+		return result, true
+	case "oauth_denied", "oauth_authorization_expired", "oauth_invalid_binding", "oauth_provider_unavailable":
+		result.Recovery.Instruction = "Check the provider and account settings before starting a new authorization."
+		return result, true
+	case "oauth_refresh_busy":
+		result.Phase, result.Retryability, result.ReplayAllowed = mail.OperationPhaseRead, mail.RetrySafe, true
+		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryRetry, Instruction: "Wait for the credential refresh owner to finish, then retry."}
+		return result, true
 	case "account_publication_unknown", "account_credential_publication_unknown", "account_credential_retirement_pending":
 		result.Phase, result.EffectCertainty, result.Retryability = mail.OperationPhaseMutation, mail.EffectUnknown, mail.RetryObserveRequired
 		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryObserve, Command: "accounts.list", Args: []string{"--json"},
@@ -377,7 +396,7 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 	default:
 		return mail.OperationGuidance{}, false
 	}
-	if command != "accounts.list" && command != "accounts.setup" && command != "accounts.remove" && command != "send.setup" {
+	if command != "accounts.list" && command != "accounts.setup" && command != "accounts.authorize" && command != "accounts.remove" && command != "send.setup" {
 		return mail.OperationGuidance{}, false
 	}
 	return result, true

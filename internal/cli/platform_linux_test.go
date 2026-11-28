@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -13,11 +15,11 @@ import (
 
 func linuxDiscoveryCommandIDs() []string {
 	if linuxMirrorAvailable {
-		return []string{"capabilities", "version", "batch", "accounts.list", "accounts.setup", "accounts.remove",
+		return []string{"capabilities", "version", "batch", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
 			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
 			"attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "send.setup", "messages.reply", "messages.forward", "sync"}
 	}
-	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.remove", "send.setup"}
+	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove", "send.setup"}
 }
 
 func TestLinuxDiscoveryContract(t *testing.T) {
@@ -66,9 +68,10 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 					t.Fatalf("unexpected local search capability: %+v", command)
 				}
 			case "sync":
-				if !bytes.Contains(command.Schema, []byte(`"--index-only"`)) || len(command.Dependencies) != 2 ||
+				if !bytes.Contains(command.Schema, []byte(`"--index-only"`)) || len(command.Dependencies) != 3 ||
 					command.Dependencies[0].Condition != dependencyConditionIfSyncRemote ||
-					command.Dependencies[1].Condition != dependencyConditionIfSyncRemote {
+					command.Dependencies[1].Condition != dependencyConditionIfSyncRemote ||
+					command.Dependencies[2].Condition != dependencyConditionIfOAuthOnline || command.Dependencies[2].Target != dependencyTargetOAuthProvider {
 					t.Fatalf("index-only synchronization still declares remote access: %+v", command)
 				}
 			}
@@ -82,6 +85,39 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 		!strings.Contains(stdout.String(), "capabilities:") || !strings.Contains(stdout.String(), "version:") ||
 		strings.Contains(stdout.String(), "mailboxes:") != linuxMirrorAvailable {
 		t.Fatalf("Linux help exited %d: %s", code, stdout.String())
+	}
+}
+
+func TestLinuxOAuthUnregisteredBuildDoesNotStartAuthorization(t *testing.T) {
+	if linuxGoogleOAuthClientID != "" || linuxMicrosoftOAuthClientID != "" {
+		t.Skip("unregistered build fixture requires no linked OAuth client")
+	}
+	root := t.TempDir()
+	for _, category := range []string{"CONFIG", "DATA", "STATE", "CACHE"} {
+		t.Setenv("XDG_"+category+"_HOME", filepath.Join(root, strings.ToLower(category)))
+	}
+	for _, test := range []struct {
+		provider, address, code string
+		show                    bool
+	}{
+		{"google", "reader@gmail.com", "oauth_registration_unavailable", true},
+		{"microsoft", "reader@outlook.com", "oauth_registration_unavailable", true},
+		{"google", "reader@gmail.com", "invalid_argument", false},
+	} {
+		args := []string{"accounts", "authorize", "--address", test.address, "--provider", test.provider, "--json"}
+		if test.show {
+			args = append(args, "--show-challenge")
+		}
+		var stdout, stderr bytes.Buffer
+		code := Run(t.Context(), nil, args, &stdout, &stderr)
+		var response envelope
+		if json.Unmarshal(stdout.Bytes(), &response) != nil || code == 0 || response.OK || response.Error == nil ||
+			response.Error.Code != test.code || stderr.Len() != 0 {
+			t.Fatalf("unqualified authorization attempted side effects: status=%d, stdout=%s, stderr=%s", code, &stdout, &stderr)
+		}
+	}
+	if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
+		t.Fatalf("unregistered build created local account state: %v", err)
 	}
 }
 

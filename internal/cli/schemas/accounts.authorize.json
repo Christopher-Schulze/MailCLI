@@ -1,0 +1,25 @@
+{
+  "id": "accounts.authorize@v1",
+  "version": 1,
+  "flags": [
+    {"name":"--address","value_type":"string","takes_value":true,"value_required":true,"description":"email address for a new OAuth account"},
+    {"name":"--account","value_type":"ref","takes_value":true,"value_required":true,"description":"existing account reference"},
+    {"name":"--expected-revision","value_type":"integer","takes_value":true,"value_required":true,"minimum":1,"description":"current revision of an existing account"},
+    {"name":"--provider","value_type":"enum","takes_value":true,"value_required":true,"values":["google","microsoft"],"description":"OAuth mail provider, inferred where possible"},
+    {"name":"--protocol","value_type":"enum","takes_value":true,"value_required":true,"values":["imap","smtp","both"],"default":"both","description":"mail protocols to authorize"},
+    {"name":"--credential-store","value_type":"enum","takes_value":true,"value_required":true,"values":["auto","secret-service","vault"],"default":"auto","description":"credential backend for a new account"},
+    {"name":"--vault-mode","value_type":"enum","takes_value":true,"value_required":true,"values":["interactive","service"],"description":"vault mode for a new account"},
+    {"name":"--vault-recipient","value_type":"string","takes_value":true,"value_required":true,"description":"public age recipient for a new service vault"},
+    {"name":"--vault-credential","value_type":"string","takes_value":true,"value_required":true,"description":"supervisor credential name for a new service vault"},
+    {"name":"--unlock-fd","value_type":"integer","takes_value":true,"value_required":true,"minimum":3,"description":"dedicated service vault identity descriptor"},
+    {"name":"--callback-port","value_type":"integer","takes_value":true,"value_required":true,"minimum":0,"maximum":65535,"default":0,"description":"Google Linux loopback port, with zero choosing an available port"},
+    {"name":"--show-challenge","value_type":"boolean","takes_value":false,"description":"permit short-lived authorization instructions on stderr in JSON mode"},
+    {"name":"--json","value_type":"boolean","takes_value":false,"description":"emit the final nonsecret result as JSON"}
+  ],
+  "positional_arguments": [],
+  "constraints": [
+    {"kind":"conditional","flags":["--address","--account"],"description":"select a new address or an existing account ref"},
+    {"kind":"requires","flags":["--account","--expected-revision"],"description":"existing accounts require an exact profile revision"},
+    {"kind":"requires","flags":["--json","--show-challenge"],"description":"JSON authorization requires explicit consent to display the ephemeral challenge on stderr"}
+  ]
+}

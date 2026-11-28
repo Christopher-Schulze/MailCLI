@@ -1,0 +1,199 @@
+package mailoauth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/oauth2"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/mailref"
+)
+
+type ProviderName string
+
+const (
+	Google             ProviderName = "google"
+	Microsoft          ProviderName = "microsoft"
+	googleMailScope                 = "https://mail.google.com/"
+	microsoftIMAPScope              = "https://outlook.office.com/IMAP.AccessAsUser.All"
+	microsoftSMTPScope              = "https://outlook.office.com/SMTP.Send"
+)
+
+const (
+	CodeRegistrationUnavailable = "oauth_registration_unavailable"
+	CodeDenied                  = "oauth_denied"
+	CodeReauthorizationRequired = "oauth_reauthorization_required"
+	CodeUncertain               = "oauth_refresh_uncertain"
+	CodeUnavailable             = "oauth_provider_unavailable"
+	CodeExpired                 = "oauth_authorization_expired"
+	CodeInvalidBinding          = "oauth_invalid_binding"
+)
+
+type Error struct {
+	Code    string
+	Message string
+}
+
+func (failure *Error) Error() string     { return failure.Message }
+func (failure *Error) ErrorCode() string { return failure.Code }
+
+type Registration struct {
+	ClientID  string
+	Directory string
+}
+
+type Provider struct {
+	name       ProviderName
+	issuer     string
+	config     oauth2.Config
+	httpClient *http.Client
+}
+
+// New binds one public-client registration to the provider's fixed issuer,
+// endpoints and mail scopes. IMAP and SMTP may be authorized independently.
+func New(name ProviderName, registration Registration, imap, smtp bool) (Provider, error) {
+	provider := Provider{name: name}
+	provider.config.ClientID = registration.ClientID
+	provider.config.Endpoint.AuthStyle = oauth2.AuthStyleInParams
+	if !imap && !smtp {
+		return Provider{}, &Error{Code: CodeInvalidBinding, Message: "select at least one mail protocol for OAuth"}
+	}
+	switch name {
+	case Google:
+		if registration.ClientID == "" || !strings.HasSuffix(registration.ClientID, ".apps.googleusercontent.com") ||
+			strings.ContainsFunc(registration.ClientID, func(r rune) bool { return r <= ' ' || r > '~' }) {
+			return Provider{}, unregistered(name)
+		}
+		provider.issuer = "https://accounts.google.com"
+		provider.config.Endpoint.AuthURL = provider.issuer + "/o/oauth2/v2/auth"
+		provider.config.Endpoint.TokenURL = "https://oauth2.googleapis.com/token"
+		provider.config.Scopes = []string{googleMailScope}
+	case Microsoft:
+		if !mailref.ValidUUID(registration.ClientID) {
+			return Provider{}, unregistered(name)
+		}
+		directory := registration.Directory
+		if directory == "" {
+			directory = "common"
+		}
+		if directory != "common" && directory != "consumers" && directory != "organizations" && !mailref.ValidUUID(directory) {
+			return Provider{}, unregistered(name)
+		}
+		provider.issuer = "https://login.microsoftonline.com/" + directory
+		provider.config.Endpoint.AuthURL = provider.issuer + "/oauth2/v2.0/authorize"
+		provider.config.Endpoint.DeviceAuthURL = provider.issuer + "/oauth2/v2.0/devicecode"
+		provider.config.Endpoint.TokenURL = provider.issuer + "/oauth2/v2.0/token"
+		provider.config.Scopes = []string{"offline_access"}
+		if imap {
+			provider.config.Scopes = append(provider.config.Scopes, microsoftIMAPScope)
+		}
+		if smtp {
+			provider.config.Scopes = append(provider.config.Scopes, microsoftSMTPScope)
+		}
+	default:
+		return Provider{}, &Error{Code: CodeInvalidBinding, Message: "unsupported OAuth mail provider"}
+	}
+	return provider, nil
+}
+
+func unregistered(provider ProviderName) error {
+	return &Error{Code: CodeRegistrationUnavailable, Message: "this build has no qualified " + string(provider) + " OAuth registration"}
+}
+
+func (provider Provider) Name() ProviderName { return provider.name }
+func (provider Provider) Issuer() string     { return provider.issuer }
+func (provider Provider) ClientID() string   { return provider.config.ClientID }
+func (provider Provider) Scopes() []string   { return slices.Clone(provider.config.Scopes) }
+
+// MailEndpoint accepts the provider's published mail services and TLS ports.
+// Receiving identity remains independent of the selected authentication method.
+func MailEndpoint(provider ProviderName, endpoint *accounts.Endpoint, smtp bool) bool {
+	if endpoint == nil {
+		return false
+	}
+	host := strings.ToLower(endpoint.Host)
+	switch provider {
+	case Google:
+		if smtp {
+			return host == "smtp.gmail.com" && (endpoint.Port == 587 && endpoint.TLSMode == accounts.TLSStart ||
+				endpoint.Port == 465 && endpoint.TLSMode == accounts.TLSImplicit)
+		}
+		return host == "imap.gmail.com" && endpoint.Port == 993 && endpoint.TLSMode == accounts.TLSImplicit
+	case Microsoft:
+		if smtp {
+			return (host == "smtp.office365.com" || host == "smtp-mail.outlook.com") && endpoint.Port == 587 && endpoint.TLSMode == accounts.TLSStart
+		}
+		return host == "outlook.office365.com" && endpoint.Port == 993 && endpoint.TLSMode == accounts.TLSImplicit
+	}
+	return false
+}
+
+func (provider Provider) exchangeClient() *http.Client {
+	client := http.Client{Timeout: 12 * time.Second}
+	if provider.httpClient != nil {
+		client = *provider.httpClient
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
+func (provider Provider) tokenContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, oauth2.HTTPClient, provider.exchangeClient())
+}
+
+func (provider Provider) Refresh(ctx context.Context, refresh string) (*oauth2.Token, error) {
+	ctx = provider.tokenContext(ctx)
+	token, err := provider.config.TokenSource(ctx, &oauth2.Token{RefreshToken: refresh}).Token()
+	if err != nil {
+		return nil, classifyProviderError(err, true)
+	}
+	if err := provider.verifyToken(token); err != nil {
+		return nil, err
+	}
+	return token, nil
+}
+
+func (provider Provider) verifyToken(token *oauth2.Token) error {
+	if token == nil || token.AccessToken == "" || len(token.AccessToken) > 32<<10 || token.Expiry.IsZero() ||
+		!token.Expiry.After(time.Now().Add(10*time.Second)) || !strings.EqualFold(token.TokenType, "Bearer") {
+		return &Error{Code: CodeUnavailable, Message: "OAuth provider returned an unusable access token"}
+	}
+	if scopes, ok := token.Extra("scope").(string); ok {
+		granted := strings.Fields(scopes)
+		for _, expected := range provider.config.Scopes {
+			if expected != "offline_access" && !slices.Contains(granted, expected) {
+				return &Error{Code: CodeDenied, Message: "OAuth authorization did not grant the requested mail permissions"}
+			}
+		}
+	}
+	return nil
+}
+
+func classifyProviderError(err error, refresh bool) error {
+	var rejected *oauth2.RetrieveError
+	if errors.As(err, &rejected) {
+		switch rejected.ErrorCode {
+		case "access_denied", "unauthorized_client", "invalid_scope", "interaction_required", "consent_required":
+			return &Error{Code: CodeDenied, Message: "OAuth authorization was denied by the provider or its policy"}
+		case "invalid_grant":
+			return &Error{Code: CodeReauthorizationRequired, Message: "OAuth grant is invalid or revoked. Authorize the account again."}
+		case "expired_token":
+			return &Error{Code: CodeExpired, Message: "OAuth authorization expired. Restart authorization."}
+		}
+	}
+	if refresh {
+		return &Error{Code: CodeUncertain, Message: "OAuth refresh outcome is uncertain. Authorize the account again."}
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &Error{Code: CodeExpired, Message: "OAuth authorization expired. Restart authorization."}
+	}
+	return &Error{Code: CodeUnavailable, Message: "OAuth provider exchange failed"}
+}

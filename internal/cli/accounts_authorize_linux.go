@@ -1,0 +1,290 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/credentials"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailoauth"
+	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
+	"mailcli/internal/transport/smtpclient"
+)
+
+// Release builds may set these public registration values. An empty value
+// leaves provider authorization unavailable before any external request.
+var linuxGoogleOAuthClientID string
+var linuxMicrosoftOAuthClientID string
+var linuxMicrosoftOAuthDirectory string
+
+type linuxOAuthOptions struct {
+	address, account, provider, protocol, backend string
+	expected                                      uint64
+	unlock, callbackPort                          int
+	vault                                         accounts.VaultSettings
+	jsonOutput, showChallenge                     bool
+}
+
+func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []string, stdout, stderr io.Writer) int {
+	const command = "accounts.authorize"
+	var options linuxOAuthOptions
+	flags := newFlagSet("accounts authorize", stderr)
+	flags.StringVar(&options.address, "address", "", "email address for a new OAuth account")
+	flags.StringVar(&options.account, "account", "", "existing account reference")
+	flags.Uint64Var(&options.expected, "expected-revision", 0, "current revision of an existing account")
+	flags.StringVar(&options.provider, "provider", "", "Google or Microsoft provider (inferred where possible)")
+	flags.StringVar(&options.protocol, "protocol", "both", "authorize imap, smtp, or both protocol legs")
+	flags.StringVar(&options.backend, "credential-store", "auto", "credential backend for a new account")
+	flags.StringVar((*string)(&options.vault.Mode), "vault-mode", "", "interactive or service vault mode for a new account")
+	flags.StringVar(&options.vault.Recipient, "vault-recipient", "", "public age recipient for a new service vault")
+	flags.StringVar(&options.vault.CredentialName, "vault-credential", "", "supervisor credential for a new service vault")
+	flags.IntVar(&options.unlock, "unlock-fd", -1, "dedicated descriptor containing a service vault identity")
+	flags.IntVar(&options.callbackPort, "callback-port", 0, "Google loopback port to forward via SSH (0 chooses a free port)")
+	flags.BoolVar(&options.showChallenge, "show-challenge", false, "write short-lived authorization instructions to stderr with JSON output")
+	flags.BoolVar(&options.jsonOutput, "json", false, "emit the final nonsecret result as JSON")
+	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+		return code
+	}
+	interactive := !options.jsonOutput
+	if (options.account == "") == (options.address == "") || (options.account == "") != (options.expected == 0) ||
+		(options.unlock != -1 && options.unlock < 3) || options.callbackPort < 0 || options.callbackPort > 65535 ||
+		(options.protocol != "both" && options.protocol != "imap" && options.protocol != "smtp") || (!interactive && !options.showChallenge) {
+		return failCommand(command, options.jsonOutput, &commandError{code: "invalid_argument",
+			message: "select --address or --account with --expected-revision, valid protocol and descriptors, and --show-challenge for JSON"}, stdout, stderr)
+	}
+	paths, before, err := loadLinuxSelectedAccount(ctx, options.account, options.expected)
+	if err != nil {
+		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	profile, provider, imap, smtp, err := prepareLinuxOAuthAccount(options, before)
+	if err != nil {
+		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	if err := configureLinuxOAuthBackend(ctx, paths, &profile, before, options); err != nil {
+		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	backend, err := openLinuxCredentialBackend(ctx, paths, profile, options.unlock, interactive, before.ID == "")
+	if err != nil {
+		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	login := profile.PrimarySender
+	if imap {
+		login = profile.IMAP.Username
+	} else if smtp {
+		login = profile.SMTP.Username
+	}
+	token, err := provider.Authorize(ctx, mailoauth.AuthorizationRequest{LoginHint: login, CallbackPort: options.callbackPort},
+		func(challenge mailoauth.Challenge) error {
+			return presentLinuxOAuthChallenge(ctx, challenge, interactive, stderr)
+		})
+	if err != nil {
+		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	grant := credentials.OAuthGrant{Provider: string(provider.Name()), Issuer: provider.Issuer(), ClientID: provider.ClientID(),
+		RefreshToken: token.RefreshToken, Scopes: provider.Scopes()}
+	outcome, err := publishLinuxOAuthAccount(ctx, paths, backend, before, profile, grant, token.AccessToken, imap, smtp, interactive)
+	return writeLinuxAccountChange(command, "authorized", options.jsonOutput, outcome, err, stdout, stderr)
+}
+
+func newLinuxOAuthProvider(name mailoauth.ProviderName, imap, smtp bool) (mailoauth.Provider, error) {
+	registration := mailoauth.Registration{ClientID: linuxGoogleOAuthClientID}
+	if name == mailoauth.Microsoft {
+		registration = mailoauth.Registration{ClientID: linuxMicrosoftOAuthClientID, Directory: linuxMicrosoftOAuthDirectory}
+	}
+	return mailoauth.New(name, registration, imap, smtp)
+}
+
+func guessLinuxOAuthProvider(profile accounts.Account, address string) mailoauth.ProviderName {
+	for _, name := range []mailoauth.ProviderName{mailoauth.Google, mailoauth.Microsoft} {
+		if mailoauth.MailEndpoint(name, profile.IMAP, false) || mailoauth.MailEndpoint(name, profile.SMTP, true) {
+			return name
+		}
+	}
+	_, domain, _ := strings.Cut(strings.ToLower(address), "@")
+	switch domain {
+	case "gmail.com", "googlemail.com":
+		return mailoauth.Google
+	case "outlook.com", "hotmail.com", "live.com", "msn.com":
+		return mailoauth.Microsoft
+	}
+	return ""
+}
+
+func prepareLinuxOAuthAccount(options linuxOAuthOptions, before accounts.Account) (accounts.Account, mailoauth.Provider, bool, bool, error) {
+	name := mailoauth.ProviderName(strings.ToLower(options.provider))
+	if name == "" {
+		name = guessLinuxOAuthProvider(before, options.address)
+	}
+	profile := before
+	if before.ID == "" {
+		smtpHost, imapHost := "smtp.gmail.com", "imap.gmail.com"
+		if name == mailoauth.Microsoft {
+			smtpHost, imapHost = "smtp.office365.com", "outlook.office365.com"
+			if guessLinuxOAuthProvider(accounts.Account{}, options.address) == mailoauth.Microsoft {
+				smtpHost = "smtp-mail.outlook.com"
+			}
+		}
+		document := linuxSetupDocument{PrimarySender: options.address}
+		if options.protocol != "smtp" {
+			document.IMAP = &linuxSetupEndpoint{Host: imapHost, TLSMode: accounts.TLSImplicit}
+		}
+		if options.protocol != "imap" {
+			document.SMTP = &linuxSetupEndpoint{Host: smtpHost, TLSMode: accounts.TLSStart}
+		}
+		var err error
+		profile, err = linuxSetupProfile(document, before, false)
+		if err != nil {
+			return accounts.Account{}, mailoauth.Provider{}, false, false, err
+		}
+	}
+	imap, smtp := profile.IMAP != nil && options.protocol != "smtp", profile.SMTP != nil && options.protocol != "imap"
+	if (options.protocol == "imap" && !imap) || (options.protocol == "smtp" && !smtp) ||
+		(imap && !mailoauth.MailEndpoint(name, profile.IMAP, false)) || (smtp && !mailoauth.MailEndpoint(name, profile.SMTP, true)) ||
+		(linuxProfileSharesCredential(before) && imap != smtp) || (name != mailoauth.Google && options.callbackPort != 0) {
+		return accounts.Account{}, mailoauth.Provider{}, false, false, &mailoauth.Error{Code: mailoauth.CodeInvalidBinding,
+			Message: "select a supported provider and its verified TLS endpoints. Authorize both legs of a shared credential together."}
+	}
+	provider, err := newLinuxOAuthProvider(name, imap, smtp)
+	if err != nil {
+		return accounts.Account{}, mailoauth.Provider{}, false, false, err
+	}
+	if imap && smtp && !strings.EqualFold(profile.IMAP.Username, profile.SMTP.Username) {
+		return accounts.Account{}, mailoauth.Provider{}, false, false, &mailoauth.Error{Code: mailoauth.CodeInvalidBinding,
+			Message: "choose one protocol when the configured mail principals differ"}
+	}
+	// One grant receives one credential slot, including both legs when
+	// authorized together. A new slot leaves the old profile usable until CAS.
+	id, err := mailref.NewUUID()
+	if err != nil {
+		return accounts.Account{}, mailoauth.Provider{}, false, false, err
+	}
+	if imap {
+		endpoint := *profile.IMAP
+		endpoint.AuthMethod, endpoint.CredentialID = accounts.AuthOAuth, id
+		profile.IMAP = &endpoint
+	}
+	if smtp {
+		endpoint := *profile.SMTP
+		endpoint.AuthMethod, endpoint.CredentialID = accounts.AuthOAuth, id
+		profile.SMTP = &endpoint
+	}
+	profile.Enabled = true
+	return profile, provider, imap, smtp, nil
+}
+
+func configureLinuxOAuthBackend(ctx context.Context, paths statepaths.Paths, profile *accounts.Account, before accounts.Account, options linuxOAuthOptions) error {
+	if before.ID != "" && (options.vault != (accounts.VaultSettings{}) || (options.backend != "auto" && options.backend != string(before.CredentialBackend))) {
+		return &mail.ValidationError{Message: "keep the configured credential backend when reauthorizing an existing account"}
+	}
+	requested := options.backend
+	if before.ID == "" && options.vault != (accounts.VaultSettings{}) && requested == "auto" {
+		requested = string(accounts.CredentialVault)
+	}
+	backend, err := credentials.ChooseBackend(ctx, before.CredentialBackend, requested, credentials.NewSecretService(paths).Probe)
+	if err != nil {
+		return err
+	}
+	profile.CredentialBackend = backend
+	if before.ID == "" && backend == accounts.CredentialVault {
+		settings := options.vault
+		if settings.Mode == "" {
+			settings.Mode = accounts.VaultInteractive
+		}
+		profile.Vault = &settings
+	}
+	if (options.vault != (accounts.VaultSettings{}) && backend != accounts.CredentialVault) ||
+		(options.unlock != -1 && (profile.Vault == nil || profile.Vault.Mode != accounts.VaultService)) {
+		return &mail.ValidationError{Message: "vault settings and unlock descriptors require the matching vault mode"}
+	}
+	*profile, err = accounts.Normalize(*profile)
+	return err
+}
+
+func presentLinuxOAuthChallenge(ctx context.Context, challenge mailoauth.Challenge, interactive bool, output io.Writer) error {
+	if _, err := fmt.Fprintf(output, "Open %s\n", challenge.URL); err != nil {
+		return err
+	}
+	if challenge.UserCode != "" {
+		_, err := fmt.Fprintf(output, "Enter code %s before %s.\n", challenge.UserCode, challenge.ExpiresAt.UTC().Format(time.RFC3339))
+		return err
+	}
+	if os.Getenv("SSH_CONNECTION") != "" {
+		_, err := fmt.Fprintf(output, "From your browser machine, add ssh -L 127.0.0.1:%[1]d:127.0.0.1:%[1]d to your connection to this Linux host.\n", challenge.CallbackPort)
+		return err
+	}
+	if interactive && (os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "") {
+		if launcher, err := exec.LookPath("xdg-open"); err == nil {
+			openCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			if err := exec.CommandContext(openCtx, launcher, challenge.URL).Run(); err != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+	}
+	return nil
+}
+
+func publishLinuxOAuthAccount(ctx context.Context, paths statepaths.Paths, backend credentials.Store, before, profile accounts.Account,
+	grant credentials.OAuthGrant, token string, imap, smtp, interactive bool) (linuxSetupOutcome, error) {
+	readiness := accounts.Readiness{IMAP: existingOAuthLeg(profile.IMAP), SMTP: existingOAuthLeg(profile.SMTP)}
+	if before.Readiness != nil {
+		readiness.IMAP, readiness.SMTP = before.Readiness.IMAP, before.Readiness.SMTP
+	}
+	var credentialProtocol credentials.Protocol
+	if imap {
+		probe, cancel := context.WithTimeout(ctx, transport.TransferCommandBudget)
+		client := imapclient.New()
+		config := linuxIMAPEndpointConfig(profile)
+		config.AccessToken = token
+		readiness.IMAP = linuxTransportReadiness(errors.Join(client.Probe(probe, config), client.Close()))
+		cancel()
+		credentialProtocol = credentials.IMAP
+	}
+	if smtp {
+		probe, cancel := context.WithTimeout(ctx, transport.TransferCommandBudget)
+		endpoint := profile.SMTP
+		readiness.SMTP = linuxTransportReadiness(smtpclient.New().Probe(probe, transport.SubmitConfig{
+			Host: endpoint.Host, Port: endpoint.Port, Username: endpoint.Username, AccessToken: token,
+			ImplicitTLS: endpoint.TLSMode == accounts.TLSImplicit,
+		}))
+		cancel()
+		credentialProtocol = credentials.SMTP
+	}
+	readiness.ObservedAt = time.Now().UTC()
+	profile.Readiness = &readiness
+	if !(imap && readiness.IMAP.State == accounts.LegReady || smtp && readiness.SMTP.State == accounts.LegReady) {
+		return linuxSetupOutcome{profile: profile}, &commandError{code: "account_probe_failed", message: "neither selected protocol accepted OAuth authentication over verified TLS"}
+	}
+	slot, err := credentials.SlotFor(profile, credentialProtocol)
+	if err != nil {
+		return linuxSetupOutcome{}, err
+	}
+	saved, err := publishLinuxAccount(ctx, accounts.NewStore(paths), profile, before.Revision, backend,
+		[]linuxCredentialWrite{{slot: slot, value: credentials.Value{OAuth: &grant}}}, interactive)
+	if err != nil {
+		return linuxSetupOutcome{}, err
+	}
+	return linuxSetupOutcome{profile: saved, committed: true, retirement: retireLinuxCredentialSlots(ctx, backend, before, saved, interactive)}, nil
+}
+
+func existingOAuthLeg(endpoint *accounts.Endpoint) accounts.LegReadiness {
+	if endpoint == nil {
+		return accounts.LegReadiness{State: accounts.LegUnconfigured}
+	}
+	return accounts.LegReadiness{State: accounts.LegUnavailable, Code: "account_probe_not_observed"}
+}
+
+func linuxIMAPEndpointConfig(profile accounts.Account) transport.ImapConfig {
+	return transport.ImapConfig{Host: profile.IMAP.Host, Port: profile.IMAP.Port, Username: profile.IMAP.Username,
+		RequireStartTLS: profile.IMAP.TLSMode == accounts.TLSStart, ProfileID: profile.ID, ProfileRevision: profile.Revision}
+}

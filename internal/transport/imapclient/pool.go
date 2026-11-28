@@ -72,6 +72,8 @@ type sessionIdentity struct {
 	requireStartTLS bool
 	profileID       string
 	profileRevision uint64
+	oauth           bool
+	oauthRevision   uint64
 }
 
 type accountSessionPool struct {
@@ -205,6 +207,7 @@ func sessionKey(cfg transport.ImapConfig) sessionIdentity {
 	return sessionIdentity{
 		host: cfg.Host, port: cfg.Port, username: cfg.Username, requireStartTLS: cfg.RequireStartTLS,
 		profileID: cfg.ProfileID, profileRevision: cfg.ProfileRevision,
+		oauth: cfg.AccessToken != "", oauthRevision: cfg.OAuthRevision,
 	}
 }
 

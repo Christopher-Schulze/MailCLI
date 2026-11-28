@@ -3,8 +3,10 @@ package smtpclient
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 
@@ -23,6 +25,9 @@ func (c *Client) Probe(ctx context.Context, cfg transport.SubmitConfig) error {
 		return sessionError(ctx, "QUIT", err)
 	}
 	if err := client.Quit(); err != nil {
+		if cfg.AccessToken != "" {
+			return &transport.TransportError{Code: transport.ErrorCode(sessionError(ctx, "QUIT", err)), Message: "SMTP verification could not close the authenticated session", Err: ctx.Err()}
+		}
 		return sessionError(ctx, "QUIT", err)
 	}
 	return nil
@@ -109,19 +114,47 @@ func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, re
 		return nil, nil, nil, sessionError(ctx, "AUTH", err)
 	}
 	_, mechanisms := opened.Extension("AUTH")
-	plainOffered := false
-	for mechanism := range strings.FieldsSeq(mechanisms) {
-		if strings.EqualFold(mechanism, "PLAIN") {
-			plainOffered = true
+	mechanism := "PLAIN"
+	var auth smtp.Auth
+	if cfg.AccessToken != "" {
+		state, verified := opened.TLSConnectionState()
+		if !verified || len(state.VerifiedChains) == 0 || cfg.Password != "" {
+			return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "SMTP XOAUTH2 requires verified TLS and one access token"}
+		}
+		response, err := transport.XOAUTH2Response(cfg.Username, cfg.AccessToken)
+		if err != nil {
+			return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "invalid SMTP XOAUTH2 credentials"}
+		}
+		defer clear(response)
+		mechanism, auth = "XOAUTH2", &smtpXOAUTH2{host: cfg.Host, response: response}
+	} else {
+		auth = smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
+	}
+	offered := false
+	for advertised := range strings.FieldsSeq(mechanisms) {
+		if strings.EqualFold(advertised, mechanism) {
+			offered = true
 			break
 		}
 	}
-	if !plainOffered {
-		return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "verified SMTP session does not advertise AUTH PLAIN"}
+	if !offered {
+		return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "verified SMTP session does not advertise AUTH " + mechanism}
 	}
-	if err := opened.Auth(smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)); err != nil {
+	if err := opened.Auth(auth); err != nil {
 		if ctx.Err() != nil {
 			return nil, nil, nil, timeoutError(ctx, "AUTH")
+		}
+		if mechanism == "XOAUTH2" {
+			failure := &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "AUTH XOAUTH2 rejected"}
+			var reply *textproto.Error
+			if errors.As(err, &reply) {
+				safe := &textproto.Error{Code: reply.Code}
+				if strings.HasPrefix(reply.Msg, "5.7.139 ") {
+					safe.Msg = "5.7.139 policy rejected authenticated submission"
+				}
+				failure.Err = safe
+			}
+			return nil, nil, nil, failure
 		}
 		return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "AUTH PLAIN rejected", Err: err}
 	}
