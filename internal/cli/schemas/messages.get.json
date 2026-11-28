@@ -77,6 +77,22 @@
       "description": "maximum bounded bytes"
     }
   ],
+  "linux_flags": [
+    {
+      "name": "--offline",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "read from the Linux mirror without network or credential access"
+    },
+    {
+      "name": "--unlock-fd",
+      "value_type": "integer",
+      "takes_value": true,
+      "value_required": true,
+      "minimum": 3,
+      "description": "dedicated descriptor holding the service vault identity for an online read"
+    }
+  ],
   "positional_arguments": [
     "REF"
   ],

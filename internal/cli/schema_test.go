@@ -169,10 +169,10 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 	if linuxFlags, exists := schema["linux_flags"]; exists {
 		delete(schema, "linux_flags")
 		linuxEnabled := false
-		switch id {
-		case "send.setup":
+		switch {
+		case id == "send.setup":
 			linuxEnabled = runtime.GOOS == "linux"
-		case "sync", "messages.new":
+		case id == "sync", id == "messages.new", linuxReadCommand(id):
 			linuxEnabled = linuxMirrorAvailable
 		default:
 			t.Fatalf("%s has undeclared Linux schema flags", id)
@@ -192,10 +192,29 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 			schema["flags"] = merged
 		}
 	}
+	if linuxConstraints, exists := schema["linux_constraints"]; exists {
+		delete(schema, "linux_constraints")
+		if linuxMirrorAvailable {
+			var canonical, additional []json.RawMessage
+			if err := json.Unmarshal(schema["constraints"], &canonical); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(linuxConstraints, &additional); err != nil {
+				t.Fatal(err)
+			}
+			combined, err := json.Marshal(append(canonical, additional...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			schema["constraints"] = combined
+		}
+	}
 	if _, projected := projectionTargetForCommand(id); projected {
 		schema["flags"] = projectionFieldMetadata(t, schema["flags"], "--fields")
 	}
 	if id == "batch" {
+		linuxOperations := schema["linux_operations"]
+		delete(schema, "linux_operations")
 		var input map[string]json.RawMessage
 		if err := json.Unmarshal(schema["json_input"], &input); err != nil {
 			t.Fatal(err)
@@ -203,6 +222,22 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 		input["item_fields"] = projectionFieldMetadata(t, input["item_fields"], "fields")
 		if defaultsFields, exists := input["defaults_fields"]; exists {
 			input["defaults_fields"] = projectionFieldMetadata(t, defaultsFields, "fields")
+		}
+		if linuxMirrorAvailable {
+			var fields []map[string]json.RawMessage
+			if err := json.Unmarshal(input["fields"], &fields); err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range fields {
+				if len(linuxOperations) != 0 && string(field["name"]) == `"operation"` {
+					field["values"] = linuxOperations
+				}
+			}
+			encoded, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input["fields"] = encoded
 		}
 		encoded, err := json.Marshal(input)
 		if err != nil {

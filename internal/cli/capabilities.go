@@ -41,6 +41,8 @@ type dependencyCondition string
 
 const (
 	dependencyConditionAlways                                  dependencyCondition = "always"
+	dependencyConditionIfOnline                                dependencyCondition = "if-online"
+	dependencyConditionIfOnlineSourceMissing                   dependencyCondition = "if-online-and-local-source-incomplete"
 	dependencyConditionIfLocalSourceIncomplete                 dependencyCondition = "if-local-source-incomplete"
 	dependencyConditionIfEnrichmentSourceIncomplete            dependencyCondition = "if-enrichment-source-incomplete"
 	dependencyConditionIfLocalAttachmentBytesUnavailable       dependencyCondition = "if-local-attachment-bytes-unavailable"

@@ -113,7 +113,7 @@ func PublishBlob(ctx context.Context, root *os.File, namespace string, source io
 	var stamp string
 	err = unix.Renameat2(int(account.Fd()), temporary, int(shard.Fd()), digest, unix.RENAME_NOREPLACE)
 	if errors.Is(err, unix.EEXIST) {
-		stamp, err = inspectBlob(ctx, shard, digest, length, "", io.Discard)
+		stamp, err = inspectBlob(ctx, shard, digest, length, "", io.Discard, -1)
 		if err != nil {
 			return BlobPublication{}, err
 		}
@@ -150,20 +150,37 @@ func ReadBlob(ctx context.Context, root *os.File, namespace, digest string, leng
 	}
 	payload := make([]byte, int(length))
 	writer := &blobSliceWriter{remaining: payload}
-	if _, err := inspectAccountBlob(ctx, root, namespace, digest, length, "", writer); err != nil {
+	if _, err := inspectAccountBlob(ctx, root, namespace, digest, length, "", writer, -1); err != nil {
 		return nil, err
 	}
 	return payload, nil
 }
 
+// ReadVerifiedBlobPrefix reads bounded bytes from an unchanged, previously
+// verified source. A shorter object is verified by hash during the copy.
+func ReadVerifiedBlobPrefix(ctx context.Context, root *os.File, namespace, digest string, length, maximum int64, stamp string) ([]byte, error) {
+	if maximum < 1 || length < 0 || length > 1<<30 {
+		return nil, errors.New("invalid private blob prefix bound")
+	}
+	if length <= maximum {
+		return ReadBlob(ctx, root, namespace, digest, length, maximum)
+	}
+	prefix := make([]byte, int(maximum))
+	writer := &blobSliceWriter{remaining: prefix}
+	if _, err := inspectAccountBlob(ctx, root, namespace, digest, length, stamp, writer, maximum); err != nil {
+		return nil, err
+	}
+	return prefix, nil
+}
+
 // VerifyBlob reuses a previously verified stamp while the pinned file's
 // identity and change times agree. New or changed files are verified by hash.
 func VerifyBlob(ctx context.Context, root *os.File, namespace, digest string, length int64, verifiedStamp string) (string, error) {
-	return inspectAccountBlob(ctx, root, namespace, digest, length, verifiedStamp, io.Discard)
+	return inspectAccountBlob(ctx, root, namespace, digest, length, verifiedStamp, io.Discard, -1)
 }
 
 func inspectAccountBlob(ctx context.Context, root *os.File, namespace, digest string, length int64,
-	verifiedStamp string, destination io.Writer) (_ string, resultErr error) {
+	verifiedStamp string, destination io.Writer, prefixLength int64) (_ string, resultErr error) {
 	if !validBlobNamespace(namespace) || len(digest) != sha256.Size*2 || strings.ToLower(digest) != digest ||
 		length < 0 || length > 1<<30 {
 		return "", errors.New("invalid private blob identity")
@@ -186,7 +203,7 @@ func inspectAccountBlob(ctx context.Context, root *os.File, namespace, digest st
 		return "", err
 	}
 	defer func() { resultErr = errors.Join(resultErr, shard.Close()) }()
-	stamp, err := inspectBlob(ctx, shard, digest, length, verifiedStamp, destination)
+	stamp, err := inspectBlob(ctx, shard, digest, length, verifiedStamp, destination, prefixLength)
 	if err != nil {
 		return "", err
 	}
@@ -210,7 +227,7 @@ func (writer *blobSliceWriter) Write(data []byte) (int, error) {
 }
 
 func inspectBlob(ctx context.Context, shard *os.File, digest string, length int64, verifiedStamp string,
-	destination io.Writer) (_ string, resultErr error) {
+	destination io.Writer, prefixLength int64) (_ string, resultErr error) {
 	file, err := openPrivate(shard, digest, unix.O_RDONLY)
 	if err != nil {
 		return "", err
@@ -227,7 +244,14 @@ func inspectBlob(ctx context.Context, shard *os.File, digest string, length int6
 		return "", ErrBlobLength
 	}
 	stamp := privateBlobStamp(expected)
-	if stamp != verifiedStamp {
+	if prefixLength >= 0 {
+		if stamp != verifiedStamp {
+			return "", ErrChanged
+		}
+		if _, err := io.CopyN(destination, blobContextReader{ctx: ctx, source: file}, prefixLength); err != nil {
+			return "", err
+		}
+	} else if stamp != verifiedStamp {
 		hash := sha256.New()
 		count, err := io.Copy(io.MultiWriter(destination, hash), io.LimitReader(blobContextReader{ctx: ctx, source: file}, length+1))
 		if err != nil {

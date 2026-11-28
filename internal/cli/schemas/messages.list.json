@@ -95,6 +95,14 @@
       "description": "comma-separated page fields; refs and page metadata are retained"
     }
   ],
+  "linux_flags": [
+    {
+      "name": "--offline",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "read from the Linux mirror without network or credential access"
+    }
+  ],
   "positional_arguments": [],
   "constraints": [
     {

@@ -963,18 +963,10 @@ type ListMessagesRequest struct {
 }
 
 type Gateway interface {
+	ReadGateway
 	Probe(ctx context.Context, live bool) DiagnosticReport
-	ListAccounts(ctx context.Context) ([]Account, error)
-	ListMailboxes(ctx context.Context, request ListMailboxesRequest) ([]Mailbox, error)
-	ListMessages(ctx context.Context, request ListMessagesRequest) (MessagePage, error)
-	MessageThread(ctx context.Context, request MessageThreadRequest) (MessageThread, error)
-	GetMessage(ctx context.Context, ref string) (Message, error)
-	OpenDraft(ctx context.Context, ref string) (Message, error)
-	GetRawSource(ctx context.Context, ref string) (string, error)
-	SaveAttachmentTo(ctx context.Context, messageRef string, attachmentID string, outputPath string) error
 	SaveDraft(ctx context.Context, draft Draft) (MessageSummary, error)
 	MarkMessage(ctx context.Context, request MarkMessageRequest) (MessageSummary, error)
-	MessageState(ctx context.Context, ref string) (MessageState, error)
 	TransferMessage(ctx context.Context, request TransferMessageRequest) (MessageSummary, error)
 	DeleteMessage(ctx context.Context, request DeleteMessageRequest) (DeleteResult, error)
 	Sync(ctx context.Context, accountRef string) error

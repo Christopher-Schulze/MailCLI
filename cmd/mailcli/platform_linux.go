@@ -31,5 +31,9 @@ func run() int {
 		defer stop()
 	}
 	service := mail.NewService(nil)
-	return runInvocation(withLinuxMirror(ctx), service, args, jsonOutput, &invocationTransport{}, nil)
+	transport := &invocationTransport{}
+	if cli.RequiresMailService(args) {
+		service, transport.closeResource = linuxReadService()
+	}
+	return runInvocation(withLinuxMirror(ctx), service, args, jsonOutput, transport, nil)
 }

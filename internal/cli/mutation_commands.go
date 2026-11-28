@@ -73,7 +73,8 @@ func runMessageState(
 	flags := newFlagSet("messages state", stderr)
 	ref := flags.String("ref", "", "message ref")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, readTimeout)

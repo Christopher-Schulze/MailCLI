@@ -2,6 +2,30 @@ package mail
 
 import "context"
 
+// ReadGateway supplies the account catalog and message reads used by the
+// CLI and local draft derivations. Exporting bytes does not change mail state.
+type ReadGateway interface {
+	ListAccounts(ctx context.Context) ([]Account, error)
+	ListMailboxes(ctx context.Context, request ListMailboxesRequest) ([]Mailbox, error)
+	ListMessages(ctx context.Context, request ListMessagesRequest) (MessagePage, error)
+	MessageThread(ctx context.Context, request MessageThreadRequest) (MessageThread, error)
+	GetMessage(ctx context.Context, ref string) (Message, error)
+	OpenDraft(ctx context.Context, ref string) (Message, error)
+	GetRawSource(ctx context.Context, ref string) (string, error)
+	SaveAttachmentTo(ctx context.Context, messageRef string, attachmentID string, outputPath string) error
+	MessageState(ctx context.Context, ref string) (MessageState, error)
+}
+
+type offlineReadKey struct{}
+
+func WithOfflineRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, offlineReadKey{}, true)
+}
+
+func OfflineRead(ctx context.Context) bool {
+	return ctx.Value(offlineReadKey{}) == true
+}
+
 // MessageReadIntent selects the smallest message representation a caller
 // needs. Full preserves the historical GetMessage behavior.
 type MessageReadIntent string
@@ -31,13 +55,13 @@ func (s *Service) GetMessageWithIntent(
 	}
 	switch intent {
 	case MessageReadIntentFull:
-		return s.gateway.GetMessage(ctx, ref)
+		return s.reads.GetMessage(ctx, ref)
 	case MessageReadIntentIndex, MessageReadIntentHeaders, MessageReadIntentAttachments:
-		reader, ok := s.gateway.(MessageReadGateway)
+		reader, ok := s.reads.(MessageReadGateway)
 		if ok {
 			return reader.GetMessageWithIntent(ctx, ref, intent)
 		}
-		return s.gateway.GetMessage(ctx, ref)
+		return s.reads.GetMessage(ctx, ref)
 	default:
 		return Message{}, validationError("message read intent is invalid")
 	}
@@ -51,14 +75,14 @@ func (s *Service) OpenDraftWithIntent(ctx context.Context, ref string, intent Me
 	}
 	switch intent {
 	case MessageReadIntentFull:
-		return s.gateway.OpenDraft(ctx, ref)
+		return s.reads.OpenDraft(ctx, ref)
 	case MessageReadIntentIndex, MessageReadIntentHeaders, MessageReadIntentAttachments:
-		if reader, ok := s.gateway.(interface {
+		if reader, ok := s.reads.(interface {
 			OpenDraftWithIntent(context.Context, string, MessageReadIntent) (Message, error)
 		}); ok {
 			return reader.OpenDraftWithIntent(ctx, ref, intent)
 		}
-		return s.gateway.OpenDraft(ctx, ref)
+		return s.reads.OpenDraft(ctx, ref)
 	default:
 		return Message{}, validationError("message read intent is invalid")
 	}

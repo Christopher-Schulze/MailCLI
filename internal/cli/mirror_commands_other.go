@@ -4,6 +4,8 @@ package cli
 
 import (
 	"context"
+	"flag"
+	"io"
 
 	"mailcli/internal/mail"
 )
@@ -13,6 +15,10 @@ const (
 	platformSyncDescription = "Sync Mail.app; --check observes IMAP"
 	platformSyncCheckHelp   = "check server vs local message counts over IMAP without launching Mail.app"
 )
+
+func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, _ *bool, stdout, stderr io.Writer) (context.Context, int) {
+	return ctx, parseFlags(flags, args, stdout, stderr)
+}
 
 func platformSync(ctx context.Context, service *mail.Service, accountRef string, _ mirrorCommandOptions) (mail.SyncResult, error) {
 	return service.Sync(ctx, accountRef)

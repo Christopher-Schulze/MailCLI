@@ -303,5 +303,6 @@ var linuxMirrorErrorDefinitions = []errorCodeDefinition{
 	{"disk_space", "Available space is insufficient to commit the Linux mail checkpoint.", []string{"sync"}},
 	{"linux_mail_store_unavailable", "The Linux mail store is inaccessible or its schema, identity or filesystem cannot be verified.", []string{"sync", "messages.new"}},
 	{"mailbox_observation_changed", "The Linux account or mailbox changed during observation. Committed progress remains available for the next attempt.", []string{"sync", "messages.new"}},
+	{"offline_source_unavailable", "The Linux mirror lacks the required source or flags and the read is offline.", []string{"messages.list", "messages.get", "messages.raw", "messages.state", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.reply", "messages.forward", "batch"}},
 	{"uid_comparison_incomplete", "The selected Linux mailbox exceeded the bounded UID comparison.", []string{"sync"}},
 }

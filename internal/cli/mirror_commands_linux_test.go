@@ -237,7 +237,12 @@ func TestMirrorCLIProcess(t *testing.T) {
 	ctx := WithLinuxMirror(context.Background(), func(ctx context.Context, paths statepaths.Paths, write bool) (LinuxMirrorBackend, error) {
 		return mailstore.OpenLinuxMirrorForCommand(ctx, paths, write)
 	}, mailstore.LinuxMirrorErrorCode)
-	os.Exit(Run(ctx, nil, os.Args[delimiter+1:], os.Stdout, os.Stderr))
+	gateway := mailstore.NewLinuxReadGateway(ConfigureLinuxReadTransport)
+	code := Run(ctx, mail.NewServiceWithReads(gateway), os.Args[delimiter+1:], os.Stdout, os.Stderr)
+	if err := gateway.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(code)
 }
 
 func testLinuxMirrorSourceLimitsAndHealth(t *testing.T, fixture *linuxMirrorFixture, paths statepaths.Paths,
@@ -509,6 +514,7 @@ type linuxMirrorFixture struct {
 	boxes        map[string]*mirrorFixtureBox
 	qresync      bool
 	bodies       int
+	requests     int
 	truncateNext bool
 	partialList  bool
 	pause        *mirrorFixturePause
@@ -633,6 +639,9 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			return errors.New("fixture received an untagged command")
 		}
 		verb, args, _ := strings.Cut(command, " ")
+		fixture.mu.Lock()
+		fixture.requests++
+		fixture.mu.Unlock()
 		switch verb {
 		case "CAPABILITY":
 			_, err = fmt.Fprintf(writer, "* CAPABILITY %s\r\n", capabilities)
@@ -672,14 +681,18 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			}
 			_, err = fmt.Fprintf(writer, "* STATUS %s (MESSAGES %d UNSEEN %d UIDNEXT %d UIDVALIDITY %d)\r\n",
 				name, len(box.messages), unseen, box.next, box.validity)
-		case "EXAMINE":
+		case "EXAMINE", "SELECT":
 			name, modifier, _ := strings.Cut(args, " ")
 			selected = strings.Trim(name, "\"")
 			err = fixture.writeSelection(writer, selected, modifier)
 		case "FETCH":
 			err = fixture.writeInventory(writer, selected, args)
 		case "UID":
-			err = fixture.writeSource(writer, selected, args)
+			if strings.Contains(args, "BODY.PEEK[]<") {
+				err = fixture.writeSource(writer, selected, args)
+			} else {
+				err = fixture.writeSingleRead(writer, selected, args)
+			}
 		case "LOGOUT":
 			_, err = fmt.Fprintf(writer, "* BYE closed\r\n%s OK logout\r\n", tag)
 			return errors.Join(err, writer.Flush())
@@ -817,6 +830,58 @@ func (fixture *linuxMirrorFixture) writeSource(writer *bufio.Writer, name, args 
 			return errors.Join(fixtureInterruptedRaw, err, writer.Flush())
 		}
 		_, err := fmt.Fprintf(writer, "%s)\r\n", literal)
+		return err
+	}
+	return nil
+}
+
+func (fixture *linuxMirrorFixture) writeSingleRead(writer *bufio.Writer, name, args string) error {
+	command, attributes, _ := strings.Cut(args, " (")
+	var uid int
+	if _, err := fmt.Sscanf(command, "FETCH %d", &uid); err != nil || uid < 1 {
+		return fmt.Errorf("fixture received an invalid single read %q", args)
+	}
+	const excerptFields = "HEADER.FIELDS (MESSAGE-ID MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING)"
+	var excerptLimit int
+	if prefix := "UID BODY.PEEK[" + excerptFields + "] BODY.PEEK[TEXT]<0."; strings.HasPrefix(attributes, prefix) {
+		if _, err := fmt.Sscanf(strings.TrimPrefix(attributes, prefix), "%d>)", &excerptLimit); err != nil || excerptLimit < 1 {
+			return fmt.Errorf("fixture received an invalid excerpt bound: %s", attributes)
+		}
+	}
+	if attributes != "UID FLAGS)" && attributes != "BODY.PEEK[])" && attributes != "BODY.PEEK[HEADER])" && excerptLimit == 0 {
+		return fmt.Errorf("fixture received an unexpected single read %q", args)
+	}
+	for index, item := range fixture.snapshot(name).messages {
+		if item.uid != uid {
+			continue
+		}
+		if attributes == "UID FLAGS)" {
+			_, err := fmt.Fprintf(writer, "* %d FETCH (UID %d FLAGS (%s))\r\n", index+1, uid, fixtureMirrorFlags(item))
+			return err
+		}
+		if excerptLimit > 0 {
+			fields, _ := mail.ParseHeaderFields(item.header)
+			var headers strings.Builder
+			for _, field := range fields {
+				if slices.Contains([]string{"message-id", "mime-version", "content-type", "content-transfer-encoding"}, strings.ToLower(field.Name)) {
+					fmt.Fprintf(&headers, "%s: %s\r\n", field.Name, field.Value)
+				}
+			}
+			headers.WriteString("\r\n")
+			_, body, _ := strings.Cut(item.source, "\r\n\r\n")
+			body = body[:min(len(body), excerptLimit)]
+			_, err := fmt.Fprintf(writer, "* %d FETCH (UID %d BODY[%s] {%d}\r\n%s BODY[TEXT]<0> {%d}\r\n%s)\r\n",
+				index+1, uid, excerptFields, headers.Len(), headers.String(), len(body), body)
+			return err
+		}
+		section, literal := "BODY[HEADER]", item.header
+		if attributes == "BODY.PEEK[])" {
+			section, literal = "BODY[]", item.source
+			fixture.mu.Lock()
+			fixture.bodies++
+			fixture.mu.Unlock()
+		}
+		_, err := fmt.Fprintf(writer, "* %d FETCH (UID %d %s {%d}\r\n%s)\r\n", index+1, uid, section, len(literal), literal)
 		return err
 	}
 	return nil

@@ -66,7 +66,7 @@ func (s *Service) EnrichMessages(ctx context.Context, summaries []*MessageSummar
 	if request.ExcerptLength < 1 || request.ExcerptLength > MaximumExcerptLength {
 		return validationError("excerpt length must be between 1 and 1000")
 	}
-	reader, ok := s.gateway.(MessageEnrichmentGateway)
+	reader, ok := s.reads.(MessageEnrichmentGateway)
 	if !ok || (!request.Threading && !request.Excerpt) || len(summaries) == 0 {
 		return nil
 	}
@@ -239,6 +239,46 @@ func ApplyThreadingHeaders(summary *MessageSummary, raw string) {
 			}
 		}
 	}
+}
+
+// ThreadIdentity accepts a single complete Message-ID and at most one
+// unambiguous immediate parent from the RFC ancestry fields.
+func ThreadIdentity(raw string) (identity, parent string) {
+	fields, complete := ParseHeaderFields(raw)
+	if !complete {
+		return "", ""
+	}
+	var identifiers, references, replies []string
+	var idFields, referenceFields, replyFields int
+	var referencesValid, repliesValid bool
+	for _, field := range fields {
+		switch strings.ToLower(field.Name) {
+		case "message-id":
+			idFields++
+			var valid bool
+			identifiers, valid = scanMessageIDs(field.Value)
+			if !valid {
+				return "", ""
+			}
+		case "references":
+			referenceFields++
+			references, referencesValid = scanMessageIDs(field.Value)
+		case "in-reply-to":
+			replyFields++
+			replies, repliesValid = scanMessageIDs(field.Value)
+		}
+	}
+	if idFields != 1 || len(identifiers) != 1 {
+		return "", ""
+	}
+	identity = identifiers[0]
+	if referenceFields == 1 && referencesValid && len(references) > 0 {
+		return identity, references[len(references)-1]
+	}
+	if referenceFields == 0 && replyFields == 1 && repliesValid && len(replies) == 1 {
+		return identity, replies[0]
+	}
+	return identity, ""
 }
 
 // ParseHeaderAuthor retains the first available author and reports whether

@@ -105,10 +105,10 @@ func readEmbeddedCommandSchema(
 	if _, published := expected[commandID]; !published {
 		return "", nil, invalidEmbeddedCommandSchema(path, fmt.Errorf("command %q is not in the published registry", commandID))
 	}
-	switch commandID {
-	case "send.setup":
+	switch {
+	case commandID == "send.setup":
 		compact, err = schemaWithLinuxFlags(compact, runtime.GOOS == "linux")
-	case "sync", "messages.new":
+	case commandID == "sync", commandID == "messages.new", linuxReadCommand(commandID):
 		compact, err = schemaWithLinuxFlags(compact, linuxMirrorAvailable)
 	}
 	if err != nil {
@@ -123,25 +123,61 @@ func readEmbeddedCommandSchema(
 
 func schemaWithLinuxFlags(source json.RawMessage, includeLinux bool) (json.RawMessage, error) {
 	var parameters struct {
-		ID          string            `json:"id"`
-		Version     int               `json:"version"`
-		Flags       []json.RawMessage `json:"flags"`
-		Positional  json.RawMessage   `json:"positional_arguments"`
-		Constraints json.RawMessage   `json:"constraints"`
-		LinuxFlags  []json.RawMessage `json:"linux_flags,omitempty"`
+		ID               string            `json:"id"`
+		Version          int               `json:"version"`
+		Flags            []json.RawMessage `json:"flags"`
+		Positional       json.RawMessage   `json:"positional_arguments"`
+		JSONInput        json.RawMessage   `json:"json_input,omitempty"`
+		Constraints      []json.RawMessage `json:"constraints"`
+		LinuxFlags       []json.RawMessage `json:"linux_flags,omitempty"`
+		LinuxConstraints []json.RawMessage `json:"linux_constraints,omitempty"`
+		LinuxOperations  json.RawMessage   `json:"linux_operations,omitempty"`
 	}
 	if err := json.Unmarshal(source, &parameters); err != nil {
 		return nil, err
 	}
 	if includeLinux {
 		parameters.Flags = append(parameters.Flags, parameters.LinuxFlags...)
+		parameters.Constraints = append(parameters.Constraints, parameters.LinuxConstraints...)
+		if len(parameters.LinuxOperations) != 0 {
+			input, err := restrictBatchOperations(parameters.JSONInput, parameters.LinuxOperations)
+			if err != nil {
+				return nil, err
+			}
+			parameters.JSONInput = input
+		}
 	}
 	parameters.LinuxFlags = nil
+	parameters.LinuxConstraints = nil
+	parameters.LinuxOperations = nil
 	encoded, err := json.Marshal(parameters)
 	if err != nil {
 		return nil, err
 	}
 	return normalizeSchemaJSON(encoded)
+}
+
+func restrictBatchOperations(source, operations json.RawMessage) (json.RawMessage, error) {
+	var input map[string]json.RawMessage
+	if err := json.Unmarshal(source, &input); err != nil {
+		return nil, err
+	}
+	var fields []map[string]json.RawMessage
+	if err := json.Unmarshal(input["fields"], &fields); err != nil {
+		return nil, err
+	}
+	for _, field := range fields {
+		if string(field["name"]) == `"operation"` {
+			field["values"] = operations
+			updated, err := json.Marshal(fields)
+			if err != nil {
+				return nil, err
+			}
+			input["fields"] = updated
+			return json.Marshal(input)
+		}
+	}
+	return nil, fmt.Errorf("batch schema is missing its Linux operation field")
 }
 
 func schemaFileIdentity(entry fs.DirEntry) (string, string, error) {

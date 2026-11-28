@@ -5,8 +5,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
+	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"mailcli/internal/accounts"
@@ -27,7 +30,7 @@ const (
 type LinuxMirrorBackend interface {
 	SyncAccount(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.LinuxSyncMode) (mail.LinuxSyncAccountReport, error)
 	CheckAccount(context.Context, *imapclient.Client, accounts.Account, transport.ImapConfig) (mail.SyncCheckResult, error)
-	NewAccountMessages(context.Context, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.NewMessagesRequest) (mail.NewMailbox, error)
+	NewAccountMessages(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.NewMessagesRequest) (mail.NewMailbox, error)
 	Close() error
 }
 
@@ -150,6 +153,67 @@ func linuxMirrorIMAPConfig(ctx context.Context, profile accounts.Account, backen
 	}, nil
 }
 
+type linuxReadAccessKey struct{}
+
+type linuxReadAccess struct {
+	unlock      int
+	interactive bool
+	mu          sync.Mutex
+	configs     map[string]transport.ImapConfig
+}
+
+func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jsonOutput *bool, stdout, stderr io.Writer) (context.Context, int) {
+	id := strings.ReplaceAll(flags.Name(), " ", ".")
+	offline := flags.Bool("offline", false, "read from the Linux mirror without network or credential access")
+	access := &linuxReadAccess{unlock: -1}
+	switch id {
+	case "messages.get", "messages.raw", "messages.state", "attachments.list", "attachments.save",
+		"drafts.open", "drafts.adopt", "messages.reply", "messages.forward":
+		flags.IntVar(&access.unlock, "unlock-fd", -1, "dedicated descriptor holding the service vault identity for an online read")
+	}
+	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+		return ctx, code
+	}
+	if access.unlock != -1 && (*offline || access.unlock < 3) {
+		return ctx, failCommand(id, *jsonOutput, &mail.ValidationError{Message: "--unlock-fd requires an online read and a descriptor of at least 3"}, stdout, stderr)
+	}
+	if *offline {
+		return mail.WithOfflineRead(ctx), -1
+	}
+	access.interactive = !*jsonOutput
+	access.configs = make(map[string]transport.ImapConfig)
+	return context.WithValue(ctx, linuxReadAccessKey{}, access), -1
+}
+
+// ConfigureLinuxReadTransport resolves one invocation's protected IMAP input
+// after the native reader has accepted the exact reference and online policy.
+func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, profile accounts.Account) (transport.ImapConfig, error) {
+	access, ok := ctx.Value(linuxReadAccessKey{}).(*linuxReadAccess)
+	if !ok || mail.OfflineRead(ctx) {
+		return transport.ImapConfig{}, &commandError{code: "offline_source_unavailable", message: "online mail access is disabled for this invocation"}
+	}
+	access.mu.Lock()
+	defer access.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return transport.ImapConfig{}, err
+	}
+	if config, exists := access.configs[profile.ID]; exists {
+		return config, nil
+	}
+	if access.unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
+		return transport.ImapConfig{}, &mail.ValidationError{Message: "--unlock-fd requires a service vault account"}
+	}
+	backend, err := openLinuxCredentialBackend(ctx, paths, profile, access.unlock, access.interactive, false)
+	if err != nil {
+		return transport.ImapConfig{}, linuxAccountFailure(err)
+	}
+	config, err := linuxMirrorIMAPConfig(ctx, profile, backend, access.interactive)
+	if err == nil {
+		access.configs[profile.ID] = config
+	}
+	return config, err
+}
+
 func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirrorCommandOptions) (_ mail.SyncResult, resultErr error) {
 	command, err := openMirrorCommand(ctx, ref, options, true)
 	if err != nil {
@@ -233,7 +297,7 @@ func platformNewMessages(ctx context.Context, _ *mail.Service, request mail.NewM
 		config, err := command.configure(ctx, profile)
 		var row mail.NewMailbox
 		if err == nil {
-			row, err = command.store.NewAccountMessages(ctx, command.client, profile, config, request)
+			row, err = command.store.NewAccountMessages(ctx, command.paths, command.client, profile, config, request)
 		}
 		if err != nil {
 			lastFailure = linuxSyncCommandError(err, command.binding.errorCode)
@@ -294,6 +358,10 @@ func linuxSyncCommandError(err error, classify func(error) string) error {
 	var existing *commandError
 	if errors.As(err, &existing) {
 		return existing
+	}
+	var operation *mail.OperationError
+	if errors.As(err, &operation) {
+		return operation
 	}
 	failure := &commandError{code: "operation_failed", message: "the Linux mail observation could not finish", cause: err}
 	switch classify(err) {

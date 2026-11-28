@@ -42,6 +42,24 @@
       "description": "maximum JSON response bytes"
     }
   ],
+  "linux_flags": [
+    {
+      "name": "--offline",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "read from the Linux mirror without network or credential access"
+    }
+  ],
+  "linux_constraints": [
+    {
+      "kind": "enum",
+      "fields": [
+        "operation"
+      ],
+      "description": "Linux supports the read and attachment_save batch operations."
+    }
+  ],
+  "linux_operations": ["read", "attachment_save"],
   "positional_arguments": [],
   "json_input": {
     "flag": "--input",

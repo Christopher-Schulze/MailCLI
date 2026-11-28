@@ -72,7 +72,7 @@ func commandAvailable(contract commandContract) bool {
 		return !contract.linuxOnly
 	}
 	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" ||
-		contract.ID == "send.setup" || (linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new"))
+		contract.ID == "send.setup" || (linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new" || linuxReadCommand(contract.ID)))
 }
 
 func commandNeedsSignalFor(contract commandContract) bool {
@@ -80,7 +80,7 @@ func commandNeedsSignalFor(contract commandContract) bool {
 }
 
 func commandNeedsMainThreadFor(contract commandContract) bool {
-	return contract.requiresMainThread
+	return runtime.GOOS != "linux" && contract.requiresMainThread
 }
 
 func commandCapabilityFor(contract commandContract) (commandCapability, error) {
@@ -113,6 +113,23 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 		if contract.ID == "sync" {
 			contract.effectClass = "local-write"
 			contract.resultStates = []string{"resumable", "checked_complete", "checked_incomplete"}
+		}
+	}
+	if linuxMirrorAvailable && linuxReadCommand(contract.ID) {
+		contract.storeDependency = "linux-mail-store"
+		contract.dependencies = nil
+		switch contract.ID {
+		case "mailboxes.list", "mailboxes.resolve", "messages.thread":
+		case "messages.state":
+			contract.dependencies = []commandDependency{
+				{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfOnline},
+				{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfOnline},
+			}
+		default:
+			contract.dependencies = []commandDependency{
+				{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfOnlineSourceMissing},
+				{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfOnlineSourceMissing},
+			}
 		}
 	}
 	return commandCapability{

@@ -13,6 +13,7 @@ import (
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 	"mailcli/internal/transport/imapclient"
 )
@@ -32,6 +33,11 @@ func (store *LinuxMirror) CheckAccount(ctx context.Context, client *imapclient.C
 		return mail.SyncCheckResult{}, err
 	}
 	result := mail.SyncCheckResult{AccountRef: ref, Mailboxes: []mail.MailboxDelta{}}
+	if store != nil {
+		if err := verifyMirrorCatalogScope(ctx, store.database, profile); err != nil {
+			return result, err
+		}
+	}
 	listed, listErr := client.ListMirrorMailboxes(ctx, config)
 	if listErr != nil {
 		if len(listed) == 0 {
@@ -291,10 +297,32 @@ func mirrorCheckFailure(err error) (code, message string) {
 
 // NewAccountMessages compares the bounded recent server window with local
 // membership. The returned server refs remain readable before synchronization.
-func (store *LinuxMirror) NewAccountMessages(ctx context.Context, client *imapclient.Client, profile accounts.Account,
+func (store *LinuxMirror) NewAccountMessages(ctx context.Context, paths statepaths.Paths, client *imapclient.Client, profile accounts.Account,
 	config transport.ImapConfig, request mail.NewMessagesRequest) (mail.NewMailbox, error) {
 	if request.Limit < 1 || request.Limit > mail.MaximumNewMessagesLimit {
 		return mail.NewMailbox{}, errors.New("invalid Linux recent message limit")
+	}
+	storeID, err := paths.ReadStoreID(ctx)
+	if err != nil {
+		return mail.NewMailbox{}, err
+	}
+	scope := mailref.ServerScope{StoreUUID: storeID, ReferenceEpoch: storeID, Endpoint: mirrorReceivingScope(profile.IMAP)}
+	compareLocal := store != nil
+	if store != nil {
+		identity, err := store.Identity(ctx)
+		if err != nil {
+			return mail.NewMailbox{}, err
+		}
+		if identity.StoreID != storeID {
+			return mail.NewMailbox{}, ErrLinuxMirrorIdentity
+		}
+		scope.ReferenceEpoch = identity.ReferenceEpoch
+		if err := verifyMirrorCatalogScope(ctx, store.database, profile); err != nil {
+			if !errors.Is(err, errMirrorReceivingScope) {
+				return mail.NewMailbox{}, err
+			}
+			compareLocal = false
+		}
 	}
 	listed, err := client.ListMailboxes(ctx, config)
 	if err != nil {
@@ -308,6 +336,7 @@ func (store *LinuxMirror) NewAccountMessages(ctx context.Context, client *imapcl
 	if err != nil {
 		return mail.NewMailbox{}, err
 	}
+	scope.MailboxName = entry.ServerName
 	path := mirrorRefPath(entry)
 	mailboxRef, err := mailref.EncodeMailbox(profile.ID, path)
 	if err != nil {
@@ -322,7 +351,7 @@ func (store *LinuxMirror) NewAccountMessages(ctx context.Context, client *imapcl
 		State: mail.NewMailboxStateChecked, MatchedBy: mail.NewMatchedByUID, Messages: []mail.NewMessage{},
 	}
 	var mailbox LinuxMirrorMailbox
-	if store != nil {
+	if compareLocal {
 		mailbox, err = store.Mailbox(ctx, profile.ID, entry.ServerName)
 		if err != nil && !errors.Is(err, ErrLinuxMirrorNotFound) {
 			return result, err
@@ -357,7 +386,7 @@ func (store *LinuxMirror) NewAccountMessages(ctx context.Context, client *imapcl
 					continue
 				}
 				ref, err := mailref.EncodeServer(mailref.Server{
-					AccountID: profile.ID, MailboxPath: path, UIDValidity: selection.UIDValidity, UID: item.UID,
+					AccountID: profile.ID, MailboxPath: path, UIDValidity: selection.UIDValidity, UID: item.UID, Scope: &scope,
 				})
 				if err != nil {
 					return err

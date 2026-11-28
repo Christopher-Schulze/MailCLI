@@ -41,9 +41,13 @@ var errorCatalog = sync.OnceValue(buildErrorCatalog)
 
 func buildErrorCatalog() []errorCatalogEntry {
 	allCommands := make([]string, 0, len(commandContracts))
+	var linuxReadCommands []string
 	for _, contract := range commandContracts {
 		if commandAvailable(contract) {
 			allCommands = append(allCommands, contract.ID)
+			if linuxMirrorAvailable && linuxReadCommand(contract.ID) {
+				linuxReadCommands = append(linuxReadCommands, contract.ID)
+			}
 		}
 	}
 	definitions := errorCodeDefinitions
@@ -69,6 +73,13 @@ func buildErrorCatalog() []errorCatalogEntry {
 				case "account_configuration_failed", "account_credential_missing",
 					"account_credential_unlock_required", "account_credential_store_unavailable":
 					commands = append(commands, "sync", "messages.new")
+					commands = append(commands, linuxReadCommands...)
+				case "account_binding_changed", "account_imap_unavailable", "linux_mail_store_unavailable":
+					commands = append(commands, linuxReadCommands...)
+					if definition.Code == "account_binding_changed" {
+						commands = append(commands, "sync")
+						definition.Meaning = "The account revision or the bound receiving endpoint changed."
+					}
 				case "mailbox_catalog_incomplete":
 					commands = append(commands, "sync")
 				}

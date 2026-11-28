@@ -1,0 +1,486 @@
+//go:build cgo
+
+package mailstore
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"strings"
+
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/privatefile"
+	"mailcli/internal/transport"
+)
+
+const mirrorLocalContent = "linux_raw"
+
+func (gateway *LinuxReadGateway) GetMessage(ctx context.Context, ref string) (mail.Message, error) {
+	return gateway.GetMessageWithIntent(ctx, ref, mail.MessageReadIntentFull)
+}
+
+func (gateway *LinuxReadGateway) GetMessageWithIntent(ctx context.Context, ref string, intent mail.MessageReadIntent) (mail.Message, error) {
+	target, err := gateway.readTarget(ctx, ref)
+	if err != nil {
+		return mail.Message{}, err
+	}
+	return gateway.readMessage(ctx, target, intent)
+}
+
+func (gateway *LinuxReadGateway) OpenDraft(ctx context.Context, ref string) (mail.Message, error) {
+	return gateway.OpenDraftWithIntent(ctx, ref, mail.MessageReadIntentFull)
+}
+
+func (gateway *LinuxReadGateway) OpenDraftWithIntent(ctx context.Context, ref string, intent mail.MessageReadIntent) (mail.Message, error) {
+	if mailref.IsServerRef(ref) {
+		return mail.Message{}, mirrorInvalidReference("opening a stored draft requires a local Linux message reference")
+	}
+	target, err := gateway.readTarget(ctx, ref)
+	if err != nil {
+		return mail.Message{}, err
+	}
+	entry := mirrorCatalogEntry{ServerName: target.wire, DisplayPath: target.path, Delimiter: target.mailbox.Delimiter, Roles: target.mailbox.Roles}
+	role, override := mirrorRecentRole(target.profile.MailboxPolicy.Roles, "drafts")
+	isDraft := hasServerFlag(entry.Roles, role)
+	if override != "" {
+		isDraft = matchesMirrorMailbox(entry, override)
+	}
+	if !isDraft {
+		return mail.Message{}, mirrorInvalidReference("the local message does not belong to the account's Drafts mailbox")
+	}
+	return gateway.readMessage(ctx, target, intent)
+}
+
+func (gateway *LinuxReadGateway) readMessage(ctx context.Context, target mirrorReadTarget, intent mail.MessageReadIntent) (mail.Message, error) {
+	summary, err := gateway.targetSummary(target)
+	if err != nil {
+		return mail.Message{}, err
+	}
+	if intent == mail.MessageReadIntentIndex {
+		if target.memberKnown {
+			return mail.Message{Summary: summary, Attachments: []mail.Attachment{}}, nil
+		}
+		headers, _, err := gateway.readTargetHeaders(ctx, target)
+		if err != nil {
+			return mail.Message{}, err
+		}
+		summary.MessageID = headers.MessageID
+		completeMirrorServerSummary(&summary, headers.Raw)
+		return mail.Message{Summary: summary, Attachments: []mail.Attachment{}}, nil
+	}
+	if intent == mail.MessageReadIntentHeaders {
+		headers, remote, err := gateway.readTargetHeaders(ctx, target)
+		if err != nil {
+			return mirrorPartialMessage(summary, target, "headers"), err
+		}
+		message := messageFromHeaders(mail.Message{}, summary, headers)
+		if remote {
+			completeMirrorServerSummary(&message.Summary, message.Headers)
+		} else {
+			message.ContentSource = "linux_headers"
+		}
+		return message, nil
+	}
+	if intent != mail.MessageReadIntentFull && intent != mail.MessageReadIntentAttachments {
+		return mail.Message{}, &mail.ValidationError{Message: "invalid message read intent"}
+	}
+	return gateway.readMIME(ctx, target, summary, intent)
+}
+
+func (gateway *LinuxReadGateway) readMIME(ctx context.Context, target mirrorReadTarget,
+	summary mail.MessageSummary, intent mail.MessageReadIntent) (message mail.Message, resultErr error) {
+	source, size, remote, err := gateway.openReadSource(ctx, target)
+	if err != nil {
+		if !target.memberKnown || isMirrorStaleRead(err) {
+			return mail.Message{}, err
+		}
+		return mirrorPartialMessage(summary, target, "source"), err
+	}
+	defer joinCloseError(&resultErr, source, "Linux RFC source")
+	message, err = messageFromRawReaderWithIntent(ctx, mail.Message{}, summary, source, intent)
+	if err != nil {
+		if target.memberKnown {
+			return mirrorPartialMessage(summary, target, "mime-structure"), err
+		}
+		return mail.Message{}, err
+	}
+	message.Summary.Size = size
+	if !remote {
+		message.ContentSource = mirrorLocalContent
+	} else if target.server && !target.memberKnown {
+		if intent == mail.MessageReadIntentAttachments {
+			if _, err := source.Seek(0, io.SeekStart); err != nil {
+				return mail.Message{}, err
+			}
+			headers, err := readRawHeaders(mimeContextReader{ctx: ctx, reader: source})
+			if err != nil {
+				return mail.Message{}, err
+			}
+			completeMirrorServerSummary(&message.Summary, headers)
+		} else {
+			completeMirrorServerSummary(&message.Summary, message.Headers)
+		}
+	}
+	if err := gateway.confirmReadTarget(ctx, target, remote); err != nil {
+		return mail.Message{}, err
+	}
+	return message, nil
+}
+
+func mirrorPartialMessage(summary mail.MessageSummary, target mirrorReadTarget, part string) mail.Message {
+	message := mail.Message{Summary: summary, MissingParts: []string{part}, Attachments: []mail.Attachment{}}
+	if target.memberKnown && len(target.member.Header.Headers) != 0 {
+		message.Headers = string(target.member.Header.Headers)
+		message.ContentSource = "linux_headers"
+	}
+	return message
+}
+
+func (gateway *LinuxReadGateway) targetSummary(target mirrorReadTarget) (mail.MessageSummary, error) {
+	summary := mirrorMessageSummary(target.ref, target.member.Header)
+	summary.Account = target.profile.DisplayName
+	var err error
+	summary.MailboxRef, err = mailref.EncodeMailbox(target.profile.ID, target.path)
+	if err != nil {
+		return mail.MessageSummary{}, err
+	}
+	if target.server {
+		summary.FlagsState, summary.StalenessNote = mail.MessageServerStateUnverified, "live server flags are unverified; use messages state"
+		if target.memberKnown {
+			summary.LocalRef, err = gateway.localRef(target.mailbox, target.member)
+		}
+	}
+	return summary, err
+}
+
+func completeMirrorServerSummary(summary *mail.MessageSummary, headers string) {
+	metadata := mail.NewMessageFromHeader(summary.Ref, []byte(headers), summary.Read)
+	summary.Subject, summary.Sender, summary.DateSent = metadata.Subject, metadata.Sender, metadata.DateSent
+}
+
+func (gateway *LinuxReadGateway) readTargetHeaders(ctx context.Context, target mirrorReadTarget) (sourceHeaders, bool, error) {
+	if target.memberKnown && !target.member.Header.HeaderPartial && len(target.member.Header.Headers) != 0 {
+		headers, err := sourceHeadersFromReader(bytes.NewReader(target.member.Header.Headers))
+		return headers, false, err
+	}
+	if target.memberKnown && target.member.RawState == LinuxMirrorRawComplete {
+		raw, err := gateway.readLocalPrefix(ctx, target.member, maximumHeaderBytes)
+		if err == nil {
+			headers, err := sourceHeadersFromReader(bytes.NewReader(raw))
+			return headers, false, err
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return sourceHeaders{}, false, mirrorReadSourceError(err)
+		}
+	}
+	config, err := gateway.remoteReadConfig(ctx, target)
+	if err != nil {
+		return sourceHeaders{}, false, err
+	}
+	data, err := gateway.client.FetchMessageHeaders(ctx, config, target.wire, target.uid, target.validity, LinuxMirrorMaximumHeaders)
+	if err != nil {
+		return sourceHeaders{}, true, err
+	}
+	if err := gateway.confirmReadTarget(ctx, target, true); err != nil {
+		return sourceHeaders{}, true, err
+	}
+	headers, err := sourceHeadersFromReader(bytes.NewReader(data))
+	return headers, true, err
+}
+
+func (gateway *LinuxReadGateway) readLocalPrefix(ctx context.Context, member LinuxMirrorMembership, limit int64) ([]byte, error) {
+	if err := gateway.store.verifyFiles(ctx); err != nil {
+		return nil, err
+	}
+	var stamp string
+	err := gateway.store.database.QueryRowContext(ctx, `SELECT file_stamp FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,
+		member.Key.AccountID, member.SourceHash).Scan(&stamp)
+	if err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	raw, err := privatefile.ReadVerifiedBlobPrefix(ctx, gateway.store.root, member.Key.AccountID, member.SourceHash, member.SourceLength, limit, stamp)
+	if err != nil && ctx.Err() == nil {
+		return nil, errors.Join(ErrLinuxMirrorSourceCorrupt, err)
+	}
+	return raw, err
+}
+
+func (gateway *LinuxReadGateway) MessageThreadSource(ctx context.Context, ref string) (mail.ThreadSource, error) {
+	if mailref.IsServerRef(ref) {
+		return mail.ThreadSource{}, mirrorInvalidReference("reply and forward derivation requires a local Linux reference")
+	}
+	target, err := gateway.readTarget(ctx, ref)
+	if err != nil {
+		return mail.ThreadSource{}, err
+	}
+	headers, remote, err := gateway.readTargetHeaders(ctx, target)
+	if err != nil {
+		return mail.ThreadSource{}, err
+	}
+	if err := gateway.confirmReadTarget(ctx, target, remote); err != nil {
+		return mail.ThreadSource{}, err
+	}
+	return threadSourceFromHeaders(headers)
+}
+
+func (gateway *LinuxReadGateway) EnrichMessages(ctx context.Context, refs []string, request mail.MessageEnrichmentRequest) ([]mail.MessageSummary, error) {
+	rows := make([]mail.MessageSummary, len(refs))
+	remaining := request.ExcerptSourceBudget
+	for index, ref := range refs {
+		rows[index].Ref = ref
+	}
+	for index, ref := range refs {
+		if err := ctx.Err(); err != nil {
+			return rows, err
+		}
+		target, err := gateway.readTarget(ctx, ref)
+		if err != nil {
+			noteEnrichmentFailure(&rows[index], err)
+			continue
+		}
+		if request.Threading {
+			headers, _, err := gateway.readTargetHeaders(ctx, target)
+			if err != nil {
+				noteEnrichmentFailure(&rows[index], err)
+			} else {
+				rows[index].MessageID = headers.MessageID
+				mail.ApplyThreadingHeaders(&rows[index], headers.Raw)
+			}
+		}
+		if !request.Excerpt {
+			continue
+		}
+		limit := mail.MaximumExcerptSourceBytes
+		if request.ExcerptSourceBudget > 0 {
+			limit = min(limit, remaining)
+		}
+		if limit <= 0 {
+			rows[index].ExcerptSource = mail.ExcerptSourceUnavailable
+			if rows[index].EnrichmentError == "" {
+				rows[index].EnrichmentError = mail.EnrichmentBudgetExhausted
+			}
+			continue
+		}
+		input, charged := gateway.readExcerpt(ctx, target, limit)
+		remaining -= charged
+		rows[index].ExcerptSource = input.source
+		noteEnrichmentFailure(&rows[index], input.err)
+		if input.err == nil {
+			text, complete, parseErr := excerptText(ctx, input.data)
+			rows[index].Excerpt = mail.BuildExcerpt(text, request.ExcerptLength)
+			rows[index].ExcerptComplete = complete && input.complete
+			noteEnrichmentFailure(&rows[index], parseErr)
+		}
+	}
+	return rows, ctx.Err()
+}
+
+func (gateway *LinuxReadGateway) readExcerpt(ctx context.Context, target mirrorReadTarget, limit int64) (excerptInput, int64) {
+	if target.memberKnown && target.member.RawState == LinuxMirrorRawComplete {
+		data, err := gateway.readLocalPrefix(ctx, target.member, limit)
+		if err != nil {
+			return excerptInput{source: mail.ExcerptSourceUnavailable, err: mirrorReadSourceError(err)}, min(limit, target.member.SourceLength)
+		}
+		return excerptInput{data: data, complete: int64(len(data)) == target.member.SourceLength, source: mail.ExcerptSourceLocal}, int64(len(data))
+	}
+	bound := min(mail.IMAPExcerptTextBytes, limit/2)
+	if bound < 1 {
+		return excerptInput{source: mail.ExcerptSourceUnavailable, err: operationError(mail.EnrichmentBudgetExhausted, "the excerpt source budget is exhausted")}, 0
+	}
+	config, err := gateway.remoteReadConfig(ctx, target)
+	if err != nil {
+		return excerptInput{source: mail.ExcerptSourceUnavailable, err: err}, 0
+	}
+	rows, err := gateway.client.FetchMessageExcerpts(ctx, config, target.wire, target.validity, []uint32{target.uid}, bound)
+	if err == nil {
+		err = gateway.confirmReadTarget(ctx, target, true)
+	}
+	if err != nil {
+		return excerptInput{source: mail.ExcerptSourceUnavailable, err: err}, bound * 2
+	}
+	row, ok := rows[target.uid]
+	if !ok {
+		return excerptInput{source: mail.ExcerptSourceUnavailable, err: operationError("not_found", "no IMAP excerpt was returned for this UID")}, bound * 2
+	}
+	return excerptInput{data: row.Source, complete: row.Complete, source: mail.ExcerptSourceIMAPPartial}, int64(len(row.Source))
+}
+
+func (gateway *LinuxReadGateway) openReadSource(ctx context.Context, target mirrorReadTarget) (io.ReadSeekCloser, int64, bool, error) {
+	if target.memberKnown && target.member.RawState == LinuxMirrorRawComplete {
+		raw, err := gateway.store.RawSource(ctx, target.member.Key)
+		if err == nil {
+			return byteHydrationSource{bytes.NewReader(raw)}, int64(len(raw)), false, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, 0, false, mirrorReadSourceError(err)
+		}
+	}
+	config, err := gateway.remoteReadConfig(ctx, target)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	ctx, cancel := hydrationFetchContext(ctx, mail.MaximumRawSourceBytes)
+	defer cancel()
+	source, size, err := gateway.client.FetchMessageReader(ctx, config, target.wire, target.uid, target.validity, mail.MaximumRawSourceBytes)
+	if err != nil {
+		return nil, 0, true, err
+	}
+	if target.member.SourceHash != "" {
+		digest := sha256.New()
+		if err := copyHydratedSource(ctx, digest, source, size); err != nil {
+			return nil, 0, true, errors.Join(err, source.Close())
+		}
+		if size != target.member.SourceLength || hex.EncodeToString(digest.Sum(nil)) != target.member.SourceHash {
+			return nil, 0, true, errors.Join(mirrorStaleReference(), source.Close())
+		}
+		if _, err := source.Seek(0, io.SeekStart); err != nil {
+			return nil, 0, true, errors.Join(err, source.Close())
+		}
+	}
+	if err := gateway.confirmReadTarget(ctx, target, true); err != nil {
+		return nil, 0, true, errors.Join(err, source.Close())
+	}
+	return source, size, true, nil
+}
+
+func (gateway *LinuxReadGateway) confirmReadTarget(ctx context.Context, target mirrorReadTarget, remote bool) error {
+	if remote {
+		if err := verifyMirrorProfile(ctx, gateway.paths, target.profile); err != nil {
+			return mirrorStaleReference()
+		}
+	}
+	if gateway.store != nil {
+		identity, err := gateway.store.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		if identity.ReferenceEpoch != gateway.identity.ReferenceEpoch {
+			return mirrorStaleReference()
+		}
+	}
+	_, err := gateway.readTarget(ctx, target.ref)
+	return err
+}
+
+func mirrorReadSourceError(err error) error {
+	switch {
+	case errors.Is(err, ErrLinuxMirrorNotFound):
+		return mirrorStaleReference()
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, ErrLinuxMirrorSourceMissing):
+		return errOfflineSource
+	case errors.Is(err, ErrLinuxMirrorSourceCorrupt):
+		return operationErrorWithCause("invalid_message_source", "the Linux message source failed integrity verification", err)
+	case errors.Is(err, ErrLinuxMirrorSourceLimit):
+		return operationErrorWithCause(transport.CodeIMAPRawSourceTooLarge, "the original exceeds the interactive raw-source limit", err)
+	}
+	return err
+}
+
+func isMirrorStaleRead(err error) bool {
+	var coded interface{ ErrorCode() string }
+	return errors.As(err, &coded) && (coded.ErrorCode() == "stale_reference" || coded.ErrorCode() == "mailbox_uidvalidity_changed")
+}
+
+func (gateway *LinuxReadGateway) GetRawSource(ctx context.Context, ref string) (string, error) {
+	var output strings.Builder
+	if err := gateway.WriteRawSource(ctx, ref, &output); err != nil {
+		return "", err
+	}
+	return output.String(), nil
+}
+
+func (gateway *LinuxReadGateway) WriteRawSource(ctx context.Context, ref string, writer io.Writer) (resultErr error) {
+	target, err := gateway.readTarget(ctx, ref)
+	if err != nil {
+		return err
+	}
+	source, size, remote, err := gateway.openReadSource(ctx, target)
+	if err != nil {
+		return err
+	}
+	defer joinCloseError(&resultErr, source, "Linux RFC source")
+	if err := gateway.confirmReadTarget(ctx, target, remote); err != nil {
+		return err
+	}
+	return copyHydratedSource(ctx, writer, source, size)
+}
+
+func (gateway *LinuxReadGateway) SaveAttachmentTo(ctx context.Context, ref, attachmentID, outputPath string) error {
+	_, err := gateway.SaveAttachmentToWithEvidence(ctx, ref, attachmentID, outputPath)
+	return err
+}
+
+func (gateway *LinuxReadGateway) SaveAttachmentToWithEvidence(ctx context.Context, ref, attachmentID, outputPath string) (_ mail.AttachmentEvidence, resultErr error) {
+	target, err := gateway.readTarget(ctx, ref)
+	if err != nil {
+		return mail.AttachmentEvidence{}, err
+	}
+	source, _, remote, err := gateway.openReadSource(ctx, target)
+	if err != nil {
+		return mail.AttachmentEvidence{}, err
+	}
+	defer joinCloseError(&resultErr, source, "Linux attachment source")
+	message, err := messageFromRawReaderWithIntent(ctx, mail.Message{}, mail.MessageSummary{}, source, mail.MessageReadIntentAttachments)
+	if err != nil {
+		return mail.AttachmentEvidence{}, err
+	}
+	index := slices.IndexFunc(message.Attachments, func(part mail.Attachment) bool { return part.ID == attachmentID })
+	if index < 0 {
+		return mail.AttachmentEvidence{}, operationError("not_found", "the requested MIME attachment was not identified")
+	}
+	if !message.Attachments[index].Downloaded {
+		return mail.AttachmentEvidence{}, operationError("attachment_not_downloaded", "the requested MIME attachment is incomplete")
+	}
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return mail.AttachmentEvidence{}, err
+	}
+	if err := gateway.confirmReadTarget(ctx, target, remote); err != nil {
+		return mail.AttachmentEvidence{}, err
+	}
+	return extractMIMEAttachmentWithEvidence(ctx, source, attachmentID, outputPath)
+}
+
+func (gateway *LinuxReadGateway) MessageState(ctx context.Context, ref string) (mail.MessageState, error) {
+	target, err := gateway.readTarget(ctx, ref)
+	if err != nil {
+		return mail.MessageState{}, err
+	}
+	summary := mirrorMessageSummary(ref, target.member.Header)
+	state := mail.MessageState{Ref: ref, ServerState: mail.MessageServerStateUnverified,
+		LocalIndexFlags: mail.LocalIndexFlags{Read: summary.Read, Flagged: summary.Flagged, Junk: summary.Junk, Deleted: summary.Deleted},
+		StalenessNote:   "local flags reflect the most recent Linux mirror observation"}
+	if mail.OfflineRead(ctx) {
+		if !target.memberKnown {
+			return mail.MessageState{}, errOfflineSource
+		}
+		return state, nil
+	}
+	config, err := gateway.remoteReadConfig(ctx, target)
+	if err != nil {
+		return mail.MessageState{}, err
+	}
+	snapshot, err := gateway.client.FetchFlags(ctx, config, target.wire, target.uid, target.validity)
+	if err != nil {
+		return mail.MessageState{}, err
+	}
+	if err := gateway.confirmReadTarget(ctx, target, true); err != nil {
+		return mail.MessageState{}, err
+	}
+	state.ServerUID, state.ServerUIDValidity = target.uid, snapshot.UIDValidity
+	if snapshot.Missing {
+		state.ServerState = mail.MessageServerStateMissing
+		return state, nil
+	}
+	state.ServerState, state.ServerFlags = mail.MessageServerStateObserved, append([]string{}, snapshot.Flags...)
+	state.FlagsAgree = target.memberKnown && flagsAgreeWithLocal(state.ServerFlags, state.LocalIndexFlags)
+	if !target.memberKnown {
+		state.StalenessNote = "the Linux mirror has not observed this message"
+	}
+	return state, nil
+}

@@ -12,11 +12,12 @@ import (
 )
 
 func linuxDiscoveryCommandIDs() []string {
-	ids := []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.remove"}
 	if linuxMirrorAvailable {
-		return append(ids, "messages.new", "send.setup", "sync")
+		return []string{"capabilities", "version", "batch", "accounts.list", "accounts.setup", "accounts.remove",
+			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
+			"attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "send.setup", "messages.reply", "messages.forward", "sync"}
 	}
-	return append(ids, "send.setup")
+	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.remove", "send.setup"}
 }
 
 func TestLinuxDiscoveryContract(t *testing.T) {
@@ -63,7 +64,7 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 	stdout.Reset()
 	if code := Run(context.Background(), nil, []string{"help"}, &stdout, &stderr); code != 0 ||
 		!strings.Contains(stdout.String(), "capabilities:") || !strings.Contains(stdout.String(), "version:") ||
-		strings.Contains(stdout.String(), "drafts:") {
+		strings.Contains(stdout.String(), "mailboxes:") != linuxMirrorAvailable {
 		t.Fatalf("Linux help exited %d: %s", code, stdout.String())
 	}
 }

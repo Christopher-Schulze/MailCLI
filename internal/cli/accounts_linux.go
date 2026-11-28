@@ -31,28 +31,9 @@ func platformAccountCatalog(ctx context.Context, _ *mail.Service) (mail.AccountC
 	if err != nil {
 		return mail.AccountCatalog{}, linuxAccountFailure(err)
 	}
-	listing := mail.AccountCatalog{Accounts: make([]mail.Account, 0, len(profiles.Accounts)), Complete: true}
-	for _, profile := range profiles.Accounts {
-		ref, err := mailref.EncodeAccount(profile.ID)
-		if err != nil {
-			return mail.AccountCatalog{}, linuxAccountFailure(err)
-		}
-		ambiguous := make([]string, 0)
-		for _, alias := range profile.SenderAliases {
-			if _, err := profiles.ResolveSender(alias, ""); errors.Is(err, accounts.ErrAmbiguousSender) {
-				ambiguous = append(ambiguous, alias)
-			}
-		}
-		kind := mail.AccountTypeUnknown
-		if profile.IMAP != nil {
-			kind = mail.AccountTypeIMAP
-		}
-		listing.Accounts = append(listing.Accounts, mail.Account{Ref: ref, Name: profile.DisplayName, DisplayName: profile.DisplayName, Type: kind,
-			EmailAddresses: profile.SenderAliases, ConfiguredSenderAliases: profile.SenderAliases, DiscoveredSenderIdentities: []string{},
-			IdentityCoverage:   mail.SenderIdentityCoverage{Source: mail.SenderIdentityCoverageSourceConfigured, State: mail.SenderIdentityCoverageStateConfigured},
-			DirectOpsSupported: profile.Enabled && profile.IMAP != nil && profile.SMTP != nil, DirectOpsReason: mail.DirectOpsReasonBindingHosts,
-			State: "ok", Linux: &mail.LinuxAccountState{Revision: profile.Revision, Enabled: profile.Enabled,
-				CredentialBackend: profile.CredentialBackend, Readiness: profile.Readiness, AmbiguousSenderAliases: ambiguous}})
+	listing, err := mail.LinuxAccountCatalog(profiles)
+	if err != nil {
+		return mail.AccountCatalog{}, linuxAccountFailure(err)
 	}
 	return listing, nil
 }

@@ -35,6 +35,9 @@ func (c *Client) resolveServerTarget(ctx context.Context, value string) (imapTar
 	if err != nil {
 		return imapTarget{}, &mail.ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("invalid server ref: %v", err)}
 	}
+	if server.Scope != nil {
+		return imapTarget{}, operationError("stale_reference", "the server ref belongs to a Linux mail store")
+	}
 	if c.store == nil {
 		return imapTarget{}, c.readUnavailableError()
 	}
@@ -193,7 +196,7 @@ func (c *Client) localRefForServerRef(ctx context.Context, value string, headers
 		return ""
 	}
 	server, err := mailref.DecodeServer(value)
-	if err != nil {
+	if err != nil || server.Scope != nil {
 		return ""
 	}
 	localCtx, cancel := localReadOrResolveContext(ctx)

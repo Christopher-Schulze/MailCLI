@@ -139,7 +139,8 @@ func runBatch(
 	confirm := flags.Bool("confirm", false, "confirm the delete operation")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	maxBytes := flags.Int64("max-bytes", defaultJSONOutputBytes, "maximum JSON response bytes")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	if err := validateOutputByteLimit(*maxBytes); err != nil {
@@ -151,6 +152,9 @@ func runBatch(
 	request, err := readBatchInput(ctx, input.value)
 	if err != nil {
 		return failCommand("batch", *jsonOutput, err, stdout, stderr)
+	}
+	if linuxMirrorAvailable && request.Operation != mail.BatchOperationRead && request.Operation != mail.BatchOperationAttachmentSave {
+		return failCommand("batch", *jsonOutput, &mail.ValidationError{Message: "Linux batches currently support read and attachment_save"}, stdout, stderr)
 	}
 	if err := prepareBatchReadProjection(&request, *maxBytes); err != nil {
 		return failCommand("batch", *jsonOutput, err, stdout, stderr)

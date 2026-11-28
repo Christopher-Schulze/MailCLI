@@ -1,6 +1,7 @@
 package mailref
 
 import (
+	"crypto/sha256"
 	"reflect"
 	"strings"
 	"testing"
@@ -31,6 +32,45 @@ func TestServerRefIsShort(t *testing.T) {
 	token, err := EncodeServer(Server{AccountID: testAccountUUID, MailboxPath: []string{"INBOX"}, UIDValidity: 1650000001, UID: 10069})
 	if err != nil || len(token) > 60 {
 		t.Fatalf("token = %q (%d), %v; want at most 60 characters", token, len(token), err)
+	}
+}
+
+func TestBoundServerScopeRoundTrip(t *testing.T) {
+	t.Parallel()
+	ref := Server{
+		Version: BinaryFormatVersion, AccountID: testAccountUUID, MailboxPath: []string{"Parent", "Ünï"}, UIDValidity: 123, UID: 42,
+		Scope: &ServerScope{StoreUUID: "4DAECC64-B1EC-4509-B039-96C16587102F", ReferenceEpoch: "69B25835-6C96-40B0-84B8-C2EAD5CA27E0",
+			MailboxName: "Parent.&ANw-n&AO8-", Endpoint: sha256.Sum256([]byte("imap.example.invalid:993"))},
+	}
+	token, err := EncodeServer(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeServer(token)
+	if err != nil || !reflect.DeepEqual(decoded, ref) {
+		t.Fatalf("bound server ref decoded as %+v, %v", decoded, err)
+	}
+	payload := binaryPayloadOf(t, "srv_", token)
+	if _, err := DecodeServer(encodeToken("srv_", payload[:len(payload)-1])); err == nil {
+		t.Fatal("truncated endpoint binding was accepted")
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*ServerScope)
+	}{
+		{"no store", func(scope *ServerScope) { scope.StoreUUID = "" }},
+		{"no epoch", func(scope *ServerScope) { scope.ReferenceEpoch = "" }},
+		{"no endpoint", func(scope *ServerScope) { scope.Endpoint = [sha256.Size]byte{} }},
+		{"invalid wire name", func(scope *ServerScope) { scope.MailboxName = "broken\x00name" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			modified, scope := ref, *ref.Scope
+			modified.Scope = &scope
+			test.change(&scope)
+			if _, err := EncodeServer(modified); err == nil {
+				t.Fatal("invalid server binding was accepted")
+			}
+		})
 	}
 }
 

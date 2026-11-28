@@ -114,12 +114,13 @@ func OpenLinuxMirror(ctx context.Context, paths statepaths.Paths, mode LinuxMirr
 	if store.readOnly {
 		query.Set("mode", "ro")
 		query.Set("_query_only", "1")
+	} else {
+		query.Set("_txlock", "immediate")
 	}
 	query.Set("cache", "private")
 	query.Set("_busy_timeout", "100")
 	query.Set("_foreign_keys", "1")
 	query.Set("_synchronous", "FULL")
-	query.Set("_txlock", "immediate")
 	uri.RawQuery = query.Encode()
 	store.database = sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{}, dsn: uri.String()})
 	store.database.SetMaxOpenConns(4)

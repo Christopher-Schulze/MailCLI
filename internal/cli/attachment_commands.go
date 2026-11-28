@@ -36,7 +36,8 @@ func runAttachmentsList(
 	limit := flags.Int("limit", mail.DefaultPageLimit, "page size (1-200)")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetAttachment, outputViewMetadata, false)
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	if err := validatePageLimit(*limit); err != nil {
@@ -140,7 +141,8 @@ func runAttachmentsSave(
 	attachmentID := flags.String("attachment", "", "attachment id")
 	outputPath := flags.String("output", "", "absolute non-existing output path")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	operationCtx, cancel := hydrationReadContext(ctx)

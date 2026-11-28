@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	mirrorSchemaVersion = 2
+	mirrorSchemaVersion = 3
 	mirrorApplicationID = 0x4d434c49
 )
 
@@ -152,6 +152,10 @@ CREATE TABLE mirror_sync_progress (
     FOREIGN KEY (account_id, mailbox_id, uid_validity) REFERENCES mirror_mailbox_generations(account_id, mailbox_id, uid_validity)
 ) STRICT;`
 
+const mirrorReadSchemaSQL = `
+ALTER TABLE mirror_sync_catalog ADD COLUMN endpoint_scope BLOB NOT NULL DEFAULT X''
+    CHECK (length(endpoint_scope) IN (0, 32));`
+
 type LinuxMirrorIdentity struct {
 	StoreID         string
 	ReferenceEpoch  string
@@ -171,7 +175,7 @@ func readMirrorIdentity(ctx context.Context, database mirrorQueryer, storeID str
 	if err := database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return identity, err
 	}
-	if version != mirrorSchemaVersion || application != mirrorApplicationID {
+	if version < 2 || version > mirrorSchemaVersion || application != mirrorApplicationID {
 		return identity, fmt.Errorf("%w: application id %d, schema version %d", ErrLinuxMirrorSchema, application, version)
 	}
 	return readMirrorBinding(ctx, database, storeID)
@@ -213,7 +217,13 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 		if _, err := transaction.ExecContext(ctx, mirrorSyncSchemaSQL); err != nil {
 			return err
 		}
-		_, err := transaction.ExecContext(ctx, "PRAGMA user_version = 2")
+		version = 2
+	}
+	if version == 2 {
+		if _, err := transaction.ExecContext(ctx, mirrorReadSchemaSQL); err != nil {
+			return err
+		}
+		_, err := transaction.ExecContext(ctx, "PRAGMA user_version = 3")
 		return err
 	}
 	return nil
@@ -227,16 +237,13 @@ func initializeMirrorV1(ctx context.Context, transaction *sql.Tx, storeID string
 	if objects != 0 {
 		return ErrLinuxMirrorSchema
 	}
-	epoch, err := mailref.NewUUID()
-	if err != nil {
-		return err
-	}
 	if _, err := transaction.ExecContext(ctx, mirrorSchemaSQL); err != nil {
 		return err
 	}
-	if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_identity VALUES (1, ?, ?, 1)`, storeID, epoch); err != nil {
+	// A bound server ref may be issued before the SQLite mirror exists.
+	if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_identity VALUES (1, ?, ?, 1)`, storeID, storeID); err != nil {
 		return err
 	}
-	_, err = transaction.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = 1", mirrorApplicationID))
+	_, err := transaction.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = 1", mirrorApplicationID))
 	return err
 }

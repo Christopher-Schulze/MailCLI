@@ -112,7 +112,7 @@ func (s *Service) saveAttachmentTemporary(
 	request SaveAttachmentRequest,
 	publication *attachmentPublication,
 ) error {
-	if saver, ok := s.gateway.(AttachmentEvidenceGateway); ok {
+	if saver, ok := s.reads.(AttachmentEvidenceGateway); ok {
 		evidence, err := saver.SaveAttachmentToWithEvidence(
 			ctx, request.MessageRef, request.AttachmentID, publication.temporaryPath,
 		)
@@ -127,7 +127,7 @@ func (s *Service) saveAttachmentTemporary(
 			return err
 		}
 	} else {
-		if err := s.gateway.SaveAttachmentTo(ctx, request.MessageRef, request.AttachmentID, publication.temporaryPath); err != nil {
+		if err := s.reads.SaveAttachmentTo(ctx, request.MessageRef, request.AttachmentID, publication.temporaryPath); err != nil {
 			return err
 		}
 		if err := publication.captureTemporary(nil); err != nil {

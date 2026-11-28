@@ -130,7 +130,8 @@ func runMailDraftOpen(ctx context.Context, service *mail.Service, args []string,
 	ref := flags.String("ref", "", "Mail.app draft message ref")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetMessage, defaultMessageOutputView, false)
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	output, err := outputFlags.options(projectionTargetMessage)
@@ -164,7 +165,8 @@ func runDraftAdopt(ctx context.Context, service *mail.Service, args []string, st
 	ref := flags.String("ref", "", "Mail.app draft message ref to adopt")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetDraft, defaultDraftOutputView, false)
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	output, err := outputFlags.options(projectionTargetDraft)
@@ -606,7 +608,8 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 	}
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetDraft, defaultDraftOutputView, false)
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	output, err := outputFlags.options(projectionTargetDraft)

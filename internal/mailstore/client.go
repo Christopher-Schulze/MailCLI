@@ -848,6 +848,10 @@ func (c *Client) MessageThreadSource(ctx context.Context, ref string) (mail.Thre
 			}
 		}
 	}
+	return threadSourceFromHeaders(headers)
+}
+
+func threadSourceFromHeaders(headers sourceHeaders) (mail.ThreadSource, error) {
 	if headers.MessageID == "" {
 		return mail.ThreadSource{}, operationError(
 			"invalid_message_source", "source message has no Message-ID header",

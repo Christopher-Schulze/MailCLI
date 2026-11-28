@@ -47,6 +47,9 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
 			return err
 		}
+		if err := verifyMirrorCatalogScope(ctx, store.database, profile); err != nil {
+			return err
+		}
 		listed, err := client.ListMirrorMailboxes(ctx, config)
 		report.ListedMailboxes = len(listed)
 		if err != nil {

@@ -1,0 +1,254 @@
+//go:build cgo
+
+package mailstore
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"sync"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
+)
+
+const linuxReferenceLibraryPrefix = "linux:"
+
+var errOfflineSource = &mail.OperationError{Code: "offline_source_unavailable", Message: "the requested source is unavailable in the local Linux mirror"}
+
+type LinuxReadGateway struct {
+	once      sync.Once
+	paths     statepaths.Paths
+	profiles  accounts.Catalog
+	store     *LinuxMirror
+	identity  LinuxMirrorIdentity
+	loadError error
+	client    *imapclient.Client
+	configure func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)
+}
+
+// NewLinuxReadGateway opens no account files, SQLite handles or credentials.
+// One invocation owns the gateway and closes it after all its readers exit.
+func NewLinuxReadGateway(configure func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)) *LinuxReadGateway {
+	return &LinuxReadGateway{client: imapclient.New(), configure: configure}
+}
+
+func (gateway *LinuxReadGateway) Close() error {
+	return errors.Join(gateway.client.Close(), gateway.store.Close())
+}
+
+func (gateway *LinuxReadGateway) load(ctx context.Context) error {
+	gateway.once.Do(func() { gateway.loadError = gateway.open(ctx) })
+	return gateway.loadError
+}
+
+func (gateway *LinuxReadGateway) open(ctx context.Context) error {
+	paths, err := statepaths.Default()
+	if err != nil {
+		return operationErrorWithCause("account_configuration_failed", "resolve private Linux mail paths", err)
+	}
+	profiles, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		return operationErrorWithCause("account_configuration_failed", "read the Linux account catalog", err)
+	}
+	gateway.paths, gateway.profiles = paths, profiles
+	gateway.store, err = OpenLinuxMirrorForCommand(ctx, paths, false)
+	if err != nil {
+		return operationErrorWithCause(CodeLinuxMirrorStore, "open the private Linux mail mirror", err)
+	}
+	if gateway.store == nil {
+		gateway.identity = LinuxMirrorIdentity{StoreID: profiles.StoreID, ReferenceEpoch: profiles.StoreID}
+		return nil
+	}
+	gateway.identity, err = gateway.store.Identity(ctx)
+	if err == nil && gateway.identity.StoreID == profiles.StoreID {
+		return nil
+	}
+	return operationErrorWithCause(CodeLinuxMirrorStore, "the Linux accounts and mail mirror do not share a store identity", err)
+}
+
+func (gateway *LinuxReadGateway) ListAccounts(ctx context.Context) ([]mail.Account, error) {
+	listing, err := gateway.ListAccountCatalog(ctx)
+	return listing.Accounts, err
+}
+
+func (gateway *LinuxReadGateway) ListAccountCatalog(ctx context.Context) (mail.AccountCatalog, error) {
+	if err := gateway.load(ctx); err != nil {
+		return mail.AccountCatalog{}, err
+	}
+	return mail.LinuxAccountCatalog(gateway.profiles)
+}
+
+type mirrorReadTarget struct {
+	ref         string
+	profile     accounts.Account
+	mailbox     LinuxMirrorMailbox
+	wire        string
+	path        []string
+	validity    uint32
+	uid         uint32
+	server      bool
+	member      LinuxMirrorMembership
+	memberKnown bool
+}
+
+func (gateway *LinuxReadGateway) readTarget(ctx context.Context, value string) (mirrorReadTarget, error) {
+	if mailref.IsServerRef(value) {
+		return gateway.serverTarget(ctx, value)
+	}
+	ref, err := mailref.DecodeMessage(value)
+	if err != nil || !mailref.ValidUUID(ref.AccountID) {
+		return mirrorReadTarget{}, mirrorInvalidReference("supply a valid Linux message reference")
+	}
+	if !ref.IsStoreBound() || ref.ExpectedIMAPUIDValidity == 0 || !mailref.ValidUUID(ref.ExpectedStoreUUID) {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	if err := gateway.load(ctx); err != nil {
+		return mirrorReadTarget{}, err
+	}
+	if gateway.store == nil || ref.ExpectedStoreUUID != gateway.identity.StoreID ||
+		ref.LibraryID != linuxReferenceLibraryPrefix+gateway.identity.ReferenceEpoch {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	profile, err := gateway.profiles.Find(ref.AccountID)
+	if err != nil {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	box, err := scanMirrorMailbox(gateway.store.database.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
+FROM mirror_mailboxes WHERE account_id = ? AND id = ? AND catalog_state = 'listed' AND selectable = 1`, ref.AccountID, ref.ExpectedStoreMailboxID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	if err != nil {
+		return mirrorReadTarget{}, classifyMirrorError(err)
+	}
+	if box.UIDValidity != ref.ExpectedIMAPUIDValidity || !slices.Equal(mirrorReadPath(box), ref.MailboxPath) {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	key := LinuxMirrorMessageKey{AccountID: ref.AccountID, MailboxID: box.ID, UIDValidity: box.UIDValidity, UID: ref.ExpectedIMAPUID}
+	member, err := gateway.store.Membership(ctx, key)
+	if errors.Is(err, ErrLinuxMirrorNotFound) {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	if err != nil {
+		return mirrorReadTarget{}, err
+	}
+	if ref.ExpectedMessageID != "" && ref.ExpectedMessageID != member.Header.MessageID {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	return mirrorReadTarget{ref: value, profile: profile, mailbox: box, wire: box.ServerName, path: ref.MailboxPath,
+		validity: ref.ExpectedIMAPUIDValidity, uid: ref.ExpectedIMAPUID, member: member, memberKnown: true}, nil
+}
+
+func (gateway *LinuxReadGateway) serverTarget(ctx context.Context, value string) (mirrorReadTarget, error) {
+	ref, err := mailref.DecodeServer(value)
+	if err != nil {
+		return mirrorReadTarget{}, mirrorInvalidReference("supply a valid Linux server reference")
+	}
+	if ref.Scope == nil {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	if err := gateway.load(ctx); err != nil {
+		return mirrorReadTarget{}, err
+	}
+	profile, err := gateway.profiles.Find(ref.AccountID)
+	if err != nil || ref.Scope.StoreUUID != gateway.identity.StoreID || ref.Scope.ReferenceEpoch != gateway.identity.ReferenceEpoch ||
+		ref.Scope.Endpoint != mirrorReceivingScope(profile.IMAP) {
+		return mirrorReadTarget{}, mirrorStaleReference()
+	}
+	target := mirrorReadTarget{ref: value, profile: profile, wire: ref.Scope.MailboxName, path: ref.MailboxPath,
+		validity: ref.UIDValidity, uid: ref.UID, server: true}
+	if gateway.store == nil {
+		return target, nil
+	}
+	scope, _, err := readMirrorCatalogScope(ctx, gateway.store.database, ref.AccountID)
+	if err != nil || !bytes.Equal(scope, ref.Scope.Endpoint[:]) {
+		return target, err
+	}
+	box, err := gateway.store.Mailbox(ctx, ref.AccountID, ref.Scope.MailboxName)
+	if errors.Is(err, ErrLinuxMirrorNotFound) {
+		return target, nil
+	}
+	if err != nil {
+		return target, err
+	}
+	if box.UIDValidity != ref.UIDValidity {
+		var retired bool
+		err := gateway.store.database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_mailbox_generations
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ?)`, ref.AccountID, box.ID, ref.UIDValidity).Scan(&retired)
+		if retired {
+			return target, mirrorStaleReference()
+		}
+		return target, classifyMirrorError(err)
+	}
+	if !slices.Equal(target.path, mirrorReadPath(box)) {
+		return target, mirrorStaleReference()
+	}
+	key := LinuxMirrorMessageKey{AccountID: ref.AccountID, MailboxID: box.ID, UIDValidity: ref.UIDValidity, UID: ref.UID}
+	member, err := gateway.store.Membership(ctx, key)
+	if errors.Is(err, ErrLinuxMirrorNotFound) {
+		var retired bool
+		err := gateway.store.database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_memberships
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?)`, ref.AccountID, box.ID, ref.UIDValidity, ref.UID).Scan(&retired)
+		if retired {
+			return target, mirrorStaleReference()
+		}
+		return target, classifyMirrorError(err)
+	}
+	if err == nil {
+		target.mailbox, target.member, target.memberKnown = box, member, true
+	}
+	return target, err
+}
+
+func (gateway *LinuxReadGateway) remoteReadConfig(ctx context.Context, target mirrorReadTarget) (transport.ImapConfig, error) {
+	if mail.OfflineRead(ctx) {
+		return transport.ImapConfig{}, errOfflineSource
+	}
+	if !target.profile.Enabled || target.profile.IMAP == nil {
+		return transport.ImapConfig{}, operationError("account_imap_unavailable", "the account has no enabled IMAP endpoint")
+	}
+	if !target.server {
+		stored, _, err := readMirrorCatalogScope(ctx, gateway.store.database, target.profile.ID)
+		if err != nil {
+			return transport.ImapConfig{}, err
+		}
+		scope := mirrorReceivingScope(target.profile.IMAP)
+		if !bytes.Equal(stored, scope[:]) {
+			return transport.ImapConfig{}, errMirrorReceivingScope
+		}
+	}
+	if err := verifyMirrorProfile(ctx, gateway.paths, target.profile); err != nil {
+		return transport.ImapConfig{}, mirrorStaleReference()
+	}
+	return gateway.configure(ctx, gateway.paths, target.profile)
+}
+
+func (gateway *LinuxReadGateway) localRef(box LinuxMirrorMailbox, member LinuxMirrorMembership) (string, error) {
+	return mailref.EncodeMessage(mailref.Message{
+		AccountID: box.AccountID, MailboxPath: mirrorReadPath(box), LibraryID: linuxReferenceLibraryPrefix + gateway.identity.ReferenceEpoch,
+		ExpectedStoreUUID: gateway.identity.StoreID, ExpectedStoreMailboxID: box.ID, ExpectedIMAPUID: member.Key.UID,
+		ExpectedIMAPUIDValidity: box.UIDValidity, ExpectedMessageID: member.Header.MessageID,
+	})
+}
+
+func mirrorReadPath(box LinuxMirrorMailbox) []string {
+	if len(box.DisplayPath) == 0 {
+		return []string{box.ServerName}
+	}
+	return box.DisplayPath
+}
+
+func mirrorInvalidReference(message string) error {
+	return &mail.ValidationError{Code: "invalid_reference", Message: message}
+}
+
+func mirrorStaleReference() error {
+	return operationError("stale_reference", "the reference no longer identifies a message in this Linux store and mailbox generation")
+}

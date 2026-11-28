@@ -74,6 +74,7 @@ func (t SendTransport) CheckMutationLock(ctx context.Context, cfg transport.Imap
 
 type Service struct {
 	gateway   Gateway
+	reads     ReadGateway
 	draftRoot string
 	send      SendTransport
 	// contentObserver is optional per-service render instrumentation; normal
@@ -106,15 +107,19 @@ type UnclaimedSpoolObservation struct {
 }
 
 func NewService(gateway Gateway) *Service {
-	return &Service{gateway: gateway}
+	return NewServiceWithTransport(gateway, "", SendTransport{})
 }
 
 func NewServiceWithDraftRoot(gateway Gateway, draftRoot string) *Service {
-	return &Service{gateway: gateway, draftRoot: draftRoot}
+	return NewServiceWithTransport(gateway, draftRoot, SendTransport{})
 }
 
 func NewServiceWithTransport(gateway Gateway, draftRoot string, send SendTransport) *Service {
-	return &Service{gateway: gateway, draftRoot: draftRoot, send: send}
+	return &Service{gateway: gateway, reads: gateway, draftRoot: draftRoot, send: send}
+}
+
+func NewServiceWithReads(reads ReadGateway) *Service {
+	return &Service{reads: reads}
 }
 
 // InvalidateCredentials propagates a successful credential change to the
@@ -191,14 +196,14 @@ func (s *Service) ListAccounts(ctx context.Context) ([]Account, error) {
 
 func (s *Service) ListAccountCatalog(ctx context.Context) (AccountCatalog, error) {
 	var catalog AccountCatalog
-	if reader, ok := s.gateway.(AccountCatalogReader); ok {
+	if reader, ok := s.reads.(AccountCatalogReader); ok {
 		var err error
 		catalog, err = reader.ListAccountCatalog(ctx)
 		if err != nil {
 			return catalog, err
 		}
 	} else {
-		accounts, err := s.gateway.ListAccounts(ctx)
+		accounts, err := s.reads.ListAccounts(ctx)
 		if err != nil {
 			return AccountCatalog{}, err
 		}
@@ -213,7 +218,9 @@ func (s *Service) ListAccountCatalog(ctx context.Context) (AccountCatalog, error
 		}
 		catalog = AccountCatalog{Accounts: accounts, Complete: true}
 	}
-	s.annotateDirectOpsSupport(catalog.Accounts)
+	if s.gateway != nil {
+		s.annotateDirectOpsSupport(catalog.Accounts)
+	}
 	return catalog, nil
 }
 
@@ -251,14 +258,14 @@ func (s *Service) annotateDirectOpsSupport(accounts []Account) {
 }
 
 func (s *Service) ListMailboxes(ctx context.Context, request ListMailboxesRequest) ([]Mailbox, error) {
-	return s.gateway.ListMailboxes(ctx, request)
+	return s.reads.ListMailboxes(ctx, request)
 }
 
 func (s *Service) ResolveMailbox(ctx context.Context, accountRef string, path []string) (Mailbox, error) {
 	if accountRef == "" || len(path) == 0 {
 		return Mailbox{}, validationError("account ref and at least one mailbox path segment are required")
 	}
-	mailboxes, err := s.gateway.ListMailboxes(ctx, ListMailboxesRequest{AccountRef: accountRef})
+	mailboxes, err := s.ListMailboxes(ctx, ListMailboxesRequest{AccountRef: accountRef})
 	if err != nil {
 		return Mailbox{}, err
 	}
@@ -276,40 +283,40 @@ func (s *Service) ListMessages(ctx context.Context, request ListMessagesRequest)
 		return MessagePage{}, err
 	}
 	request.Limit = limit
-	return s.gateway.ListMessages(ctx, request)
+	return s.reads.ListMessages(ctx, request)
 }
 
 func (s *Service) GetMessage(ctx context.Context, ref string) (Message, error) {
 	if ref == "" {
 		return Message{}, validationError("message ref is required")
 	}
-	return s.gateway.GetMessage(ctx, ref)
+	return s.reads.GetMessage(ctx, ref)
 }
 
 func (s *Service) OpenDraft(ctx context.Context, ref string) (Message, error) {
 	if ref == "" {
 		return Message{}, validationError("draft message ref is required")
 	}
-	return s.gateway.OpenDraft(ctx, ref)
+	return s.reads.OpenDraft(ctx, ref)
 }
 
 func (s *Service) GetRawSource(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		return "", validationError("message ref is required")
 	}
-	return s.gateway.GetRawSource(ctx, ref)
+	return s.reads.GetRawSource(ctx, ref)
 }
 
 func (s *Service) WriteRawSource(ctx context.Context, ref string, writer io.Writer) error {
 	if ref == "" {
 		return validationError("message ref is required")
 	}
-	if streamer, ok := s.gateway.(interface {
+	if streamer, ok := s.reads.(interface {
 		WriteRawSource(context.Context, string, io.Writer) error
 	}); ok {
 		return streamer.WriteRawSource(ctx, ref, writer)
 	}
-	raw, err := s.gateway.GetRawSource(ctx, ref)
+	raw, err := s.reads.GetRawSource(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -335,7 +342,7 @@ func (s *Service) MessageState(ctx context.Context, ref string) (MessageState, e
 	if ref == "" {
 		return MessageState{}, validationError("message ref is required")
 	}
-	return s.gateway.MessageState(ctx, ref)
+	return s.reads.MessageState(ctx, ref)
 }
 
 // MessageThread returns the bounded chronological member list of the
@@ -344,7 +351,7 @@ func (s *Service) MessageThread(ctx context.Context, request MessageThreadReques
 	if strings.TrimSpace(request.Ref) == "" {
 		return MessageThread{}, validationError("message ref is required")
 	}
-	return s.gateway.MessageThread(ctx, request)
+	return s.reads.MessageThread(ctx, request)
 }
 
 func (s *Service) TransferMessage(ctx context.Context, request TransferMessageRequest) (MessageSummary, error) {

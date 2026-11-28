@@ -82,7 +82,7 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 			}
 			name := adoptedAttachmentFileName(index, attachment.Name)
 			destination := filepath.Join(stage.path, name)
-			if err := s.gateway.SaveAttachmentTo(ctx, ref, attachment.ID, destination); err != nil {
+			if err := s.reads.SaveAttachmentTo(ctx, ref, attachment.ID, destination); err != nil {
 				return Draft{}, err
 			}
 			if err := stage.verify(); err != nil {

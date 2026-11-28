@@ -13,6 +13,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"mailcli/internal/privatefile"
+	"mailcli/internal/statepaths"
 )
 
 func (s *Service) resolveDraftRoot() (string, error) {
@@ -27,6 +30,13 @@ func (s *Service) resolveDraftRoot() (string, error) {
 	if !filepath.IsAbs(root) {
 		return "", validationError("draft root must be absolute")
 	}
+	if runtime.GOOS == "linux" && s.draftRoot == "" {
+		directory, err := privatefile.OpenDirectory(context.Background(), root, true)
+		if err != nil {
+			return "", fmt.Errorf("open private draft directory: %w", err)
+		}
+		return root, directory.Close()
+	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", fmt.Errorf("create draft directory: %w", err)
 	}
@@ -37,6 +47,13 @@ func (s *Service) resolveDraftRoot() (string, error) {
 }
 
 func defaultDraftRoot() (string, error) {
+	if runtime.GOOS == "linux" {
+		paths, err := statepaths.Default()
+		if err != nil {
+			return "", fmt.Errorf("resolve private Linux draft directory: %w", err)
+		}
+		return filepath.Join(paths.Data, "drafts"), nil
+	}
 	configRoot, err := os.UserConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve Application Support directory: %w", err)

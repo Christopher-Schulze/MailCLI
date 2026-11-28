@@ -42,7 +42,7 @@ func (s *Service) ThreadSource(ctx context.Context, ref string) (ThreadSource, e
 	if ref == "" {
 		return ThreadSource{}, validationError("message ref is required")
 	}
-	provider, ok := s.gateway.(ThreadSourceProvider)
+	provider, ok := s.reads.(ThreadSourceProvider)
 	if !ok {
 		return ThreadSource{}, &OperationError{
 			Code:    "store_bound_reference_required",
@@ -72,7 +72,7 @@ func (s *Service) InferDerivedSender(ctx context.Context, messageRef string, sou
 		if err != nil || !strings.EqualFold(decoded.AccountID, message.AccountID) {
 			continue
 		}
-		if account.State == "disabled" || account.State == "degraded" {
+		if account.State == "disabled" || account.State == "degraded" || (account.Linux != nil && !account.Linux.Enabled) {
 			return "", "", nil
 		}
 		identities := derivedSenderIdentities(account)

@@ -224,7 +224,8 @@ func runMailboxesList(ctx context.Context, service *mail.Service, args []string,
 	limit := flags.Int("limit", mail.DefaultPageLimit, "page size (1-200)")
 	maxBytes := flags.Int64("max-bytes", defaultJSONOutputBytes, "maximum JSON response bytes")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	if err := validatePageLimit(*limit); err != nil {
@@ -283,7 +284,8 @@ func runMailboxResolve(ctx context.Context, service *mail.Service, args []string
 	var path stringListFlag
 	flags.Var(&path, "path", "exact mailbox path segment; repeat for nested folders")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	if *accountRef == "" {
@@ -339,7 +341,8 @@ func runMessagesList(ctx context.Context, service *mail.Service, args []string, 
 	maxBytes := flags.Int64("max-bytes", defaultJSONOutputBytes, "maximum JSON response bytes")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	fields := flags.String("fields", "", "comma-separated page fields; use all for the complete page")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	if err := validatePageLimit(*limit); err != nil {
@@ -392,7 +395,8 @@ func runMessageThread(ctx context.Context, service *mail.Service, args []string,
 	fields := flags.String("fields", "", "comma-separated message fields")
 	maxBytes := flags.Int64("max-bytes", defaultJSONOutputBytes, "maximum JSON response bytes")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	if err := validatePageLimit(*limit); err != nil {
@@ -448,7 +452,8 @@ func runMessagesGet(ctx context.Context, service *mail.Service, args []string, s
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	links := flags.String("links", string(mail.LinkModeFull), "URLs in the plain body: full, host (long URLs become <host>) or none")
 	outputFlags := addOutputFlags(flags, projectionTargetMessage, defaultMessageOutputView, true)
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	output, err := outputFlags.options(projectionTargetMessage)
@@ -611,7 +616,8 @@ func runMessagesRaw(ctx context.Context, service *mail.Service, args []string, s
 	ref := flags.String("ref", "", "message ref")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetRaw, defaultRawOutputView, true)
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	output, err := outputFlags.options(projectionTargetRaw)

@@ -3,14 +3,18 @@
 package mailstore
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"mailcli/internal/accounts"
+	"mailcli/internal/mail"
 	"mailcli/internal/transport"
 	"mailcli/internal/transport/imapclient"
 )
@@ -28,6 +32,46 @@ type mirrorCatalog struct {
 	entries          []mirrorCatalogEntry
 	selected         []mirrorCatalogEntry
 	unmatchedInclude []string
+}
+
+var errMirrorReceivingScope = &mail.OperationError{
+	Code:    "account_binding_changed",
+	Message: "the selected IMAP endpoint differs from the mirror's receiving identity; configure a separate account to synchronize it",
+}
+
+func mirrorReceivingScope(endpoint *accounts.Endpoint) [sha256.Size]byte {
+	if endpoint == nil {
+		return [sha256.Size]byte{}
+	}
+	return sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%s\x00%s", endpoint.Host, endpoint.Port, endpoint.TLSMode, endpoint.Username))
+}
+
+func readMirrorCatalogScope(ctx context.Context, database mirrorQueryer, accountID string) (scope []byte, exists bool, err error) {
+	var version int
+	if err := database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return nil, false, err
+	}
+	if version < 3 {
+		err := database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_sync_catalog WHERE account_id = ?)`, accountID).Scan(&exists)
+		return nil, exists, err
+	}
+	err = database.QueryRowContext(ctx, `SELECT endpoint_scope FROM mirror_sync_catalog WHERE account_id = ?`, accountID).Scan(&scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	return scope, err == nil, err
+}
+
+func verifyMirrorCatalogScope(ctx context.Context, database mirrorQueryer, profile accounts.Account) error {
+	scope, exists, err := readMirrorCatalogScope(ctx, database, profile.ID)
+	if err != nil || !exists {
+		return err
+	}
+	current := mirrorReceivingScope(profile.IMAP)
+	if bytes.Equal(scope, current[:]) || (len(scope) == 0 && profile.Revision == 1) {
+		return nil
+	}
+	return errMirrorReceivingScope
 }
 
 func buildMirrorCatalog(values []transport.MailboxInfo, policy accounts.MailboxPolicy) (mirrorCatalog, error) {
@@ -121,16 +165,20 @@ func (store *LinuxMirror) writeMirrorCatalog(ctx context.Context, account accoun
 		return err
 	}
 	return store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
+		if err := verifyMirrorCatalogScope(ctx, transaction, account); err != nil {
+			return err
+		}
 		if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_accounts (id) VALUES (?) ON CONFLICT (id) DO NOTHING`, account.ID); err != nil {
 			return err
 		}
+		scope := mirrorReceivingScope(account.IMAP)
 		if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_sync_catalog
-(account_id, observed_at, include_paths, exclude_paths, entries, listed_mailboxes, selected_mailboxes)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+(account_id, observed_at, include_paths, exclude_paths, entries, listed_mailboxes, selected_mailboxes, endpoint_scope)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (account_id) DO UPDATE SET observed_at = excluded.observed_at, include_paths = excluded.include_paths,
 exclude_paths = excluded.exclude_paths, entries = excluded.entries, listed_mailboxes = excluded.listed_mailboxes,
-selected_mailboxes = excluded.selected_mailboxes`,
-			account.ID, observedAt, string(include), string(exclude), string(entries), len(catalog.entries), len(catalog.selected)); err != nil {
+selected_mailboxes = excluded.selected_mailboxes, endpoint_scope = excluded.endpoint_scope`,
+			account.ID, observedAt, string(include), string(exclude), string(entries), len(catalog.entries), len(catalog.selected), scope[:]); err != nil {
 			return err
 		}
 		_, err := transaction.ExecContext(ctx, `UPDATE mirror_mailboxes
