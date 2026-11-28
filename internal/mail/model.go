@@ -791,6 +791,7 @@ type LinuxSyncAccountReport struct {
 	SelectedMailboxes int                      `json:"selected_mailboxes"`
 	ObservedMailboxes int                      `json:"observed_mailboxes"`
 	UnmatchedIncludes []string                 `json:"unmatched_includes,omitempty"`
+	IndexedDocuments  *int                     `json:"indexed_documents,omitempty"`
 	Gap               string                   `json:"gap,omitempty"`
 	Mailboxes         []LinuxSyncMailboxReport `json:"mailboxes"`
 }

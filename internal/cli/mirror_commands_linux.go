@@ -29,6 +29,7 @@ const (
 
 type LinuxMirrorBackend interface {
 	SyncAccount(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.LinuxSyncMode) (mail.LinuxSyncAccountReport, error)
+	RefreshSearchIndex(context.Context, statepaths.Paths, accounts.Account, bool) (int, error)
 	CheckAccount(context.Context, *imapclient.Client, accounts.Account, transport.ImapConfig) (mail.SyncCheckResult, error)
 	NewAccountMessages(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.NewMessagesRequest) (mail.NewMailbox, error)
 	Close() error
@@ -107,6 +108,9 @@ func openMirrorCommand(ctx context.Context, accountRef string, options mirrorCom
 	command.store, err = binding.open(ctx, paths, write)
 	if err != nil {
 		return linuxMirrorCommand{}, linuxSyncCommandError(err, binding.errorCode)
+	}
+	if options.indexOnly {
+		return command, nil
 	}
 	command.client, err = newLinuxMirrorClient(paths)
 	if err != nil {
@@ -221,6 +225,17 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 	}
 	defer func() { resultErr = errors.Join(resultErr, command.close()) }()
 	result := mail.SyncResult{AccountRef: ref}
+	if options.indexOnly {
+		for index, profile := range command.profiles {
+			count, err := command.store.RefreshSearchIndex(ctx, command.paths, profile, options.rebuildIndex && index == 0)
+			result.Linux = append(result.Linux, mail.LinuxSyncAccountReport{AccountID: profile.ID, IndexedDocuments: &count, Mailboxes: []mail.LinuxSyncMailboxReport{}})
+			if err != nil {
+				return result, linuxSyncCommandError(err, command.binding.errorCode)
+			}
+			result.Triggered = true
+		}
+		return result, nil
+	}
 	for _, profile := range command.profiles {
 		config, err := command.configure(ctx, profile)
 		if err != nil {

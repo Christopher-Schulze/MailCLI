@@ -1,0 +1,271 @@
+//go:build cgo
+
+package mailstore
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	stdmail "net/mail"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/privatefile"
+	"mailcli/internal/statepaths"
+)
+
+const (
+	mirrorSearchTextLimit = 8 << 20
+	mirrorSearchReadLimit = 32 << 20
+	mirrorSearchBatch     = 64
+)
+
+const mirrorSearchFTSSchema = `CREATE VIRTUAL TABLE mirror_search_fts USING fts5(
+    folded, content='', contentless_delete=1, tokenize='trigram case_sensitive 1'
+)`
+
+const mirrorSearchSchema = `
+ALTER TABLE mirror_identity ADD COLUMN search_revision INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE mirror_search_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL,
+    source_hash TEXT NOT NULL,
+    file_stamp TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    original TEXT NOT NULL CHECK (length(CAST(original AS BLOB)) <= 8388608),
+    body_start INTEGER NOT NULL CHECK (body_start BETWEEN 0 AND length(CAST(original AS BLOB))),
+    attachment_count INTEGER NOT NULL CHECK (attachment_count >= 0),
+    state TEXT NOT NULL CHECK (state IN ('complete', 'partial', 'invalid')),
+    UNIQUE (account_id, source_hash),
+    FOREIGN KEY (account_id, source_hash) REFERENCES mirror_sources(account_id, sha256) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX mirror_memberships_search_source ON mirror_memberships(account_id, source_hash) WHERE present = 1;`
+
+func initializeMirrorSearch(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, mirrorSearchSchema+mirrorSearchFTSSchema); err != nil {
+		return err
+	}
+	// A cursor binds the entire search snapshot. Each trigger runs inside the
+	// same transaction as its input change, including catalog and health updates.
+	for _, table := range []string{"mirror_memberships", "mirror_mailboxes", "mirror_sync_catalog", "mirror_sources", "mirror_search_documents"} {
+		for _, operation := range []string{"INSERT", "UPDATE", "DELETE"} {
+			statement := fmt.Sprintf(`CREATE TRIGGER %s_search_%s AFTER %s ON %s BEGIN
+UPDATE mirror_identity SET search_revision = search_revision + 1 WHERE singleton = 1; END`,
+				table, operation, operation, table)
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, "PRAGMA user_version = 4")
+	return err
+}
+
+type mirrorSearchSource struct {
+	account, hash, stamp string
+	octets, generation   int64
+}
+
+type mirrorSearchDocument struct {
+	text        string
+	bodyStart   int
+	attachments int
+	state       string
+}
+
+func readMirrorSearchDocument(ctx context.Context, store *LinuxMirror, source mirrorSearchSource, maximum int64) (mirrorSearchDocument, int64, error) {
+	if err := store.verifyFiles(ctx); err != nil {
+		return mirrorSearchDocument{}, 0, err
+	}
+	raw, err := privatefile.ReadVerifiedBlobPrefix(ctx, store.root, source.account, source.hash, source.octets, maximum, source.stamp)
+	if err != nil {
+		return mirrorSearchDocument{}, min(source.octets, maximum), err
+	}
+	partial := int64(len(raw)) != source.octets
+	parsed, parseErr := parseMIMEDocumentWithContext(ctx, bytes.NewReader(raw), partial, false, true)
+	if err := ctx.Err(); err != nil {
+		return mirrorSearchDocument{}, int64(len(raw)), err
+	}
+	header, headerErr := sourceHeadersFromReader(bytes.NewReader(raw))
+	item := messageRecord{Subject: header.Subject}
+	if from, err := stdmail.ParseAddress(header.From); err == nil {
+		item.SenderAddress, item.SenderName = from.Address, from.Name
+	}
+	text, bodyStart := buildSearchTextWithBody(item, parsed)
+	result := mirrorSearchDocument{text: text, bodyStart: bodyStart, attachments: len(parsed.Parts), state: "complete"}
+	if parseErr != nil || headerErr != nil || header.SubjectError != nil || header.FromError != nil || !parsed.Complete || partial {
+		result.state = "partial"
+		if result.text == "" && parseErr != nil {
+			result.state = "invalid"
+		}
+	}
+	return result, int64(len(raw)), nil
+}
+
+// RefreshSearchIndex materializes a bounded batch from already retained mail.
+// Rebuild first invalidates old evidence atomically, then uses the same resumable pass.
+func (store *LinuxMirror) RefreshSearchIndex(ctx context.Context, paths statepaths.Paths, profile accounts.Account, rebuild bool) (int, error) {
+	var indexed int
+	err := privatefile.WithLock(ctx, filepath.Join(paths.State, "sync"), profile.ID, func() error {
+		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+			return err
+		}
+		if rebuild {
+			if err := store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				// The FTS table contains no originals. Recreate it as a unit so a
+				// corrupt posting list cannot prevent recovery from verified bytes.
+				_, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS mirror_search_fts; `+mirrorSearchFTSSchema+`;
+UPDATE mirror_identity SET index_generation = index_generation + 1, search_revision = search_revision + 1;`)
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		var err error
+		indexed, err = store.indexMirrorSearchBatch(ctx, profile, 0)
+		return err
+	})
+	return indexed, err
+}
+
+func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile accounts.Account, mailboxID int64) (int, error) {
+	jobs, err := store.pendingMirrorSearchDocuments(ctx, profile.ID, mailboxID)
+	if err != nil {
+		return 0, err
+	}
+	completed := 0
+	for _, job := range jobs {
+		// Trigram postings can be larger than their input. Leave space for
+		// the atomic SQLite write in addition to the account's raw reserve.
+		reserve := uint64(linuxSyncFreeSpaceReserve)
+		if profile.MailboxPolicy.FreeSpaceReserveBytes != nil {
+			reserve = *profile.MailboxPolicy.FreeSpaceReserveBytes
+		}
+		var filesystem unix.Statfs_t
+		if err := unix.Fstatfs(int(store.root.Fd()), &filesystem); err != nil {
+			return completed, classifyMirrorError(err)
+		}
+		need := uint64(16 * min(job.octets, mirrorSearchTextLimit))
+		if free := filesystem.Bavail * uint64(filesystem.Bsize); free < reserve || free-reserve < need {
+			return completed, ErrLinuxMirrorSpace
+		}
+		document, _, err := readMirrorSearchDocument(ctx, store, job, mirrorSearchReadLimit)
+		if err != nil {
+			if err := store.recordMirrorSearchSourceFailure(ctx, job, err); err != nil {
+				return completed, err
+			}
+			continue
+		}
+		if len(document.text) > mirrorSearchTextLimit {
+			end := mirrorSearchTextLimit
+			for !utf8.RuneStart(document.text[end]) {
+				end--
+			}
+			document.text, document.state = document.text[:end], "partial"
+			document.bodyStart = min(document.bodyStart, end)
+		}
+		if strings.ContainsRune(document.text, 0) {
+			document.state = "partial"
+		}
+		if err := store.commitMirrorSearchDocument(ctx, job, document); errors.Is(err, ErrLinuxMirrorStale) {
+			continue
+		} else if err != nil {
+			return completed, err
+		}
+		if document.state == "complete" {
+			completed++
+		}
+	}
+	return completed, nil
+}
+
+func (store *LinuxMirror) recordMirrorSearchSourceFailure(ctx context.Context, source mirrorSearchSource, cause error) error {
+	var health string
+	switch {
+	case errors.Is(cause, os.ErrNotExist):
+		health = "missing"
+	case errors.Is(cause, privatefile.ErrBlobLength), errors.Is(cause, privatefile.ErrBlobHash):
+		health = "corrupt"
+	case errors.Is(cause, os.ErrPermission), errors.Is(cause, privatefile.ErrUnsafe), errors.Is(cause, privatefile.ErrChanged):
+		health = "inaccessible"
+	default:
+		return classifyMirrorError(cause)
+	}
+	// Skip this input on subsequent index batches. The source audit can
+	// restore verified health after rechecking the retained original.
+	return store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE mirror_sources SET health = ?
+WHERE account_id = ? AND sha256 = ? AND file_stamp = ? AND health = 'verified'`, health, source.account, source.hash, source.stamp)
+		return err
+	})
+}
+
+func (store *LinuxMirror) pendingMirrorSearchDocuments(ctx context.Context, account string, mailboxID int64) (_ []mirrorSearchSource, resultErr error) {
+	rows, err := store.database.QueryContext(ctx, `SELECT s.account_id, s.sha256, s.file_stamp, s.octet_length, i.index_generation
+FROM mirror_sources s CROSS JOIN mirror_identity i
+LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256
+WHERE s.account_id = ? AND s.health = 'verified'
+AND EXISTS (SELECT 1 FROM mirror_memberships m JOIN mirror_mailboxes b ON b.id = m.mailbox_id
+ WHERE m.account_id = s.account_id AND m.source_hash = s.sha256 AND m.present = 1
+ AND m.uid_validity = b.uid_validity AND b.catalog_state = 'listed' AND b.selectable = 1 AND (?2 = 0 OR b.id = ?2)
+ AND (d.id IS NULL OR d.generation <> i.index_generation OR d.file_stamp <> s.file_stamp OR m.parse_state <> d.state OR
+ (d.state = 'complete' AND (m.index_generation <> i.index_generation OR
+ NOT EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id)))))
+ORDER BY s.sha256 LIMIT ?`, account, mailboxID, mirrorSearchBatch)
+	if err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	jobs := make([]mirrorSearchSource, 0, mirrorSearchBatch)
+	for rows.Next() {
+		var job mirrorSearchSource
+		if err := rows.Scan(&job.account, &job.hash, &job.stamp, &job.octets, &job.generation); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
+func (store *LinuxMirror) commitMirrorSearchDocument(ctx context.Context, source mirrorSearchSource, document mirrorSearchDocument) error {
+	return store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_sources s CROSS JOIN mirror_identity i
+WHERE s.account_id = ? AND s.sha256 = ? AND s.file_stamp = ? AND s.octet_length = ? AND s.health = 'verified' AND i.index_generation = ?)`,
+			source.account, source.hash, source.stamp, source.octets, source.generation).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return ErrLinuxMirrorStale
+		}
+		var id int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO mirror_search_documents
+(account_id, source_hash, file_stamp, generation, original, body_start, attachment_count, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (account_id, source_hash) DO UPDATE SET file_stamp = excluded.file_stamp, generation = excluded.generation,
+original = excluded.original, body_start = excluded.body_start, attachment_count = excluded.attachment_count, state = excluded.state RETURNING id`,
+			source.account, source.hash, source.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state).Scan(&id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mirror_search_fts WHERE rowid = ?`, id); err != nil {
+			return err
+		}
+		generation := int64(0)
+		if document.state == "complete" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO mirror_search_fts (rowid, folded) VALUES (?, ?)`, id, foldSearchText(document.text)); err != nil {
+				return err
+			}
+			generation = source.generation
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE mirror_memberships SET parse_state = ?, index_generation = ?
+WHERE account_id = ? AND source_hash = ? AND (parse_state <> ? OR index_generation <> ?)`,
+			document.state, generation, source.account, source.hash, document.state, generation)
+		return err
+	})
+}

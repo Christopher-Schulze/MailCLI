@@ -50,6 +50,7 @@ const (
 	dependencyConditionIfBatchItemRequiresIMAP                 dependencyCondition = "if-batch-item-requires-imap"
 	dependencyConditionIfSyncCheck                             dependencyCondition = "if-sync-check"
 	dependencyConditionIfSyncDefault                           dependencyCondition = "if-sync-default"
+	dependencyConditionIfSyncRemote                            dependencyCondition = "if-sync-remote"
 	dependencyConditionIfDoctorLive                            dependencyCondition = "if-doctor-live"
 	dependencyConditionIfIMAPConfigured                        dependencyCondition = "if-imap-configured"
 	dependencyConditionIfSMTPConfigured                        dependencyCondition = "if-smtp-configured"

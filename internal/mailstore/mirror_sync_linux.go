@@ -130,6 +130,13 @@ func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepath
 		} else if errors.As(resultErr, &deferral) {
 			deferredGap, resultErr = mirrorSyncGap(deferral, report), nil
 		}
+		if resultErr == nil {
+			if _, err := store.indexMirrorSearchBatch(ctx, profile, mailbox.ID); errors.Is(err, ErrLinuxMirrorSpace) {
+				deferredGap = "disk_space"
+			} else {
+				resultErr = err
+			}
+		}
 	}
 	if mailbox.ID != 0 {
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

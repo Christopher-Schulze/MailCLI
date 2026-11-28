@@ -20,6 +20,7 @@ type sourceHeaders struct {
 	References   string
 	InReplyTo    string
 	Subject      string
+	SubjectError error
 	From         string
 	FromError    error
 	ReplyToText  string
@@ -30,6 +31,7 @@ type sourceHeaders struct {
 	CC           []mail.Recipient
 	CCError      error
 	BCC          []mail.Recipient
+	BCCError     error
 	Raw          string
 }
 
@@ -51,7 +53,9 @@ func sourceHeadersFromReader(reader io.Reader) (sourceHeaders, error) {
 	if id, err := header.MessageID(); err == nil {
 		out.MessageID = id
 	}
-	if subject, err := header.Subject(); err == nil {
+	subject, subjectErr := header.Subject()
+	out.SubjectError = subjectErr
+	if subjectErr == nil {
 		out.Subject = subject
 	}
 	out.From, _ = firstFormattedAddress(&header, "From")
@@ -72,7 +76,7 @@ func sourceHeadersFromReader(reader io.Reader) (sourceHeaders, error) {
 	}
 	out.To, _, out.ToError = headerRecipients(&header, "To")
 	out.CC, _, out.CCError = headerRecipients(&header, "Cc")
-	out.BCC, _, _ = headerRecipients(&header, "Bcc")
+	out.BCC, _, out.BCCError = headerRecipients(&header, "Bcc")
 	out.References = strings.TrimSpace(header.Get("References"))
 	out.InReplyTo = strings.TrimSpace(header.Get("In-Reply-To"))
 	return out, nil

@@ -665,6 +665,8 @@ Inserts behind an already traversed boundary may need a new traversal; ungrouped
 
 ### Search
 
+On Linux, see [Linux search](#linux-search). The Envelope Index and `.emlx` behavior below applies to macOS.
+
 MailCLI never executes Mail.app `whose` searches, which can trigger unbounded mailbox work that is not reliably cancelled.
 `messages filter` and `messages search` without `--query` plan candidates through one parameterized Envelope Index query that resolves account, mailbox, sender, recipient, subject, date, read and flagged constraints.
 `--attachment` also inspects each candidate's MIME source because Mail's attachment catalog can lag; a positive catalog count proves `--attachment true` and disproves `--attachment false` without I/O (reported as catalog-proven coverage), while catalog-zero candidates keep the MIME scan.
@@ -1221,6 +1223,18 @@ Use the `msg_` ref from a listing with `messages get`, `messages raw`, `messages
 `messages raw --human` streams the verified original bytes. Use `--export` with a new absolute path for a file and SHA-256 evidence. Exact non-UTF-8 raw bytes require streaming or export. `attachments save --attachment ID --output PATH` publishes decoded attachment bytes to a new absolute path and reports their SHA-256. MIME decoding can report partial content even when the complete original is retained. Offline thread membership follows explicit, unambiguous RFC ancestry within one account. Missing ancestors, ambiguous IDs and cycles cannot merge conversations.
 
 A `srv_` ref from `messages new` can fetch its exact server message before it appears in the mirror. The ref binds the installation, epoch, receiving endpoint, exact server mailbox, UIDVALIDITY and UID. Once synchronized, the same ref can use the local bytes and disclose the corresponding `local_ref`. A service vault can use `--unlock-fd FD` for a single-reference online read. Mailbox and thread listing stay local. A mirror remains attached to its original receiving identity when its profile changes endpoints. Use a separate profile to synchronize a different provider or IMAP principal.
+
+### Linux search
+
+`mailcli messages search --query TEXT --json` and `mailcli messages filter --json` read only the Linux mirror, including optional excerpts and threading fields. The default scope includes every selected mailbox of enabled IMAP accounts. `--account` narrows the account, and `--mailbox` accepts a mailbox reference, exact path or role. Received timestamps, flags, names and addresses use the same filters as on macOS. Identical originals can share a derived document while physically distinct deliveries keep their own references.
+
+Search applies NFC and simple Unicode lowercase to literal AND-substrings across the subject, sender, recipients, decoded body and attachment names. Complete local documents use SQLite FTS5 for an eligible ASCII letter or digit phrase of at least three characters and verify the remaining terms with the shared matcher. Short terms, punctuation, non-ASCII terms and incomplete index evidence keep the literal semantics. Attachment-only queries can use a verified attachment count without reading the RFC source. Binary attachment contents are excluded.
+
+The private database has an 8 MiB canonical text limit per document. Documents that overflow, lack current postings or have incomplete MIME evidence use the bounded original-source matcher. The per-document source read limit is 128 MiB. Search counts those bytes toward `--max-scan-bytes` and reports unknown coverage if it cannot finish classifying the source. An indexed match uses zero original-source bytes. `--max-messages`, `--exact-count`, the output byte bound, page sizes and budget retry follow the search contract. Without `--exact-count`, an FTS-assisted page reports an observed lower bound for the pre-search metadata candidates, even when the terminal page has conclusive search evidence.
+
+Coverage describes the last materialized local observation. `sources_complete` covers the current page and its mailbox inventory. `complete` on a terminal body-search page requires conclusive evidence on every page of the continuation. An incomplete earlier page stays recorded in the cursor. Continuations bind the query and the SQLite search revision. Changes to the observed inventory, source health or index invalidate them. Use `sync --check` for an explicit live comparison of the mirror with the provider.
+
+Normal `sync` advances up to 64 previously unclassified documents per selected mailbox. `mailcli sync --index-only --json` advances up to 64 documents per enabled account from retained originals, with no provider or credential access. Use this command after upgrading an existing mirror before the first search. `--rebuild-index` with `--index-only` resets the derived postings across the installation, invalidates older generations atomically and starts a new pass. Continue with `--index-only` to finish the rebuild. Original mail, the profile catalog and drafts are retained. `indexed_documents` counts complete documents refreshed by that invocation. The `sync` capability reports IMAP and credential dependencies under `if-sync-remote` for normal sync and `--check`.
 
 ### macOS compatibility
 

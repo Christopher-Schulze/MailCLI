@@ -122,7 +122,11 @@ func OpenLinuxMirror(ctx context.Context, paths statepaths.Paths, mode LinuxMirr
 	query.Set("_foreign_keys", "1")
 	query.Set("_synchronous", "FULL")
 	uri.RawQuery = query.Encode()
-	store.database = sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{}, dsn: uri.String()})
+	store.database = sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{
+		ConnectHook: func(connection *sqlite3.SQLiteConn) error {
+			return connection.RegisterFunc(mirrorSearchHeadersSQL, filterMirrorSearchHeaders, true)
+		},
+	}, dsn: uri.String()})
 	store.database.SetMaxOpenConns(4)
 	store.database.SetMaxIdleConns(2)
 	var fts5 bool

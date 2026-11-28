@@ -14,8 +14,10 @@ import (
 const syncCheckIncompleteExitCode = 3
 
 type mirrorCommandOptions struct {
-	unlockFD    int
-	interactive bool
+	unlockFD     int
+	interactive  bool
+	indexOnly    bool
+	rebuildIndex bool
 }
 
 func mirrorUnlockFlag(flags *flag.FlagSet) *int {
@@ -194,6 +196,11 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	requireComplete := flags.Bool("require-complete", false, "return exit 3 when an IMAP check has incomplete coverage")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	unlock := mirrorUnlockFlag(flags)
+	var indexOnly, rebuildIndex bool
+	if linuxMirrorAvailable {
+		flags.BoolVar(&indexOnly, "index-only", false, "refresh the search index using only retained local sources")
+		flags.BoolVar(&rebuildIndex, "rebuild-index", false, "reset the derived search index and start a local rebuild; requires --index-only")
+	}
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
 	}
@@ -204,13 +211,17 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 			stdout, stderr,
 		)
 	}
+	if (indexOnly && (*checkOnly || *unlock != -1)) || (rebuildIndex && (!indexOnly || *accountRef != "")) {
+		return failCommand("sync", *jsonOutput, &commandError{code: "invalid_argument",
+			message: "--index-only excludes --check and --unlock-fd; --rebuild-index requires --index-only and all accounts"}, stdout, stderr)
+	}
 	timeout := 30 * time.Second
 	if linuxMirrorAvailable && !*checkOnly {
 		timeout = 2 * time.Minute
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput}
+	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput, indexOnly: indexOnly, rebuildIndex: rebuildIndex}
 
 	if *checkOnly {
 		checkResult, err := platformSyncCheck(operationCtx, service, *accountRef, options)
@@ -268,6 +279,10 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	}
 	if linuxMirrorAvailable {
 		for _, account := range result.Linux {
+			if account.IndexedDocuments != nil {
+				writeFormat(stdout, "%s\tindexed_documents=%d\n", account.AccountID, *account.IndexedDocuments)
+				continue
+			}
 			writeFormat(stdout, "%s\t%d/%d mailboxes observed\n", account.AccountID, account.ObservedMailboxes, account.SelectedMailboxes)
 			for _, mailbox := range account.Mailboxes {
 				writeFormat(stdout, "%s\theaders=%d\traw=%d\tindexed=%d\t%s\n",

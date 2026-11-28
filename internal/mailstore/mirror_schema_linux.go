@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	mirrorSchemaVersion = 3
+	mirrorSchemaVersion = 4
 	mirrorApplicationID = 0x4d434c49
 )
 
@@ -223,8 +223,10 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 		if _, err := transaction.ExecContext(ctx, mirrorReadSchemaSQL); err != nil {
 			return err
 		}
-		_, err := transaction.ExecContext(ctx, "PRAGMA user_version = 3")
-		return err
+		version = 3
+	}
+	if version == 3 {
+		return initializeMirrorSearch(ctx, transaction)
 	}
 	return nil
 }

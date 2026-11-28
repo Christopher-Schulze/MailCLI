@@ -111,8 +111,11 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionAlways},
 		}
 		if contract.ID == "sync" {
+			for index := range contract.dependencies {
+				contract.dependencies[index].Condition = dependencyConditionIfSyncRemote
+			}
 			contract.effectClass = "local-write"
-			contract.resultStates = []string{"resumable", "checked_complete", "checked_incomplete"}
+			contract.resultStates = []string{"resumable", "checked_complete", "checked_incomplete", "index_refreshed"}
 		}
 	}
 	if linuxMirrorAvailable && linuxReadCommand(contract.ID) {
@@ -120,6 +123,8 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 		contract.dependencies = nil
 		switch contract.ID {
 		case "mailboxes.list", "mailboxes.resolve", "messages.thread":
+		case "messages.search", "messages.filter":
+			contract.resultStates = []string{"complete", "partial", "search_cursor_stale", "search_count_limit_exceeded", "search_budget_too_small"}
 		case "messages.state":
 			contract.dependencies = []commandDependency{
 				{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfOnline},

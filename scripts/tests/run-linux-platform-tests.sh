@@ -19,11 +19,11 @@ go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal
 go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 go test -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
 go test -mod=readonly -count=1 ./internal/transport/imapclient -run '^TestMirrorIMAP'
-CGO_ENABLED=1 go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/mailstore -run '^TestLinuxMirror' -v
-
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "${TEST_ROOT}"' EXIT
 MAILCLI_BUILD_OUTPUT="${TEST_ROOT}/mailcli" scripts/build/build.sh
+CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \
+  go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/mailstore -run '^TestLinuxMirror' -v
 CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \
   go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/cli -run '^TestLinux(Mirror|Discovery|RejectsUnavailable)'
 

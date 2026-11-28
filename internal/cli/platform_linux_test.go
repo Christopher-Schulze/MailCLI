@@ -14,7 +14,7 @@ import (
 func linuxDiscoveryCommandIDs() []string {
 	if linuxMirrorAvailable {
 		return []string{"capabilities", "version", "batch", "accounts.list", "accounts.setup", "accounts.remove",
-			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
+			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
 			"attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "send.setup", "messages.reply", "messages.forward", "sync"}
 	}
 	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.remove", "send.setup"}
@@ -56,6 +56,22 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 		if scoped == nil || scoped.Scope != id || len(scoped.Commands) != 1 || scoped.Commands[0].ID != id ||
 			scoped.ContractSHA256 != full.ContractSHA256 {
 			t.Fatalf("unexpected scoped capabilities for %s: %+v", id, scoped)
+		}
+		if linuxMirrorAvailable {
+			command := scoped.Commands[0]
+			switch id {
+			case "messages.search", "messages.filter":
+				if command.StoreDependency != "linux-mail-store" || len(command.Dependencies) != 0 ||
+					!bytes.Contains(command.Schema, []byte(`"--offline"`)) {
+					t.Fatalf("unexpected local search capability: %+v", command)
+				}
+			case "sync":
+				if !bytes.Contains(command.Schema, []byte(`"--index-only"`)) || len(command.Dependencies) != 2 ||
+					command.Dependencies[0].Condition != dependencyConditionIfSyncRemote ||
+					command.Dependencies[1].Condition != dependencyConditionIfSyncRemote {
+					t.Fatalf("index-only synchronization still declares remote access: %+v", command)
+				}
+			}
 		}
 	}
 	if got := discover("version").Data.ContractSHA256; got == "" || got != full.ContractSHA256 {

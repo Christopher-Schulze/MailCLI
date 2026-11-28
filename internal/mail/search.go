@@ -105,7 +105,7 @@ func (s *Service) SearchMessages(ctx context.Context, query Query) (SearchPage, 
 	if err != nil {
 		return SearchPage{}, err
 	}
-	searcher, ok := s.gateway.(Searcher)
+	searcher, ok := s.reads.(Searcher)
 	if !ok {
 		return SearchPage{}, &OperationError{
 			Code: "search_unavailable", Message: "the selected Mail backend does not support safe search",

@@ -40,8 +40,12 @@ func (store *LinuxMirror) cachedMirrorCatalog(ctx context.Context, accountID str
 	if store == nil {
 		return nil, nil
 	}
+	return readCachedMirrorCatalog(ctx, store.database, accountID)
+}
+
+func readCachedMirrorCatalog(ctx context.Context, database mirrorQueryer, accountID string) ([]mirrorCatalogEntry, error) {
 	var encoded string
-	err := store.database.QueryRowContext(ctx, `SELECT entries FROM mirror_sync_catalog WHERE account_id = ?`, accountID).Scan(&encoded)
+	err := database.QueryRowContext(ctx, `SELECT entries FROM mirror_sync_catalog WHERE account_id = ?`, accountID).Scan(&encoded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -244,11 +248,12 @@ WHERE m.present = 1`+clause+` ORDER BY m.internal_date DESC, m.mailbox_id DESC, 
 const mirrorReadRowColumns = `m.account_id, m.mailbox_id, m.uid_validity, m.uid, m.internal_date,
 m.flags, m.message_id, m.headers, m.declared_octets, m.header_partial`
 
-func readMirrorRow(rows interface{ Scan(...any) error }) (LinuxMirrorMembership, error) {
+func readMirrorRow(rows interface{ Scan(...any) error }, extra ...any) (LinuxMirrorMembership, error) {
 	var row LinuxMirrorMembership
 	var flags string
-	err := rows.Scan(&row.Key.AccountID, &row.Key.MailboxID, &row.Key.UIDValidity, &row.Key.UID, &row.Header.InternalDate,
-		&flags, &row.Header.MessageID, &row.Header.Headers, &row.Header.DeclaredOctets, &row.Header.HeaderPartial)
+	columns := []any{&row.Key.AccountID, &row.Key.MailboxID, &row.Key.UIDValidity, &row.Key.UID, &row.Header.InternalDate,
+		&flags, &row.Header.MessageID, &row.Header.Headers, &row.Header.DeclaredOctets, &row.Header.HeaderPartial}
+	err := rows.Scan(append(columns, extra...)...)
 	if err != nil {
 		return row, err
 	}

@@ -122,6 +122,31 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	if localRef == "" {
 		t.Fatal("the original mailbox membership was missing from its local page")
 	}
+	indexedSearch := offlineLinuxJSON(t, root, ca, 0, true, "messages", "search", "--mailbox", "inbox", "--query", "mirror fixture.bin", "--exact-count")
+	var search mail.SearchPage
+	if indexedSearch.Data.Page == nil || json.Unmarshal(*indexedSearch.Data.Page, &search) != nil || len(search.Messages) != 1 ||
+		search.Messages[0].Summary.Ref != localRef || !search.Coverage.Complete || search.Coverage.Backend != "linux_fts5" ||
+		search.Coverage.ScannedBytes != 0 || search.Coverage.CandidateMessages != 25 {
+		t.Fatalf("indexed offline search did not return the exact local MIME evidence: %+v", search)
+	}
+	filtered := offlineLinuxJSON(t, root, ca, 0, true, "messages", "filter", "--subject", "GRÜSSE", "--sender", "René",
+		"--attachment", "true", "--mailbox", "inbox")
+	search = mail.SearchPage{}
+	if filtered.Data.Page == nil || json.Unmarshal(*filtered.Data.Page, &search) != nil || len(search.Messages) != 0 || !search.Coverage.Complete {
+		t.Fatalf("Linux filter changed the simple Unicode lowercasing rule: %+v", search)
+	}
+	filtered = offlineLinuxJSON(t, root, ca, 0, true, "messages", "filter", "--subject", "GRÜẞE", "--sender", "René",
+		"--attachment", "true", "--mailbox", "inbox")
+	search = mail.SearchPage{}
+	if filtered.Data.Page == nil || json.Unmarshal(*filtered.Data.Page, &search) != nil || len(search.Messages) != 1 ||
+		search.Messages[0].Summary.Ref != localRef || search.Coverage.CatalogProvenMessages != 1 || search.Coverage.ScannedBytes != 0 {
+		t.Fatalf("attachment filter did not use local attachment evidence: %+v", search)
+	}
+	rebuilt := offlineLinuxJSON(t, root, ca, 0, false, "sync", "--index-only", "--rebuild-index")
+	if !rebuilt.OK || rebuilt.Data.SyncResult == nil || len(rebuilt.Data.SyncResult.Linux) != 1 ||
+		rebuilt.Data.SyncResult.Linux[0].IndexedDocuments == nil || *rebuilt.Data.SyncResult.Linux[0].IndexedDocuments != 27 {
+		t.Fatalf("credential-free rebuild did not classify retained originals: %+v", rebuilt.Data.SyncResult)
+	}
 	mailboxes := offlineLinuxJSON(t, root, ca, 0, true, "mailboxes", "list", "--account", account).Data.Mailboxes
 	if mailboxes == nil || len(*mailboxes) != 3 {
 		t.Fatalf("the local catalog lost the inbox, Sent or hierarchy: %+v", mailboxes)
@@ -245,7 +270,9 @@ func runOfflineLinuxProcess(t *testing.T, root, ca string, exit int, metadataOnl
 	} else if !slices.Contains(args, "--json") {
 		args = append([]string{"--human"}, args...)
 	}
-	args = append(args, "--offline")
+	if !slices.Contains(args, "--index-only") {
+		args = append(args, "--offline")
+	}
 	var tracePath string
 	if os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") == "1" {
 		tracer, err := exec.LookPath("strace")

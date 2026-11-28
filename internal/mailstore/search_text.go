@@ -227,6 +227,11 @@ func runeByteRangeFast(value string, startRune int, endRune int) (int, int) {
 }
 
 func buildSearchText(item messageRecord, document mimeDocument) string {
+	text, _ := buildSearchTextWithBody(item, document)
+	return text
+}
+
+func buildSearchTextWithBody(item messageRecord, document mimeDocument) (text string, bodyStart int) {
 	var builder collapsedSearchTextBuilder
 	builder.Grow(searchTextCapacity(item, document))
 	for _, value := range []string{
@@ -248,8 +253,9 @@ func buildSearchText(item messageRecord, document mimeDocument) string {
 	for _, name := range names {
 		builder.Add(name)
 	}
+	bodyStart = len(builder.String())
 	builder.Add(document.Content)
-	return builder.String()
+	return builder.String(), bodyStart
 }
 
 // buildLoweredSearchText builds the folded form from the exact original

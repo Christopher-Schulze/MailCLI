@@ -47,8 +47,12 @@ func runMessagesQuery(
 	jsonOutput := defineSearchFlags(flags, &query, allowText)
 	fields := flags.String("fields", "", "comma-separated page fields; use all for the complete page")
 	maxOutputBytes := flags.Int64("max-bytes", defaultJSONOutputBytes, "maximum JSON response bytes")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
+	}
+	if linuxMirrorAvailable {
+		ctx = mail.WithOfflineRead(ctx)
 	}
 	if err := validatePageLimit(query.Limit); err != nil {
 		return failCommand(command, *jsonOutput, err, stdout, stderr)
