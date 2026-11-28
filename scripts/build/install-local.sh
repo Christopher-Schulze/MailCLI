@@ -2,7 +2,8 @@
 set -euo pipefail
 
 MAILCLI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-MAILCLI_DESTINATION="${1:-${HOME}/.local/bin/mailcli}"
+INSTALL_HOME="${MAILCLI_INSTALL_HOME:-${HOME}}"
+MAILCLI_DESTINATION="${1:-${INSTALL_HOME}/.local/bin/mailcli}"
 
 if [[ "$#" -gt 1 ]]; then
   printf 'Usage: %s [BINARY_DESTINATION]\n' "$(basename "${BASH_SOURCE[0]}")" >&2
@@ -30,6 +31,6 @@ if [[ -n "${MAILCLI_BUILD_OUTPUT:-}" &&
   INSTALL_PACKAGE_ROOT="${STAGING_ROOT}"
 fi
 
-MAILCLI_INSTALL_PACKAGE_ROOT="${INSTALL_PACKAGE_ROOT}" \
+HOME="${INSTALL_HOME}" MAILCLI_INSTALL_PACKAGE_ROOT="${INSTALL_PACKAGE_ROOT}" \
 MAILCLI_BINARY_DESTINATION="${MAILCLI_DESTINATION}" \
   "${MAILCLI_ROOT}/scripts/release/install.sh"

@@ -4,8 +4,6 @@ set -euo pipefail
 MAILCLI_ROOT="${MAILCLI_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
 source "${MAILCLI_ROOT}/scripts/utils/check-go-toolchain.sh"
 check_go_toolchain "${MAILCLI_ROOT}"
-GOMODCACHE_ROOT="$(go env GOMODCACHE)"
-GOCACHE_ROOT="$(go env GOCACHE)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/mailcli-local-install-test.XXXXXX")"
 TEST_HOME="${TEST_ROOT}/home"
 BUILD_OUTPUT="${TEST_ROOT}/build/mailcli"
@@ -54,7 +52,7 @@ install_local() (
   local binary_destination="$1"
   local skill_destination="$2"
   cd "${SOURCE_ROOT}"
-  HOME="${TEST_HOME}" GOMODCACHE="${GOMODCACHE_ROOT}" GOCACHE="${GOCACHE_ROOT}" \
+  MAILCLI_INSTALL_HOME="${TEST_HOME}" \
     MAILCLI_OUTPUT=json \
     MAILCLI_SKILL_DESTINATION="${skill_destination}" \
     MAILCLI_BUILD_OUTPUT="${BUILD_OUTPUT}" \
@@ -101,6 +99,7 @@ grep -Fqx 'Injected failure after private sentinel creation' "${TEST_ROOT}/failu
 
 install_local "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
 verify_install "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
+[[ -z "$(find "${TEST_HOME}" -type d \( -name go-build -o -path '*/go/pkg/mod' \) -print -quit)" ]]
 
 [[ "$(shasum -a 256 "${PREEXISTING_BINARY}" | awk '{print $1}')" == "${PREEXISTING_DIGEST}" ]] || {
   printf 'Installer build changed the pre-existing bin/mailcli digest\n' >&2
@@ -193,7 +192,7 @@ set +e
 (
 cd "${SOURCE_ROOT}"
 MAILCLI_TEST_INTERRUPT_PATH="${BINARY_DESTINATION}" BASH_ENV="${INTERRUPT_ENV}" \
-  HOME="${TEST_HOME}" GOMODCACHE="${GOMODCACHE_ROOT}" GOCACHE="${GOCACHE_ROOT}" \
+  MAILCLI_INSTALL_HOME="${TEST_HOME}" \
   MAILCLI_SKILL_DESTINATION="${SKILL_DESTINATION}" \
   MAILCLI_BUILD_OUTPUT="${BUILD_OUTPUT}" \
   "${SOURCE_ROOT}/scripts/build/install-local.sh" "${BINARY_DESTINATION}" >/dev/null 2>&1
@@ -212,7 +211,7 @@ set +e
 (
 cd "${SOURCE_ROOT}"
 MAILCLI_TEST_INTERRUPT_PATH="${SKILL_DESTINATION}" BASH_ENV="${INTERRUPT_ENV}" \
-  HOME="${TEST_HOME}" GOMODCACHE="${GOMODCACHE_ROOT}" GOCACHE="${GOCACHE_ROOT}" \
+  MAILCLI_INSTALL_HOME="${TEST_HOME}" \
   MAILCLI_SKILL_DESTINATION="${SKILL_DESTINATION}" \
   MAILCLI_BUILD_OUTPUT="${BUILD_OUTPUT}" \
   "${SOURCE_ROOT}/scripts/build/install-local.sh" "${BINARY_DESTINATION}" >/dev/null 2>&1

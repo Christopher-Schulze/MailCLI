@@ -29,8 +29,10 @@ CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \
 
 run_secret_service_fixture() {
   local FIXTURE_ROOT="${TEST_ROOT}/$1"
+  local TEST_BINARY="${FIXTURE_ROOT}/suite.test"
   mkdir -m 700 "${FIXTURE_ROOT}" &&
     mkdir -m 700 "${FIXTURE_ROOT}/runtime" "${FIXTURE_ROOT}/keyrings" "${FIXTURE_ROOT}/profiles" || return
+  go test -mod=readonly -c -o "${TEST_BINARY}" "$2" || return
   XDG_RUNTIME_DIR="${FIXTURE_ROOT}/runtime" XDG_DATA_HOME="${FIXTURE_ROOT}/keyrings" \
     MAILCLI_TEST_KEYRING_DATA="${FIXTURE_ROOT}/profiles" dbus-run-session -- bash -c '
       set -euo pipefail
@@ -38,8 +40,9 @@ run_secret_service_fixture() {
       daemon=$!
       trap "kill ${daemon} 2>/dev/null || true; wait ${daemon} 2>/dev/null || true" EXIT
       gdbus wait --session --timeout 8 org.freedesktop.secrets
-      go test -mod=readonly -count=1 -run "$2" "$1"
-    ' bash "$2" "$3"
+      cd "$1"
+      "$2" -test.count=1 -test.run "$3"
+    ' bash "$2" "${TEST_BINARY}" "$3"
 }
 
 if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
