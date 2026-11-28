@@ -213,13 +213,22 @@ func capabilities() (capabilityManifest, error) {
 	if runtime.GOOS == "linux" {
 		limits := capabilityLimits{
 			Platform: runtime.GOOS, Architecture: runtime.GOARCH,
+			MaximumPageSize: mail.MaximumPageLimit, MaximumDraftInputBytes: maximumDraftInputBytes,
+			MaximumDraftSubjectBytes: mail.MaximumDraftSubjectBytes, MaximumDraftBodyBytes: mail.MaximumDraftBodyBytes,
+			MaximumDraftRecipients: mail.MaximumDraftRecipients, MaximumDraftAttachments: mail.MaximumDraftAttachments,
+			MaximumDraftAttachmentBytes: mail.MaximumDraftAttachmentBytes,
 			selectedRefs: []string{
 				"platform", "architecture", "background_process", "owns_mail_index",
 				"visible_compose_handoff", "visible_attachment_handoff",
+				"maximum_page_size", "maximum_draft_input_bytes", "maximum_draft_subject_bytes", "maximum_draft_body_bytes",
+				"maximum_draft_recipients", "maximum_draft_attachments", "maximum_draft_attachment_bytes",
 			},
 		}
 		if linuxMirrorAvailable {
 			limits.MutationTransport = "imap"
+			limits.SendTransport = "smtp"
+			limits.RawMIMERead, limits.RawMIMESend = true, true
+			limits.MaximumRawSourceBytes = mail.MaximumRawSourceBytes
 			limits.BatchOperations = batchOperations
 			limits.DefaultBatchConcurrency = mail.DefaultBatchConcurrency
 			limits.MaximumBatchConcurrency = mail.MaximumBatchConcurrency
@@ -229,7 +238,8 @@ func capabilities() (capabilityManifest, error) {
 			limits.MaximumIMAPConnectionsPerAccount = imapclient.MaximumConnectionsPerAccount
 			limits.selectedRefs = append(limits.selectedRefs, "mutation_transport", "batch_operations", "default_batch_concurrency",
 				"maximum_batch_concurrency", "maximum_batch_items", "maximum_batch_input_bytes",
-				"imap_connections_per_account", "maximum_imap_connections_per_account")
+				"imap_connections_per_account", "maximum_imap_connections_per_account",
+				"send_transport", "raw_mime_send", "raw_mime_read", "maximum_raw_source_bytes")
 		}
 		return capabilityManifest{
 			SchemaVersion: capabilitySchemaVersion,

@@ -218,7 +218,7 @@ func DeliverViaTransport(ctx context.Context, send SendTransport, draft Draft) (
 // available rejects sends when the Service was created without a full
 // SendTransport instead of panicking on a nil dependency.
 func (t SendTransport) available() error {
-	if t.Submitter == nil || t.Mirror == nil || t.Credentials == nil {
+	if t.Submitter == nil || t.Mirror == nil || (t.Credentials == nil && t.ResolveProfile == nil) {
 		return &OperationError{
 			Code:    "send_transport_unavailable",
 			Message: "direct SMTP send is unavailable because no send transport is configured",

@@ -45,7 +45,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 	for _, contract := range commandContracts {
 		if commandAvailable(contract) {
 			allCommands = append(allCommands, contract.ID)
-			if linuxMirrorAvailable && (linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID)) {
+			if linuxMirrorAvailable && (linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)) {
 				linuxReadCommands = append(linuxReadCommands, contract.ID)
 			}
 		}
@@ -74,6 +74,8 @@ func buildErrorCatalog() []errorCatalogEntry {
 			}
 			if linuxMirrorAvailable {
 				switch definition.Code {
+				case "adopt_source_incomplete":
+					definition.Meaning = "The synchronized draft requires complete local or online MIME evidence before adoption."
 				case "account_configuration_failed", "account_credential_missing",
 					"account_credential_unlock_required", "account_credential_store_unavailable":
 					commands = append(commands, "sync", "messages.new")

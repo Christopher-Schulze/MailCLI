@@ -17,6 +17,16 @@
       "description": "emit JSON"
     }
   ],
+  "linux_flags": [
+    {
+      "name": "--unlock-fd",
+      "value_type": "integer",
+      "takes_value": true,
+      "value_required": true,
+      "minimum": 3,
+      "description": "dedicated descriptor holding the service vault identity for online draft delivery or recovery"
+    }
+  ],
   "positional_arguments": [
     "REF"
   ],

@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"mailcli/internal/mailref"
 )
 
-// AdoptStoreDraft copies a Mail.app store draft into a new local draft. The
+// AdoptStoreDraft copies a mail-store draft into a new local draft. The
 // source message is only read — adoption is a copy, never a move — and the
 // result is a normal local draft_* ref with the full update/send/discard
 // lifecycle. Downloads are staged outside the swept root; verified attachments
@@ -35,10 +37,23 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 	if err != nil {
 		return Draft{}, err
 	}
+	var accountRef string
+	source, err := mailref.DecodeMessage(ref)
+	linuxSource := err == nil && strings.HasPrefix(source.LibraryID, mailref.LinuxReferenceLibraryPrefix)
+	if linuxSource {
+		accountRef, err = mailref.EncodeAccount(source.AccountID)
+		if err != nil {
+			return Draft{}, validationError("the stored Linux draft has no usable account identity")
+		}
+	}
 	if !message.ContentComplete {
+		instruction := "the store draft is not fully materialized locally; open it in Mail.app first"
+		if linuxSource {
+			instruction = "the Linux store draft is incomplete; synchronize its account and retry with the full source available"
+		}
 		return Draft{}, &OperationError{
 			Code:    "adopt_source_incomplete",
-			Message: "the store draft is not fully materialized locally; open it in Mail.app first",
+			Message: instruction,
 		}
 	}
 	if len(message.Attachments) > MaximumDraftAttachments {
@@ -103,6 +118,7 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 		preassignedRef:       draftRef,
 		allowEmptyRecipients: true,
 		Input: DraftInput{
+			AccountRef:  accountRef,
 			From:        message.Summary.Sender,
 			To:          message.To,
 			CC:          message.CC,

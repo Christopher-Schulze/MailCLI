@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	"mailcli/internal/cli"
 	"mailcli/internal/mail"
@@ -19,5 +20,8 @@ func withLinuxMirror(ctx context.Context) context.Context {
 
 func linuxReadService() (*mail.Service, func() error) {
 	gateway := mailstore.NewLinuxReadGateway(cli.ConfigureLinuxReadTransport)
-	return mail.NewServiceWithReads(gateway), gateway.Close
+	send, closeSend := cli.NewLinuxSendTransport()
+	return mail.NewServiceWithReadTransport(gateway, send), func() error {
+		return errors.Join(gateway.Close(), closeSend())
+	}
 }

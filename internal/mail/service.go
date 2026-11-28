@@ -22,6 +22,7 @@ type SendTransport struct {
 	Credentials     transport.CredentialStore
 	AccountBindings AccountBindingStore
 	Imap            transport.ImapOperator
+	ResolveProfile  func(context.Context, Draft, *SendRecoveryIdentity) (ProfileSendRoute, error)
 }
 
 // InvalidateCredentials advances the IMAP pool generation for account after
@@ -119,7 +120,11 @@ func NewServiceWithTransport(gateway Gateway, draftRoot string, send SendTranspo
 }
 
 func NewServiceWithReads(reads ReadGateway) *Service {
-	return &Service{reads: reads}
+	return NewServiceWithReadTransport(reads, SendTransport{})
+}
+
+func NewServiceWithReadTransport(reads ReadGateway, send SendTransport) *Service {
+	return &Service{reads: reads, send: send}
 }
 
 // InvalidateCredentials propagates a successful credential change to the

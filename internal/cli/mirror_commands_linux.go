@@ -200,7 +200,7 @@ type linuxReadCredential struct {
 func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jsonOutput *bool, stdout, stderr io.Writer) (context.Context, int) {
 	id := strings.ReplaceAll(flags.Name(), " ", ".")
 	var offline bool
-	if !linuxMailboxMutation(id) {
+	if !linuxMailboxMutation(id) && !linuxDraftSendCommand(id) {
 		flags.BoolVar(&offline, "offline", false, "read from the Linux mirror without network or credential access")
 	}
 	access := &linuxReadAccess{unlock: -1}
@@ -210,6 +210,8 @@ func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jso
 		flags.IntVar(&access.unlock, "unlock-fd", -1, "dedicated descriptor holding the service vault identity for an online read")
 	case "messages.mark", "messages.move", "messages.copy", "messages.delete":
 		flags.IntVar(&access.unlock, "unlock-fd", -1, "dedicated descriptor holding the service vault identity for an online mailbox change")
+	case "drafts.send", "drafts.reconcile":
+		flags.IntVar(&access.unlock, "unlock-fd", -1, "dedicated descriptor holding the service vault identity for online draft delivery or recovery")
 	}
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return ctx, code

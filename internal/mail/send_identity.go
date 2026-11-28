@@ -6,6 +6,8 @@ import (
 	stdmail "net/mail"
 	"strings"
 
+	"mailcli/internal/accounts"
+	"mailcli/internal/keychain"
 	"mailcli/internal/mailref"
 	"mailcli/internal/transport"
 )
@@ -14,6 +16,92 @@ type resolvedSendIdentity struct {
 	Sender     string
 	Credential string
 	Binding    *AccountBinding
+}
+
+// ProfileSendRoute holds the current transport inputs for one protected profile.
+// Only Recovery is serialized to the local send claim.
+type ProfileSendRoute struct {
+	Submit      transport.SubmitConfig
+	Sent        transport.ImapConfig
+	Recovery    SendRecoveryIdentity
+	Verify      func(context.Context) error
+	LockAccount func(context.Context, func() error) error
+}
+
+type draftSubmitRoute struct {
+	sender     string
+	credential string
+	submit     transport.SubmitConfig
+	sent       transport.ImapConfig
+	recovery   *SendRecoveryIdentity
+	profile    *ProfileSendRoute
+}
+
+func (s *Service) draftSubmitRoute(ctx context.Context, draft Draft) (draftSubmitRoute, error) {
+	if s.send.ResolveProfile != nil {
+		sender, err := sendSender(draft.From)
+		if err != nil {
+			return draftSubmitRoute{}, err
+		}
+		profile, err := s.send.ResolveProfile(ctx, draft, nil)
+		if err != nil {
+			return draftSubmitRoute{}, err
+		}
+		normalized, err := normalizeSendRecoveryIdentity(profile.Recovery)
+		if err != nil || normalized != profile.Recovery {
+			return draftSubmitRoute{}, &OperationError{Code: "send_identity_unverifiable", DraftRef: draft.Ref,
+				Message: "the configured Linux Sent route cannot be persisted safely", Err: err}
+		}
+		return draftSubmitRoute{sender: sender, submit: profile.Submit, sent: profile.Sent, recovery: &profile.Recovery, profile: &profile}, nil
+	}
+	identity, err := s.resolveSendIdentity(ctx, draft)
+	if err != nil {
+		return draftSubmitRoute{}, err
+	}
+	smtpHost, smtpPort, imapHost, imapPort, err := ResolveTransportHosts(identity.Sender, identity.Binding)
+	if err != nil {
+		return draftSubmitRoute{}, err
+	}
+	recovery, err := newSendRecoveryIdentity(identity, imapHost, imapPort)
+	if err != nil {
+		return draftSubmitRoute{}, err
+	}
+	return draftSubmitRoute{
+		sender: identity.Sender, credential: identity.Credential, recovery: recovery,
+		submit: transport.SubmitConfig{Host: smtpHost, Port: smtpPort, Username: identity.Credential},
+		sent:   transport.ImapConfig{Host: imapHost, Port: imapPort, Username: identity.Credential},
+	}, nil
+}
+
+func (s *Service) resolveRecoveryRoute(ctx context.Context, draft Draft, attempt SendAttempt) (ProfileSendRoute, error) {
+	if s.send.ResolveProfile != nil {
+		if attempt.RecoveryIdentity == nil || attempt.RecoveryIdentity.StoreUUID == "" {
+			return ProfileSendRoute{}, &OperationError{Code: "send_identity_unverifiable", DraftRef: draft.Ref,
+				Message: "the retained claim has no original Linux receiving profile; inspect Sent manually"}
+		}
+		return s.send.ResolveProfile(ctx, draft, attempt.RecoveryIdentity)
+	}
+	identity, config, err := s.resolveSendRecoveryTarget(ctx, draft, attempt)
+	if err != nil {
+		return ProfileSendRoute{}, err
+	}
+	password, err := s.loadDraftSendPassword(ctx, identity.Sender, identity.Credential)
+	if err != nil {
+		return ProfileSendRoute{}, err
+	}
+	config.Password = password
+	return ProfileSendRoute{Sent: config}, nil
+}
+
+func (s *Service) loadDraftSendPassword(ctx context.Context, sender, credential string) (string, error) {
+	password, err := keychain.LoadContext(ctx, s.send.Credentials, credential)
+	if err != nil && transport.ErrorCode(err) != keychain.CodeNotFound {
+		return "", fmt.Errorf("load send credentials: %w", err)
+	}
+	if err != nil || password == "" {
+		return "", missingCredentialsErrorFor(sender, credential)
+	}
+	return password, nil
 }
 
 func cloneSendRecoveryIdentity(value *SendRecoveryIdentity) *SendRecoveryIdentity {
@@ -25,6 +113,24 @@ func cloneSendRecoveryIdentity(value *SendRecoveryIdentity) *SendRecoveryIdentit
 }
 
 func normalizeSendRecoveryIdentity(value SendRecoveryIdentity) (SendRecoveryIdentity, error) {
+	if value.StoreUUID != "" {
+		if !mailref.ValidUUID(value.StoreUUID) || !mailref.ValidUUID(value.AccountID) ||
+			strings.TrimSpace(value.Username) == "" || strings.ContainsAny(value.Username, "\r\n\x00") ||
+			value.SentMailbox == "" || strings.ContainsAny(value.SentMailbox, "\r\n\x00") || value.SentUIDValidity == 0 ||
+			(value.TLSMode != "implicit_tls" && value.TLSMode != "starttls") ||
+			(value.AuthMethod != "password" && value.AuthMethod != "oauth2") || value.Port < 1 || value.Port > 65535 {
+			return SendRecoveryIdentity{}, fmt.Errorf("invalid Linux send recovery profile")
+		}
+		var err error
+		value.Host, err = accounts.NormalizeEndpointHost(value.Host)
+		if err != nil {
+			return SendRecoveryIdentity{}, fmt.Errorf("invalid Linux send recovery endpoint")
+		}
+		return value, nil
+	}
+	if value.SentMailbox != "" || value.TLSMode != "" || value.AuthMethod != "" || value.SentUIDValidity != 0 {
+		return SendRecoveryIdentity{}, fmt.Errorf("send recovery mailbox is missing its Linux store identity")
+	}
 	value.AccountID = strings.ToUpper(strings.TrimSpace(value.AccountID))
 	if strings.ContainsAny(value.AccountID, "\r\n\x00") {
 		return SendRecoveryIdentity{}, fmt.Errorf("invalid send recovery account ID")

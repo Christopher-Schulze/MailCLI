@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"mailcli/internal/keychain"
 	"mailcli/internal/transport"
 )
 
@@ -124,25 +123,14 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	if err := s.send.available(); err != nil {
 		return SendResult{}, err
 	}
-	identity, err := s.resolveSendIdentity(ctx, draft)
+	route, err := s.draftSubmitRoute(ctx, draft)
 	if err != nil {
 		return SendResult{}, err
 	}
-	sender := identity.Sender
-	smtpHost, smtpPort, imapHost, imapPort, err := ResolveTransportHosts(sender, identity.Binding)
-	if err != nil {
+	if err := s.send.CheckMutationLock(ctx, route.sent); err != nil {
 		return SendResult{}, err
 	}
-	recoveryIdentity, err := newSendRecoveryIdentity(identity, imapHost, imapPort)
-	if err != nil {
-		return SendResult{}, err
-	}
-	if err := s.send.CheckMutationLock(ctx, transport.ImapConfig{
-		Host: imapHost, Port: imapPort, Username: identity.Credential,
-	}); err != nil {
-		return SendResult{}, err
-	}
-	messageID, err := newMessageID(sender)
+	messageID, err := newMessageID(route.sender)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -159,12 +147,12 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 			resultErr = errors.Join(resultErr, err)
 		}
 	}()
-	password, err := keychain.LoadContext(ctx, s.send.Credentials, identity.Credential)
-	if err != nil && transport.ErrorCode(err) != keychain.CodeNotFound {
-		return SendResult{}, fmt.Errorf("load send credentials: %w", err)
-	}
-	if err != nil || password == "" {
-		return SendResult{}, missingCredentialsErrorFor(sender, identity.Credential)
+	if route.profile == nil {
+		password, err := s.loadDraftSendPassword(ctx, route.sender, route.credential)
+		if err != nil {
+			return SendResult{}, err
+		}
+		route.submit.Password, route.sent.Password = password, password
 	}
 	mimeFingerprint, err := draftMIMEFingerprint(draft)
 	if err != nil {
@@ -184,6 +172,11 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	if s.afterSendRecoverySpoolPublished != nil {
 		s.afterSendRecoverySpoolPublished(message)
 	}
+	if route.profile != nil {
+		if err := route.profile.Verify(ctx); err != nil {
+			return SendResult{}, errors.Join(err, recoverUnclaimedAcceptedMessageSpool(root, ref, storage))
+		}
+	}
 	attempt, err := beginSendAttempt(sendAttemptOptions{
 		Root:                root,
 		Ref:                 ref,
@@ -193,7 +186,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		EnvelopeFingerprint: envelopeFingerprint(draft, messageID),
 		MIMEFingerprint:     mimeFingerprint,
 		RecoverySpool:       recoverySpool,
-		RecoveryIdentity:    recoveryIdentity,
+		RecoveryIdentity:    route.recovery,
 	})
 	if err != nil {
 		cleanupErr := recoverUnclaimedAcceptedMessageSpool(root, ref, storage)
@@ -202,8 +195,8 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	submitEvidence, submissionAccepted, submissionErr := submitComposedMessage(
 		ctx,
 		s.send.Submitter,
-		transport.SubmitConfig{Host: smtpHost, Port: smtpPort, Username: identity.Credential, Password: password},
-		sender, envelopeRecipients, message,
+		route.submit,
+		route.sender, envelopeRecipients, message,
 	)
 	if submissionErr != nil && !submissionAccepted {
 		var submissionCause *transport.SubmissionError
@@ -243,6 +236,16 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		SubmissionAccepted: true,
 	}
 	attempt.Outcome = SendOutcomeMirrorPending
+	if route.profile != nil {
+		attempt.UpdatedAt = time.Now().UTC()
+		if err := replaceSendAttempt(root, ref, attempt, storage); err != nil {
+			return resultForAttempt(ref, attempt, true), joinSubmissionError(submissionErr, &OperationError{
+				Code: "send_state_unknown", Message: "SMTP acceptance could not be recorded safely", Err: err,
+			})
+		}
+		result, err := s.completeSentMirror(ctx, lease, root, ref, draft, attempt, *route.profile, false)
+		return result, joinSubmissionError(submissionErr, err)
+	}
 	if err := persistMirrorAttemptBeforeDispatch(root, ref, &attempt, storage); err != nil {
 		return resultForAttempt(ref, attempt, true), joinSubmissionError(submissionErr, &OperationError{
 			Code:    "send_state_unknown",
@@ -253,7 +256,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	appendEvidence, err := mirrorComposedMessage(
 		ctx,
 		s.send.Mirror,
-		transport.ImapConfig{Host: imapHost, Port: imapPort, Username: identity.Credential, Password: password},
+		route.sent,
 		message,
 		attempt.MessageID,
 	)
@@ -304,6 +307,7 @@ func (s *Service) adoptObservedSentMessage(
 	uid uint32,
 	uidValidity uint32,
 	matchCount int,
+	appended, reconciled bool,
 ) (SendResult, error) {
 	result := resultForReconcile(ref, attempt)
 	if matchCount > 1 {
@@ -327,7 +331,7 @@ func (s *Service) adoptObservedSentMessage(
 	attempt.Transport.MirrorMailbox = sentBox
 	attempt.Transport.MirrorUIDValidity = uidValidity
 	attempt.Transport.MirrorUID = uid
-	attempt.Transport.MirrorAppended = false
+	attempt.Transport.MirrorAppended = appended
 	attempt.Transport.MirrorAttempted = true
 	attempt.Transport.MirrorOutcomeUnknown = false
 	attempt.Outcome = SendOutcomeSent
@@ -339,7 +343,7 @@ func (s *Service) adoptObservedSentMessage(
 			Message: fmt.Sprintf("the existing Sent message was verified, but the reconciled state could not be recorded: %v", stateErr),
 		}
 	}
-	return finishObservedSend(lease, root, ref, attempt, true)
+	return finishObservedSend(lease, root, ref, attempt, reconciled)
 }
 
 func fetchSentMessageSource(ctx context.Context, imap transport.ImapOperator, cfg transport.ImapConfig, mailbox string, uid uint32, validity uint32) (io.ReadCloser, int64, error) {
@@ -531,23 +535,12 @@ func (s *Service) reconcileUnknownViaImap(
 			Message: "direct send transport has no IMAP operator; reconciliation over the Sent mailbox is unavailable",
 		}
 	}
-	identity, cfg, err := s.resolveSendRecoveryTarget(ctx, draft, attempt)
+	route, err := s.resolveRecoveryRoute(ctx, draft, attempt)
 	if err != nil {
 		return resultForReconcile(ref, attempt), err
 	}
-	password, err := keychain.LoadContext(ctx, s.send.Credentials, identity.Credential)
-	if err != nil && transport.ErrorCode(err) != keychain.CodeNotFound {
-		return resultForReconcile(ref, attempt), fmt.Errorf("load send credentials: %w", err)
-	}
-	if err != nil || password == "" {
-		return resultForReconcile(ref, attempt), missingCredentialsErrorFor(identity.Sender, identity.Credential)
-	}
-	cfg.Password = password
-	mailboxes, err := imap.ListMailboxes(ctx, cfg)
-	if err != nil {
-		return resultForReconcile(ref, attempt), err
-	}
-	sentBox, resolveErr := transport.ResolveSentMailbox(mailboxes)
+	cfg := route.Sent
+	sentBox, resolveErr := resolveAttemptSentMailbox(ctx, imap, cfg)
 	if resolveErr != nil {
 		if transport.IsSentMailboxNotFound(resolveErr) {
 			return resultForReconcile(ref, attempt), unverifiableSendError(attempt, draft, "no Sent mailbox found on the IMAP server")
@@ -557,6 +550,9 @@ func (s *Service) reconcileUnknownViaImap(
 	uid, uidValidity, matchCount, err := imap.SearchUID(ctx, cfg, sentBox, attempt.MessageID)
 	if err != nil && !transport.IsMessageNotFound(err) {
 		return resultForReconcile(ref, attempt), err
+	}
+	if cfg.SentMailbox != "" && uid != 0 && uidValidity != cfg.SentUIDValidity {
+		return resultForReconcile(ref, attempt), unverifiableSendError(attempt, draft, "the Sent mailbox generation changed during observation")
 	}
 	if matchCount > 1 {
 		return resultForReconcile(ref, attempt), unverifiableSendError(attempt, draft,
@@ -641,39 +637,57 @@ func (s *Service) reconcileMirrorPending(
 			Message: "the retained send claim has no versioned MIME fingerprint; Sent adoption and mirror retry are blocked",
 		}
 	}
-	outcomeUnknown := attempt.Transport.MirrorOutcomeUnknown
-	if s.send.Mirror == nil || s.send.Credentials == nil {
+	if s.send.Mirror == nil || (s.send.Credentials == nil && s.send.ResolveProfile == nil) {
 		return result, &OperationError{
 			Code:    "send_transport_unavailable",
 			Message: "direct SMTP send is unavailable because no send transport is configured",
 		}
 	}
-	identity, sentConfig, err := s.resolveSendRecoveryTarget(ctx, draft, attempt)
+	route, err := s.resolveRecoveryRoute(ctx, draft, attempt)
 	if err != nil {
 		return result, err
 	}
-	password, err := keychain.LoadContext(ctx, s.send.Credentials, identity.Credential)
-	if err != nil && transport.ErrorCode(err) != keychain.CodeNotFound {
-		return result, fmt.Errorf("load send credentials: %w", err)
+	return s.completeSentMirror(ctx, lease, root, ref, draft, attempt, route, true)
+}
+
+func (s *Service) completeSentMirror(ctx context.Context, lease *draftLease, root, ref string, draft Draft,
+	attempt SendAttempt, route ProfileSendRoute, reconciled bool) (SendResult, error) {
+	if route.LockAccount == nil {
+		return s.settleSentMirror(ctx, lease, root, ref, draft, attempt, route.Sent, reconciled)
 	}
-	if err != nil || password == "" {
-		return result, missingCredentialsErrorFor(identity.Sender, identity.Credential)
+	result := resultForAttempt(ref, attempt, true)
+	err := route.LockAccount(ctx, func() error {
+		var err error
+		result, err = s.settleSentMirror(ctx, lease, root, ref, draft, attempt, route.Sent, reconciled)
+		return err
+	})
+	result.Reconciled = reconciled
+	return result, err
+}
+
+func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root, ref string, draft Draft,
+	attempt SendAttempt, sentConfig transport.ImapConfig, reconciled bool) (result SendResult, resultErr error) {
+	result = resultForReconcile(ref, attempt)
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
+	outcomeUnknown := attempt.Transport.MirrorOutcomeUnknown
 	imap := s.send.ImapClient()
-	sentConfig.Password = password
-	sentBox := ""
+	sentBox := sentConfig.SentMailbox
 	if imap != nil {
-		mailboxes, listErr := imap.ListMailboxes(ctx, sentConfig)
-		if listErr != nil {
-			return result, mirrorPendingError(listErr)
-		}
-		var resolveErr error
-		sentBox, resolveErr = transport.ResolveSentMailbox(mailboxes)
-		if resolveErr != nil {
-			if transport.IsSentMailboxNotFound(resolveErr) {
-				return result, &OperationError{Code: "send_reconcile_unavailable", Message: "no Sent mailbox is available to verify the accepted message before mirroring"}
+		if sentBox == "" {
+			mailboxes, listErr := imap.ListMailboxes(ctx, sentConfig)
+			if listErr != nil {
+				return result, mirrorPendingError(listErr)
 			}
-			return result, resolveErr
+			var resolveErr error
+			sentBox, resolveErr = transport.ResolveSentMailbox(mailboxes)
+			if resolveErr != nil {
+				if transport.IsSentMailboxNotFound(resolveErr) {
+					return result, &OperationError{Code: "send_reconcile_unavailable", Message: "no Sent mailbox is available to verify the accepted message before mirroring"}
+				}
+				return result, resolveErr
+			}
 		}
 		uid, uidValidity, matchCount, searchErr := imap.SearchUID(
 			ctx,
@@ -689,6 +703,9 @@ func (s *Service) reconcileMirrorPending(
 				fmt.Sprintf("the Sent mailbox contains %d messages with the claimed Message-ID", matchCount))
 		}
 		if uid != 0 && matchCount == 1 {
+			if sentConfig.SentMailbox != "" && uidValidity != sentConfig.SentUIDValidity {
+				return result, unverifiableSendError(attempt, draft, "the Sent mailbox generation changed during observation")
+			}
 			return s.adoptObservedSentMessage(
 				ctx,
 				lease,
@@ -702,6 +719,7 @@ func (s *Service) reconcileMirrorPending(
 				uid,
 				uidValidity,
 				matchCount,
+				false, reconciled,
 			)
 		}
 	}
@@ -748,6 +766,9 @@ func (s *Service) reconcileMirrorPending(
 			return result, mirrorPendingError(searchErr)
 		}
 		if matchCount > 0 {
+			if sentConfig.SentMailbox != "" && uidValidity != sentConfig.SentUIDValidity {
+				return result, unverifiableSendError(attempt, draft, "the Sent mailbox generation changed after APPEND")
+			}
 			return s.adoptObservedSentMessage(
 				ctx,
 				lease,
@@ -761,6 +782,8 @@ func (s *Service) reconcileMirrorPending(
 				uid,
 				uidValidity,
 				matchCount,
+				appendEvidence.Appended && appendEvidence.UID == uid && appendEvidence.UIDValidity == uidValidity && sentConfig.SentMailbox != "",
+				reconciled,
 			)
 		}
 		return result, mirrorOutcomeUnknownError(attempt)
@@ -780,7 +803,18 @@ func (s *Service) reconcileMirrorPending(
 			Message: fmt.Sprintf("the Sent copy was mirrored, but the reconciled state could not be recorded: %v", err),
 		}
 	}
-	return finishObservedSend(lease, root, ref, attempt, true)
+	return finishObservedSend(lease, root, ref, attempt, reconciled)
+}
+
+func resolveAttemptSentMailbox(ctx context.Context, imap transport.ImapOperator, config transport.ImapConfig) (string, error) {
+	if config.SentMailbox != "" {
+		return config.SentMailbox, nil
+	}
+	mailboxes, err := imap.ListMailboxes(ctx, config)
+	if err != nil {
+		return "", err
+	}
+	return transport.ResolveSentMailbox(mailboxes)
 }
 
 func persistMirrorAttemptBeforeDispatch(root string, ref string, attempt *SendAttempt, storage *draftStorage) error {

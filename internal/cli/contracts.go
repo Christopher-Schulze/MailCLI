@@ -46,6 +46,9 @@ const (
 )
 
 func commandRequiresMailService(contract commandContract, args []string) bool {
+	if linuxMirrorAvailable && linuxDraftSendCommand(contract.ID) {
+		return len(args) > 0 && !helpOnly(args)
+	}
 	if linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new") {
 		return false
 	}
@@ -72,8 +75,8 @@ func commandAvailable(contract commandContract) bool {
 		return !contract.linuxOnly
 	}
 	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" ||
-		contract.ID == "send.setup" || (linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new" ||
-		linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID)))
+		contract.ID == "send.setup" || linuxLocalDraftCommand(contract.ID) || (linuxMirrorAvailable && (contract.ID == "sync" ||
+		contract.ID == "messages.new" || linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)))
 }
 
 func commandNeedsSignalFor(contract commandContract) bool {
@@ -131,6 +134,26 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
 		}
 	}
+	if linuxMirrorAvailable && linuxDraftSendCommand(contract.ID) {
+		contract.storeDependency = "draft-store+account-config"
+		contract.limitRefs = []string{"send_transport", "raw_mime_send", "maximum_draft_recipients", "maximum_draft_attachments",
+			"maximum_draft_attachment_bytes", "imap_connections_per_account", "maximum_imap_connections_per_account"}
+		condition := dependencyConditionIfTransportClaimNeedsIMAPReconciliation
+		if contract.ID == "drafts.send" {
+			condition = dependencyConditionIfSend
+		}
+		contract.dependencies = []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: condition},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: condition},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
+		}
+		contract.resultStates = []string{"sent", "sent_mirror_pending", "outcome_unknown"}
+		if contract.ID == "drafts.send" {
+			contract.dependencies = append(contract.dependencies, commandDependency{
+				Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSend,
+			})
+		}
+	}
 	if linuxMirrorAvailable && linuxReadCommand(contract.ID) {
 		contract.storeDependency = "linux-mail-store"
 		contract.dependencies = nil
@@ -153,6 +176,9 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 				{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfOnlineSourceMissing},
 				{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfOnlineSourceMissing},
 			}
+		}
+		if contract.ID == "drafts.adopt" {
+			contract.storeDependency = "draft-store+linux-mail-store"
 		}
 		if len(contract.dependencies) != 0 {
 			contract.dependencies = append(contract.dependencies, commandDependency{
@@ -691,6 +717,9 @@ func init() {
 			commandContracts[index].familyHandler = runAttachments
 		case "drafts.create":
 			commandContracts[index].familyHandler = runDrafts
+			if runtime.GOOS == "linux" {
+				commandContracts[index].helpDescription = "Create, edit, review, and manage local drafts"
+			}
 		case "send.setup":
 			commandContracts[index].familyHandler = runSendCommandFamily
 		}

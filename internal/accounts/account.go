@@ -194,16 +194,24 @@ func normalizeEndpoint(value *Endpoint) (*Endpoint, error) {
 		(endpoint.AuthMethod != AuthPassword && endpoint.AuthMethod != AuthOAuth) {
 		return nil, invalid("endpoint requires an auth identity, method and credential ID")
 	}
-	if ip, err := netip.ParseAddr(endpoint.Host); err == nil && ip.Zone() == "" {
-		endpoint.Host = ip.String()
-		return &endpoint, nil
+	host, err := NormalizeEndpointHost(endpoint.Host)
+	if err != nil {
+		return nil, err
 	}
-	host, err := idna.Lookup.ToASCII(endpoint.Host)
-	if err != nil || !validHostname(host) {
-		return nil, invalid("endpoint host must be a hostname or IP address without a port or URL")
-	}
-	endpoint.Host = strings.ToLower(host)
+	endpoint.Host = host
 	return &endpoint, nil
+}
+
+// NormalizeEndpointHost canonicalizes an explicit Linux mail endpoint host.
+func NormalizeEndpointHost(host string) (string, error) {
+	if ip, err := netip.ParseAddr(host); err == nil && ip.Zone() == "" {
+		return ip.String(), nil
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil || !validHostname(ascii) {
+		return "", invalid("endpoint host must be a hostname or IP address without a port or URL")
+	}
+	return strings.ToLower(ascii), nil
 }
 
 func validHostname(host string) bool {

@@ -87,19 +87,26 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 		return empty, err
 	}
 
-	mailboxes, err := c.doList(ctx, sess, sess.nextTag())
-	if err != nil {
-		return empty, err
-	}
-
-	sentBox, err := pickSent(mailboxes)
-	if err != nil {
-		return empty, err
+	sentBox := cfg.SentMailbox
+	if sentBox == "" {
+		mailboxes, err := c.doList(ctx, sess, sess.nextTag())
+		if err != nil {
+			return empty, err
+		}
+		sentBox, err = pickSent(mailboxes)
+		if err != nil {
+			return empty, err
+		}
 	}
 
 	selected, err := c.doSelectInfo(ctx, sess, sess.nextTag(), sentBox)
 	if err != nil {
 		return empty, err
+	}
+	if cfg.SentMailbox != "" {
+		if err := checkUIDValidity(cfg.SentUIDValidity, selected.uidvalidity); err != nil {
+			return empty, err
+		}
 	}
 
 	matchCount, err := c.doSearch(ctx, sess, sess.nextTag(), messageID)

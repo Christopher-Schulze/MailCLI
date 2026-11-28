@@ -464,10 +464,15 @@ type AcceptedMessageSpool struct {
 // SendRecoveryIdentity pins Sent recovery to the original nonsecret IMAP
 // target. Passwords are deliberately excluded so credential rotation is safe.
 type SendRecoveryIdentity struct {
-	AccountID string `json:"account_id,omitempty"`
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	Username  string `json:"username"`
+	AccountID       string `json:"account_id,omitempty"`
+	Host            string `json:"host"`
+	Port            int    `json:"port"`
+	Username        string `json:"username"`
+	StoreUUID       string `json:"store_uuid,omitempty"`
+	TLSMode         string `json:"tls_mode,omitempty"`
+	AuthMethod      string `json:"auth_method,omitempty"`
+	SentMailbox     string `json:"sent_mailbox,omitempty"`
+	SentUIDValidity uint32 `json:"sent_uidvalidity,omitempty"`
 }
 
 type SendAttempt struct {

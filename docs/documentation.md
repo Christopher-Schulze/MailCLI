@@ -913,7 +913,9 @@ Signatures without a delimiter, re-wrapped text and HTML differences can remain 
 ## Sending
 
 `drafts send --ref REF --expected-revision REVISION --confirm` bypasses Mail.app entirely.
-It needs no Full Disk Access or Automation permission; the first Keychain read of each installed binary shows a macOS consent prompt (see [Setup](#setup)).
+On macOS it needs no Full Disk Access or Automation permission; the first Keychain read of each installed binary shows a macOS consent prompt (see [Setup](#setup)).
+
+On macOS the direct transport follows these steps.
 
 1. Before provider or credential resolution, composition, claim creation or any network contact, a historical `save_attempt` returns `draft_save_retry_blocked`; the draft and save claim stay byte-identical for `drafts reconcile` or explicit discard.
 2. Endpoints resolve from the sender's account binding first: explicit binding hosts take precedence over the provider table for Gmail (`gmail.com`, `googlemail.com`) and iCloud (`icloud.com`, `me.com`, `mac.com`).
@@ -927,6 +929,16 @@ It needs no Full Disk Access or Automation permission; the first Keychain read o
 Cancellation stops new hashing, spooling and transport work and releases the draft lease; a send claim is kept whenever SMTP or its final outcome is unknown, so cancellation never causes an automatic resend.
 External attachment discovery, copy and output verification, plus recovery-spool copy and verification, observe cancellation between bounded reads. Canceled verification preserves the cancellation cause and retained evidence; terminal cleanup still completes under its owning draft lease. Native filesystem Sync calls retain their existing semantics.
 Each accepted-message recovery spool is bounded to 1 GiB and is removed after durable terminal send evidence; unresolved or corrupt evidence stays for explicit recovery.
+
+### Sending on Linux
+
+Create or derive a local draft, review it with `drafts inspect --ref REF --view full --json`, and pass the reviewed revision to `drafts send` with `--confirm`. `drafts edit` uses the controlling terminal, including over SSH. `drafts update` accepts reviewed JSON changes. Both persist a new revision. Drafts, adopted attachments and unresolved send spools live under `$XDG_DATA_HOME/mailcli/drafts`. Adoption of a complete synchronized Drafts message copies its verified attachments, retains its account and leaves the remote message in place.
+
+Linux resolves the reviewed From address against the enabled account profiles. Set the draft's account explicitly when multiple profiles authorize the same address. Submission and Sent recovery use the profile's separate SMTP and IMAP credentials through the configured Secret Service or vault. A service vault can use its supervisor identity file or `--unlock-fd FD`. Each leg uses its configured verified TLS mode. The send claim pins the installation, IMAP profile, endpoint, authentication method, exact Sent mailbox and UIDVALIDITY before SMTP. The CLI checks the profile revision before dispatch.
+
+Linux checks Sent for the claimed Message-ID after SMTP acceptance. It verifies the complete MIME identity before publishing a receipt, including an auto-filed copy. When a confirmed search finds no copy, the durable APPEND marker precedes the literal. The IMAP command checks the pinned generation again. The stored spool supplies exactly the approved bytes even if the original attachment files change. A partial, mismatched or uncertain result keeps the draft and the operation evidence.
+
+`drafts reconcile --ref REF` uses the recorded receiving target and performs no SMTP submission. It can observe an exact Sent copy after an unknown SMTP reply, while the receipt still distinguishes that observation from a definitive SMTP acknowledgement. An ambiguous APPEND is observation-only. A definitive pre-dispatch refusal permits a new reconciliation attempt under the retained claim. A terminal receipt can be reread locally. Run `sync --account ACCOUNT` to include the observed Sent message in the offline mailbox projection.
 
 ### SMTP rules
 

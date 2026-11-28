@@ -172,7 +172,7 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 		switch {
 		case id == "send.setup":
 			linuxEnabled = runtime.GOOS == "linux"
-		case id == "sync", id == "messages.new", linuxReadCommand(id), linuxMailboxMutation(id):
+		case id == "sync", id == "messages.new", linuxReadCommand(id), linuxMailboxMutation(id), linuxDraftSendCommand(id):
 			linuxEnabled = linuxMirrorAvailable
 		default:
 			t.Fatalf("%s has undeclared Linux schema flags", id)

@@ -87,15 +87,20 @@ func runDraftHandoffReconcile(ctx context.Context, service *mail.Service, args [
 
 func runDraftReconcile(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("drafts reconcile", stderr)
-	ref := flags.String("ref", "", "draft ref with an existing send or historical native save attempt")
+	description := "draft ref with an existing send or historical native save attempt"
+	if linuxMirrorAvailable {
+		description = "draft ref with a recorded submission attempt"
+	}
+	ref := flags.String("ref", "", description)
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, draftReconcileTimeout)
 	defer cancel()
 	draft, draftErr := service.GetDraft(*ref)
-	if draftErr == nil && draft.SaveAttempt != nil {
+	if !linuxMirrorAvailable && draftErr == nil && draft.SaveAttempt != nil {
 		saved, err := service.ReconcileSavedDraft(operationCtx, *ref)
 		if err != nil {
 			if saved.Message.Ref != "" {
@@ -127,7 +132,11 @@ func runDraftReconcile(ctx context.Context, service *mail.Service, args []string
 
 func runMailDraftOpen(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("drafts open", stderr)
-	ref := flags.String("ref", "", "Mail.app draft message ref")
+	description := "Mail.app draft message ref"
+	if linuxMirrorAvailable {
+		description = "synchronized Linux draft message ref"
+	}
+	ref := flags.String("ref", "", description)
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetMessage, defaultMessageOutputView, false)
 	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
@@ -162,7 +171,11 @@ func runMailDraftOpen(ctx context.Context, service *mail.Service, args []string,
 
 func runDraftAdopt(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("drafts adopt", stderr)
-	ref := flags.String("ref", "", "Mail.app draft message ref to adopt")
+	description := "Mail.app draft message ref to adopt"
+	if linuxMirrorAvailable {
+		description = "synchronized Linux draft message ref to copy into a local draft"
+	}
+	ref := flags.String("ref", "", description)
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetDraft, defaultDraftOutputView, false)
 	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
@@ -529,7 +542,8 @@ func runDraftSend(ctx context.Context, service *mail.Service, args []string, std
 	expectedRevision := flags.String("expected-revision", "", "required revision of the reviewed content; rejects concurrent changes")
 	confirm := flags.Bool("confirm", false, "confirm sending the draft via direct SMTP")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
 		return code
 	}
 	if !*confirm {

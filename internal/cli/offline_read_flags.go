@@ -17,3 +17,15 @@ func linuxMailboxMutation(id string) bool {
 	}
 	return false
 }
+
+func linuxLocalDraftCommand(id string) bool {
+	switch id {
+	case "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "drafts.discard", "drafts.prune":
+		return true
+	}
+	return false
+}
+
+func linuxDraftSendCommand(id string) bool {
+	return id == "drafts.send" || id == "drafts.reconcile"
+}

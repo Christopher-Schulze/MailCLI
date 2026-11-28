@@ -31,6 +31,8 @@ type ImapConfig struct {
 	RequireStartTLS bool
 	ProfileID       string
 	ProfileRevision uint64
+	SentMailbox     string
+	SentUIDValidity uint32
 }
 
 // SubmitEvidence records the deterministic proof of an accepted submission.

@@ -283,6 +283,12 @@ func replaySendAttempt(lease *draftLease, root string, ref string, attempt SendA
 			Message: "Mail.app accepted the send request, but SMTP submission and an exact Sent copy are not evidenced; the draft is retained and retries are blocked",
 		}
 	default:
+		if attempt.RecoveryIdentity != nil && attempt.RecoveryIdentity.StoreUUID != "" {
+			return result, &OperationError{
+				Code:    "send_outcome_unknown",
+				Message: "SMTP did not provide a definitive submission result; retain the draft and use drafts reconcile to inspect the exact Sent copy",
+			}
+		}
 		return result, &OperationError{
 			Code:    "send_outcome_unknown",
 			Message: "Mail.app send outcome is unknown; the draft is retained and retries are blocked",
