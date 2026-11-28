@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -591,7 +592,9 @@ func (c *Client) Close() error {
 		logoutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = c.doLogout(logoutCtx, session.sess, session.sess.nextTag())
 		cancel()
-		if err := session.sess.conn.Close(); err != nil {
+		// A disconnected peer can reject the TLS close notification even
+		// though the underlying connection has been closed.
+		if err := session.sess.conn.Close(); err != nil && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 			joined = append(joined, err)
 		}
 	}

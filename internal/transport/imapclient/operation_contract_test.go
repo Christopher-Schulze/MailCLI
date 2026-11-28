@@ -114,6 +114,34 @@ func TestCloseProtocolOrderAfterStatus(t *testing.T) {
 	}
 }
 
+func TestCloseReleasesDisconnectedTLSSession(t *testing.T) {
+	srv := newFakeServer(t, fakeServerConfig{authOK: true, otherMboxes: []string{"INBOX"}})
+	client, cfg := newFakeClient(t, srv)
+	t.Cleanup(func() { _ = client.Close() })
+	if _, err := client.CheckStatus(t.Context(), cfg, "INBOX"); err != nil {
+		t.Fatalf("CheckStatus() error = %v", err)
+	}
+	pooled, release, err := client.acquireIndependent(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsConn := pooled.sess.conn.(*tls.Conn)
+	tcpConn := tlsConn.NetConn().(*net.TCPConn)
+	// A half-closed socket rejects the TLS alert while still allowing Close
+	// to release the underlying descriptor.
+	err = tcpConn.CloseWrite()
+	release()
+	if err != nil {
+		t.Fatalf("TCP CloseWrite() error = %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if stats := client.PoolStats(); stats.AccountPools != 0 || stats.PooledSessions != 0 {
+		t.Fatalf("pool stats after Close = %+v", stats)
+	}
+}
+
 func protocolCommands(commands []string) []string {
 	var filtered []string
 	for _, command := range commands {
