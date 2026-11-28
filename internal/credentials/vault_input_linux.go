@@ -11,11 +11,43 @@ import (
 
 	"filippo.io/age"
 	"golang.org/x/sys/unix"
+
+	"mailcli/internal/privatefile"
+	"mailcli/internal/statepaths"
 )
 
 const maximumIdentityBytes = 4096
 
 var ErrUnsafeUnlockSource = errors.New("vault unlock source must be a private credential file or dedicated inherited descriptor")
+
+// VaultSlotPresent inspects ciphertext metadata without reading or unlocking it.
+func VaultSlotPresent(ctx context.Context, paths statepaths.Paths, slot Slot) (_ bool, resultErr error) {
+	if len(slot.endpoints) == 0 {
+		return false, ErrBinding
+	}
+	root, err := privatefile.OpenDirectory(ctx, filepath.Join(paths.Data, "credentials"), false)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
+	var status unix.Stat_t
+	name := slot.accountID + "-" + slot.id + ".age"
+	err = unix.Fstatat(int(root.Fd()), name, &status, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if status.Mode&unix.S_IFMT != unix.S_IFREG || status.Mode&0o077 != 0 ||
+		status.Uid != uint32(os.Geteuid()) || status.Nlink != 1 || status.Size <= 0 {
+		return false, ErrUnsafeUnlockSource
+	}
+	return true, nil
+}
 
 // ServiceKeysFromFD takes ownership of an explicitly supplied descriptor.
 func ServiceKeysFromFD(ctx context.Context, descriptor int, recipient string) (VaultKeys, error) {

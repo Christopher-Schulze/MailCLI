@@ -285,6 +285,7 @@ type session struct {
 	moveSupported     bool
 	startTLSSupported bool
 	condstore         bool
+	idle              bool
 	qresync           bool
 	qresyncAttempted  bool
 	qresyncEnabled    bool
@@ -299,7 +300,7 @@ type session struct {
 
 func (sess *session) observeCapabilities(tokens []string) bool {
 	protocol, move, utf8Accept, utf8Only, startTLS := false, false, false, false, false
-	condstore, qresync, objectID := false, false, false
+	condstore, qresync, objectID, idle := false, false, false, false
 	xoauth2, saslInitial := false, false
 	for _, token := range tokens {
 		if !validFlagAtom(token) {
@@ -316,6 +317,8 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 			startTLS = true
 		case "CONDSTORE":
 			condstore = true
+		case "IDLE":
+			idle = true
 		case "QRESYNC":
 			qresync = true
 		case "OBJECTID":
@@ -337,6 +340,7 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 	sess.utf8Accept, sess.utf8Only = utf8Accept, utf8Only
 	sess.startTLSSupported = startTLS
 	sess.condstore, sess.qresync, sess.objectID = condstore || qresync, qresync, objectID
+	sess.idle = idle
 	sess.xoauth2, sess.saslInitial = xoauth2, saslInitial
 	return true
 }

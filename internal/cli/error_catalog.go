@@ -74,14 +74,18 @@ func buildErrorCatalog() []errorCatalogEntry {
 			}
 			if linuxMirrorAvailable {
 				switch definition.Code {
+				case "account_not_found", "draft_state_error", "imap_auth_failed", "smtp_auth_failed", "imap_tls_failed", "smtp_tls_failed",
+					"imap_timeout", "smtp_timeout", "mailbox_observation_changed":
+					commands = append(commands, "doctor")
 				case "adopt_source_incomplete":
 					definition.Meaning = "The synchronized draft requires complete local or online MIME evidence before adoption."
 				case "account_configuration_failed", "account_credential_missing",
 					"account_credential_unlock_required", "account_credential_store_unavailable":
-					commands = append(commands, "sync", "messages.new")
+					commands = append(commands, "sync", "messages.new", "doctor")
 					commands = append(commands, linuxReadCommands...)
 				case "account_binding_changed", "account_imap_unavailable", "linux_mail_store_unavailable":
 					commands = append(commands, linuxReadCommands...)
+					commands = append(commands, "doctor")
 					if definition.Code == "account_binding_changed" {
 						commands = append(commands, "sync")
 						definition.Meaning = "The account revision or the bound receiving endpoint changed."
@@ -90,7 +94,8 @@ func buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, "sync")
 					commands = append(commands, errorScopeMutation...)
 				case "oauth_registration_unavailable", "oauth_invalid_binding", "oauth_denied", "oauth_reauthorization_required",
-					"oauth_refresh_uncertain", "oauth_refresh_busy":
+					"oauth_refresh_uncertain", "oauth_refresh_busy", "oauth_refresh_deferred":
+					commands = append(commands, "doctor")
 					for _, read := range linuxReadCommands {
 						switch read {
 						case "mailboxes.list", "mailboxes.resolve", "messages.thread", "messages.search", "messages.filter":
@@ -103,6 +108,12 @@ func buildErrorCatalog() []errorCatalogEntry {
 			if len(commands) == 0 {
 				continue
 			}
+			seen := make(map[string]bool, len(commands))
+			commands = slices.DeleteFunc(commands, func(command string) bool {
+				duplicate := seen[command]
+				seen[command] = true
+				return duplicate
+			})
 		}
 		entry := errorCatalogEntry{Code: definition.Code, Meaning: definition.Meaning, Commands: commands}
 		for _, command := range commands {

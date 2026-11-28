@@ -38,12 +38,15 @@
       "description": "dedicated service-vault identity descriptor for the selected account"
     },
     {"name":"--index-only","value_type":"boolean","takes_value":false,"description":"refresh the search index from retained local mail without IMAP or credentials"},
-    {"name":"--rebuild-index","value_type":"boolean","takes_value":false,"description":"reset the derived search index and start a local rebuild across accounts"}
+    {"name":"--rebuild-index","value_type":"boolean","takes_value":false,"description":"reset the derived search index and start a local rebuild across accounts"},
+    {"name":"--watch","value_type":"boolean","takes_value":false,"description":"run foreground synchronization until stopped"},
+    {"name":"--imap-connections","value_type":"integer","takes_value":true,"value_required":true,"default":"2","minimum":1,"maximum":8,"description":"IMAP connection limit per account for this invocation"}
   ],
   "linux_constraints": [
     {"kind":"conditional","flags":["--index-only","--check","--unlock-fd"],"description":"--index-only excludes --check and --unlock-fd"},
     {"kind":"requires","flags":["--rebuild-index","--index-only"],"description":"--rebuild-index requires --index-only"},
-    {"kind":"conditional","flags":["--rebuild-index","--account"],"description":"--rebuild-index operates across all accounts"}
+    {"kind":"conditional","flags":["--rebuild-index","--account"],"description":"--rebuild-index operates across all accounts"},
+    {"kind":"conditional","flags":["--watch","--check","--index-only"],"description":"--watch excludes --check and --index-only"}
   ],
   "positional_arguments": [],
   "constraints": [

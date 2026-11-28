@@ -158,6 +158,9 @@ func TestLinuxMirrorSendRecoveryDoesNotReplaySMTPOrAppend(t *testing.T) {
 	if unknown.Data.SendResult == nil || unknown.Data.SendResult.SubmissionAccepted || unknown.Data.SendResult.SentCopyObserved {
 		t.Fatalf("lost final reply was reported as accepted: %+v", unknown.Data.SendResult)
 	}
+	if diagnosis := run(0, nil, "doctor"); !hasLinuxDoctorCheck(diagnosis, "draft_claims", "warn") {
+		t.Fatalf("local doctor did not report a pending send claim: %+v", diagnosis.Data.Checks)
+	}
 	original, err := os.ReadFile(filepath.Join(root, "data", "mailcli", "drafts", draft.Ref+".send-spool"))
 	if err != nil {
 		t.Fatal("the uncertain accepted bytes were not retained")
@@ -451,13 +454,30 @@ func newLinuxReviewedSendFixture(t *testing.T) (string, *linuxMirrorFixture, *li
 		t.Helper()
 		args = append(slices.Clone(args), "--json")
 		var descriptors []string
-		if args[0] == "sync" || len(args) >= 2 && args[0] == "drafts" && (args[1] == "send" || args[1] == "reconcile") {
+		if args[0] == "sync" || args[0] == "doctor" && slices.Contains(args, "--live") ||
+			len(args) >= 2 && args[0] == "drafts" && (args[1] == "send" || args[1] == "reconcile") {
 			args = append(args, "--unlock-fd", "3")
 			descriptors = []string{private}
 		}
 		return runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, input, descriptors, exit, time.Minute, nil, args...)
 	}
 	return root, imap, smtp, setup.Data.AccountChange.Ref, run
+}
+
+func TestLinuxMirrorDoctorProbesTogetherWithoutSending(t *testing.T) {
+	_, _, smtp, account, run := newLinuxReviewedSendFixture(t)
+	identity, err := mailref.DecodeAccount(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostic := run(0, nil, "doctor", "--account", account, "--live")
+	if !hasLinuxDoctorCheck(diagnostic, "account/"+identity.AccountID+"/imap", "pass") ||
+		!hasLinuxDoctorCheck(diagnostic, "account/"+identity.AccountID+"/smtp", "pass") {
+		t.Fatalf("live doctor did not prove both independent legs: %+v", diagnostic.Data.Checks)
+	}
+	if data, delivered := smtp.snapshot(); data != 0 || len(delivered) != 0 {
+		t.Fatal("live doctor submitted an SMTP message")
+	}
 }
 
 func createLinuxReviewedFixtureDraft(t *testing.T, run func(int, []byte, ...string) envelope, input mail.DraftInput) *mail.Draft {

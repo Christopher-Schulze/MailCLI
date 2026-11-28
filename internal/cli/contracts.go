@@ -49,7 +49,7 @@ func commandRequiresMailService(contract commandContract, args []string) bool {
 	if linuxMirrorAvailable && linuxDraftSendCommand(contract.ID) {
 		return len(args) > 0 && !helpOnly(args)
 	}
-	if linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new") {
+	if linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new" || contract.ID == "doctor") {
 		return false
 	}
 	switch contract.mailService {
@@ -76,7 +76,8 @@ func commandAvailable(contract commandContract) bool {
 	}
 	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" ||
 		contract.ID == "send.setup" || linuxLocalDraftCommand(contract.ID) || (linuxMirrorAvailable && (contract.ID == "sync" ||
-		contract.ID == "messages.new" || linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)))
+		contract.ID == "messages.new" || contract.ID == "doctor" || linuxReadCommand(contract.ID) ||
+		linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)))
 }
 
 func commandNeedsSignalFor(contract commandContract) bool {
@@ -119,11 +120,20 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 				contract.dependencies[index].Condition = dependencyConditionIfSyncRemote
 			}
 			contract.effectClass = "local-write"
-			contract.resultStates = []string{"resumable", "checked_complete", "checked_incomplete", "index_refreshed"}
+			contract.resultStates = []string{"resumable", "checked_complete", "checked_incomplete", "index_refreshed", "watch_stopped"}
 		}
 		contract.dependencies = append(contract.dependencies, commandDependency{
 			Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline,
 		})
+	}
+	if linuxMirrorAvailable && contract.ID == "doctor" {
+		contract.storeDependency = "account-config+linux-mail-store+draft-store"
+		contract.dependencies = []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfDoctorLive},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfDoctorLive},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfDoctorLive},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
+		}
 	}
 	if linuxMirrorAvailable && linuxMailboxMutation(contract.ID) {
 		contract.storeDependency = "linux-mail-store"

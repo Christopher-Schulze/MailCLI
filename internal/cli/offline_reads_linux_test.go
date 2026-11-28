@@ -259,6 +259,7 @@ func offlineLinuxJSON(t *testing.T, root, ca string, exit int, metadataOnly bool
 
 func runOfflineLinuxProcess(t *testing.T, root, ca string, exit int, metadataOnly bool, args ...string) []byte {
 	t.Helper()
+	doctor := len(args) > 0 && args[0] == "doctor"
 	executable := os.Getenv("MAILCLI_TEST_MIRROR_BINARY")
 	if executable == "" {
 		var err error
@@ -270,7 +271,7 @@ func runOfflineLinuxProcess(t *testing.T, root, ca string, exit int, metadataOnl
 	} else if !slices.Contains(args, "--json") {
 		args = append([]string{"--human"}, args...)
 	}
-	if !slices.Contains(args, "--index-only") {
+	if !doctor && !slices.Contains(args, "--index-only") {
 		args = append(args, "--offline")
 	}
 	var tracePath string
@@ -300,10 +301,21 @@ func runOfflineLinuxProcess(t *testing.T, root, ca string, exit int, metadataOnl
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, attempt := range []string{"socket(", "socketpair(", "connect(", "sendto(", "/etc/resolv.conf", "blocked-session-bus",
-			"blocked-supervisor-credentials", "fixture-vault-identity", `"credentials"`, "/credentials/", "/dev/tty"} {
+		attempts := []string{"socket(", "socketpair(", "connect(", "sendto(", "/etc/resolv.conf", "blocked-session-bus",
+			"blocked-supervisor-credentials", "fixture-vault-identity", "/dev/tty"}
+		if !doctor {
+			attempts = append(attempts, `"credentials"`, "/credentials/")
+		}
+		for _, attempt := range attempts {
 			if bytes.Contains(trace, []byte(attempt)) {
 				t.Fatalf("offline process attempted %q", attempt)
+			}
+		}
+		if doctor {
+			for line := range strings.Lines(string(trace)) {
+				if strings.Contains(line, "openat(") && strings.Contains(line, `.age"`) {
+					t.Fatal("local doctor opened encrypted credential bytes")
+				}
 			}
 		}
 		if metadataOnly && bytes.Contains(trace, []byte("\"objects\"")) {

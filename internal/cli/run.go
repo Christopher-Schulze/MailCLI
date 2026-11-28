@@ -1050,6 +1050,9 @@ func runVersion(args []string, stdout io.Writer, stderr io.Writer) int {
 }
 
 func runDoctor(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
+	if linuxMirrorAvailable {
+		return runLinuxDoctor(ctx, args, stdout, stderr)
+	}
 	if helpOnly(args) {
 		writeLine(stdout, "Usage:\n  mailcli doctor [--json] [--live] [--diagnostics]")
 		return 0
@@ -1068,9 +1071,13 @@ func runDoctor(ctx context.Context, service *mail.Service, args []string, stdout
 	} else {
 		report = service.Probe(operationCtx, flags["--live"])
 	}
-	healthy := mail.IsHealthy(report)
 	cancel()
-	if flags["--json"] {
+	return writeDoctorReport(report, timings, flags["--json"], stdout)
+}
+
+func writeDoctorReport(report mail.DiagnosticReport, timings []mail.DiagnosticTiming, jsonOutput bool, stdout io.Writer) int {
+	healthy := mail.IsHealthy(report)
+	if jsonOutput {
 		response := envelope{
 			SchemaVersion: schemaVersion,
 			OK:            healthy,

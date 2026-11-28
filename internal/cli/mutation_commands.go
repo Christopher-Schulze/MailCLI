@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/transport/imapclient"
 )
 
 const syncCheckIncompleteExitCode = 3
@@ -18,6 +19,7 @@ type mirrorCommandOptions struct {
 	interactive  bool
 	indexOnly    bool
 	rebuildIndex bool
+	connections  int
 }
 
 func mirrorUnlockFlag(flags *flag.FlagSet) *int {
@@ -199,10 +201,13 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	requireComplete := flags.Bool("require-complete", false, "return exit 3 when an IMAP check has incomplete coverage")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	unlock := mirrorUnlockFlag(flags)
-	var indexOnly, rebuildIndex bool
+	var indexOnly, rebuildIndex, watch bool
+	var connections int
 	if linuxMirrorAvailable {
 		flags.BoolVar(&indexOnly, "index-only", false, "refresh the search index using only retained local sources")
 		flags.BoolVar(&rebuildIndex, "rebuild-index", false, "reset the derived search index and start a local rebuild; requires --index-only")
+		flags.BoolVar(&watch, "watch", false, "run foreground synchronization until stopped")
+		flags.IntVar(&connections, "imap-connections", imapclient.DefaultMaxConnectionsPerAccount, "IMAP connection limit per account for this invocation (1-8)")
 	}
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
@@ -218,14 +223,32 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 		return failCommand("sync", *jsonOutput, &commandError{code: "invalid_argument",
 			message: "--index-only excludes --check and --unlock-fd; --rebuild-index requires --index-only and all accounts"}, stdout, stderr)
 	}
+	if linuxMirrorAvailable && (connections < 1 || connections > imapclient.MaximumConnectionsPerAccount) {
+		return failCommand("sync", *jsonOutput, &mail.ValidationError{Message: "--imap-connections must be between 1 and 8"}, stdout, stderr)
+	}
+	if watch && (*checkOnly || indexOnly) {
+		return failCommand("sync", *jsonOutput, &mail.ValidationError{Message: "--watch excludes --check and --index-only"}, stdout, stderr)
+	}
+	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput, indexOnly: indexOnly, rebuildIndex: rebuildIndex, connections: connections}
+	if watch {
+		result, err := platformSyncWatch(ctx, *accountRef, options, stderr)
+		if err != nil {
+			return failCommandWithData("sync", *jsonOutput, responseData{SyncResult: &result}, err, stdout, stderr)
+		}
+		if *jsonOutput {
+			return writeSuccess(stdout, "sync", responseData{SyncResult: &result})
+		}
+		for _, account := range result.Watch {
+			writeFormat(stdout, "%s\t%s\tpasses=%d\n", account.AccountID, account.State, account.CompletedPasses)
+		}
+		return 0
+	}
 	timeout := 30 * time.Second
 	if linuxMirrorAvailable && !*checkOnly {
 		timeout = 2 * time.Minute
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput, indexOnly: indexOnly, rebuildIndex: rebuildIndex}
-
 	if *checkOnly {
 		checkResult, err := platformSyncCheck(operationCtx, service, *accountRef, options)
 		if err != nil {

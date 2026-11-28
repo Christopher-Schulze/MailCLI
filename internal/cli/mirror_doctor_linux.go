@@ -1,0 +1,292 @@
+//go:build cgo && (sqlite_fts5 || fts5)
+
+package cli
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/credentials"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/privatefile"
+	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/smtpclient"
+)
+
+type localMirrorDiagnosticReader interface {
+	LocalDiagnostics(context.Context, []accounts.Account) ([]mail.Check, error)
+}
+
+func runLinuxDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := newFlagSet("doctor", stderr)
+	jsonOutput := flags.Bool("json", false, "emit JSON")
+	live := flags.Bool("live", false, "authenticate to configured endpoints without submitting mail")
+	diagnostics := flags.Bool("diagnostics", false, "include phase timings")
+	account := flags.String("account", "", "inspect one Linux account reference")
+	unlock := flags.Int("unlock-fd", -1, "dedicated service vault identity descriptor for one live account probe")
+	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+		return code
+	}
+	if *unlock != -1 && (!*live || *account == "" || *unlock < 3) {
+		return failCommand("doctor", *jsonOutput, &mail.ValidationError{Message: "--unlock-fd requires --live, an explicit account and a descriptor of at least 3"}, stdout, stderr)
+	}
+	var accountID string
+	if *account != "" {
+		ref, err := mailref.DecodeAccount(*account)
+		if err != nil {
+			return failCommand("doctor", *jsonOutput, &mail.ValidationError{Message: "supply an account reference from accounts list"}, stdout, stderr)
+		}
+		accountID = ref.AccountID
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	started := time.Now()
+	checks, paths, profiles := linuxDoctorLocal(ctx, accountID)
+	var timings []mail.DiagnosticTiming
+	if *diagnostics {
+		timings = append(timings, mail.DiagnosticTiming{Phase: "local", Milliseconds: float64(time.Since(started)) / float64(time.Millisecond)})
+	}
+	if *live && len(profiles) != 0 {
+		started = time.Now()
+		checks = append(checks, linuxDoctorLive(ctx, paths, profiles, *unlock, !*jsonOutput)...)
+		if *diagnostics {
+			timings = append(timings, mail.DiagnosticTiming{Phase: "live", Milliseconds: float64(time.Since(started)) / float64(time.Millisecond)})
+		}
+	}
+	return writeDoctorReport(mail.DiagnosticReport{Checks: checks}, timings, *jsonOutput, stdout)
+}
+
+func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, statepaths.Paths, []accounts.Account) {
+	checks := []mail.Check{{Name: "platform", Status: "pass", Detail: "Native Linux mail backend is available."}}
+	roots, err := x509.SystemCertPool()
+	if err != nil || roots == nil || roots.Equal(x509.NewCertPool()) {
+		checks = append(checks, mail.Check{Name: "tls_trust", Status: "fail", Code: "linux_trust_store_unavailable",
+			Detail: "Install or restore the distribution CA trust bundle before opening mail connections."})
+	} else {
+		checks = append(checks, mail.Check{Name: "tls_trust", Status: "pass", Detail: "The local system TLS trust bundle is readable."})
+	}
+	paths, err := statepaths.Default()
+	if err != nil {
+		checks = append(checks, mail.Check{Name: "paths", Status: "fail", Code: "account_configuration_failed",
+			Detail: "Set absolute, separate and owner-private XDG paths for MailCLI."})
+		return checks, paths, nil
+	}
+	catalog, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		checks = append(checks, mail.Check{Name: "accounts", Status: "fail", Code: "account_configuration_failed",
+			Detail: "Inspect the private account catalog and verify its permissions and schema."})
+		return checks, paths, nil
+	}
+	profiles := catalog.Accounts
+	if accountID != "" {
+		profile, err := catalog.Find(accountID)
+		if err != nil {
+			checks = append(checks, mail.Check{Name: "accounts", Status: "fail", Code: "account_not_found",
+				Detail: "Select an existing Linux account with accounts list."})
+			return checks, paths, nil
+		}
+		profiles = []accounts.Account{profile}
+	}
+	if len(profiles) == 0 {
+		checks = append(checks, mail.Check{Name: "accounts", Status: "fail", Code: "account_imap_unavailable",
+			Detail: "Configure an enabled Linux mail account with accounts setup."})
+	} else {
+		checks = append(checks, mail.Check{Name: "accounts", Status: "pass", Detail: fmt.Sprintf("%d account profiles selected.", len(profiles))})
+	}
+	for _, profile := range profiles {
+		checks = append(checks, localLinuxCredentialChecks(ctx, paths, profile)...)
+	}
+	if check := inspectLinuxSendClaims(ctx, paths); check.Name != "" {
+		checks = append(checks, check)
+	}
+	binding, ok := ctx.Value(linuxMirrorContextKey{}).(linuxMirrorBinding)
+	if !ok || binding.open == nil {
+		return append(checks, mail.Check{Name: "mirror", Status: "skip", Detail: "The local SQLite diagnostic adapter is unavailable."}), paths, profiles
+	}
+	store, err := binding.open(ctx, paths, false)
+	if err == nil && store == nil {
+		return append(checks, mail.Check{Name: "mirror", Status: "skip", Detail: "No local mirror exists. Run sync after configuring IMAP."}), paths, profiles
+	}
+	if err == nil {
+		reader, ok := store.(localMirrorDiagnosticReader)
+		if ok {
+			var localChecks []mail.Check
+			localChecks, err = reader.LocalDiagnostics(ctx, profiles)
+			checks = append(checks, localChecks...)
+		}
+		err = errors.Join(err, store.Close())
+	}
+	if err != nil {
+		checks = append(checks, mail.Check{Name: "mirror", Status: "fail", Code: "linux_mail_store_unavailable",
+			Detail: "Verify the database schema and owner permissions. Place the intact mirror on a local filesystem with SQLite locking if it is on a network mount."})
+	}
+	return checks, paths, profiles
+}
+
+func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, profile accounts.Account) []mail.Check {
+	name := "account/" + profile.ID + "/"
+	if !profile.Enabled {
+		return []mail.Check{{Name: name + "credential_policy", Status: "skip", Detail: "Account disabled. Existing local mail remains available."}}
+	}
+	checks := []mail.Check{}
+	for _, protocol := range []credentials.Protocol{credentials.IMAP, credentials.SMTP} {
+		if protocol == credentials.IMAP && profile.IMAP == nil || protocol == credentials.SMTP && profile.SMTP == nil {
+			checks = append(checks, mail.Check{Name: name + string(protocol) + "_credential", Status: "skip", Detail: "This protocol is unconfigured."})
+			continue
+		}
+		check := mail.Check{Name: name + string(protocol) + "_credential", Status: "skip"}
+		switch profile.CredentialBackend {
+		case accounts.CredentialVault:
+			slot, err := credentials.SlotFor(profile, protocol)
+			var exists bool
+			if err == nil {
+				exists, err = credentials.VaultSlotPresent(ctx, paths, slot)
+			}
+			switch {
+			case err != nil:
+				check.Status, check.Code, check.Detail = "fail", "account_credential_store_unavailable", "Verify the owner-private vault directory and ciphertext."
+			case !exists:
+				check.Status, check.Code, check.Detail = "fail", "account_credential_missing", "Provision the credential through accounts setup or accounts authorize."
+			case profile.Vault != nil && profile.Vault.Mode == accounts.VaultService:
+				check.Detail = "Encrypted credential present. Supply the configured supervisor identity or --unlock-fd with --live to prove access."
+			default:
+				check.Detail = "Encrypted credential present. A live terminal probe can verify its passphrase and account access."
+			}
+		case accounts.CredentialSecretService:
+			check.Detail = "Secret Service configured. Use --live in an unlocked desktop session to verify the entry."
+			if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+				check.Status, check.Code = "warn", "account_credential_store_unavailable"
+				check.Detail = "No session bus is declared. Run in the desktop session or configure a local service vault."
+			}
+		default:
+			check.Status, check.Code, check.Detail = "warn", "account_credential_missing", "Choose a private credential store with accounts setup."
+		}
+		checks = append(checks, check)
+	}
+	return checks
+}
+
+func inspectLinuxSendClaims(ctx context.Context, paths statepaths.Paths) (check mail.Check) {
+	root, err := privatefile.OpenDirectory(ctx, filepath.Join(paths.Data, "drafts"), false)
+	if errors.Is(err, os.ErrNotExist) {
+		return mail.Check{}
+	}
+	check = mail.Check{Name: "draft_claims", Status: "pass", Detail: "No active send claims found."}
+	if err != nil {
+		check.Status, check.Code, check.Detail = "fail", "draft_state_error", "Verify ownership and permissions of the private drafts directory."
+		return check
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			check.Status, check.Code, check.Detail = "warn", "draft_state_error", "The private draft directory could not be closed cleanly."
+		}
+	}()
+	pending := 0
+	for ctx.Err() == nil {
+		entries, err := root.ReadDir(128)
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "draft_") && strings.HasSuffix(entry.Name(), ".send-claim") {
+				pending++
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			if pending != 0 {
+				check.Status, check.Detail = "warn", fmt.Sprintf("%d active send claims need review. Inspect the affected drafts and reconcile their recorded attempts.", pending)
+			}
+			return check
+		}
+		if err != nil {
+			break
+		}
+	}
+	check.Status, check.Code, check.Detail = "warn", "draft_state_error", "Draft claim inspection was incomplete. Inspect the private drafts directory."
+	return check
+}
+
+func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []accounts.Account, unlock int, interactive bool) (checks []mail.Check) {
+	imap, err := newLinuxMirrorClient(paths)
+	if err != nil {
+		return []mail.Check{{Name: "live", Status: "fail", Code: "linux_mail_store_unavailable", Detail: "IMAP probe client could not be initialized."}}
+	}
+	defer func() {
+		if err := imap.Close(); err != nil {
+			checks = append(checks, mail.Check{Name: "live_cleanup", Status: "warn", Detail: "An authenticated probe did not close cleanly."})
+		}
+	}()
+	smtp := smtpclient.New()
+	for _, profile := range profiles {
+		prefix := "account/" + profile.ID + "/"
+		if !profile.Enabled || ctx.Err() != nil || profile.IMAP == nil && profile.SMTP == nil {
+			checks = append(checks, mail.Check{Name: prefix + "live", Status: "skip", Detail: "No enabled endpoint was probed within the diagnostic deadline."})
+			continue
+		}
+		if unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
+			checks = append(checks, linuxLiveCheck(prefix+"live", &mail.ValidationError{Message: "only service vault accounts accept --unlock-fd"}))
+			continue
+		}
+		backend, err := openLinuxCredentialBackend(ctx, paths, profile, unlock, interactive, false)
+		if err != nil {
+			failure := linuxAccountFailure(err)
+			if profile.IMAP != nil {
+				checks = append(checks, linuxLiveCheck(prefix+"imap", failure))
+			}
+			if profile.SMTP != nil {
+				checks = append(checks, linuxLiveCheck(prefix+"smtp", failure))
+			}
+			continue
+		}
+		if profile.IMAP != nil {
+			config, err := linuxMirrorIMAPConfig(ctx, paths, profile, backend, interactive)
+			if err == nil {
+				err = imap.Probe(ctx, config)
+			}
+			checks = append(checks, linuxLiveCheck(prefix+"imap", err))
+		}
+		if profile.SMTP != nil {
+			config, err := linuxSubmissionConfig(ctx, paths, profile, backend, interactive)
+			if err == nil {
+				err = smtp.Probe(ctx, config)
+			}
+			checks = append(checks, linuxLiveCheck(prefix+"smtp", err))
+		}
+	}
+	return checks
+}
+
+func linuxLiveCheck(name string, err error) mail.Check {
+	if err == nil {
+		return mail.Check{Name: name, Status: "pass", Detail: "Endpoint authenticated over verified TLS."}
+	}
+	code := watchFailureCode(err)
+	detail := "Check the configured endpoint and retry its live probe."
+	switch code {
+	case "account_credential_unlock_required":
+		detail = "Unlock the configured keyring or vault and retry."
+	case "account_credential_store_unavailable", "account_credential_missing":
+		detail = "Restore access to the credential store or authorize this protocol again."
+	case "oauth_refresh_uncertain", "oauth_reauthorization_required", "oauth_denied", "oauth_registration_unavailable":
+		detail = "Review the OAuth registration and authorize the affected protocol again."
+	case "oauth_refresh_deferred":
+		detail = "The OAuth provider deferred authentication. Wait for its retry window before running another live probe."
+	case transport.CodeIMAPAuthFailed, transport.CodeSMTPAuthFailed:
+		detail = "The endpoint rejected authorization. Check credential validity and protocol policy."
+	case transport.CodeIMAPTimeout, transport.CodeSMTPTimeout, "operation_canceled", "operation_timeout":
+		detail = "The probe timed out or was interrupted. Check connectivity and retry."
+	case "invalid_argument":
+		detail = "Use --unlock-fd with an account configured for a service vault."
+	}
+	if transport.IsTLSVerificationFailure(err) {
+		detail = "Verify the endpoint hostname and system CA trust before retrying."
+	}
+	return mail.Check{Name: name, Status: "fail", Code: code, Detail: detail}
+}

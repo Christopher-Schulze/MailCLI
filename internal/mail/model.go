@@ -780,6 +780,14 @@ type SyncResult struct {
 	AccountRef string                   `json:"account_ref,omitempty"`
 	Triggered  bool                     `json:"triggered"`
 	Linux      []LinuxSyncAccountReport `json:"linux,omitempty"`
+	Watch      []LinuxWatchAccount      `json:"watch,omitempty"`
+}
+
+type LinuxWatchAccount struct {
+	AccountID       string `json:"account_id"`
+	State           string `json:"state"`
+	Code            string `json:"code,omitempty"`
+	CompletedPasses int    `json:"completed_passes"`
 }
 
 type LinuxSyncMode uint8

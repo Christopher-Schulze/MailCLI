@@ -108,7 +108,7 @@ func readEmbeddedCommandSchema(
 	switch {
 	case commandID == "send.setup":
 		compact, err = schemaWithLinuxFlags(compact, runtime.GOOS == "linux")
-	case commandID == "sync", commandID == "messages.new", linuxReadCommand(commandID), linuxMailboxMutation(commandID), linuxDraftSendCommand(commandID):
+	case commandID == "sync", commandID == "messages.new", commandID == "doctor", linuxReadCommand(commandID), linuxMailboxMutation(commandID), linuxDraftSendCommand(commandID):
 		compact, err = schemaWithLinuxFlags(compact, linuxMirrorAvailable)
 	}
 	if err != nil {

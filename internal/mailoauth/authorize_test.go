@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -245,6 +246,24 @@ func fixtureGoogleOAuth(t *testing.T, server *httptest.Server) Provider {
 	provider.config.Endpoint.TokenURL = server.URL
 	provider.httpClient = server.Client()
 	return provider
+}
+
+func TestRefreshRetainsDefinitiveProviderDeferral(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		writer.Header().Set("Retry-After", "600")
+		writer.WriteHeader(http.StatusTooManyRequests)
+		if _, err := io.WriteString(writer, `{"error":"temporarily_unavailable"}`); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	provider := fixtureGoogleOAuth(t, server)
+	_, err := provider.Refresh(t.Context(), "fixture-refresh-value")
+	var deferred *Error
+	if !errors.As(err, &deferred) || deferred.Code != CodeRefreshDeferred || deferred.RetryAfter() != 10*time.Minute {
+		t.Fatalf("provider deferral and retry time were lost: %v", err)
+	}
 }
 
 func fixtureOAuthToken(t *testing.T, writer http.ResponseWriter) {

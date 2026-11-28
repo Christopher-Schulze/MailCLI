@@ -1247,6 +1247,32 @@ Synchronization authenticates over TLS, selects mailboxes with IMAP EXAMINE, and
 
 The Linux sync report exposes inventory completion, raw-source states and indexed counts separately. It tracks local missing, inaccessible and corrupt objects when checked, and reports the bounded number of source objects inspected during the invocation. A disk-space reserve defaults to 256 MiB and can be set through `mailbox_policy.free_space_reserve_bytes`. The optional `maximum_stored_bytes` account budget defers additional sources. Budget exhaustion pauses new source downloads and retains existing mail and drafts.
 
+### Linux foreground synchronization and diagnostics
+
+Run `mailcli sync --watch --account REF --json` to keep one account synchronized in the foreground. Omit `--account` to watch the enabled IMAP accounts present at startup. Restart the process to include new profiles. The watcher learns changes to existing profiles while running. `--imap-connections` accepts 1 through 8 and defaults to 2 pooled sessions per account in an invocation. A watcher advances up to two accounts concurrently and holds one cross-process watch lock per account. A one-shot sync can advance an account between watch passes. `--watch` is incompatible with `--check` and `--index-only`.
+
+Watch uses IMAP IDLE hints when available and periodically reconciles the selected mailboxes even without hints. Transient failures back off from one second up to five minutes, subject to a longer valid provider retry delay. Definitive authentication failures pause that account until its profile is updated. SIGINT and SIGTERM stop the foreground process. Progress and retry classes go to stderr. In JSON mode stdout contains a single final report with per-account status and completed pass counts.
+
+Headless watch can use a service vault and a dedicated inherited `--unlock-fd` with an explicit account. A supervisor can deliver the same kind of identity through the configured `--vault-credential` name. On a host that already runs a systemd user manager, the following optional unit assumes that the account uses a service vault configured with the credential name `mailcli-vault`:
+
+```ini
+[Unit]
+Description=Watch the selected MailCLI account
+
+[Service]
+ExecStart=%h/.local/bin/mailcli sync --watch --account REF --json
+LoadCredential=mailcli-vault:%h/.config/mailcli-service/identity
+Restart=on-failure
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=default.target
+```
+
+Replace `REF` and the binary and identity paths with the current account and private files. Install the optional unit as `~/.config/systemd/user/mailcli-watch.service` and explicitly start it with `systemctl --user enable --now mailcli-watch.service`. Run setup and the service as the same OS user with the same absolute XDG roots. Keep the identity source owner-private and separate from the ciphertext and mail backup. For startup at boot without a desktop login, check that the user manager starts then, for example with `loginctl show-user USER -p Linger` on a host configured for lingering. A dedicated system unit can also use an existing unprivileged user and protected credential delivery. A service vault supports operation without a session keyring. [systemd credentials](https://systemd.io/CREDENTIALS/) · [User manager lifecycle](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)
+
+Run `mailcli doctor --json` or add `--account REF` to inspect local setup, CA trust, SQLite integrity, coverage, capacity, configured credential availability and pending effects. This check needs no network and opens no credential values or message bodies. A skipped check can mean access requires authentication. Add `--live` to authenticate the selected IMAP and SMTP endpoints and report each result separately. The SMTP probe authenticates and closes without submitting mail. Use `--unlock-fd` only with `--live` and one explicit service-vault account. `--diagnostics` includes phase timings. Reported account IDs are opaque.
+
 ### Linux offline reading
 
 After setup or synchronization, `mailcli messages list --offline --json` reads the local inbox metadata. `--account REF` narrows the listing. `--mailbox` selects an exact mailbox ref, server path or configured role. `mailboxes list --offline` reports the remembered catalog and local membership counts, including hierarchy entries that cannot hold messages. Pass exact path segments to `mailboxes resolve --account REF --path PARENT --path CHILD`. Unscoped inbox listing includes enabled accounts. Explicitly selecting a disabled account can still read its retained mail.

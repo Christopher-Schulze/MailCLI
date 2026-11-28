@@ -3,8 +3,10 @@ package mailoauth
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,15 +34,18 @@ const (
 	CodeUnavailable             = "oauth_provider_unavailable"
 	CodeExpired                 = "oauth_authorization_expired"
 	CodeInvalidBinding          = "oauth_invalid_binding"
+	CodeRefreshDeferred         = "oauth_refresh_deferred"
 )
 
 type Error struct {
-	Code    string
-	Message string
+	Code       string
+	Message    string
+	retryAfter time.Duration
 }
 
-func (failure *Error) Error() string     { return failure.Message }
-func (failure *Error) ErrorCode() string { return failure.Code }
+func (failure *Error) Error() string             { return failure.Message }
+func (failure *Error) ErrorCode() string         { return failure.Code }
+func (failure *Error) RetryAfter() time.Duration { return failure.retryAfter }
 
 type Registration struct {
 	ClientID  string
@@ -178,6 +183,12 @@ func classifyProviderError(err error, refresh bool) error {
 	var rejected *oauth2.RetrieveError
 	if errors.As(err, &rejected) {
 		switch rejected.ErrorCode {
+		case "temporarily_unavailable":
+			if refresh && rejected.Response != nil && (rejected.Response.StatusCode == http.StatusTooManyRequests ||
+				rejected.Response.StatusCode == http.StatusServiceUnavailable) {
+				return &Error{Code: CodeRefreshDeferred, Message: "the OAuth provider deferred the token refresh",
+					retryAfter: providerRetryAfter(rejected.Response.Header.Get("Retry-After"), time.Now())}
+			}
 		case "access_denied", "unauthorized_client", "invalid_scope", "interaction_required", "consent_required":
 			return &Error{Code: CodeDenied, Message: "OAuth authorization was denied by the provider or its policy"}
 		case "invalid_grant":
@@ -196,4 +207,15 @@ func classifyProviderError(err error, refresh bool) error {
 		return &Error{Code: CodeExpired, Message: "OAuth authorization expired. Restart authorization."}
 	}
 	return &Error{Code: CodeUnavailable, Message: "OAuth provider exchange failed"}
+}
+
+func providerRetryAfter(value string, now time.Time) time.Duration {
+	seconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	if err == nil && seconds > 0 {
+		return time.Duration(min(seconds, math.MaxInt64/int64(time.Second))) * time.Second
+	}
+	if retry, err := http.ParseTime(value); err == nil && retry.After(now) {
+		return retry.Sub(now)
+	}
+	return 0
 }

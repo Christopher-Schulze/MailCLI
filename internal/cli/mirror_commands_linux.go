@@ -113,7 +113,9 @@ func openMirrorCommand(ctx context.Context, accountRef string, options mirrorCom
 	if options.indexOnly {
 		return command, nil
 	}
-	command.client, err = newLinuxMirrorClient(paths)
+	command.client, err = imapclient.NewWithOptions(imapclient.ClientOptions{
+		MutationLockDir: filepath.Join(paths.State, "imap-locks"), MaxConnectionsPerAccount: options.connections,
+	})
 	if err != nil {
 		return linuxMirrorCommand{}, errors.Join(linuxSyncCommandError(err, binding.errorCode), command.close())
 	}
@@ -161,7 +163,7 @@ func linuxMirrorIMAPConfig(ctx context.Context, paths statepaths.Paths, profile 
 			if err != nil {
 				return transport.ImapConfig{}, linuxAccountFailure(err)
 			}
-			config.AccessToken, config.OAuthRevision = access.Token, access.Revision
+			config.AccessToken, config.OAuthRevision, config.OAuthExpiry = access.Token, access.Revision, access.Expiry
 			return config, nil
 		}
 		return transport.ImapConfig{}, &commandError{code: mailoauth.CodeInvalidBinding, message: "the configured IMAP endpoint does not accept a registered OAuth grant"}

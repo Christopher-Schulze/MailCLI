@@ -1,0 +1,509 @@
+//go:build cgo && (sqlite_fts5 || fts5)
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/credentials"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
+)
+
+func TestLinuxMirrorWatchOwnsAccountAndRecoversIdleHints(t *testing.T) {
+	root, fixture, run, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1)}
+	fixture.mu.Lock()
+	fixture.watching = idle
+	fixture.mu.Unlock()
+	first := startLinuxFixtureWatch(t, root, account)
+	awaitLinuxWatchFixture(t, first, idle.idleReady)
+	second := startLinuxFixtureWatch(t, root, account)
+	timer := time.NewTimer(2200 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case err := <-second.done:
+		t.Fatalf("waiting watcher exited before cancellation: %v", err)
+	}
+	refused := stopLinuxFixtureWatch(t, second)
+	if refused.Data.SyncResult == nil || len(refused.Data.SyncResult.Watch) != 1 ||
+		refused.Data.SyncResult.Watch[0].Code != "imap_account_busy" || refused.Data.SyncResult.Triggered {
+		t.Fatalf("competing watcher acquired the held account: %+v", refused.Data.SyncResult)
+	}
+	fixture.mu.Lock()
+	inbox := fixture.boxes["INBOX"]
+	inbox.messages = append(inbox.messages, mirrorFixtureMail("INBOX", inbox.next, inbox.modseq+1))
+	inbox.next++
+	inbox.modseq++
+	fixture.mu.Unlock()
+	idle.idleChange <- struct{}{}
+	awaitLinuxWatchFixture(t, first, idle.idleReady)
+	pageData := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
+	var page mail.MessagePage
+	if pageData == nil || json.Unmarshal(*pageData, &page) != nil || len(page.Messages) != 9 {
+		t.Fatal("IDLE hint did not cause the normal inventory to publish the new UID")
+	}
+	completed := stopLinuxFixtureWatch(t, first)
+	if completed.Data.SyncResult == nil || len(completed.Data.SyncResult.Watch) != 1 ||
+		completed.Data.SyncResult.Watch[0].CompletedPasses < 2 || completed.Data.SyncResult.Watch[0].State != "stopped" {
+		t.Fatalf("foreground watch did not retain both observations after SIGTERM: %+v", completed.Data.SyncResult)
+	}
+	run(0, nil, "sync", "--account", account)
+}
+
+func TestLinuxMirrorWatchStopsAuthenticationAfterRejection(t *testing.T) {
+	root, fixture, _, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	fixture.mu.Lock()
+	fixture.watching = &mirrorFixtureWatch{authReject: true}
+	fixture.mu.Unlock()
+	watch := startLinuxFixtureWatch(t, root, account)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		fixture.mu.Lock()
+		logins := fixture.watching.logins
+		fixture.mu.Unlock()
+		if logins != 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("watch never reached authentication")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	// A temporary outage would already have retried under the one-second
+	// backoff. A definitively rejected credential stays blocked.
+	timer := time.NewTimer(1500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case err := <-watch.done:
+		t.Fatalf("blocked watch did not remain controllable: %v", err)
+	}
+	result := stopLinuxFixtureWatch(t, watch)
+	fixture.mu.Lock()
+	logins := fixture.watching.logins
+	fixture.mu.Unlock()
+	if logins != 1 || result.Data.SyncResult == nil || len(result.Data.SyncResult.Watch) != 1 ||
+		result.Data.SyncResult.Watch[0].Code != "imap_auth_failed" || result.Data.SyncResult.Watch[0].State != "blocked" {
+		t.Fatalf("revoked credential was replayed or misclassified: %d, %+v", logins, result.Data.SyncResult)
+	}
+}
+
+func TestLinuxMirrorWatchKeepsHealthyAccountsMovingThroughFailures(t *testing.T) {
+	root, healthy, _, refs, _ := linuxMutationFixture(t)
+	primary := linuxFixtureAccountRef(t, refs[1])
+	limited, limitedAccount := addLinuxFixtureWatchAccount(t, root, "limited")
+	revoked, revokedAccount := addLinuxFixtureWatchAccount(t, root, "revoked")
+	healthy.mu.Lock()
+	healthy.watching = &mirrorFixtureWatch{}
+	healthy.mu.Unlock()
+	limited.mu.Lock()
+	limited.watching = &mirrorFixtureWatch{listFails: 1}
+	limited.mu.Unlock()
+	revoked.mu.Lock()
+	revoked.watching = &mirrorFixtureWatch{authReject: true}
+	revoked.mu.Unlock()
+	watch := startLinuxFixtureWatch(t, root, "")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	var intervals []time.Time
+	for len(intervals) < 2 {
+		limited.mu.Lock()
+		intervals = slices.Clone(limited.watching.lists)
+		limited.mu.Unlock()
+		if len(intervals) < 2 {
+			select {
+			case <-ctx.Done():
+				t.Fatal("transiently limited account never retried")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	if intervals[1].Sub(intervals[0]) < time.Second {
+		t.Fatal("the worker retried before the minimum backoff")
+	}
+	healthy.mu.Lock()
+	healthyObserved := len(healthy.watching.lists) != 0 && healthy.watching.lists[0].Before(intervals[1])
+	healthy.mu.Unlock()
+	revoked.mu.Lock()
+	rejectedLogins := revoked.watching.logins
+	revoked.mu.Unlock()
+	result := stopLinuxFixtureWatch(t, watch)
+	if !healthyObserved || rejectedLogins != 1 || result.Data.SyncResult == nil || len(result.Data.SyncResult.Watch) != 3 {
+		t.Fatalf("failed accounts interfered with healthy progress: healthy=%t, rejected logins=%d, report=%+v", healthyObserved, rejectedLogins, result.Data.SyncResult)
+	}
+	want := map[string]string{primary: "stopped", limitedAccount: "stopped", revokedAccount: "blocked"}
+	for _, entry := range result.Data.SyncResult.Watch {
+		ref, err := mailref.EncodeAccount(entry.AccountID)
+		if err != nil || want[ref] == "" ||
+			(ref == primary && (entry.State != "stopped" || entry.CompletedPasses == 0)) ||
+			(ref == revokedAccount && (entry.State != "blocked" || entry.Code != "imap_auth_failed")) {
+			t.Fatalf("unexpected state for independent watch account: %+v (%v)", entry, err)
+		}
+		delete(want, ref)
+	}
+}
+
+func addLinuxFixtureWatchAccount(t *testing.T, root, name string) (*linuxMirrorFixture, string) {
+	t.Helper()
+	fixture, port, ca := newLinuxMirrorFixture(t, t.TempDir(), false)
+	fixture.mu.Lock()
+	inbox := fixture.boxes["INBOX"]
+	inbox.messages, inbox.next = inbox.messages[:1], 2
+	fixture.mu.Unlock()
+	public, private, err := credentials.GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential := "fixture-vault-" + name
+	if err := os.WriteFile(filepath.Join(root, "supervisor", credential), []byte(private+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	account := setupLinuxMutationAccount(t, root, ca, port, public, private, credential, name+"@example.invalid")
+	return fixture, account
+}
+
+func TestLinuxMirrorWatchCancelsStalledInventoryAndRestarts(t *testing.T) {
+	root, fixture, run, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	pause := &mirrorFixturePause{ready: make(chan struct{}), release: make(chan struct{})}
+	fixture.mu.Lock()
+	fixture.pause = pause
+	fixture.mu.Unlock()
+	released := false
+	defer func() {
+		if !released {
+			close(pause.release)
+		}
+	}()
+	watch := startLinuxFixtureWatch(t, root, account)
+	awaitLinuxWatchFixture(t, watch, pause.ready)
+	stopLinuxFixtureWatch(t, watch)
+	close(pause.release)
+	released = true
+	if !run(0, nil, "sync", "--account", account).OK {
+		t.Fatal("watch cancellation left an account lock or a broken checkpoint")
+	}
+}
+
+func TestLinuxMirrorWatchCancelsRawTransferAndKeepsCheckpoint(t *testing.T) {
+	root, fixture, run, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	pause := &mirrorFixturePause{ready: make(chan struct{}), release: make(chan struct{})}
+	fixture.mu.Lock()
+	fixture.watching = &mirrorFixtureWatch{rawPause: pause}
+	inbox := fixture.boxes["INBOX"]
+	message := mirrorFixtureMail("INBOX", inbox.next, inbox.modseq+1)
+	inbox.messages = append(inbox.messages, message)
+	inbox.next++
+	inbox.modseq++
+	fixture.mu.Unlock()
+	released := false
+	defer func() {
+		if !released {
+			close(pause.release)
+		}
+	}()
+	watch := startLinuxFixtureWatch(t, root, account)
+	awaitLinuxWatchFixture(t, watch, pause.ready)
+	stopLinuxFixtureWatch(t, watch)
+	close(pause.release)
+	released = true
+	if !run(0, nil, "sync", "--account", account).OK {
+		t.Fatal("raw transfer cancellation left a broken checkpoint")
+	}
+	pageData := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
+	var page mail.MessagePage
+	if pageData == nil || json.Unmarshal(*pageData, &page) != nil || len(page.Messages) != 9 {
+		t.Fatal("restarted sync did not recover the pending message")
+	}
+	for _, row := range page.Messages {
+		ref, err := mailref.DecodeMessage(row.Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ref.ExpectedIMAPUID == uint32(message.uid) {
+			raw := run(0, nil, "messages", "raw", row.Ref, "--offline").Data.RawSource
+			if raw == nil || *raw != message.source {
+				t.Fatal("canceling the raw transfer published partial bytes")
+			}
+			return
+		}
+	}
+	t.Fatal("the restarted snapshot lost the interrupted UID")
+}
+
+func TestLinuxMirrorWatchRepeatedProcessOwnership(t *testing.T) {
+	root, fixture, _, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1)}
+	fixture.mu.Lock()
+	fixture.watching = idle
+	fixture.mu.Unlock()
+	cycles := 4
+	if os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") == "1" {
+		cycles = 100
+	}
+	for range cycles {
+		watch := startLinuxFixtureWatch(t, root, account)
+		awaitLinuxWatchFixture(t, watch, idle.idleReady)
+		pid := watch.process.Process.Pid
+		children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", pid, pid))
+		if err != nil || len(bytes.TrimSpace(children)) != 0 {
+			t.Fatalf("foreground watcher launched a resident child: %q, %v", children, err)
+		}
+		result := stopLinuxFixtureWatch(t, watch)
+		if result.Data.SyncResult == nil || len(result.Data.SyncResult.Watch) != 1 ||
+			result.Data.SyncResult.Watch[0].CompletedPasses != 1 {
+			t.Fatalf("an earlier watch retained ownership after teardown: %+v", result.Data.SyncResult)
+		}
+	}
+	fixture.mu.Lock()
+	logins := fixture.watching.logins
+	fixture.mu.Unlock()
+	if logins < cycles || logins > cycles*2 {
+		t.Fatalf("%d watch cycles initiated %d authenticated sessions", cycles, logins)
+	}
+}
+
+func TestLinuxMirrorWatchUsesSystemdSupervisorCredentials(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_SYSTEMD_WATCH") != "1" {
+		t.Skip("a native systemd user-manager fixture was not requested")
+	}
+	root, fixture, _, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1)}
+	fixture.mu.Lock()
+	fixture.watching = idle
+	fixture.mu.Unlock()
+	binary, args, environment := linuxFixtureWatchInvocation(t, root, account)
+	unit := "mailcli-watch-fixture-" + filepath.Base(root)
+	key := filepath.Join(root, "supervisor", "fixture-vault-identity")
+	for range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		parameters := []string{"--user", "--wait", "--pipe", "--collect", "--quiet", "--unit=" + unit,
+			"--property=LoadCredential=fixture-vault-identity:" + key,
+			"--property=UnsetEnvironment=DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS"}
+		for _, value := range environment {
+			parameters = append(parameters, "--setenv="+value)
+		}
+		parameters = append(append(parameters, "--", binary), args...)
+		process := exec.CommandContext(ctx, "systemd-run", parameters...)
+		stop := func() error {
+			stopContext, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stopCancel()
+			return exec.CommandContext(stopContext, "systemctl", "--user", "stop", unit+".service").Run()
+		}
+		watch := startLinuxFixtureWatchProcess(t, process, cancel, stop)
+		t.Cleanup(func() {
+			// A failed assertion must release only this transient fixture.
+			_ = stop()
+		})
+		awaitLinuxWatchFixture(t, watch, idle.idleReady)
+		if result := stopLinuxFixtureWatch(t, watch); result.Data.SyncResult == nil || !result.Data.SyncResult.Triggered {
+			t.Fatal("supervised watch could not unlock and synchronize after service restart")
+		}
+	}
+}
+
+func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
+	root, fixture, run, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	fixture.mu.Lock()
+	before := fixture.requests
+	fixture.mu.Unlock()
+	local := offlineLinuxJSON(t, root, filepath.Join(root, "mirror-ca.pem"), 0, true, "doctor", "--account", account, "--diagnostics")
+	fixture.mu.Lock()
+	afterLocal := fixture.requests
+	fixture.mu.Unlock()
+	if before != afterLocal || !local.OK || len(local.Data.Timings) != 1 ||
+		!hasLinuxDoctorCheck(local, "mirror", "pass") || !hasLinuxDoctorCheck(local, "tls_trust", "pass") {
+		t.Fatalf("local diagnostics were incomplete or used the provider: %d -> %d, %+v", before, afterLocal, local.Data.Checks)
+	}
+	live := run(0, nil, "doctor", "--account", account, "--live", "--diagnostics")
+	fixture.mu.Lock()
+	afterLive := fixture.requests
+	fixture.mu.Unlock()
+	id, err := mailref.DecodeAccount(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterLive == afterLocal || !hasLinuxDoctorCheck(live, "account/"+id.AccountID+"/imap", "pass") ||
+		len(live.Data.Timings) != 2 {
+		t.Fatalf("live readiness did not distinguish the receiving leg: %+v", live.Data.Checks)
+	}
+	empty := t.TempDir()
+	unconfigured := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", empty, filepath.Join(root, "mirror-ca.pem"), nil, nil, 1, time.Minute, nil,
+		"doctor", "--json")
+	if !hasLinuxDoctorCheck(unconfigured, "accounts", "fail") || !hasLinuxDoctorCheck(unconfigured, "mirror", "skip") {
+		t.Fatalf("unconfigured local profile diagnostics did not explain the missing setup: %+v", unconfigured.Data.Checks)
+	}
+	noRoots := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, filepath.Join(root, "missing-ca.pem"), nil, nil, 1, time.Minute, nil,
+		"doctor", "--account", account, "--json")
+	if !hasLinuxDoctorCheck(noRoots, "tls_trust", "fail") {
+		t.Fatal("the local diagnostic did not report the missing CA bundle")
+	}
+	paths := statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli"),
+		State: filepath.Join(root, "state", "mailcli"), Cache: filepath.Join(root, "cache", "mailcli")}
+	profiles := accounts.NewStore(paths)
+	catalog, err := profiles.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(id.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserve := uint64(1 << 50)
+	profile.MailboxPolicy.FreeSpaceReserveBytes = &reserve
+	profile.MailboxPolicy.MaximumStoredBytes = 1
+	if _, err := profiles.Upsert(t.Context(), profile, profile.Revision); err != nil {
+		t.Fatal(err)
+	}
+	limited := run(1, nil, "doctor", "--account", account)
+	prefix := "account/" + id.AccountID + "/"
+	if !hasLinuxDoctorCheck(limited, prefix+"disk", "fail") || !hasLinuxDoctorCheck(limited, prefix+"source_budget", "warn") {
+		t.Fatalf("doctor missed the exhausted local storage budget: %+v", limited.Data.Checks)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	missing := run(1, nil, "doctor", "--account", account, "--live")
+	if !slices.ContainsFunc(missing.Data.Checks, func(check mail.Check) bool {
+		return check.Name == prefix+"imap" && check.Status == "fail" && check.Code == "account_credential_unlock_required"
+	}) {
+		t.Fatalf("live doctor did not identify the unavailable key: %+v", missing.Data.Checks)
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	if fixture.requests != afterLive {
+		t.Fatal("a local doctor or missing unlock key reached the configured provider")
+	}
+}
+
+func hasLinuxDoctorCheck(value envelope, name, status string) bool {
+	return slices.ContainsFunc(value.Data.Checks, func(check mail.Check) bool {
+		return check.Name == name && check.Status == status
+	})
+}
+
+func linuxFixtureAccountRef(t *testing.T, reference string) string {
+	t.Helper()
+	message, err := mailref.DecodeMessage(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := mailref.EncodeAccount(message.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return account
+}
+
+type linuxFixtureWatchProcess struct {
+	process *exec.Cmd
+	output  bytes.Buffer
+	stderr  bytes.Buffer
+	done    chan error
+	stop    func() error
+}
+
+func startLinuxFixtureWatch(t *testing.T, root, account string) *linuxFixtureWatchProcess {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	binary, args, environment := linuxFixtureWatchInvocation(t, root, account)
+	process := exec.CommandContext(ctx, binary, args...)
+	process.Env = append(slices.DeleteFunc(os.Environ(), func(value string) bool {
+		key, _, _ := strings.Cut(value, "=")
+		return key == "DISPLAY" || key == "WAYLAND_DISPLAY" || key == "DBUS_SESSION_BUS_ADDRESS"
+	}), environment...)
+	return startLinuxFixtureWatchProcess(t, process, cancel, func() error { return process.Process.Signal(syscall.SIGTERM) })
+}
+
+func linuxFixtureWatchInvocation(t *testing.T, root, account string) (string, []string, []string) {
+	t.Helper()
+	binary := os.Getenv("MAILCLI_TEST_MIRROR_BINARY")
+	args := []string{"sync", "--watch", "--account", account, "--json"}
+	if binary == "" {
+		var err error
+		binary, err = os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = append([]string{"-test.run=^TestMirrorCLIProcess$", "--"}, args...)
+	}
+	return binary, args, []string{"MAILCLI_TEST_ACCOUNT_CHILD=1",
+		"SSL_CERT_FILE=" + filepath.Join(root, "mirror-ca.pem"), "SSL_CERT_DIR=" + filepath.Join(root, "no-host-certs"),
+		"XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_DATA_HOME=" + filepath.Join(root, "data"),
+		"XDG_STATE_HOME=" + filepath.Join(root, "state"), "XDG_CACHE_HOME=" + filepath.Join(root, "cache")}
+}
+
+func startLinuxFixtureWatchProcess(t *testing.T, process *exec.Cmd, cancel context.CancelFunc, stop func() error) *linuxFixtureWatchProcess {
+	t.Helper()
+	watch := &linuxFixtureWatchProcess{process: process, done: make(chan error, 1), stop: stop}
+	process.Stdout, process.Stderr = &watch.output, &watch.stderr
+	if err := process.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	go func() {
+		watch.done <- process.Wait()
+		close(watch.done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-watch.done
+	})
+	return watch
+}
+
+func awaitLinuxWatchFixture(t *testing.T, watch *linuxFixtureWatchProcess, event <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-event:
+	case err := <-watch.done:
+		t.Fatalf("watch exited before the fixture event: %v (%s %s)", err, &watch.output, &watch.stderr)
+	case <-time.After(7 * time.Second):
+		t.Fatal("watch did not reach the expected protocol boundary")
+	}
+}
+
+func stopLinuxFixtureWatch(t *testing.T, watch *linuxFixtureWatchProcess) envelope {
+	t.Helper()
+	if err := watch.stop(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-watch.done:
+		if err != nil {
+			t.Fatalf("watch did not stop cleanly: %v (%s %s)", err, &watch.output, &watch.stderr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watch exceeded the five-second shutdown target")
+	}
+	var result envelope
+	if err := json.Unmarshal(watch.output.Bytes(), &result); err != nil || !result.OK {
+		t.Fatalf("watch output after shutdown was not one success envelope: %v (%s)", err, &watch.output)
+	}
+	if strings.Contains(watch.output.String(), mirrorFixturePassword) || strings.Contains(watch.stderr.String(), mirrorFixturePassword) {
+		t.Fatal("watch exposed a credential value")
+	}
+	return result
+}

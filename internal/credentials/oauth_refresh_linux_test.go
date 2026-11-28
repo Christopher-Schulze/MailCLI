@@ -28,6 +28,36 @@ import (
 
 const fixtureOAuthInitialRefresh = "synthetic-initial-refresh-value"
 
+func TestVaultOAuthDeferralRetainsTheSameReadyGrant(t *testing.T) {
+	paths := fixtureOAuthPaths(t.TempDir())
+	recipient, identity, err := GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := RecipientKeys(identity, recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := NewVault(paths, keys)
+	profile, slot := fixtureBoundOAuthCredential(t, paths, vault, accounts.CredentialVault)
+	_, err = refreshOAuth(t.Context(), paths, vault, profile, slot, false, matchesOAuthFixture,
+		func(_ context.Context, token string) (*oauth2.Token, error) {
+			if token != fixtureOAuthInitialRefresh {
+				t.Fatal("the deferred exchange received the wrong grant")
+			}
+			return nil, &mailoauth.Error{Code: mailoauth.CodeRefreshDeferred, Message: "fixture definitive throttle"}
+		})
+	var deferred *mailoauth.Error
+	if !errors.As(err, &deferred) || deferred.Code != mailoauth.CodeRefreshDeferred {
+		t.Fatalf("credential store converted a definitive deferral into uncertainty: %v", err)
+	}
+	record, err := vault.Read(t.Context(), slot, false)
+	if err != nil || record.Revision != 3 || record.Value.OAuth.RefreshState != oauthRefreshReady ||
+		record.Value.OAuth.RefreshToken != fixtureOAuthInitialRefresh {
+		t.Fatalf("the pending marker did not settle back to the same grant: %v", err)
+	}
+}
+
 func TestVaultOAuthRefreshRejectsUnapprovedEndpointBeforeRequest(t *testing.T) {
 	profile := testAccount(t)
 	profile.IMAP.AuthMethod = accounts.AuthOAuth

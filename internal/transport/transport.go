@@ -8,6 +8,7 @@ import (
 	stdmail "net/mail"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // SubmitConfig carries one SMTP submission target with credentials.
@@ -28,6 +29,7 @@ type ImapConfig struct {
 	Password        string
 	AccessToken     string
 	OAuthRevision   uint64
+	OAuthExpiry     time.Time
 	RequireStartTLS bool
 	ProfileID       string
 	ProfileRevision uint64

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -234,12 +235,14 @@ func TestMirrorCLIProcess(t *testing.T) {
 	if delimiter < 0 {
 		t.Fatal("fixture command delimiter missing")
 	}
-	ctx := WithLinuxMirror(context.Background(), func(ctx context.Context, paths statepaths.Paths, write bool) (LinuxMirrorBackend, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx = WithLinuxMirror(ctx, func(ctx context.Context, paths statepaths.Paths, write bool) (LinuxMirrorBackend, error) {
 		return mailstore.OpenLinuxMirrorForCommand(ctx, paths, write)
 	}, mailstore.LinuxMirrorErrorCode)
 	gateway := mailstore.NewLinuxReadGateway(ConfigureLinuxReadTransport)
 	send, closeSend := NewLinuxSendTransport()
 	code := Run(ctx, mail.NewServiceWithReadTransport(gateway, send), os.Args[delimiter+1:], os.Stdout, os.Stderr)
+	stop()
 	if err := errors.Join(gateway.Close(), closeSend()); err != nil {
 		t.Fatal(err)
 	}
@@ -522,6 +525,7 @@ type linuxMirrorFixture struct {
 	pause        *mirrorFixturePause
 	mutations    *mirrorFixtureMutations
 	sending      *mirrorFixtureSending
+	watching     *mirrorFixtureWatch
 }
 
 type mirrorFixtureSending struct {
@@ -529,6 +533,16 @@ type mirrorFixtureSending struct {
 	failAppend      bool
 	loseAppend      bool
 	beforeAppendAck func() error
+}
+
+type mirrorFixtureWatch struct {
+	idleReady  chan struct{}
+	idleChange chan struct{}
+	logins     int
+	authReject bool
+	listFails  int
+	lists      []time.Time
+	rawPause   *mirrorFixturePause
 }
 
 type mirrorFixtureMutations struct {
@@ -656,6 +670,9 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 	if fixture.mutations != nil && fixture.mutations.condstore {
 		capabilities += " CONDSTORE"
 	}
+	if fixture.watching != nil && fixture.watching.idleReady != nil {
+		capabilities += " IDLE"
+	}
 	fixture.mu.Unlock()
 	if _, err := fmt.Fprintf(writer, "* OK [CAPABILITY %s] fixture\r\n", capabilities); err != nil {
 		return err
@@ -684,10 +701,34 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			if args != fmt.Sprintf("%q %q", "reader", mirrorFixturePassword) {
 				return errors.New("fixture received the wrong credentials")
 			}
+			fixture.mu.Lock()
+			reject := false
+			if fixture.watching != nil {
+				fixture.watching.logins++
+				reject = fixture.watching.authReject
+			}
+			fixture.mu.Unlock()
+			if reject {
+				if _, err := fmt.Fprintf(writer, "%s NO [AUTHENTICATIONFAILED] fixture revoked the login\r\n", tag); err != nil {
+					return err
+				}
+				if err := writer.Flush(); err != nil {
+					return err
+				}
+				continue
+			}
 		case "LIST":
 			fixture.mu.Lock()
 			partial := fixture.partialList
 			fixture.partialList = false
+			throttled := false
+			if watch := fixture.watching; watch != nil {
+				watch.lists = append(watch.lists, time.Now())
+				if watch.listFails > 0 {
+					watch.listFails--
+					throttled = true
+				}
+			}
 			trash := fixture.mutations != nil
 			duplicateTrash := trash && fixture.mutations.duplicate
 			drafts := fixture.boxes["Drafts"] != nil
@@ -696,6 +737,15 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 				sent = fixture.mutations.sentName
 			}
 			fixture.mu.Unlock()
+			if throttled {
+				if _, err := fmt.Fprintf(writer, "%s NO [UNAVAILABLE] fixture deferred the catalog\r\n", tag); err != nil {
+					return err
+				}
+				if err := writer.Flush(); err != nil {
+					return err
+				}
+				continue
+			}
 			if partial {
 				if _, err := fmt.Fprintf(writer, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n%s NO partial catalog\r\n", tag); err != nil {
 					return err
@@ -738,6 +788,8 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			err = fixture.writeSelection(writer, selected, modifier)
 		case "FETCH":
 			err = fixture.writeInventory(writer, selected, args)
+		case "IDLE":
+			err = fixture.serveMirrorIdle(reader, writer, selected)
 		case "SEARCH":
 			err = fixture.writeSentSearch(writer, selected, args, false)
 		case "APPEND":
@@ -776,6 +828,46 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 		if err := writer.Flush(); err != nil {
 			return err
 		}
+	}
+}
+
+func (fixture *linuxMirrorFixture) serveMirrorIdle(reader *bufio.Reader, writer *bufio.Writer, selected string) error {
+	fixture.mu.Lock()
+	watch := fixture.watching
+	fixture.mu.Unlock()
+	if watch == nil || watch.idleReady == nil || selected != "INBOX" {
+		return errors.New("unexpected fixture IMAP IDLE")
+	}
+	if _, err := fmt.Fprint(writer, "+ fixture idle\r\n"); err != nil {
+		return err
+	}
+	if err := writer.Flush(); err != nil {
+		return err
+	}
+	results := make(chan error, 1)
+	go func() {
+		line, err := reader.ReadString('\n')
+		if err == nil && line != "DONE\r\n" {
+			err = errors.New("fixture IDLE continuation was not terminated with DONE")
+		}
+		results <- err
+	}()
+	select {
+	case watch.idleReady <- struct{}{}:
+	default:
+	}
+	select {
+	case err := <-results:
+		return err
+	case <-watch.idleChange:
+		count := len(fixture.snapshot("INBOX").messages)
+		if _, err := fmt.Fprintf(writer, "* %d EXISTS\r\n", count); err != nil {
+			return err
+		}
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+		return <-results
 	}
 }
 
@@ -897,14 +989,23 @@ func (fixture *linuxMirrorFixture) writeSource(writer *bufio.Writer, name, args 
 		fixture.bodies++
 		cut := fixture.truncateNext
 		fixture.truncateNext = false
+		var pause *mirrorFixturePause
+		if fixture.watching != nil {
+			pause, fixture.watching.rawPause = fixture.watching.rawPause, nil
+		}
 		fixture.mu.Unlock()
 		literal := item.source[offset : offset+min(count, len(item.source)-offset)]
 		if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d BODY[]<%d> {%s}\r\n", index+1, uid, offset, strconv.Itoa(len(literal))); err != nil {
 			return err
 		}
-		if cut {
+		if cut || pause != nil {
 			_, err := writer.WriteString(literal[:1])
-			return errors.Join(fixtureInterruptedRaw, err, writer.Flush())
+			flushErr := writer.Flush()
+			if pause != nil {
+				close(pause.ready)
+				<-pause.release
+			}
+			return errors.Join(fixtureInterruptedRaw, err, flushErr)
 		}
 		_, err := fmt.Fprintf(writer, "%s)\r\n", literal)
 		return err

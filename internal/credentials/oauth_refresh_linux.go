@@ -18,6 +18,7 @@ import (
 type OAuthAccess struct {
 	Token    string
 	Revision uint64
+	Expiry   time.Time
 }
 
 // RefreshOAuth serializes an exchange for one bound private slot. It uses a
@@ -122,10 +123,17 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 	defer cancel()
 	if refreshErr != nil {
 		var rejected *mailoauth.Error
-		if errors.As(refreshErr, &rejected) && (rejected.Code == mailoauth.CodeReauthorizationRequired || rejected.Code == mailoauth.CodeDenied) {
-			grant.RefreshState = oauthRefreshInvalid
-			if _, err := backend.Replace(commitCtx, slot, pending.Revision, Value{OAuth: &grant}, false); err == nil {
-				return OAuthAccess{}, refreshErr
+		if errors.As(refreshErr, &rejected) {
+			switch rejected.Code {
+			case mailoauth.CodeReauthorizationRequired, mailoauth.CodeDenied:
+				grant.RefreshState = oauthRefreshInvalid
+			case mailoauth.CodeRefreshDeferred:
+				grant.RefreshState = oauthRefreshReady
+			}
+			if grant.RefreshState != oauthRefreshPending {
+				if _, err := backend.Replace(commitCtx, slot, pending.Revision, Value{OAuth: &grant}, false); err == nil {
+					return OAuthAccess{}, refreshErr
+				}
 			}
 		}
 		return OAuthAccess{}, refreshUncertain()
@@ -144,7 +152,7 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 	if err := ctx.Err(); err != nil {
 		return OAuthAccess{}, err
 	}
-	return OAuthAccess{Token: token.AccessToken, Revision: updated.Revision}, nil
+	return OAuthAccess{Token: token.AccessToken, Revision: updated.Revision, Expiry: token.Expiry}, nil
 }
 
 func refreshUncertain() error {
