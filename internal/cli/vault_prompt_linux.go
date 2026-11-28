@@ -1,0 +1,82 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"mailcli/internal/credentials"
+)
+
+// Keep the passphrase limit below the Linux canonical line buffer. A line
+// truncated by the terminal can then never be accepted as a passphrase.
+const maximumVaultTerminalPassphraseBytes = 1024
+
+func readInteractiveVaultKeys(ctx context.Context, confirm bool) (keys credentials.VaultKeys, resultErr error) {
+	if err := ctx.Err(); err != nil {
+		return credentials.VaultKeys{}, err
+	}
+	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return credentials.VaultKeys{}, credentials.ErrUnlockRequired
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, terminal.Close())
+		if resultErr != nil {
+			keys = credentials.VaultKeys{}
+		}
+	}()
+	return readVaultKeysFromTerminal(ctx, terminal, os.Stderr, confirm)
+}
+
+func readVaultKeysFromTerminal(ctx context.Context, terminal *os.File, diagnostics io.Writer, confirm bool) (keys credentials.VaultKeys, resultErr error) {
+	restore, err := prepareLinuxPasswordTerminal(int(terminal.Fd()))
+	if err != nil {
+		return credentials.VaultKeys{}, err
+	}
+	if restore == nil {
+		return credentials.VaultKeys{}, credentials.ErrUnlockRequired
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, restore())
+		if resultErr != nil {
+			keys = credentials.VaultKeys{}
+		}
+	}()
+	read := func(prompt string) ([]byte, error) {
+		if _, err := fmt.Fprint(diagnostics, prompt); err != nil {
+			return nil, err
+		}
+		line, err := readProtectedLine(ctx, terminal)
+		_, writeErr := fmt.Fprintln(diagnostics)
+		if err := errors.Join(err, writeErr); err != nil {
+			clear(line)
+			return nil, err
+		}
+		line = bytes.TrimSuffix(line, []byte("\n"))
+		if len(line) > maximumVaultTerminalPassphraseBytes {
+			clear(line)
+			return nil, errors.New("terminal vault passphrase exceeds the 1024-byte limit")
+		}
+		return line, nil
+	}
+	passphrase, err := read("Vault passphrase: ")
+	if err != nil {
+		return credentials.VaultKeys{}, err
+	}
+	defer clear(passphrase)
+	if confirm {
+		repeated, err := read("Repeat vault passphrase: ")
+		if err != nil {
+			return credentials.VaultKeys{}, err
+		}
+		defer clear(repeated)
+		if !bytes.Equal(passphrase, repeated) {
+			return credentials.VaultKeys{}, errors.New("vault passphrases do not match")
+		}
+	}
+	return credentials.PassphraseKeys(string(passphrase))
+}

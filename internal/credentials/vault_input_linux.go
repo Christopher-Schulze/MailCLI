@@ -1,0 +1,150 @@
+package credentials
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"filippo.io/age"
+	"golang.org/x/sys/unix"
+)
+
+const maximumIdentityBytes = 4096
+
+var ErrUnsafeUnlockSource = errors.New("vault unlock source must be a private credential file or dedicated inherited descriptor")
+
+// ServiceKeysFromFD takes ownership of an explicitly supplied descriptor.
+func ServiceKeysFromFD(ctx context.Context, descriptor int, recipient string) (VaultKeys, error) {
+	if descriptor < 3 {
+		return VaultKeys{}, ErrUnsafeUnlockSource
+	}
+	file := os.NewFile(uintptr(descriptor), "vault identity")
+	if file == nil {
+		return VaultKeys{}, ErrUnsafeUnlockSource
+	}
+	return loadVaultIdentity(ctx, file, recipient, true)
+}
+
+// ServiceKeysFromDirectory reads a named identity in the supervisor's
+// credentials directory. The environment names the directory, never the key.
+func ServiceKeysFromDirectory(ctx context.Context, name, recipient string) (VaultKeys, error) {
+	directory := os.Getenv("CREDENTIALS_DIRECTORY")
+	if directory == "" {
+		return VaultKeys{}, ErrUnlockRequired
+	}
+	if !filepath.IsAbs(directory) || name == "" || len(name) > 128 ||
+		name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsRune(name, 0) {
+		return VaultKeys{}, ErrUnsafeUnlockSource
+	}
+	root, err := unix.Open(directory, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return VaultKeys{}, ErrUnsafeUnlockSource
+	}
+	var status unix.Stat_t
+	if err := unix.Fstat(root, &status); err != nil || status.Mode&0o077 != 0 || !privateIdentityOwner(status.Uid) {
+		return VaultKeys{}, errors.Join(ErrUnsafeUnlockSource, unix.Close(root))
+	}
+	fd, err := unix.Openat(root, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	closeErr := unix.Close(root)
+	if err != nil {
+		return VaultKeys{}, errors.Join(ErrUnsafeUnlockSource, closeErr)
+	}
+	if closeErr != nil {
+		return VaultKeys{}, errors.Join(ErrUnsafeUnlockSource, closeErr, unix.Close(fd))
+	}
+	return loadVaultIdentity(ctx, os.NewFile(uintptr(fd), "supervised vault identity"), recipient, false)
+}
+
+func privateIdentityOwner(uid uint32) bool {
+	return uid == 0 || uid == uint32(os.Geteuid())
+}
+
+func loadVaultIdentity(ctx context.Context, file *os.File, recipient string, allowPipe bool) (keys VaultKeys, resultErr error) {
+	defer func() {
+		resultErr = errors.Join(resultErr, file.Close())
+		if resultErr != nil {
+			keys = VaultKeys{}
+		}
+	}()
+	fd := int(file.Fd())
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
+		return VaultKeys{}, ErrUnsafeUnlockSource
+	}
+	var status unix.Stat_t
+	if err := unix.Fstat(fd, &status); err != nil {
+		return VaultKeys{}, ErrUnsafeUnlockSource
+	}
+	switch status.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		if status.Mode&0o077 != 0 || !privateIdentityOwner(status.Uid) || status.Nlink != 1 ||
+			status.Size < 1 || status.Size > maximumIdentityBytes {
+			return VaultKeys{}, ErrUnsafeUnlockSource
+		}
+	case unix.S_IFIFO:
+		if !allowPipe {
+			return VaultKeys{}, ErrUnsafeUnlockSource
+		}
+	default:
+		return VaultKeys{}, ErrUnsafeUnlockSource
+	}
+	raw, err := readProtectedDescriptor(ctx, fd)
+	if err != nil {
+		return VaultKeys{}, err
+	}
+	defer clear(raw)
+	identities, err := age.ParseIdentities(bytes.NewReader(raw))
+	if err != nil || len(identities) != 1 {
+		return VaultKeys{}, ErrVaultAuthentication
+	}
+	identity, ok := identities[0].(*age.X25519Identity)
+	if !ok {
+		return VaultKeys{}, ErrVaultAuthentication
+	}
+	return recipientKeys(identity, recipient)
+}
+
+func readProtectedDescriptor(ctx context.Context, fd int) ([]byte, error) {
+	result := make([]byte, maximumIdentityBytes+1)
+	success := false
+	defer func() {
+		if !success {
+			clear(result)
+		}
+	}()
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN | unix.POLLHUP}}
+	for offset := 0; offset < len(result); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ready, err := unix.Poll(poll, 50)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil || poll[0].Revents&(unix.POLLERR|unix.POLLNVAL) != 0 {
+			return nil, ErrUnsafeUnlockSource
+		}
+		if ready == 0 {
+			continue
+		}
+		n, err := unix.Read(fd, result[offset:])
+		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
+			continue
+		}
+		if err != nil {
+			return nil, ErrUnsafeUnlockSource
+		}
+		if n == 0 {
+			if offset == 0 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			success = true
+			return result[:offset], nil
+		}
+		offset += n
+	}
+	return nil, ErrUnsafeUnlockSource
+}

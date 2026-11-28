@@ -16,7 +16,7 @@ export CGO_ENABLED=0 GOOS=linux GOARCH
 
 go build -mod=readonly ./...
 go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials
-go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
+go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "${TEST_ROOT}"' EXIT

@@ -18,7 +18,7 @@ var (
 	ErrChanged = errors.New("private state identity changed during operation")
 )
 
-// PublicationError means rename completed but durability could not be confirmed.
+// PublicationError means the namespace changed but completion needs observation.
 // Callers must inspect the retained document before retrying an external effect.
 type PublicationError struct{ Err error }
 
