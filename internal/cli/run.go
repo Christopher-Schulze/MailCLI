@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"runtime"
 	"strings"
 	"time"
 
+	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 	"mailcli/internal/transport"
 )
@@ -29,6 +31,17 @@ type envelope struct {
 	Next          *nextAction  `json:"next,omitempty"`
 }
 
+type accountChangeResult struct {
+	Ref               string                     `json:"ref,omitempty"`
+	Revision          uint64                     `json:"revision,omitempty"`
+	State             string                     `json:"state"`
+	Committed         *bool                      `json:"committed,omitempty"`
+	CredentialBackend accounts.CredentialBackend `json:"credential_backend,omitempty"`
+	Readiness         *accounts.Readiness        `json:"readiness,omitempty"`
+	InitialSync       string                     `json:"initial_sync,omitempty"`
+	RetirementPending bool                       `json:"retirement_pending"`
+}
+
 // responseData is the flat per-command payload union. The field set is
 // deliberately one struct: MarshalJSON shadows message/draft/attachments with
 // projected views, and the envelope layer injects cross-cutting fields.
@@ -42,6 +55,7 @@ type responseData struct {
 	Checks                   []mail.Check                 `json:"checks,omitempty"`
 	Timings                  []mail.DiagnosticTiming      `json:"timings,omitempty"`
 	Accounts                 *[]mail.Account              `json:"accounts,omitempty"`
+	AccountChange            *accountChangeResult         `json:"account_change,omitempty"`
 	Complete                 *bool                        `json:"complete,omitempty"`
 	IdentityCoverageComplete *bool                        `json:"identity_coverage_complete,omitempty"`
 	Mailboxes                *[]mail.Mailbox              `json:"mailboxes,omitempty"`
@@ -213,6 +227,9 @@ func draftInspectRecovery(ref string, includeFullView bool) mail.RecoveryGuidanc
 }
 
 func guidanceForResponse(command string, data responseData, err error) mail.OperationGuidance {
+	if guidance, ok := linuxAccountOperationGuidance(command, errorCode(err)); ok {
+		return guidance
+	}
 	guidance := mail.GuidanceForError(command, err)
 	if data.ContentExport != nil {
 		guidance.Phase, guidance.EffectCertainty = mail.OperationPhaseExecution, mail.EffectComplete
@@ -333,6 +350,39 @@ func guidanceForResponse(command string, data responseData, err error) mail.Oper
 	return guidance
 }
 
+func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance, bool) {
+	if runtime.GOOS != "linux" {
+		return mail.OperationGuidance{}, false
+	}
+	result := mail.OperationGuidance{Phase: mail.OperationPhaseValidation, EffectCertainty: mail.EffectNone,
+		Retryability: mail.RetryUserInputRequired, Recovery: mail.RecoveryGuidance{Action: mail.RecoveryCorrect}}
+	switch code {
+	case "account_publication_unknown", "account_credential_publication_unknown", "account_credential_retirement_pending":
+		result.Phase, result.EffectCertainty, result.Retryability = mail.OperationPhaseMutation, mail.EffectUnknown, mail.RetryObserveRequired
+		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryObserve, Command: "accounts.list", Args: []string{"--json"},
+			Instruction: "Inspect the saved account and revision before attempting another configuration change."}
+		if code == "account_credential_retirement_pending" {
+			result.Phase, result.EffectCertainty = mail.OperationPhaseCleanup, mail.EffectPartial
+		}
+	case "account_binding_changed":
+		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryInspect, Command: "accounts.list", Args: []string{"--json"},
+			Instruction: "Read the account revision again before repeating the requested change."}
+	case "account_credential_missing", "account_credential_unlock_required", "account_credential_store_unavailable":
+		result.Recovery.Instruction = "Supply the credential or unlock the saved backend before retrying."
+	case "account_probe_failed":
+		result.Phase = mail.OperationPhaseRead
+		result.Recovery.Instruction = "Use the separate IMAP and SMTP readiness results to correct the endpoints or credentials."
+	case "account_configuration_failed":
+		result.Recovery.Instruction = "Check the account configuration directory and its ownership before retrying."
+	default:
+		return mail.OperationGuidance{}, false
+	}
+	if command != "accounts.list" && command != "accounts.setup" && command != "accounts.remove" && command != "send.setup" {
+		return mail.OperationGuidance{}, false
+	}
+	return result, true
+}
+
 func handoffNeedsReconciliation(result *draftHandoffResult, err error) bool {
 	if result == nil || result.AttemptID == "" || !result.DispatchStarted {
 		return false
@@ -372,8 +422,12 @@ func Run(
 	stderr = trackedStderr
 
 	if contract, _ := commandContractForArgs(args); contract != nil && !commandAvailable(*contract) {
+		message := "command is unavailable on Linux. Run mailcli capabilities for supported commands."
+		if runtime.GOOS != "linux" {
+			message = "standalone account setup and removal require Linux. Run mailcli capabilities for supported commands."
+		}
 		return failCommand(contract.ID, jsonOutput, &commandError{
-			code: "unsupported_platform", message: "command is unavailable on Linux. Run mailcli capabilities for supported commands.",
+			code: "unsupported_platform", message: message,
 		}, stdout, stderr)
 	}
 
@@ -756,6 +810,10 @@ func runCommandFamily(
 
 func writeCommandFamilyUsage(writer io.Writer, family string, choices []string) {
 	if family == "send" {
+		if runtime.GOOS == "linux" {
+			writeFormat(writer, "Usage:\n  mailcli send %s --from <email> [--account <ref>] [--credential-fd <fd>] [--unlock-fd <fd>] [--remove] [--json]\n", strings.Join(choices, "|"))
+			return
+		}
 		writeFormat(
 			writer,
 			"Usage:\n  mailcli send %s --from <email> [--account <ref>] [--credential-account <email>] [--smtp-host <host> --smtp-port <port>] [--imap-host <host> --imap-port <port>] [--remove] [--json]\n\n%s\n",

@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
+
+var linuxDiscoveryCommandIDs = []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.remove", "send.setup"}
 
 func TestLinuxDiscoveryContract(t *testing.T) {
 	var stdout, stderr bytes.Buffer
@@ -34,7 +37,7 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 	for _, command := range full.Commands {
 		ids = append(ids, command.ID)
 	}
-	if !reflect.DeepEqual(ids, []string{"capabilities", "version"}) {
+	if !reflect.DeepEqual(ids, linuxDiscoveryCommandIDs) {
 		t.Fatalf("unexpected Linux commands %v", ids)
 	}
 	if full.Limits.Platform != "linux" || full.Limits.Architecture != runtime.GOARCH ||
@@ -61,7 +64,7 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 
 func TestLinuxRejectsUnavailableCommandsBeforeDispatch(t *testing.T) {
 	for _, contract := range commandContracts {
-		if contract.ID == "capabilities" || contract.ID == "version" {
+		if slices.Contains(linuxDiscoveryCommandIDs, contract.ID) {
 			continue
 		}
 		t.Run(contract.ID, func(t *testing.T) {

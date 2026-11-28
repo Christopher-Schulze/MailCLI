@@ -66,9 +66,12 @@ type Client struct {
 }
 
 type sessionIdentity struct {
-	host     string
-	port     int
-	username string
+	host            string
+	port            int
+	username        string
+	requireStartTLS bool
+	profileID       string
+	profileRevision uint64
 }
 
 type accountSessionPool struct {
@@ -199,7 +202,10 @@ func (c *Client) PoolStats() PoolStats {
 }
 
 func sessionKey(cfg transport.ImapConfig) sessionIdentity {
-	return sessionIdentity{host: cfg.Host, port: cfg.Port, username: cfg.Username}
+	return sessionIdentity{
+		host: cfg.Host, port: cfg.Port, username: cfg.Username, requireStartTLS: cfg.RequireStartTLS,
+		profileID: cfg.ProfileID, profileRevision: cfg.ProfileRevision,
+	}
 }
 
 func nextCredentialGeneration(generation uint64) uint64 {

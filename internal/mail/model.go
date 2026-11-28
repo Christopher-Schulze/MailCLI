@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"time"
+
+	"mailcli/internal/accounts"
 )
 
 const (
@@ -113,9 +115,18 @@ type Account struct {
 	// State is "ok" or "degraded"; degraded accounts carry a reason and
 	// keep empty identities rather than breaking the whole listing. The
 	// remediation tells callers how to restore a usable account state.
-	State               string `json:"state"`
-	DegradedReason      string `json:"degraded_reason,omitempty"`
-	DegradedRemediation string `json:"degraded_remediation,omitempty"`
+	State               string             `json:"state"`
+	DegradedReason      string             `json:"degraded_reason,omitempty"`
+	DegradedRemediation string             `json:"degraded_remediation,omitempty"`
+	Linux               *LinuxAccountState `json:"linux,omitempty"`
+}
+
+type LinuxAccountState struct {
+	Revision               uint64                     `json:"revision"`
+	Enabled                bool                       `json:"enabled"`
+	CredentialBackend      accounts.CredentialBackend `json:"credential_backend,omitempty"`
+	Readiness              *accounts.Readiness        `json:"readiness,omitempty"`
+	AmbiguousSenderAliases []string                   `json:"ambiguous_sender_aliases"`
 }
 
 type Mailbox struct {

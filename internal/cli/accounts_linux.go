@@ -1,0 +1,253 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"strings"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/credentials"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/privatefile"
+	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
+)
+
+const (
+	linuxCredentialUnlockRequiredCode     = "account_credential_unlock_required"
+	linuxCredentialStoreUnavailableCode   = "account_credential_store_unavailable"
+	linuxCredentialPublicationUnknownCode = "account_credential_publication_unknown"
+)
+
+func platformAccountCatalog(ctx context.Context, _ *mail.Service) (mail.AccountCatalog, error) {
+	paths, err := statepaths.Default()
+	if err != nil {
+		return mail.AccountCatalog{}, linuxAccountFailure(err)
+	}
+	profiles, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		return mail.AccountCatalog{}, linuxAccountFailure(err)
+	}
+	listing := mail.AccountCatalog{Accounts: make([]mail.Account, 0, len(profiles.Accounts)), Complete: true}
+	for _, profile := range profiles.Accounts {
+		ref, err := mailref.EncodeAccount(profile.ID)
+		if err != nil {
+			return mail.AccountCatalog{}, linuxAccountFailure(err)
+		}
+		ambiguous := make([]string, 0)
+		for _, alias := range profile.SenderAliases {
+			if _, err := profiles.ResolveSender(alias, ""); errors.Is(err, accounts.ErrAmbiguousSender) {
+				ambiguous = append(ambiguous, alias)
+			}
+		}
+		kind := mail.AccountTypeUnknown
+		if profile.IMAP != nil {
+			kind = mail.AccountTypeIMAP
+		}
+		listing.Accounts = append(listing.Accounts, mail.Account{Ref: ref, Name: profile.DisplayName, DisplayName: profile.DisplayName, Type: kind,
+			EmailAddresses: profile.SenderAliases, ConfiguredSenderAliases: profile.SenderAliases, DiscoveredSenderIdentities: []string{},
+			IdentityCoverage:   mail.SenderIdentityCoverage{Source: mail.SenderIdentityCoverageSourceConfigured, State: mail.SenderIdentityCoverageStateConfigured},
+			DirectOpsSupported: profile.Enabled && profile.IMAP != nil && profile.SMTP != nil, DirectOpsReason: mail.DirectOpsReasonBindingHosts,
+			State: "ok", Linux: &mail.LinuxAccountState{Revision: profile.Revision, Enabled: profile.Enabled,
+				CredentialBackend: profile.CredentialBackend, Readiness: profile.Readiness, AmbiguousSenderAliases: ambiguous}})
+	}
+	return listing, nil
+}
+
+func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []string, stdout, stderr io.Writer) int {
+	const command = "accounts.setup"
+	flags := newFlagSet("accounts setup", stderr)
+	input := flags.String("input", "", "versioned nonsecret setup JSON file or - for stdin")
+	accountRef := flags.String("account", "", "existing account ref")
+	expected := flags.Uint64("expected-revision", 0, "expected revision for an existing account")
+	backend := flags.String("credential-store", "auto", "credential backend (auto, secret-service, vault)")
+	mode := flags.String("vault-mode", "", "vault mode (interactive or service)")
+	recipient := flags.String("vault-recipient", "", "public age recipient for a service vault")
+	credentialName := flags.String("vault-credential", "", "supervisor credential name for a service vault")
+	rekey := flags.Bool("rekey-vault", false, "stage new vault encryption before switching the existing profile")
+	jsonOutput := flags.Bool("json", false, "emit JSON without prompting")
+	secretInput := linuxSetupCredentialFlags(flags)
+	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+		return code
+	}
+	options := linuxSetupOptions{requestedBackend: *backend, input: *secretInput, interactive: !*jsonOutput, rekeyVault: *rekey}
+	if *mode != "" || *recipient != "" || *credentialName != "" {
+		options.vault = &accounts.VaultSettings{Mode: accounts.VaultMode(*mode), Recipient: *recipient, CredentialName: *credentialName}
+	}
+	if err := secretInput.validate(); err != nil {
+		return failCommand(command, *jsonOutput, err, stdout, stderr)
+	}
+	selectedBackend := accounts.CredentialBackend(*backend)
+	if *backend != "auto" && selectedBackend != accounts.CredentialSecretService && selectedBackend != accounts.CredentialVault {
+		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "unsupported credential-store selection"}, stdout, stderr)
+	}
+	if (*accountRef == "") != (*expected == 0) {
+		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "existing account setup requires both --account and --expected-revision"}, stdout, stderr)
+	}
+	paths, before, err := loadLinuxSelectedAccount(ctx, *accountRef, *expected)
+	if err != nil {
+		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	document, err := loadLinuxSetupDocument(ctx, *input, before, options.interactive)
+	if err != nil {
+		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	outcome, err := configureLinuxAccount(ctx, paths, before, document, options)
+	return writeLinuxAccountChange(command, "configured", *jsonOutput, outcome, err, stdout, stderr)
+}
+
+func linuxSetupCredentialFlags(flags *flag.FlagSet) *linuxCredentialInput {
+	input := &linuxCredentialInput{}
+	flags.IntVar(&input.shared, "credential-fd", -1, "dedicated descriptor containing the provider password")
+	flags.IntVar(&input.imap, "imap-credential-fd", -1, "dedicated descriptor containing the IMAP password")
+	flags.IntVar(&input.smtp, "smtp-credential-fd", -1, "dedicated descriptor containing the SMTP password")
+	flags.IntVar(&input.unlock, "unlock-fd", -1, "dedicated descriptor containing the service vault identity")
+	flags.IntVar(&input.previousUnlock, "previous-unlock-fd", -1, "separate identity descriptor for the old service vault")
+	return input
+}
+
+func loadLinuxSelectedAccount(ctx context.Context, accountRef string, expected uint64) (statepaths.Paths, accounts.Account, error) {
+	var profile accounts.Account
+	paths, err := statepaths.Default()
+	if err != nil || accountRef == "" {
+		return paths, profile, err
+	}
+	account, err := mailref.DecodeAccount(accountRef)
+	if err != nil {
+		return paths, profile, &commandError{code: "invalid_argument", message: "supply a valid account ref from accounts list"}
+	}
+	catalog, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		return paths, profile, err
+	}
+	profile, err = catalog.Find(account.AccountID)
+	if err == nil && expected != 0 && profile.Revision != expected {
+		return paths, accounts.Account{}, accounts.ErrProfileConflict
+	}
+	return paths, profile, err
+}
+
+func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []string, stdout, stderr io.Writer) int {
+	const command = "accounts.remove"
+	flags := newFlagSet("accounts remove", stderr)
+	ref := flags.String("account", "", "exact account ref")
+	expected := flags.Uint64("expected-revision", 0, "expected profile revision")
+	confirm := flags.Bool("confirm", false, "confirm disabling this account")
+	unlock := flags.Int("unlock-fd", -1, "dedicated descriptor containing the service vault identity")
+	jsonOutput := flags.Bool("json", false, "emit JSON without prompting")
+	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
+		return code
+	}
+	if *ref == "" || !*confirm || (*unlock != -1 && *unlock < 3) {
+		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "account removal requires --account and --confirm and a valid unlock descriptor when supplied"}, stdout, stderr)
+	}
+	paths, before, err := loadLinuxSelectedAccount(ctx, *ref, *expected)
+	if err != nil {
+		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	disabled := before
+	if before.Enabled {
+		disabled.Enabled, disabled.Readiness = false, nil
+		disabled, err = publishLinuxAccount(ctx, accounts.NewStore(paths), disabled, before.Revision, nil, nil, false)
+		if err != nil {
+			return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+		}
+	}
+	var retirement error
+	if before.CredentialBackend != "" {
+		backend, err := openLinuxCredentialBackend(ctx, paths, before, *unlock, !*jsonOutput, false)
+		retirement = errors.Join(err, retireLinuxCredentialSlots(ctx, backend, before, disabled, !*jsonOutput))
+	}
+	return writeLinuxAccountChange(command, "disabled", *jsonOutput,
+		linuxSetupOutcome{profile: disabled, committed: true, retirement: retirement}, nil, stdout, stderr)
+}
+
+func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome linuxSetupOutcome, err error, stdout, stderr io.Writer) int {
+	result := accountChangeResult{State: state, Committed: &outcome.committed, Readiness: outcome.profile.Readiness,
+		CredentialBackend: outcome.profile.CredentialBackend, RetirementPending: outcome.retirement != nil}
+	if !outcome.committed {
+		result.State = "uncommitted"
+	}
+	if errorCode(err) == "account_publication_unknown" {
+		result.State, result.Committed = "publication_unknown", nil
+	}
+	if outcome.committed {
+		ref, encodeErr := mailref.EncodeAccount(outcome.profile.ID)
+		if encodeErr != nil {
+			return failCommand(command, jsonOutput, linuxAccountFailure(encodeErr), stdout, stderr)
+		}
+		result.Ref, result.Revision = ref, outcome.profile.Revision
+		if result.Readiness != nil && result.Readiness.IMAP.State == accounts.LegReady {
+			result.InitialSync = "pending"
+		}
+	}
+	data := responseData{AccountChange: &result}
+	if command == "send.setup" && outcome.committed {
+		action := "stored"
+		if state == "credential_removed" {
+			action = "removed"
+		}
+		data.SendSetup = &sendSetupResult{Account: outcome.profile.PrimarySender, AccountRef: result.Ref, Action: action}
+		if outcome.profile.SMTP != nil {
+			data.SendSetup.CredentialAccount = outcome.profile.SMTP.Username
+		}
+	}
+	if err != nil {
+		return failCommandWithData(command, jsonOutput, data, linuxAccountFailure(err), stdout, stderr)
+	}
+	if outcome.retirement != nil {
+		return failCommandWithData(command, jsonOutput, data, &commandError{code: "account_credential_retirement_pending",
+			message: "account change committed; inspect the saved account before retrying credential retirement"}, stdout, stderr)
+	}
+	if jsonOutput {
+		return writeSuccess(stdout, command, data)
+	}
+	writeFormat(stdout, "%s\t%s\trevision %d\n", result.Ref, result.State, result.Revision)
+	if result.CredentialBackend != "" {
+		writeFormat(stdout, "Credential storage: %s\n", result.CredentialBackend)
+	}
+	if result.Readiness != nil {
+		writeFormat(stdout, "IMAP: %s\nSMTP: %s\n", result.Readiness.IMAP.State, result.Readiness.SMTP.State)
+	}
+	if result.InitialSync == "pending" {
+		writeLine(stdout, "Initial sync pending.")
+	}
+	return 0
+}
+
+func linuxAccountFailure(cause error) error {
+	var commandFailure *commandError
+	if errors.As(cause, &commandFailure) {
+		return commandFailure
+	}
+	var publication *privatefile.PublicationError
+	result := &commandError{code: "account_configuration_failed", message: "account configuration could not be read or saved", cause: cause}
+	switch {
+	case errors.As(cause, &publication):
+		result.code, result.message = linuxCredentialPublicationUnknownCode, "credential publication requires inspection before retrying account setup"
+	case errors.Is(cause, accounts.ErrProfileNotFound):
+		result.code, result.message = "account_not_found", "account ref does not exist in this installation"
+	case errors.Is(cause, accounts.ErrProfileConflict):
+		result.code, result.message = "account_binding_changed", "account revision changed; run accounts list and retry against the current revision"
+	case errors.Is(cause, accounts.ErrAmbiguousSender):
+		result.code, result.message = "account_binding_ambiguous", "several accounts own this sender; pass --account"
+	case errors.Is(cause, accounts.ErrInvalidProfile), errors.Is(cause, credentials.ErrUnsafeUnlockSource), errors.Is(cause, credentials.ErrInvalidRecord):
+		result.code, result.message = "invalid_argument", "invalid account profile or protected input"
+	case errors.Is(cause, credentials.ErrUnlockRequired), errors.Is(cause, credentials.ErrVaultAuthentication), errors.Is(cause, credentials.ErrLocked):
+		result.code, result.message = linuxCredentialUnlockRequiredCode, "unlock the configured account credential store and retry"
+	case errors.Is(cause, credentials.ErrNotFound):
+		result.code, result.message = "account_credential_missing", "provide the required provider password through a dedicated descriptor or a terminal"
+	case errors.Is(cause, credentials.ErrServiceUnavailable):
+		result.code, result.message = linuxCredentialStoreUnavailableCode, "the selected credential store is unavailable in this session"
+	case errorCode(cause) == transport.CodeUnsupportedProvider:
+		result.code, result.message = transport.CodeUnsupportedProvider, "configure verified manual endpoints with accounts setup for this email domain"
+	case errors.Is(cause, context.Canceled), errors.Is(cause, context.DeadlineExceeded):
+		result.code, result.message = "operation_failed", "account operation was interrupted"
+	case strings.HasPrefix(errorCode(cause), "invalid_"):
+		result.code, result.message = "invalid_argument", "invalid account configuration"
+	}
+	return result
+}

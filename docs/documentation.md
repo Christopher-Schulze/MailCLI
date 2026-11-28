@@ -124,15 +124,21 @@ All commands share the [Output contract](#output-contract); the selected capabil
 - `sync`: without `--check` ask Mail.app to synchronize; with `--check` compare local and server mailbox identities and counts over IMAP without Mail.app; main flags `--account`, `--check`, `--require-complete`.
   Example: `mailcli sync --check --account ACCOUNT_REF --json`.
   Output: `sync_check` or `sync_result`.
-- `send.setup`: store or remove the per-account app-specific password in the Keychain and create or update account bindings; main flags `--from`, `--account`, `--credential-account`, `--remove`; explicit endpoints use `--smtp-host`, `--smtp-port`, `--imap-host` and `--imap-port`.
+- `send.setup`: store or remove the per-account app-specific password and update the account binding. The main flags are `--from`, `--account`, `--credential-account` and `--remove`. Explicit endpoints use `--smtp-host`, `--smtp-port`, `--imap-host` and `--imap-port`. Linux uses the profile's configured backend and additionally returns `account_change`.
   Example: `mailcli send setup --from me@example.com`.
   Output: `send_setup`, conditional `partial_effects`.
 
 ### Account and mailbox discovery
 
-- `accounts.list`: list enabled accounts with sender identities from a bounded Sent-history scan, `identity_coverage`, and `direct_ops_supported` with `direct_ops_reason`; main flags `--limit`, `--cursor`, `--max-bytes`.
+- `accounts.list`: list accounts and sender identities with `identity_coverage`, `direct_ops_supported` and `direct_ops_reason`. macOS can derive identities from a bounded Sent-history scan. Linux reports configured identities, enabled state, current revision and the saved per-protocol readiness observation. The main flags are `--limit`, `--cursor` and `--max-bytes`.
   Example: `mailcli accounts list --json`.
   Output: `accounts`, `complete`, `identity_coverage_complete`, `page`.
+- `accounts.setup`: configure a standalone Linux account and verify its configured IMAP and SMTP access independently. The main flags are `--input` and the dedicated credential descriptors. Updates require `--account` and `--expected-revision`.
+  Example: `mailcli accounts setup`.
+  Output: `account_change`.
+- `accounts.remove`: disable a standalone Linux account and retire its owned credentials. The main flags are `--account` and `--confirm`.
+  Example: `mailcli accounts remove --account ACCOUNT_REF --confirm --json`.
+  Output: `account_change`.
 - `mailboxes.list`: recursively list mailboxes with stable account-relative paths in account-reference then path order; main flags `--account`, `--limit`, `--cursor`, `--max-bytes`.
   Example: `mailcli mailboxes list --account ACCOUNT_REF --json`.
   Output: `mailboxes`, `page`.
@@ -1166,11 +1172,24 @@ HTML keeps a bounded semantic allowlist, removes active and remote resources and
 The supported product target is macOS on Apple silicon (`darwin/arm64`).
 The verified development host is macOS 15.6.1 with Mail 16.0 build 3826.700.81 and the exact Go version pinned in `go.mod`.
 The Linux development entry point starts without an account, graphical session or session keyring. Build it on Linux with the pinned Go toolchain using `scripts/build/build.sh`, then run `bin/mailcli help` and `bin/mailcli capabilities --json`. Use `GOOS=linux GOARCH=amd64` or `GOOS=linux GOARCH=arm64` to select a cross-build.
-The currently available Linux commands are `version` and `capabilities`, plus help. Known unavailable commands return `unsupported_platform` before opening the store, contacting a provider or launching an editor or compose process. The two visible Apple compose handoff commands are specific to macOS.
+The Linux development build provides help, `version`, `capabilities`, `accounts list`, `accounts setup`, `accounts remove` and `send setup`. Known unavailable commands return `unsupported_platform` before opening the store, contacting a provider or launching an editor or compose process. The two visible Apple compose handoff commands are specific to macOS.
 Run `bash scripts/tests/run-linux-platform-tests.sh` with Go, Bash, jq and a terminal editor on a native Linux development host. The separate manual `linux-platform` GitHub Actions workflow runs this same command on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64) from a fresh checkout.
 Linux storage resolves a `mailcli` subdirectory under each absolute XDG root. Defaults are `~/.config`, `~/.local/share`, `~/.local/state` and `~/.cache`. The account catalog is a versioned `accounts.json` under the config root, bound to the data root's persistent `store-id`. Account entries contain endpoint settings and opaque credential references. Catalog updates require the expected account revision, owner-private files and directories, and local filesystem locking. Discovery does not create these roots.
 The Linux Secret Service adapter uses an existing user session bus owned by the invoking OS user. It opens an encrypted Secret Service session and scopes lookup to opaque account and slot IDs. The record binds authentication to the configured mail endpoints. A missing bus, locked keyring and missing slot are distinct results. Batch use cannot open an unlock prompt. Run the optional integration fixture with `MAILCLI_TEST_SECRET_SERVICE=1 bash scripts/tests/run-linux-platform-tests.sh`, using GNOME Keyring, D-Bus and gdbus as test dependencies. The application adapter uses its linked Go client.
 The Linux file vault keeps age-encrypted records in the user-private data root. Interactive unlock reads a passphrase on a protected terminal. A service can receive a distinct X25519 identity through a dedicated inherited descriptor or a named supervisor credential under `CREDENTIALS_DIRECTORY`. The configured public recipient binds that identity to the expected key. Keep the identity or passphrase separately from ciphertext and from backups of the mail data. Recovery without the unlock material requires entering the account credential again or authorizing the provider again. The vault implementation is linked into the binary.
+
+### Linux account setup
+
+Run `mailcli accounts setup` from a terminal for first setup. MailCLI displays known provider endpoints and also accepts custom IMAP and SMTP hostnames, ports and login names. Either protocol may be omitted. Implicit TLS defaults to IMAP 993 and SMTP 465. Explicit `starttls` defaults to IMAP 143 and SMTP 587. Server certificates must match the configured host and the host CA trust store. A private CA must be installed or made available through the Linux host's normal trust configuration before setup.
+
+For scripted setup, `accounts setup --input FILE --json` reads one nonsecret JSON document. Use `--input -` for JSON on stdin. The document contains `schema_version: 1`, `primary_sender`, and an `imap` or `smtp` object with `host` and optional `port`, `tls_mode` and `username`. Optional `display_name`, `sender_aliases`, `shared_credential` and `mailbox_policy` control local profile metadata. The embedded schema describes the full input. Pass the password through `--credential-fd` or pass separate passwords through `--imap-credential-fd` and `--smtp-credential-fd`, using distinct inherited private descriptors. Each descriptor contains one password with an optional final line ending. The service vault's `--unlock-fd` carries only its private age identity. Alternatively configure a named supervisor credential with `--vault-credential` and set `--vault-recipient` to the corresponding public recipient. JSON invocations do not ask for terminal input.
+
+`--credential-store auto` chooses an available desktop Secret Service at first setup, otherwise the encrypted vault. The saved backend governs later invocations. `accounts list --json` opens no connection or credential and returns profile revision, enabled state, sender ambiguity and timestamped per-protocol readiness. Reconfigure through `accounts setup --account REF --expected-revision REV`. Explicit backend selection migrates the profile after the new slot is verified. `--rekey-vault` stages a new vault slot under a new unlock authority. When the previous service identity also comes from a descriptor, supply it through `--previous-unlock-fd`. The IMAP and SMTP probes each report their own result. SMTP setup uses authentication and closes the session without submitting a message. A working IMAP leg survives a refused SMTP leg. Initial sync reported by this build is pending.
+
+`send setup --from ADDRESS --account REF --remove` retires the account's SMTP credential while retaining valid IMAP access. For a shared slot this stages an IMAP-only slot first. `accounts remove --account REF --confirm` disables online use and retires that profile's credentials. The profile identity, local data and draft/effect evidence stay available. Inspect `data.account_change` and the current `accounts list` revision before handling a publication or retirement error.
+
+### macOS compatibility
+
 The Keychain requires Darwin with CGO; other builds return `keychain_unsupported` for credential operations.
 
 | Operation | Mail.app process required | Remaining platform/data dependency |

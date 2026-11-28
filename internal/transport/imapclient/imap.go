@@ -71,14 +71,18 @@ func (c *Client) dial(ctx context.Context, cfg transport.ImapConfig) (net.Conn, 
 	port := cfg.Port
 	if port == 0 {
 		port = 993
+		if cfg.RequireStartTLS {
+			port = 143
+		}
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 
 	d := c.dialer
 	if d == nil {
-		d = &tls.Dialer{
-			NetDialer: &net.Dialer{Timeout: imapDialTimeout},
-			Config:    c.tlsConfig(host),
+		network := &net.Dialer{Timeout: imapDialTimeout}
+		d = network
+		if !cfg.RequireStartTLS {
+			d = &tls.Dialer{NetDialer: network, Config: c.tlsConfig(host)}
 		}
 	}
 	conn, err := d.DialContext(ctx, "tcp", addr)
@@ -96,7 +100,7 @@ func (c *Client) tlsConfig(host string) *tls.Config {
 		}
 		return cfg
 	}
-	return &tls.Config{ServerName: host}
+	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 }
 
 func (c *Client) readGreeting(ctx context.Context, sess *session) error {
@@ -280,6 +284,7 @@ type session struct {
 	utf8Only          bool
 	capabilitiesKnown bool
 	moveSupported     bool
+	startTLSSupported bool
 	// dirty marks an IO-level failure (read, write, deadline, cancel): the
 	// connection state is no longer trustworthy and the pooled session must
 	// be discarded. Protocol rejections (NO/BAD) do not set it.
@@ -287,7 +292,7 @@ type session struct {
 }
 
 func (sess *session) observeCapabilities(tokens []string) bool {
-	protocol, move, utf8Accept, utf8Only := false, false, false, false
+	protocol, move, utf8Accept, utf8Only, startTLS := false, false, false, false, false
 	for _, token := range tokens {
 		if !validFlagAtom(token) {
 			return false
@@ -299,6 +304,8 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 			protocol, move = true, true
 		case "MOVE":
 			move = true
+		case "STARTTLS":
+			startTLS = true
 		case "UTF8=ACCEPT":
 			utf8Accept = true
 		case "UTF8=ONLY":
@@ -310,6 +317,7 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 	}
 	sess.capabilitiesKnown, sess.moveSupported = true, move
 	sess.utf8Accept, sess.utf8Only = utf8Accept, utf8Only
+	sess.startTLSSupported = startTLS
 	return true
 }
 
@@ -327,6 +335,8 @@ func (c *Client) connect(ctx context.Context, cfg transport.ImapConfig) (*sessio
 	if err != nil {
 		return nil, err
 	}
+	stopCancellation := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancellation()
 	sess := &session{
 		conn: conn,
 		br:   bufio.NewReader(conn),
@@ -341,6 +351,12 @@ func (c *Client) connect(ctx context.Context, cfg transport.ImapConfig) (*sessio
 	if err := c.readGreeting(ctx, sess); err != nil {
 		_ = conn.Close()
 		return nil, err
+	}
+	if cfg.RequireStartTLS {
+		if err := c.startTLS(ctx, sess, cfg.Host); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
 	}
 	if err := c.doLogin(ctx, sess, sess.nextTag(), cfg); err != nil {
 		_ = conn.Close()

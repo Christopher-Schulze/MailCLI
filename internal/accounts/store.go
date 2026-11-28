@@ -124,6 +124,15 @@ func (c Catalog) ResolveSender(address, accountID string) (Account, error) {
 	return match, nil
 }
 
+func (c Catalog) Find(id string) (Account, error) {
+	for _, account := range c.Accounts {
+		if account.ID == id {
+			return account, nil
+		}
+	}
+	return Account{}, ErrProfileNotFound
+}
+
 func emptyCatalog() Catalog {
 	return Catalog{SchemaVersion: catalogVersion, Accounts: []Account{}}
 }

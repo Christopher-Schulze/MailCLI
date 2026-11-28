@@ -2,7 +2,9 @@ package cli
 
 import (
 	"reflect"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 
 	"mailcli/internal/mail"
@@ -40,13 +42,28 @@ var errorCatalog = sync.OnceValue(buildErrorCatalog)
 func buildErrorCatalog() []errorCatalogEntry {
 	allCommands := make([]string, 0, len(commandContracts))
 	for _, contract := range commandContracts {
-		allCommands = append(allCommands, contract.ID)
+		if commandAvailable(contract) {
+			allCommands = append(allCommands, contract.ID)
+		}
 	}
-	entries := make([]errorCatalogEntry, 0, len(errorCodeDefinitions))
-	for _, definition := range errorCodeDefinitions {
+	definitions := errorCodeDefinitions
+	if runtime.GOOS == "linux" {
+		definitions = append(slices.Clone(definitions), linuxAccountErrorDefinitions...)
+	}
+	entries := make([]errorCatalogEntry, 0, len(definitions))
+	for _, definition := range definitions {
 		commands := definition.Commands
 		if slices.Equal(commands, errorScopeAll) {
 			commands = allCommands
+		} else if runtime.GOOS == "linux" {
+			commands = slices.DeleteFunc(slices.Clone(commands), func(command string) bool { return !slices.Contains(allCommands, command) })
+			switch definition.Code {
+			case "account_not_found", "account_binding_changed":
+				commands = append(commands, "accounts.setup", "accounts.remove")
+			}
+			if len(commands) == 0 {
+				continue
+			}
 		}
 		entry := errorCatalogEntry{Code: definition.Code, Meaning: definition.Meaning, Commands: commands}
 		for _, command := range commands {
@@ -61,6 +78,9 @@ func buildErrorCatalog() []errorCatalogEntry {
 			entry.Guidance = append(entry.Guidance, guidance)
 		}
 		entries = append(entries, entry)
+	}
+	if runtime.GOOS == "linux" {
+		slices.SortFunc(entries, func(left, right errorCatalogEntry) int { return strings.Compare(left.Code, right.Code) })
 	}
 	return entries
 }
@@ -91,6 +111,9 @@ var (
 func catalogRecovery(command, code string) *errorCatalogRecovery {
 	fromRuntime := func(recovery mail.RecoveryGuidance) *errorCatalogRecovery {
 		return &errorCatalogRecovery{Action: recovery.Action, Command: recovery.Command, Args: recovery.Args}
+	}
+	if guidance, ok := linuxAccountOperationGuidance(command, code); ok && guidance.Recovery.Command != "" {
+		return fromRuntime(guidance.Recovery)
 	}
 	switch {
 	case code == "draft_revision_conflict":

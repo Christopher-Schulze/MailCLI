@@ -63,6 +63,8 @@ type MailboxPolicy struct {
 
 type Account struct {
 	CredentialBackend CredentialBackend `json:"credential_backend,omitempty"`
+	Vault             *VaultSettings    `json:"vault,omitempty"`
+	Readiness         *Readiness        `json:"readiness,omitempty"`
 	ID                string            `json:"id"`
 	Revision          uint64            `json:"revision"`
 	Enabled           bool              `json:"enabled"`
@@ -113,6 +115,9 @@ func Normalize(account Account) (Account, error) {
 	default:
 		return Account{}, invalid("unsupported credential storage backend")
 	}
+	if err := validateVaultSettings(account.CredentialBackend, account.Vault); err != nil {
+		return Account{}, err
+	}
 	aliases, err := normalizeAliases(account.SenderAliases, account.PrimarySender)
 	if err != nil {
 		return Account{}, err
@@ -139,6 +144,9 @@ func Normalize(account Account) (Account, error) {
 	if account.IMAP != nil && account.SMTP != nil && account.IMAP.CredentialID == account.SMTP.CredentialID &&
 		account.IMAP.AuthMethod != account.SMTP.AuthMethod {
 		return Account{}, invalid("a shared credential identity requires the same authentication method")
+	}
+	if err := validateReadiness(account); err != nil {
+		return Account{}, err
 	}
 	if account.MailboxPolicy.MaximumStoredBytes > maximumJSONInteger ||
 		(account.MailboxPolicy.FreeSpaceReserveBytes != nil && *account.MailboxPolicy.FreeSpaceReserveBytes > maximumJSONInteger) {

@@ -17,7 +17,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"mailcli/internal/transport"
@@ -63,7 +62,7 @@ func New(opts ...Option) *Client {
 }
 
 // Submit sends msg from from to rcpts (deduplicated, order-stable) over
-// SMTP with STARTTLS and AUTH PLAIN.
+// verified TLS with AUTH PLAIN.
 func (c *Client) Submit(ctx context.Context, cfg transport.SubmitConfig, from string, rcpts []string, msg []byte) (transport.SubmitEvidence, error) {
 	return c.SubmitReader(ctx, cfg, from, rcpts, messageID(msg), bytes.NewReader(msg), int64(len(msg)))
 }
@@ -83,76 +82,12 @@ func (c *Client) SubmitReader(ctx context.Context, cfg transport.SubmitConfig, f
 		return evidence, err
 	}
 
-	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
-	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", addr)
+	client, conn, closeSession, err := c.openSession(ctx, cfg, requiresUTF8)
 	if err != nil {
-		return evidence, dialError(ctx, addr, err)
+		return evidence, err
 	}
-	replies := &replyBudgetConn{Conn: conn}
-	conn = replies
-
-	// Abort blocked I/O promptly once ctx is done. Use sync.Once to avoid
-	// double-close races between the context goroutine and client.Close().
-	var closeOnce sync.Once
-	closeConn := func() { closeOnce.Do(func() { _ = conn.Close() }) }
-	defer closeConn()
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			closeConn()
-		case <-done:
-		}
-	}()
-
-	if err := bumpDeadline(conn, ctx); err != nil {
-		return evidence, sessionError(ctx, "greeting", err)
-	}
-	client, err := smtp.NewClient(conn, cfg.Host)
-	if err != nil {
-		closeConn()
-		return evidence, sessionError(ctx, "greeting", err)
-	}
-	defer func() { _ = client.Close() }()
-
-	tlsCfg := c.tlsConfig
-	if tlsCfg == nil {
-		tlsCfg = &tls.Config{ServerName: cfg.Host} // default: verified TLS
-	}
-
-	if err := bumpDeadline(conn, ctx); err != nil {
-		return evidence, sessionError(ctx, "EHLO", err)
-	}
-	if err := client.Hello("localhost"); err != nil {
-		return evidence, sessionError(ctx, "EHLO", err)
-	}
-	if ok, _ := client.Extension("STARTTLS"); !ok {
-		return evidence, &transport.TransportError{Code: transport.CodeSMTPTLSFailed, Message: "server does not advertise STARTTLS"}
-	}
-	if err := bumpDeadline(conn, ctx); err != nil {
-		return evidence, sessionError(ctx, "STARTTLS", err)
-	}
-	replies.remaining = maxStartTLSReplyBytes
-	if err := client.StartTLS(tlsCfg); err != nil {
-		return evidence, startTLSError(ctx, err)
-	}
-	utf8Supported, _ := client.Extension("SMTPUTF8")
+	defer closeSession()
 	eightBitSupported, _ := client.Extension("8BITMIME")
-	if requiresUTF8 && (!utf8Supported || !eightBitSupported) {
-		return evidence, &transport.TransportError{Code: transport.CodeSMTPUTF8Unsupported, Message: "internationalized envelope or MIME headers require SMTPUTF8 and 8BITMIME after STARTTLS"}
-	}
-
-	if err := bumpDeadline(conn, ctx); err != nil {
-		return evidence, sessionError(ctx, "AUTH", err)
-	}
-	auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
-	if err := client.Auth(auth); err != nil {
-		if ctx.Err() != nil {
-			return evidence, timeoutError(ctx, "AUTH")
-		}
-		return evidence, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "AUTH PLAIN rejected", Err: err}
-	}
 
 	if err := bumpDeadline(conn, ctx); err != nil {
 		return evidence, sessionError(ctx, "MAIL", err)

@@ -12,18 +12,22 @@ import (
 
 // SubmitConfig carries one SMTP submission target with credentials.
 type SubmitConfig struct {
-	Host     string
-	Port     int
-	Username string
-	Password string
+	Host        string
+	Port        int
+	Username    string
+	Password    string
+	ImplicitTLS bool
 }
 
 // ImapConfig carries one IMAP mirror target with credentials.
 type ImapConfig struct {
-	Host     string
-	Port     int
-	Username string
-	Password string
+	Host            string
+	Port            int
+	Username        string
+	Password        string
+	RequireStartTLS bool
+	ProfileID       string
+	ProfileRevision uint64
 }
 
 // SubmitEvidence records the deterministic proof of an accepted submission.

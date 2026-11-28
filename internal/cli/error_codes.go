@@ -286,3 +286,14 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"update_url_invalid", "A release URL is malformed.", errorScopeUpdate},
 	{"update_url_invalid_port", "A release URL uses a non-default port.", errorScopeUpdate},
 }
+
+var linuxAccountErrorDefinitions = []errorCodeDefinition{
+	{"account_configuration_failed", "Linux account configuration could not be read or saved.", []string{"accounts.list", "accounts.setup", "accounts.remove", "send.setup"}},
+	{"account_credential_missing", "A configured credential is missing or requires protected provider input.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
+	{"account_credential_unlock_required", "The pinned Linux credential backend requires a valid unlock input.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
+	{"account_credential_store_unavailable", "The pinned Linux credential backend is unavailable in this session.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
+	{"account_credential_publication_unknown", "A staged Linux credential may have been published. The profile requires inspection before retrying.", []string{"accounts.setup", "send.setup"}},
+	{"account_credential_retirement_pending", "The profile update committed and an old owned credential still requires retirement.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
+	{"account_publication_unknown", "The last durable Linux account profile revision must be observed before retrying.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
+	{"account_probe_failed", "Neither configured protocol passed authenticated TLS verification.", []string{"accounts.setup", "send.setup"}},
+}

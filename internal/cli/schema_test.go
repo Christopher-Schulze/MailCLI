@@ -10,6 +10,7 @@ import (
 	gotoken "go/token"
 	"os"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -165,6 +166,23 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 	// Output is derived from actual serializer types and has its own strict
 	// fixture coverage; this test still compares all canonical input metadata.
 	delete(schema, "output")
+	if linuxFlags, exists := schema["linux_flags"]; exists && id == "send.setup" {
+		delete(schema, "linux_flags")
+		if runtime.GOOS == "linux" {
+			var flags, overlay []json.RawMessage
+			if err := json.Unmarshal(schema["flags"], &flags); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(linuxFlags, &overlay); err != nil {
+				t.Fatal(err)
+			}
+			merged, err := json.Marshal(append(flags, overlay...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			schema["flags"] = merged
+		}
+	}
 	if _, projected := projectionTargetForCommand(id); projected {
 		schema["flags"] = projectionFieldMetadata(t, schema["flags"], "--fields")
 	}

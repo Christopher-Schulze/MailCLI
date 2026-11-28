@@ -17,6 +17,7 @@ export CGO_ENABLED=0 GOOS=linux GOARCH
 go build -mod=readonly ./...
 go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials
 go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
+go test -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "${TEST_ROOT}"' EXIT
@@ -32,6 +33,7 @@ if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
       trap "kill ${daemon} 2>/dev/null || true; wait ${daemon} 2>/dev/null || true" EXIT
       gdbus wait --session --timeout 8 org.freedesktop.secrets
       go test -mod=readonly -count=1 -run "^TestSecretServiceNative" ./internal/credentials
+      go test -mod=readonly -count=1 -run "^TestLinuxAccountNativeBackendSwitch$" ./internal/cli
     ' 2>&1
   )" || KEYRING_STATUS=$?
   if grep -Fq 'fixture mail password' <<<"${KEYRING_RESULT}"; then

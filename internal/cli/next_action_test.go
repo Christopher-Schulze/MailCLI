@@ -238,7 +238,11 @@ func TestNextActionGuidanceTruthTable(t *testing.T) {
 }
 
 func TestNextActionEveryPublishedFailureEnvelope(t *testing.T) {
-	for _, command := range publishedCommandSchemaIDs() {
+	for _, contract := range commandContracts {
+		if !commandIsPublished(contract) {
+			continue
+		}
+		command := contract.ID
 		t.Run(command, func(t *testing.T) {
 			args := strings.Split(command, ".")
 			args = append(args, "--unsupported-next-action-test-flag", "--json")

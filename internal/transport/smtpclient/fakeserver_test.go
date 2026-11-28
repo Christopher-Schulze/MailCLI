@@ -36,6 +36,7 @@ type fakeSMTPServer struct {
 	rcpts       []string
 	data        []byte
 	authCalls   int
+	secureAuth  int
 	dataCalls   int
 
 	authUser          string
@@ -44,6 +45,7 @@ type fakeSMTPServer struct {
 	rejectRcpt        string
 	stallGreeting     bool
 	noStartTLS        bool
+	implicitTLS       bool
 	smtpUTF8          bool
 	eightBitMIME      bool
 	utf8BeforeTLSOnly bool
@@ -109,7 +111,10 @@ func (s *fakeSMTPServer) serve() {
 		if err != nil {
 			return
 		}
-		go s.handle(conn, false)
+		if s.implicitTLS {
+			conn = tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{s.tlsCert}})
+		}
+		go s.handle(conn, s.implicitTLS)
 	}
 }
 
@@ -200,6 +205,9 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 		case strings.HasPrefix(upper, "AUTH PLAIN"):
 			s.mu.Lock()
 			s.authCalls++
+			if isTLS {
+				s.secureAuth++
+			}
 			s.mu.Unlock()
 			payload := strings.TrimSpace(cmd[len("AUTH PLAIN"):])
 			decoded, decErr := base64.StdEncoding.DecodeString(payload)

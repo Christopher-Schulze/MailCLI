@@ -23,6 +23,7 @@ type commandContract struct {
 	limitRefs          []string
 	mailService        mailServiceRequirement
 	published          bool
+	linuxOnly          bool
 	requiresSignal     bool
 	requiresMainThread bool
 }
@@ -64,7 +65,10 @@ func commandIsPublished(contract commandContract) bool {
 }
 
 func commandAvailable(contract commandContract) bool {
-	return runtime.GOOS != "linux" || contract.ID == "capabilities" || contract.ID == "version"
+	if runtime.GOOS != "linux" {
+		return !contract.linuxOnly
+	}
+	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" || contract.ID == "send.setup"
 }
 
 func commandNeedsSignalFor(contract commandContract) bool {
@@ -83,6 +87,18 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 	audience := contract.audience
 	if audience == "" {
 		audience = commandAudienceAgent
+	}
+	if runtime.GOOS == "linux" && contract.ID == "accounts.list" {
+		contract.storeDependency, contract.dependencies, contract.limitRefs = "account-config", nil, nil
+		contract.resultStates = []string{"complete"}
+	}
+	if runtime.GOOS == "linux" && contract.ID == "send.setup" {
+		contract.effectClass, contract.storeDependency, contract.limitRefs = "local-write", "account-config", nil
+		contract.dependencies = []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPCredentialWritten},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPCredentialWritten},
+		}
 	}
 	return commandCapability{
 		ID:              contract.ID,
@@ -172,6 +188,22 @@ var commandContracts = []commandContract{
 		resultStates:    []string{"complete", "partial", "bounded_identity_coverage"},
 		mailService:     mailServiceAlwaysRequired,
 		published:       true,
+	},
+	{
+		ID: "accounts.setup", helpDescription: "Configure an account and verify its IMAP and SMTP access",
+		effectClass: "local-write", confirmation: "none", storeDependency: "account-config",
+		dependencies: []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPConfigured},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPConfigured},
+		},
+		resultStates: []string{"configured", "uncommitted"}, linuxOnly: true, published: true, requiresSignal: true,
+	},
+	{
+		ID: "accounts.remove", helpDescription: "Disable an account and retire its owned credentials",
+		effectClass: "local-write", confirmation: "required-flag", storeDependency: "account-config",
+		dependencies: []commandDependency{{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways}},
+		resultStates: []string{"disabled"}, linuxOnly: true, published: true, requiresSignal: true,
 	},
 	{
 		ID: "mailboxes.list", handler: runMailboxesList, helpDescription: "List and resolve exact mailbox paths",
@@ -428,7 +460,7 @@ var commandContracts = []commandContract{
 		requiresSignal: true,
 	},
 	{
-		ID: "send.setup", handler: runSendSetupCommand, helpDescription: "Store or remove app-specific SMTP send credentials",
+		ID: "send.setup", handler: runPlatformSendSetup, helpDescription: "Store or remove app-specific SMTP send credentials",
 		limitRefs:   []string{"supported_providers", "unsupported_provider_code", "provider_support_description"},
 		effectClass: "keychain-write", confirmation: "none",
 		storeDependency: "mail-store-if-no-account",
@@ -574,6 +606,10 @@ func init() {
 			commandContracts[index].handler = runVersionCommand
 		case "accounts.list":
 			commandContracts[index].familyHandler = runAccounts
+		case "accounts.setup":
+			commandContracts[index].handler = runPlatformAccountsSetup
+		case "accounts.remove":
+			commandContracts[index].handler = runPlatformAccountsRemove
 		case "mailboxes.list":
 			commandContracts[index].familyHandler = runMailboxes
 		case "messages.list":

@@ -98,8 +98,9 @@ func sourceErrorCodes(t *testing.T) map[string][]string {
 
 func TestErrorCatalogDeclaresEveryEmittedCode(t *testing.T) {
 	emitted := sourceErrorCodes(t)
-	declared := make(map[string]bool, len(errorCodeDefinitions))
-	for _, definition := range errorCodeDefinitions {
+	allDefinitions := append(slices.Clone(errorCodeDefinitions), linuxAccountErrorDefinitions...)
+	declared := make(map[string]bool, len(allDefinitions))
+	for _, definition := range allDefinitions {
 		if declared[definition.Code] {
 			t.Errorf("duplicate catalog code %s", definition.Code)
 		}

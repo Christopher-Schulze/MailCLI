@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -246,6 +247,9 @@ func (builder *outputSchemaBuilder) structFields(value reflect.Type) ([]outputNo
 		if name == "" {
 			name = field.Name
 		}
+		if runtime.GOOS != "linux" && value == reflect.TypeFor[mail.Account]() && name == "linux" {
+			continue
+		}
 		fieldType := outputFieldType(value, name, field.Type)
 		node, err := builder.node(fieldType, name, !strings.Contains(options, "omitempty"))
 		if err != nil {
@@ -379,6 +383,9 @@ func (builder *outputSchemaBuilder) commandData(command string) error {
 	for index := 0; index < value.NumField(); index++ {
 		field := value.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if runtime.GOOS != "linux" && command == "send.setup" && name == "account_change" {
+			continue
+		}
 		if !slices.Contains(allowed, name) {
 			continue
 		}

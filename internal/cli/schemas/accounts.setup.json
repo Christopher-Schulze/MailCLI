@@ -1,0 +1,45 @@
+{
+  "id": "accounts.setup@v1",
+  "version": 1,
+  "flags": [
+    {"name": "--input", "value_type": "path_or_stdin", "takes_value": true, "value_required": true, "description": "versioned nonsecret setup JSON file or - for stdin"},
+    {"name": "--account", "value_type": "ref", "takes_value": true, "value_required": true, "description": "existing account reference"},
+    {"name": "--expected-revision", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 1, "description": "expected existing account revision"},
+    {"name": "--credential-store", "value_type": "enum", "takes_value": true, "value_required": true, "values": ["auto", "secret-service", "vault"], "default": "auto", "description": "Linux credential backend"},
+    {"name": "--vault-mode", "value_type": "enum", "takes_value": true, "value_required": true, "values": ["interactive", "service"], "description": "local vault unlock mode"},
+    {"name": "--vault-recipient", "value_type": "string", "takes_value": true, "value_required": true, "description": "public age recipient for a service vault"},
+    {"name": "--vault-credential", "value_type": "string", "takes_value": true, "value_required": true, "description": "named supervisor credential for a service vault"},
+    {"name": "--rekey-vault", "value_type": "boolean", "takes_value": false, "description": "stage and verify a different vault unlock before changing the existing profile"},
+    {"name": "--credential-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "dedicated descriptor containing the shared provider password"},
+    {"name": "--imap-credential-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "dedicated descriptor containing the IMAP password"},
+    {"name": "--smtp-credential-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "dedicated descriptor containing the SMTP password"},
+    {"name": "--unlock-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "separate descriptor containing a service vault identity"},
+    {"name": "--previous-unlock-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "separate identity descriptor for the old service vault during rekey or migration"},
+    {"name": "--json", "value_type": "boolean", "takes_value": false, "description": "emit JSON without prompting"}
+  ],
+  "positional_arguments": [],
+  "json_input": {
+    "flag": "--input",
+    "value_type": "object",
+    "maximum_bytes": 1048576,
+    "additional_properties": false,
+    "fields": [
+      {"name": "schema_version", "value_type": "integer", "required": true, "minimum": 1, "maximum": 1, "description": "account setup input schema version"},
+      {"name": "primary_sender", "value_type": "email", "required": true, "description": "primary sender address"},
+      {"name": "display_name", "value_type": "string", "description": "local display name; defaults to the primary sender"},
+      {"name": "sender_aliases", "value_type": "array", "description": "explicit sender aliases, including the primary sender when supplied"},
+      {"name": "imap", "value_type": "object", "description": "IMAP endpoint: host, optional port, tls_mode (implicit_tls or starttls), and username"},
+      {"name": "smtp", "value_type": "object", "description": "SMTP endpoint: host, optional port, tls_mode (implicit_tls or starttls), and username"},
+      {"name": "shared_credential", "value_type": "boolean", "description": "explicitly authorize one password for both configured endpoints"},
+      {"name": "mailbox_policy", "value_type": "object", "description": "optional mailbox selections, role overrides and byte budgets"}
+    ],
+    "constraints": [
+      {"kind": "conditional", "fields": ["imap", "smtp"], "description": "at least one endpoint is required; passwords and unlock material are supplied separately"}
+    ]
+  },
+  "constraints": [
+    {"kind": "conditional", "flags": ["--account", "--expected-revision"], "description": "existing account reconfiguration requires both the account reference and revision"},
+    {"kind": "conditional", "flags": ["--vault-mode", "--vault-recipient", "--vault-credential", "--unlock-fd"], "description": "service mode requires the public recipient and a distinct protected private identity source"},
+    {"kind": "conditional", "flags": ["--credential-fd", "--imap-credential-fd", "--smtp-credential-fd", "--unlock-fd", "--previous-unlock-fd"], "description": "all supplied descriptors must be distinct and a shared provider descriptor cannot be combined with per-protocol descriptors"}
+  ]
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -176,6 +177,9 @@ func TestTopLevelHelpIsCompact(t *testing.T) {
 
 func TestHelpSurvivesJSONFinalization(t *testing.T) {
 	for _, contract := range commandContracts {
+		if !commandIsPublished(contract) {
+			continue
+		}
 		path := strings.Split(contract.ID, ".")
 		for _, suffix := range [][]string{{"--help"}, {"help"}, {"--help", "--json"}} {
 			args := append(append([]string(nil), path...), suffix...)
@@ -195,7 +199,9 @@ func TestHelpSurvivesJSONFinalization(t *testing.T) {
 func TestHelpOmitsRepositoryPaths(t *testing.T) {
 	argumentSets := [][]string{{"help"}}
 	for _, contract := range commandContracts {
-		argumentSets = append(argumentSets, append(strings.Split(contract.ID, "."), "--help"))
+		if commandIsPublished(contract) {
+			argumentSets = append(argumentSets, append(strings.Split(contract.ID, "."), "--help"))
+		}
 	}
 	for _, contract := range commandRootContracts() {
 		argumentSets = append(argumentSets, []string{strings.SplitN(contract.ID, ".", 2)[0], "--help"})
@@ -210,6 +216,21 @@ func TestHelpOmitsRepositoryPaths(t *testing.T) {
 			if strings.Contains(stdout.String(), path) {
 				t.Errorf("args = %q help contains repository path %q: %s", args, path, stdout.String())
 			}
+		}
+	}
+}
+
+func TestStandaloneAccountHelpRequiresTheLinuxPlatform(t *testing.T) {
+	for _, action := range []string{"setup", "remove"} {
+		var stdout, stderr bytes.Buffer
+		args := []string{"accounts", action, "--help"}
+		exit := Run(context.Background(), nil, args, &stdout, &stderr)
+		if runtime.GOOS == "linux" {
+			if exit != 0 || !strings.Contains(stdout.String(), "mailcli accounts "+action) || stderr.Len() != 0 {
+				t.Fatalf("Linux account help exited %d: %s %s", exit, &stdout, &stderr)
+			}
+		} else if exit != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "require Linux") {
+			t.Fatalf("incompatible account help exited %d: %s %s", exit, &stdout, &stderr)
 		}
 	}
 }

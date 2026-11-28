@@ -62,7 +62,7 @@ func runAccountsList(ctx context.Context, service *mail.Service, args []string, 
 
 	operationCtx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	catalog, err := service.ListAccountCatalog(operationCtx)
+	catalog, err := platformAccountCatalog(operationCtx, service)
 	if err != nil {
 		return failCommand("accounts.list", *jsonOutput, err, stdout, stderr)
 	}
@@ -164,6 +164,15 @@ func identityCoverageSummary(coverage mail.SenderIdentityCoverage) string {
 }
 
 func directOpsSummary(account mail.Account) string {
+	if state := account.Linux; state != nil {
+		if !state.Enabled {
+			return "disabled"
+		}
+		if state.Readiness == nil {
+			return "not checked"
+		}
+		return "IMAP=" + string(state.Readiness.IMAP.State) + " SMTP=" + string(state.Readiness.SMTP.State)
+	}
 	if !account.DirectOpsSupported {
 		return "no:" + string(mail.DirectOpsReasonUnsupportedProvider)
 	}

@@ -89,5 +89,9 @@
       ],
       "description": "explicit endpoint flags require --account; each SMTP or IMAP host and port must be supplied together, with a port from 1 through 65535"
     }
+  ],
+  "linux_flags": [
+    {"name": "--credential-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "dedicated descriptor containing the provider password"},
+    {"name": "--unlock-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "separate descriptor containing the service vault identity"}
   ]
 }

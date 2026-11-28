@@ -71,25 +71,8 @@ func loadVaultIdentity(ctx context.Context, file *os.File, recipient string, all
 		}
 	}()
 	fd := int(file.Fd())
-	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
-		return VaultKeys{}, ErrUnsafeUnlockSource
-	}
-	var status unix.Stat_t
-	if err := unix.Fstat(fd, &status); err != nil {
-		return VaultKeys{}, ErrUnsafeUnlockSource
-	}
-	switch status.Mode & unix.S_IFMT {
-	case unix.S_IFREG:
-		if status.Mode&0o077 != 0 || !privateIdentityOwner(status.Uid) || status.Nlink != 1 ||
-			status.Size < 1 || status.Size > maximumIdentityBytes {
-			return VaultKeys{}, ErrUnsafeUnlockSource
-		}
-	case unix.S_IFIFO:
-		if !allowPipe {
-			return VaultKeys{}, ErrUnsafeUnlockSource
-		}
-	default:
-		return VaultKeys{}, ErrUnsafeUnlockSource
+	if err := validateProtectedInput(fd, allowPipe); err != nil {
+		return VaultKeys{}, err
 	}
 	raw, err := readProtectedDescriptor(ctx, fd)
 	if err != nil {
@@ -105,6 +88,63 @@ func loadVaultIdentity(ctx context.Context, file *os.File, recipient string, all
 		return VaultKeys{}, ErrVaultAuthentication
 	}
 	return recipientKeys(identity, recipient)
+}
+
+// ReadPasswordFromFD consumes a dedicated, protected provider-password input.
+// A final LF or CRLF is accepted as a line terminator.
+func ReadPasswordFromFD(ctx context.Context, descriptor int) (password string, resultErr error) {
+	if descriptor < 3 {
+		return "", ErrUnsafeUnlockSource
+	}
+	file := os.NewFile(uintptr(descriptor), "provider password")
+	if file == nil {
+		return "", ErrUnsafeUnlockSource
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, file.Close())
+		if resultErr != nil {
+			password = ""
+		}
+	}()
+	if err := validateProtectedInput(descriptor, true); err != nil {
+		return "", err
+	}
+	raw, err := readProtectedDescriptor(ctx, descriptor)
+	if err != nil {
+		return "", err
+	}
+	defer clear(raw)
+	if line, found := bytes.CutSuffix(raw, []byte("\n")); found {
+		raw = bytes.TrimSuffix(line, []byte("\r"))
+	}
+	if len(raw) == 0 || len(raw) > maxPasswordBytes || bytes.ContainsAny(raw, "\x00\r\n") {
+		return "", ErrInvalidRecord
+	}
+	return string(raw), nil
+}
+
+func validateProtectedInput(fd int, allowPipe bool) error {
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
+		return ErrUnsafeUnlockSource
+	}
+	var status unix.Stat_t
+	if err := unix.Fstat(fd, &status); err != nil {
+		return ErrUnsafeUnlockSource
+	}
+	switch status.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		if status.Mode&0o077 != 0 || !privateIdentityOwner(status.Uid) || status.Nlink != 1 ||
+			status.Size < 1 || status.Size > maximumIdentityBytes {
+			return ErrUnsafeUnlockSource
+		}
+	case unix.S_IFIFO:
+		if !allowPipe {
+			return ErrUnsafeUnlockSource
+		}
+	default:
+		return ErrUnsafeUnlockSource
+	}
+	return nil
 }
 
 func readProtectedDescriptor(ctx context.Context, fd int) ([]byte, error) {
