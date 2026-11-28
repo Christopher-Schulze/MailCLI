@@ -58,10 +58,20 @@ func (gateway *LinuxReadGateway) open(ctx context.Context) error {
 	gateway.paths, gateway.profiles = paths, profiles
 	gateway.store, err = OpenLinuxMirrorForCommand(ctx, paths, false)
 	if err != nil {
+		if errors.Is(err, statepaths.ErrRestoreMarker) {
+			return err
+		}
 		return operationErrorWithCause(CodeLinuxMirrorStore, "open the private Linux mail mirror", err)
 	}
 	if gateway.store == nil {
 		gateway.identity = LinuxMirrorIdentity{StoreID: profiles.StoreID, ReferenceEpoch: profiles.StoreID}
+		epoch, err := paths.RestoreEpoch(ctx)
+		if err != nil {
+			return err
+		}
+		if epoch != "" {
+			gateway.identity.ReferenceEpoch = epoch
+		}
 		return nil
 	}
 	gateway.identity, err = gateway.store.Identity(ctx)

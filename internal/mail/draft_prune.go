@@ -198,6 +198,13 @@ func (s *Service) PruneDraftsContext(ctx context.Context, request PruneDraftsReq
 	if err != nil {
 		return PruneDraftsResult{}, err
 	}
+	epoch, err := s.draftRestoreEpoch(ctx, root)
+	if err != nil {
+		return PruneDraftsResult{}, err
+	}
+	if epoch != "" {
+		return PruneDraftsResult{}, &OperationError{Code: "restore_quarantine", Message: "automatic pruning is disabled for a restored store to preserve historical draft and send evidence"}
+	}
 	cutoff := time.Now().Add(-request.OlderThan)
 	return executeDraftPrune(ctx, root, cutoff, request.Confirm)
 }

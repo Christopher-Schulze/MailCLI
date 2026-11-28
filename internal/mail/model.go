@@ -284,6 +284,7 @@ type Draft struct {
 	ExpectedNativeAttachmentCount int                      `json:"-"`
 	ExpectedAttachmentCount       *int                     `json:"-"`
 	ExpectedBody                  *string                  `json:"-"`
+	restoreEpoch                  string
 }
 
 type SavedDraft struct {

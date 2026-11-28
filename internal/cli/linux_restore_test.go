@@ -1,0 +1,354 @@
+//go:build cgo && (sqlite_fts5 || fts5)
+
+package cli
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/credentials"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/transport"
+)
+
+func TestLinuxMirrorRestoreFencesHistoricalMutationAndKeepsOfflineMail(t *testing.T) {
+	source, imap, run, refs, sent := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	secondIMAP, second := addLinuxFixtureWatchAccount(t, source, "other")
+	run(0, nil, "sync", "--account", second)
+	oldDraft := createLinuxReviewedFixtureDraft(t, run, mail.DraftInput{AccountRef: account, From: "reader@example.invalid",
+		Subject: "Historical local draft", Body: "Retain this exact draft.", To: []mail.Recipient{{Address: "recipient@example.invalid"}}})
+	original := run(0, nil, "messages", "raw", refs[3], "--offline").Data.RawSource
+	if original == nil {
+		t.Fatal("fixture does not have an original to recover")
+	}
+	imap.mu.Lock()
+	imap.mutations.discardReply = true
+	imap.mu.Unlock()
+	lost := run(1, nil, "messages", "copy", refs[3], "--mailbox", sent)
+	assertFixtureSendCode(t, lost, transport.CodeIMAPCopyOutcomeUnknown)
+	if lost.Data.MessageState == nil || lost.Data.MessageState.ServerTruth == nil {
+		t.Fatal("the uncertain copy did not retain an operation identity")
+	}
+	restored := coldRestoreLinuxFixture(t, source)
+	ca := filepath.Join(source, "mirror-ca.pem")
+	probe := func(exit int, args ...string) envelope {
+		t.Helper()
+		return runLinuxFixtureProcess(t, "TestMirrorCLIProcess", restored, ca, nil, nil, exit, time.Minute, nil,
+			append(slices.Clone(args), "--json")...)
+	}
+	requests := func(fixture *linuxMirrorFixture) int {
+		fixture.mu.Lock()
+		defer fixture.mu.Unlock()
+		return fixture.requests
+	}
+	before, secondBefore := requests(imap), requests(secondIMAP)
+	ref := restoreFixtureMessageRef(t, probe(0, "messages", "list", "--account", account, "--offline"), 3)
+	if ref == refs[3] {
+		t.Fatal("the restore did not issue a new reference epoch")
+	}
+	assertFixtureSendCode(t, probe(1, "messages", "raw", refs[3], "--offline"), "stale_reference")
+	raw := probe(0, "messages", "raw", ref, "--offline").Data.RawSource
+	if raw == nil || sha256.Sum256([]byte(*raw)) != sha256.Sum256([]byte(*original)) {
+		t.Fatal("restored raw message bytes differ from the backup")
+	}
+	assertFixtureSendCode(t, probe(1, "sync", "--account", account), "restore_quarantine")
+	assertFixtureSendCode(t, probe(1, "sync", "--watch", "--account", account), "restore_quarantine")
+	assertFixtureSendCode(t, probe(1, "messages", "copy", ref, "--mailbox", sent), "restore_quarantine")
+	assertFixtureSendCode(t, probe(1, "drafts", "discard", "--ref", oldDraft.Ref, "--confirm"), "restore_quarantine")
+	if got := probe(0, "drafts", "inspect", oldDraft.Ref, "--view", "full").Data.Draft; got == nil || got.Revision != oldDraft.Revision {
+		t.Fatal("restore did not retain the existing unsent draft revision")
+	}
+	supervisor := os.Getenv("CREDENTIALS_DIRECTORY")
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	assertFixtureSendCode(t, probe(1, "accounts", "setup", "--account", account, "--resume-restored", "--confirm"), "account_credential_unlock_required")
+	if requests(imap) != before || requests(secondIMAP) != secondBefore {
+		t.Fatal("quarantined activity or a missing key reached a mail provider")
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", supervisor)
+	clearance := filepath.Join(restored, "data", "mailcli", "restore")
+	if err := os.WriteFile(clearance, []byte("fixture unavailable clearance directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertFixtureSendCode(t, probe(1, "accounts", "setup", "--account", account, "--resume-restored", "--confirm"), "restore_quarantine")
+	assertFixtureSendCode(t, probe(1, "sync", "--account", account), "restore_quarantine")
+	if err := os.Remove(clearance); err != nil {
+		t.Fatal(err)
+	}
+	resume := probe(0, "accounts", "setup", "--account", account, "--resume-restored", "--confirm")
+	if change := resume.Data.AccountChange; change == nil || change.State != "restored_resumed" || change.Ref != account {
+		t.Fatalf("resume failed to clear only the selected profile: %+v", change)
+	}
+	probe(0, "sync", "--account", account)
+	assertFixtureSendCode(t, probe(1, "sync", "--account", second), "restore_quarantine")
+	assertFixtureSendCode(t, probe(1, "messages", "copy", ref, "--mailbox", sent), "restore_quarantine")
+	if current := restoreFixtureMessageRef(t, probe(0, "messages", "list", "--account", account, "--offline"), 3); current != ref {
+		t.Fatal("resuming an account changed the restored epoch a second time")
+	}
+	available := restoreFixtureMessageRef(t, probe(0, "messages", "list", "--account", account, "--offline"), 1)
+	probe(0, "messages", "mark", available, "--read", "true")
+	imap.mu.Lock()
+	copies, stores := imap.mutations.copyCount, imap.mutations.storeCount
+	imap.mu.Unlock()
+	if copies != 1 || stores != 1 || requests(secondIMAP) != secondBefore {
+		t.Fatalf("restart crossed the account or historical effect fence: copies=%d stores=%d", copies, stores)
+	}
+}
+
+func TestLinuxMirrorRestoreNeverResubmitsHistoricalDrafts(t *testing.T) {
+	source := t.TempDir()
+	imap, imapPort, ca := newLinuxMirrorFixture(t, source, false)
+	imap.mu.Lock()
+	imap.sending = &mirrorFixtureSending{failAppend: true}
+	imap.boxes["INBOX"].messages, imap.boxes["INBOX"].next = nil, 1
+	imap.boxes["Sent"].messages, imap.boxes["Sent"].next = nil, 1
+	imap.mu.Unlock()
+	smtp, smtpPort := newLinuxSubmissionFixture(t, imap)
+	public, private, err := credentials.GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configuration, err := json.Marshal(linuxSetupDocument{SchemaVersion: 1, PrimarySender: "reader@example.invalid",
+		IMAP: &linuxSetupEndpoint{Host: "127.0.0.1", Port: imapPort, Username: "reader", TLSMode: accounts.TLSImplicit},
+		SMTP: &linuxSetupEndpoint{Host: "127.0.0.1", Port: smtpPort, Username: "send-fixture", TLSMode: accounts.TLSImplicit},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", source, ca, configuration, []string{mirrorFixturePassword, fixtureSubmissionPassword, private},
+		0, time.Minute, nil, "accounts", "setup", "--input", "-", "--credential-store", "vault", "--vault-mode", "service",
+		"--vault-recipient", public, "--imap-credential-fd", "3", "--smtp-credential-fd", "4", "--unlock-fd", "5", "--json")
+	if setup.Data.AccountChange == nil {
+		t.Fatal("fixture profile is missing")
+	}
+	account := setup.Data.AccountChange.Ref
+	run := func(root string) func(int, []byte, ...string) envelope {
+		return func(exit int, input []byte, args ...string) envelope {
+			t.Helper()
+			var keys []string
+			if slices.Contains(args, "--confirm") && (slices.Contains(args, "send") || slices.Contains(args, "--resume-restored")) || slices.Contains(args, "reconcile") {
+				args = append(slices.Clone(args), "--unlock-fd", "3")
+				keys = []string{private}
+			}
+			return runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, input, keys, exit, time.Minute, nil,
+				append(slices.Clone(args), "--json")...)
+		}
+	}
+	input := mail.DraftInput{AccountRef: account, From: "reader@example.invalid", Subject: "Recovery checkpoint",
+		To: []mail.Recipient{{Address: "recipient@example.invalid"}}, Body: "Independent observation of this exact MIME."}
+	pending := createLinuxReviewedFixtureDraft(t, run(source), input)
+	stale := createLinuxReviewedFixtureDraft(t, run(source), input)
+	send := func(draft *mail.Draft) []string {
+		return []string{"drafts", "send", draft.Ref, "--expected-revision", draft.Revision, "--confirm"}
+	}
+	accepted := run(source)(1, nil, send(pending)...).Data.SendResult
+	if accepted == nil || !accepted.SubmissionAccepted || accepted.SentCopyObserved {
+		t.Fatalf("expected a known accepted SMTP delivery with pending Sent copy: %+v", accepted)
+	}
+	restored := coldRestoreLinuxFixture(t, source)
+	postBackup := run(source)(0, nil, send(stale)...).Data.SendResult
+	if postBackup == nil || !postBackup.SubmissionAccepted {
+		t.Fatal("did not establish the SMTP acceptance after the cold backup")
+	}
+	start := run(restored)
+	assertFixtureSendCode(t, start(1, nil, "drafts", "reconcile", pending.Ref, "--observe-only"), "restore_quarantine")
+	start(0, nil, "accounts", "setup", "--account", account, "--resume-restored", "--confirm")
+	assertFixtureSendCode(t, start(1, nil, send(stale)...), "restore_quarantine")
+	assertFixtureSendCode(t, start(1, nil, "drafts", "reconcile", pending.Ref), "restore_quarantine")
+	assertFixtureSendCode(t, start(1, nil, "drafts", "prune", "--older-than", "7", "--confirm"), "restore_quarantine")
+	missing := start(1, nil, "drafts", "reconcile", pending.Ref, "--observe-only").Data.SendResult
+	if missing == nil || missing.SentCopyObserved || !missing.DraftRetained || missing.AttemptID != accepted.AttemptID {
+		t.Fatalf("missing Sent evidence incorrectly settled a historical attempt: %+v", missing)
+	}
+	_, delivered := smtp.snapshot()
+	if len(delivered) != 2 {
+		t.Fatal("restore replayed or lost a known recipient delivery")
+	}
+	if err := imap.fileSentMessage(delivered[0].rfc822, false); err != nil {
+		t.Fatal(err)
+	}
+	observed := start(0, nil, "drafts", "reconcile", pending.Ref, "--observe-only").Data.SendResult
+	if observed == nil || !observed.SentCopyObserved || !observed.DraftRetained || observed.AttemptID != accepted.AttemptID {
+		t.Fatalf("observation did not prove the exact Sent copy while retaining the claim: %+v", observed)
+	}
+	for _, suffix := range []string{".json", ".send-spool", ".send-claim"} {
+		path := filepath.Join("data", "mailcli", "drafts", pending.Ref+suffix)
+		if restoreFixtureDigest(t, filepath.Join(source, path)) != restoreFixtureDigest(t, filepath.Join(restored, path)) {
+			t.Fatalf("observation changed retained %s bytes", suffix)
+		}
+	}
+	count, _ := smtp.snapshot()
+	imap.mu.Lock()
+	appends := imap.sending.appends
+	imap.sending.failAppend = false
+	imap.mu.Unlock()
+	if count != 2 || appends != 1 {
+		t.Fatalf("restored drafts dispatched effects: SMTP DATA=%d APPEND=%d", count, appends)
+	}
+	fresh := createLinuxReviewedFixtureDraft(t, start, input)
+	if result := start(0, nil, send(fresh)...).Data.SendResult; result == nil || !result.SubmissionAccepted || !result.SentCopyObserved {
+		t.Fatal("a genuinely new reviewed draft could not send after resumed access")
+	}
+}
+
+func TestLinuxMirrorRestoreDiagnosesDamagedLocalData(t *testing.T) {
+	source, _, run, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	identity, err := mailref.DecodeAccount(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(source, "mirror-ca.pem")
+	for _, fault := range []string{"missing and corrupt objects", "corrupt database", "future database schema"} {
+		t.Run(fault, func(t *testing.T) {
+			restored := coldRestoreLinuxFixture(t, source)
+			mirror := filepath.Join(restored, "data", "mailcli", "mirror")
+			databasePath := filepath.Join(mirror, "mail.sqlite3")
+			switch fault {
+			case "missing and corrupt objects":
+				for uid := uint32(1); uid <= 2; uid++ {
+					raw := run(0, nil, "messages", "raw", refs[uid], "--offline").Data.RawSource
+					if raw == nil {
+						t.Fatal("missing baseline source")
+					}
+					hash := sha256.Sum256([]byte(*raw))
+					digest := hex.EncodeToString(hash[:])
+					object := filepath.Join(mirror, "objects", identity.AccountID, digest[:2], digest)
+					if uid == 1 {
+						if err := os.Rename(object, object+".fixture-hold"); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						wrong := []byte(*raw)
+						wrong[len(wrong)-1] ^= 1
+						if err := os.WriteFile(object, wrong, 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				offlineLinuxJSON(t, restored, ca, 0, false, "sync", "--index-only", "--rebuild-index")
+				diagnosis := offlineLinuxJSON(t, restored, ca, 0, true, "doctor", "--account", account)
+				if !slices.ContainsFunc(diagnosis.Data.Checks, func(c mail.Check) bool {
+					return c.Name == "account/"+identity.AccountID+"/sources" && c.Status == "warn" &&
+						strings.Contains(c.Detail, "1 missing, 1 corrupt")
+				}) {
+					t.Fatalf("local diagnostics did not report the corrupted and missing coverage: %+v", diagnosis.Data.Checks)
+				}
+				ref := restoreFixtureMessageRef(t, offlineLinuxJSON(t, restored, ca, 0, true, "messages", "list", "--account", account), 3)
+				if raw := offlineLinuxJSON(t, restored, ca, 0, false, "messages", "raw", ref).Data.RawSource; raw == nil {
+					t.Fatal("damaged inputs hid surviving local-only mail")
+				}
+				return
+			case "corrupt database":
+				if err := os.WriteFile(databasePath, []byte("fixture invalid database"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "future database schema":
+				db, err := sql.Open("sqlite3", databasePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, setErr := db.ExecContext(t.Context(), "PRAGMA user_version = 100")
+				if err := db.Close(); err != nil || setErr != nil {
+					t.Fatalf("set future schema: %v / %v", setErr, err)
+				}
+			}
+			before := restoreFixtureDigest(t, databasePath)
+			diagnosis := offlineLinuxJSON(t, restored, ca, 1, true, "doctor", "--account", account)
+			if !hasLinuxDoctorCheck(diagnosis, "mirror", "fail") || restoreFixtureDigest(t, databasePath) != before {
+				t.Fatal("doctor accepted or modified an unusable restored database")
+			}
+		})
+	}
+}
+
+func coldRestoreLinuxFixture(t *testing.T, source string) string {
+	t.Helper()
+	destination := t.TempDir()
+	for _, name := range []string{"config", "data", "state"} {
+		root := filepath.Join(source, name)
+		if _, err := os.Stat(root); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, readErr error) error {
+			if readErr != nil {
+				return readErr
+			}
+			relative, err := filepath.Rel(source, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(destination, relative)
+			if entry.IsDir() {
+				return os.Mkdir(target, 0o700)
+			}
+			if !entry.Type().IsRegular() || strings.HasSuffix(entry.Name(), ".lock") {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(target, data, 0o600); err != nil {
+				return err
+			}
+			if restoreFixtureDigest(t, target) != sha256.Sum256(data) {
+				t.Fatalf("copied recovery bytes differ for %s", relative)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := filepath.Join(destination, "data", "mailcli")
+	storeID, err := os.ReadFile(filepath.Join(root, "store-id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := mailref.NewUUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "restore.pending"), append(storeID, (epoch+"\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return destination
+}
+
+func restoreFixtureDigest(t *testing.T, path string) [32]byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha256.Sum256(data)
+}
+
+func restoreFixtureMessageRef(t *testing.T, response envelope, uid uint32) string {
+	t.Helper()
+	var page mail.MessagePage
+	if response.Data.Page == nil || json.Unmarshal(*response.Data.Page, &page) != nil {
+		t.Fatal("missing offline restored messages")
+	}
+	for _, entry := range page.Messages {
+		value, err := mailref.DecodeMessage(entry.Ref)
+		if err == nil && value.ExpectedIMAPUID == uid {
+			return entry.Ref
+		}
+	}
+	t.Fatalf("missing restored UID %d", uid)
+	return ""
+}

@@ -135,6 +135,12 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
 		}
 	}
+	if linuxMirrorAvailable && contract.ID == "accounts.setup" {
+		contract.resultStates = append(slices.Clone(contract.resultStates), "restored_resumed")
+		contract.dependencies = append(slices.Clone(contract.dependencies), commandDependency{
+			Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline,
+		})
+	}
 	if linuxMirrorAvailable && linuxMailboxMutation(contract.ID) {
 		contract.storeDependency = "linux-mail-store"
 		contract.limitRefs = []string{"mutation_transport", "imap_connections_per_account", "maximum_imap_connections_per_account"}

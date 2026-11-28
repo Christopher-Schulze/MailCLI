@@ -17,6 +17,15 @@
     {"name": "--previous-unlock-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "separate identity descriptor for the old service vault during rekey or migration"},
     {"name": "--json", "value_type": "boolean", "takes_value": false, "description": "emit JSON without prompting"}
   ],
+  "linux_flags": [
+    {"name":"--resume-restored","value_type":"boolean","takes_value":false,"description":"revalidate and resume one quarantined restored profile"},
+    {"name":"--confirm","value_type":"boolean","takes_value":false,"description":"confirm resuming the selected restored profile"}
+  ],
+  "linux_constraints": [
+    {"kind":"requires","flags":["--resume-restored","--account","--confirm"],"description":"resume one selected profile with explicit confirmation"},
+    {"kind":"requires","flags":["--confirm","--resume-restored"],"description":"confirmation applies to resuming a restored profile"},
+    {"kind":"conditional","flags":["--resume-restored","--input","--credential-fd","--imap-credential-fd","--smtp-credential-fd","--previous-unlock-fd"],"description":"resume uses the existing profile and validates saved credentials; provision missing credentials separately"}
+  ],
   "positional_arguments": [],
   "json_input": {
     "flag": "--input",
@@ -38,7 +47,7 @@
     ]
   },
   "constraints": [
-    {"kind": "conditional", "flags": ["--account", "--expected-revision"], "description": "existing account reconfiguration requires both the account reference and revision"},
+    {"kind": "conditional", "flags": ["--account", "--expected-revision"], "description": "account reconfiguration requires both the account reference and revision; restore resume only requires the account reference and confirmation"},
     {"kind": "conditional", "flags": ["--vault-mode", "--vault-recipient", "--vault-credential", "--unlock-fd"], "description": "service mode requires the public recipient and a distinct protected private identity source"},
     {"kind": "conditional", "flags": ["--credential-fd", "--imap-credential-fd", "--smtp-credential-fd", "--unlock-fd", "--previous-unlock-fd"], "description": "all supplied descriptors must be distinct and a shared provider descriptor cannot be combined with per-protocol descriptors"}
   ]

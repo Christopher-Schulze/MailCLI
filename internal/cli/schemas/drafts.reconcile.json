@@ -19,6 +19,12 @@
   ],
   "linux_flags": [
     {
+      "name": "--observe-only",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "check retained send evidence without dispatching or cleaning up"
+    },
+    {
       "name": "--unlock-fd",
       "value_type": "integer",
       "takes_value": true,

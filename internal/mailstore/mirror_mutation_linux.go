@@ -100,6 +100,9 @@ func (gateway *LinuxReadGateway) mutateMirror(ctx context.Context, ref string, i
 	if err != nil {
 		return mail.MessageSummary{}, err
 	}
+	if err := gateway.paths.RequireRestoredAccount(ctx, source.profile.ID); err != nil {
+		return mail.MessageSummary{}, err
+	}
 	if intent.Destination != "" {
 		destination, err := mailref.DecodeMailbox(intent.Destination)
 		if err != nil || destination.AccountID != source.profile.ID {
@@ -112,6 +115,9 @@ func (gateway *LinuxReadGateway) mutateMirror(ctx context.Context, ref string, i
 	}
 	intent.Epoch = gateway.identity.ReferenceEpoch
 	intent.Source = LinuxMirrorMessageKey{AccountID: source.profile.ID, MailboxID: source.mailbox.ID, UIDValidity: source.validity, UID: source.uid}
+	if err := gateway.store.guardHistoricalEffect(ctx, intent); err != nil {
+		return mail.MessageSummary{}, err
+	}
 	operationID, err := intent.operationID()
 	if err != nil {
 		return mail.MessageSummary{}, err

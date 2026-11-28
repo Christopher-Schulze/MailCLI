@@ -74,6 +74,9 @@ func buildErrorCatalog() []errorCatalogEntry {
 			}
 			if linuxMirrorAvailable {
 				switch definition.Code {
+				case "restore_quarantine":
+					commands = append(commands, "sync", "doctor", "batch", "messages.new")
+					commands = append(commands, linuxReadCommands...)
 				case "account_not_found", "draft_state_error", "imap_auth_failed", "smtp_auth_failed", "imap_tls_failed", "smtp_tls_failed",
 					"imap_timeout", "smtp_timeout", "mailbox_observation_changed":
 					commands = append(commands, "doctor")

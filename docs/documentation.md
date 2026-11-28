@@ -1235,7 +1235,29 @@ The XDG data root's store identity and the database's reference epoch bind local
 
 Source publication accepts at most 1 GiB streamed and can apply an account byte ceiling. A source over the interactive 64 MiB read limit stays available in the durable store. An interrupted publication may leave temporary data or an unreferenced object in its private account directory. Reuse requires a matching length and hash. Preserve these objects when investigating an interrupted operation.
 
-For a quiescent backup, stop writers and keep the store ID, database and any remaining SQLite sidecars together with the object directory from that same point in time. Keep the profile catalog and durable drafts and effect evidence with the mail data to preserve installation identity and recovery, and protect the backup as private mail. The XDG cache root is disposable.
+### Linux backup and recovery
+
+Before taking a cold backup, stop each `sync --watch` process and its supervisor unit. Let other MailCLI writers finish, and keep them stopped until copying and verification complete. Copy the MailCLI config, data and state roots together to owner-private storage. Include `accounts.json`, `store-id`, the SQLite database and any matching SQLite sidecars, original message objects, encrypted vault, drafts and adopted attachments, send claims, receipts, spools, and mailbox effect records. Keep any existing `restore.pending` marker and account clearance records as part of that backup. Cache contents and process lock files are disposable. Back up original external attachment files separately when reviewed drafts still refer to them.
+
+Use ordinary host backup tools with owner-private permissions and checksums. Check the source and copy while writers are still stopped. For an independently verifiable copy, run `(cd BACKUP_ROOT && find config data state -type f -exec sha256sum '{}' +) > BACKUP_ROOT.sha256` on the snapshot and later run `(cd BACKUP_ROOT && sha256sum --check ../BACKUP_ROOT.sha256)` on the same layout. Include the SQLite sidecars from the same copy. An individual live database file omits both the matching WAL state and external source and draft files. Keep the original backup intact through recovery.
+
+The database, original messages, attachments, drafts, spools, exports and cache can contain readable private mail. Use encrypted host storage and encrypted backups where physical access is a concern, including the locations used for temporary files. The age vault protects credentials. Store the passphrase or private service identity separately from the copied data. Secret Service items can be restored through the desktop keyring's own protected backup, or provisioned again with `accounts setup` or `accounts authorize`. Restored OAuth grants may require fresh consent.
+
+Restore into fresh owned XDG roots with unattended synchronization stopped and network disabled for the inspection stage. Before the first MailCLI invocation, preserve any previous `restore.pending` from the copy under a separate inactive name and create the new marker. From Bash, supply the restored data root as `mailcli_data`, for example `/home/USER/recovery/data/mailcli`:
+
+```bash
+(umask 077
+ set -o noclobber
+ { cat "$mailcli_data/store-id" && cat /proc/sys/kernel/random/uuid; } > "$mailcli_data/restore.pending")
+```
+
+The marker contains the copied store ID and a new UUID on separate lines. Retain it with the restored roots. Verify the snapshot checksums, private ownership, `mailcli doctor --json`, local mailbox coverage, raw source hashes, draft revisions and recorded effect IDs. `mailcli sync --index-only --rebuild-index --json` rebuilds the derived index from verified originals without contacting providers. Original messages can be inspected using fresh refs from offline listings. Pre-restore message refs and cursors require a fresh listing. Local mail and drafts remain inspectable without recovering access to the credential backend.
+
+After checking a selected account and allowing its network access, run `mailcli accounts setup --account REF --resume-restored --confirm --json`. For a service vault, supply its supervised identity or add `--unlock-fd FD`. If necessary, first provision replacement credentials with `accounts setup` or `accounts authorize`. Resume authenticates each configured protocol, commits the new reference epoch, and clears only the selected account. Other historical accounts remain quarantined. Keep the marker and account clearance files when moving or backing up the recovered installation.
+
+Recovered drafts stay available for inspection. An old unsent revision may have been delivered after the backup was taken. For a retained send claim, `mailcli drafts reconcile REF --observe-only --json` can check the exact Sent copy after account clearance. This operation uses IMAP observation and preserves the claim, draft and spool. When no match is provable, the outcome stays uncertain. Compose and review a new draft for an intended new submission. Historical unresolved mailbox operations fence their affected source membership. Automatic draft pruning is disabled for a restored store so historical receipts and spools cannot expire during review.
+
+To uninstall the Linux executable, remove the exact installed binary and any separately installed agent skill. Keep the XDG roots to retain the profiles, message store, drafts, encrypted slots and effect records. Removing those roots deliberately erases that local recovery state, including drafts and source bytes that may no longer exist at the provider.
 
 ### Linux synchronization
 

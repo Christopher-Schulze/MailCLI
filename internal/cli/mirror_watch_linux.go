@@ -118,6 +118,12 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 			waitLinuxWatch(ctx, linuxWatchProfilePoll)
 			continue
 		}
+		if err := command.paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+			config = transport.ImapConfig{}
+			watchStatus(result, logger, "blocked", watchFailureCode(err))
+			waitLinuxWatch(ctx, linuxWatchProfilePoll)
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return

@@ -14,10 +14,11 @@ func readDraftSummary(ctx context.Context, ref string, state *draftStorage) (Dra
 	if _, err := draftPath(state.rootName, ref); err != nil {
 		return DraftSummary{}, err
 	}
-	draft, err := readDraftSummaryRecord[Draft](ctx, ref+".json", state)
+	document, err := readDraftSummaryRecord[storedDraftDocument](ctx, ref+".json", state)
 	if err != nil {
 		return DraftSummary{}, err
 	}
+	draft := document.Draft
 	if draft.Ref != ref {
 		return DraftSummary{}, errors.New("draft reference does not match its file")
 	}
@@ -66,7 +67,7 @@ func attachDraftSummaryAttempts(ctx context.Context, ref string, draft *Draft, s
 	return nil
 }
 
-func readDraftSummaryRecord[T Draft | storedSendAttempt | storedDraftSaveAttempt | storedHandoffAttempt](
+func readDraftSummaryRecord[T storedDraftDocument | storedSendAttempt | storedDraftSaveAttempt | storedHandoffAttempt](
 	ctx context.Context, name string, state *draftStorage,
 ) (T, error) {
 	var record T

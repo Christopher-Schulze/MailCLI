@@ -288,6 +288,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 }
 
 var linuxAccountErrorDefinitions = []errorCodeDefinition{
+	{"restore_quarantine", "A historical account, draft or operation needs restore verification before it can change mail or retained evidence.", []string{"accounts.setup", "drafts.create", "drafts.edit", "drafts.update", "drafts.discard", "drafts.prune"}},
 	{"account_configuration_failed", "Linux account configuration could not be read or saved.", []string{"accounts.list", "accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_credential_missing", "A configured credential is missing or requires protected provider input.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_credential_unlock_required", "The pinned Linux credential backend requires a valid unlock input.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
@@ -295,7 +296,7 @@ var linuxAccountErrorDefinitions = []errorCodeDefinition{
 	{"account_credential_publication_unknown", "A staged Linux credential may have been published. The profile requires inspection before retrying.", []string{"accounts.setup", "send.setup"}},
 	{"account_credential_retirement_pending", "The profile update committed and an old owned credential still requires retirement.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_publication_unknown", "The last durable Linux account profile revision must be observed before retrying.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
-	{"account_probe_failed", "Neither configured protocol passed authenticated TLS verification.", []string{"accounts.setup", "send.setup"}},
+	{"account_probe_failed", "Required mail endpoints did not pass authenticated TLS verification.", []string{"accounts.setup", "send.setup"}},
 	{"account_probe_not_observed", "The configured protocol had no readiness observation in this authorization.", []string{"accounts.authorize"}},
 	{"oauth_registration_unavailable", "This build lacks the selected registered public OAuth client.", []string{"accounts.authorize", "sync", "messages.new"}},
 	{"oauth_invalid_binding", "The selected account, protocol or endpoint does not match the OAuth provider binding.", []string{"accounts.authorize", "sync", "messages.new"}},

@@ -100,6 +100,9 @@ func resolveLinuxSendProfile(ctx context.Context, paths statepaths.Paths, client
 	if profile.IMAP == nil {
 		return mail.ProfileSendRoute{}, &mail.OperationError{Code: "account_imap_unavailable", DraftRef: draft.Ref, Message: "the reviewed sender needs IMAP access to its Sent mailbox"}
 	}
+	if err := paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+		return mail.ProfileSendRoute{}, err
+	}
 	identity := mail.SendRecoveryIdentity{AccountID: profile.ID, StoreUUID: catalog.StoreID,
 		Host: profile.IMAP.Host, Port: profile.IMAP.Port, Username: profile.IMAP.Username,
 		TLSMode: string(profile.IMAP.TLSMode), AuthMethod: string(profile.IMAP.AuthMethod)}
@@ -110,6 +113,9 @@ func resolveLinuxSendProfile(ctx context.Context, paths statepaths.Paths, client
 		}
 	}
 	verify := func(ctx context.Context) error {
+		if err := paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+			return err
+		}
 		current, err := accounts.NewStore(paths).Load(ctx)
 		if err != nil {
 			return linuxAccountFailure(err)

@@ -59,6 +59,7 @@ type LinuxMirror struct {
 	databaseStat unix.Stat_t
 	readOnly     bool
 	storeID      string
+	restoreEpoch string
 }
 
 // OpenLinuxMirror opens only this installation's Linux-owned mutable store.
@@ -96,6 +97,10 @@ func OpenLinuxMirror(ctx context.Context, paths statepaths.Paths, mode LinuxMirr
 		return nil, errors.Join(ErrLinuxMirrorIdentity, err)
 	}
 	store.storeID = storeID
+	store.restoreEpoch, err = paths.RestoreEpoch(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if initial.Ino == 0 && mode == LinuxMirrorCreate {
 		if err := createMirrorDatabaseFile(root); err != nil {
 			return nil, err
@@ -215,6 +220,9 @@ func (store *LinuxMirror) Identity(ctx context.Context) (LinuxMirrorIdentity, er
 		return LinuxMirrorIdentity{}, classifyMirrorError(err)
 	}
 	identity, err := readMirrorIdentity(ctx, store.database, store.storeID)
+	if err == nil && store.restoreEpoch != "" {
+		identity.ReferenceEpoch = store.restoreEpoch
+	}
 	return identity, classifyMirrorError(err)
 }
 

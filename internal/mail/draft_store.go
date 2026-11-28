@@ -3,6 +3,8 @@ package mail
 import (
 	"context"
 	"errors"
+
+	"mailcli/internal/statepaths"
 )
 
 func (s *Service) CreateDraft(request CreateDraftRequest) (Draft, error) {
@@ -25,6 +27,10 @@ func (s *Service) CreateDraftContext(ctx context.Context, request CreateDraftReq
 		return Draft{}, err
 	}
 	root, err := s.resolveDraftRoot()
+	if err != nil {
+		return Draft{}, err
+	}
+	draft.restoreEpoch, err = s.draftRestoreEpoch(ctx, root)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -199,6 +205,13 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 	if err != nil {
 		return Draft{}, err
 	}
+	epoch, err := s.draftRestoreEpoch(ctx, root)
+	if err != nil {
+		return Draft{}, err
+	}
+	if epoch != "" && current.restoreEpoch != epoch {
+		return Draft{}, statepaths.ErrRestoreDraft
+	}
 	if err := draftContextError(ctx, "update"); err != nil {
 		return Draft{}, err
 	}
@@ -221,6 +234,7 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 	}
 	replacement.Ref = current.Ref
 	replacement.CreatedAt = current.CreatedAt
+	replacement.restoreEpoch = current.restoreEpoch
 	if err := refreshDraftRevision(&replacement); err != nil {
 		return Draft{}, err
 	}
@@ -250,6 +264,16 @@ func (s *Service) DiscardDraftContext(ctx context.Context, ref string) error {
 	}
 	if err := draftContextError(ctx, "discard"); err != nil {
 		return errors.Join(err, lease.release())
+	}
+	epoch, err := s.draftRestoreEpoch(ctx, root)
+	if err != nil {
+		return errors.Join(err, lease.release())
+	}
+	if epoch != "" {
+		draft, err := loadDraftDocument(root, ref, lease.storage)
+		if err != nil || draft.restoreEpoch != epoch {
+			return errors.Join(statepaths.ErrRestoreDraft, err, lease.release())
+		}
 	}
 	return errors.Join(discardDraftFiles(lease, root, ref), lease.release())
 }

@@ -9,9 +9,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"mailcli/internal/mailref"
 )
 
 const maximumDraftStateBytes = int64(20 * 1024 * 1024)
+
+type storedDraftDocument struct {
+	Draft
+	RestoreEpoch string `json:"restore_epoch,omitempty"`
+}
 
 func writeDraftFile(root string, draft Draft, storage ...*draftStorage) error {
 	return writeDraftFileContext(context.Background(), root, draft, storage...)
@@ -39,7 +46,7 @@ func writeDraftFileContext(ctx context.Context, root string, draft Draft, storag
 	draft.SendAttempt = nil
 	draft.SaveAttempt = nil
 	draft.HandoffAttempt = nil
-	payload, err := json.Marshal(draft)
+	payload, err := json.Marshal(storedDraftDocument{Draft: draft, RestoreEpoch: draft.restoreEpoch})
 	if err != nil {
 		return fmt.Errorf("encode draft: %w", err)
 	}
@@ -132,14 +139,19 @@ func loadDraftDocument(root string, ref string, storage ...*draftStorage) (Draft
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
-	var draft Draft
-	if err := decoder.Decode(&draft); err != nil {
+	var document storedDraftDocument
+	if err := decoder.Decode(&document); err != nil {
 		return Draft{}, fmt.Errorf("decode draft: %w", err)
 	}
 	var trailing json.RawMessage
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return Draft{}, errors.New("draft must contain exactly one JSON object")
 	}
+	draft := document.Draft
+	if document.RestoreEpoch != "" && !mailref.ValidUUID(document.RestoreEpoch) {
+		return Draft{}, errors.New("invalid restore epoch in draft document")
+	}
+	draft.restoreEpoch = document.RestoreEpoch
 	if draft.Ref != ref {
 		return Draft{}, errors.New("draft reference does not match its file")
 	}

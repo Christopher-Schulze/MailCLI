@@ -93,6 +93,10 @@ func runDraftReconcile(ctx context.Context, service *mail.Service, args []string
 	}
 	ref := flags.String("ref", "", description)
 	jsonOutput := flags.Bool("json", false, "emit JSON")
+	var observeOnly bool
+	if linuxMirrorAvailable {
+		flags.BoolVar(&observeOnly, "observe-only", false, "check the retained send evidence without dispatching or cleaning up")
+	}
 	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
 	if code >= 0 {
 		return code
@@ -114,7 +118,13 @@ func runDraftReconcile(ctx context.Context, service *mail.Service, args []string
 		writeFormat(stdout, "%s\t%s\n", saved.Message.Ref, oneLine(saved.Message.Subject))
 		return 0
 	}
-	result, err := service.ReconcileDraft(operationCtx, *ref)
+	var result mail.SendResult
+	var err error
+	if observeOnly {
+		result, err = service.ObserveDraftSend(operationCtx, *ref)
+	} else {
+		result, err = service.ReconcileDraft(operationCtx, *ref)
+	}
 	if err != nil {
 		if result.AttemptID != "" {
 			return failCommandWithData(

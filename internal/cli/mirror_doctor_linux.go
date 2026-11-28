@@ -81,6 +81,12 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 			Detail: "Set absolute, separate and owner-private XDG paths for MailCLI."})
 		return checks, paths, nil
 	}
+	epoch, err := paths.RestoreEpoch(ctx)
+	if err != nil {
+		checks = append(checks, mail.Check{Name: "restore", Status: "fail", Code: "restore_quarantine", Detail: statepaths.ErrRestoreMarker.Error()})
+	} else if epoch != "" {
+		checks = append(checks, mail.Check{Name: "restore", Status: "pass", Detail: "The recovery marker binds this store to a fresh reference epoch. Historical effect evidence is retained."})
+	}
 	catalog, err := accounts.NewStore(paths).Load(ctx)
 	if err != nil {
 		checks = append(checks, mail.Check{Name: "accounts", Status: "fail", Code: "account_configuration_failed",
@@ -105,6 +111,17 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	}
 	for _, profile := range profiles {
 		checks = append(checks, localLinuxCredentialChecks(ctx, paths, profile)...)
+		if epoch == "" {
+			continue
+		}
+		if err := paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+			detail := statepaths.ErrRestoreAccount.Error()
+			if errors.Is(err, statepaths.ErrRestoreMarker) {
+				detail = statepaths.ErrRestoreMarker.Error()
+			}
+			checks = append(checks, mail.Check{Name: "account/" + profile.ID + "/restore", Status: "warn",
+				Code: "restore_quarantine", Detail: detail})
+		}
 	}
 	if check := inspectLinuxSendClaims(ctx, paths); check.Name != "" {
 		checks = append(checks, check)
@@ -230,6 +247,10 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 			checks = append(checks, mail.Check{Name: prefix + "live", Status: "skip", Detail: "No enabled endpoint was probed within the diagnostic deadline."})
 			continue
 		}
+		if err := paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+			checks = append(checks, linuxLiveCheck(prefix+"live", err))
+			continue
+		}
 		if unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
 			checks = append(checks, linuxLiveCheck(prefix+"live", &mail.ValidationError{Message: "only service vault accounts accept --unlock-fd"}))
 			continue
@@ -278,6 +299,8 @@ func linuxLiveCheck(name string, err error) mail.Check {
 		detail = "Review the OAuth registration and authorize the affected protocol again."
 	case "oauth_refresh_deferred":
 		detail = "The OAuth provider deferred authentication. Wait for its retry window before running another live probe."
+	case "restore_quarantine":
+		detail = statepaths.ErrRestoreAccount.Error()
 	case transport.CodeIMAPAuthFailed, transport.CodeSMTPAuthFailed:
 		detail = "The endpoint rejected authorization. Check credential validity and protocol policy."
 	case transport.CodeIMAPTimeout, transport.CodeSMTPTimeout, "operation_canceled", "operation_timeout":

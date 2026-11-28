@@ -75,6 +75,9 @@ func (gateway *LinuxReadGateway) SearchMessages(ctx context.Context, prepared ma
 FROM mirror_identity WHERE singleton = 1`).Scan(&storeID, &epoch, &revision); err != nil {
 		return page, classifyMirrorError(err)
 	}
+	if gateway.store.restoreEpoch != "" {
+		epoch = gateway.store.restoreEpoch
+	}
 	if gateway.identity.StoreID != storeID || gateway.identity.ReferenceEpoch != epoch {
 		return page, mirrorSearchStaleCursor()
 	}

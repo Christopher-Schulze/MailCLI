@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 )
 
@@ -37,8 +38,15 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	if err := draftContextError(ctx, "send"); err != nil {
 		return SendResult{}, err
 	}
+	epoch, err := s.draftRestoreEpoch(ctx, root)
+	if err != nil {
+		return SendResult{}, err
+	}
 	// Keep the lease's lock linked until receipt revision checks complete.
 	draft, err := readDraftFileWithObserver(root, ref, nil, storage)
+	if epoch != "" && draft.restoreEpoch != epoch {
+		return SendResult{}, statepaths.ErrRestoreDraft
+	}
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "not_found" {
@@ -380,6 +388,16 @@ type SendReconciler interface {
 }
 
 func (s *Service) ReconcileDraft(ctx context.Context, ref string) (result SendResult, resultErr error) {
+	return s.reconcileDraft(ctx, ref, false)
+}
+
+// ObserveDraftSend can authenticate to the recorded IMAP destination and check
+// an exact Sent copy. It leaves receipts, claims, draft state and spool intact.
+func (s *Service) ObserveDraftSend(ctx context.Context, ref string) (SendResult, error) {
+	return s.reconcileDraft(ctx, ref, true)
+}
+
+func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bool) (result SendResult, resultErr error) {
 	if err := draftContextError(ctx, "reconcile"); err != nil {
 		return SendResult{}, err
 	}
@@ -398,7 +416,43 @@ func (s *Service) ReconcileDraft(ctx context.Context, ref string) (result SendRe
 	if err := draftContextError(ctx, "reconcile"); err != nil {
 		return SendResult{}, err
 	}
-	draft, err := readDraftForMutation(lease, root, ref)
+	epoch, err := s.draftRestoreEpoch(ctx, root)
+	if err != nil {
+		return SendResult{}, err
+	}
+	var draft Draft
+	if observeOnly || epoch != "" {
+		draft, err = readDraftFileWithObserver(root, ref, nil, storage)
+	} else {
+		draft, err = readDraftForMutation(lease, root, ref)
+	}
+	if !observeOnly && epoch != "" && draft.restoreEpoch != epoch {
+		return SendResult{}, statepaths.ErrRestoreDraft
+	}
+	if observeOnly {
+		if err != nil {
+			var operation *OperationError
+			if !errors.As(err, &operation) || operation.Code != "not_found" {
+				return SendResult{}, err
+			}
+		}
+		receipt, receiptErr := readSendReceipt(root, ref, storage)
+		if receiptErr != nil {
+			return SendResult{}, receiptErr
+		}
+		if receipt != nil {
+			result := resultForReceipt(*receipt)
+			result.Reconciled, result.DraftRetained = true, draft.Ref != ""
+			return result, nil
+		}
+		if err != nil {
+			return SendResult{}, err
+		}
+		if draft.SendAttempt == nil {
+			return SendResult{}, &OperationError{Code: "send_reconcile_unavailable", Message: "draft has no send attempt to observe"}
+		}
+		return s.reconcileUnknownViaImap(ctx, lease, root, ref, draft, *draft.SendAttempt, true)
+	}
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "not_found" {
@@ -459,7 +513,7 @@ func (s *Service) ReconcileDraft(ctx context.Context, ref string) (result SendRe
 				),
 			}
 		}
-		return s.reconcileUnknownViaImap(ctx, lease, root, ref, draft, attempt)
+		return s.reconcileUnknownViaImap(ctx, lease, root, ref, draft, attempt, false)
 	}
 	reconciler, ok := s.gateway.(SendReconciler)
 	if !ok {
@@ -512,6 +566,7 @@ func (s *Service) reconcileUnknownViaImap(
 	ref string,
 	draft Draft,
 	attempt SendAttempt,
+	observeOnly bool,
 ) (SendResult, error) {
 	if attempt.EnvelopeFingerprint != envelopeFingerprint(draft, attempt.MessageID) {
 		return resultForReconcile(ref, attempt), &OperationError{
@@ -565,6 +620,11 @@ func (s *Service) reconcileUnknownViaImap(
 		}
 		if identityErr := verifyFetchedSentIdentity(ctx, source, size, draft, attempt); identityErr != nil {
 			return resultForReconcile(ref, attempt), identityErr
+		}
+		if observeOnly {
+			result := resultForReconcile(ref, attempt)
+			result.SentStoreObserved, result.SentCopyObserved = true, true
+			return result, nil
 		}
 		attempt.InvocationStarted = true
 		attempt.AcceptedByMail = true

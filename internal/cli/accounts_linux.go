@@ -50,6 +50,11 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	recipient := flags.String("vault-recipient", "", "public age recipient for a service vault")
 	credentialName := flags.String("vault-credential", "", "supervisor credential name for a service vault")
 	rekey := flags.Bool("rekey-vault", false, "stage new vault encryption before switching the existing profile")
+	var resume, confirmed bool
+	if linuxMirrorAvailable {
+		flags.BoolVar(&resume, "resume-restored", false, "revalidate and resume one quarantined restored profile")
+		flags.BoolVar(&confirmed, "confirm", false, "confirm resuming the selected restored profile")
+	}
 	jsonOutput := flags.Bool("json", false, "emit JSON without prompting")
 	secretInput := linuxSetupCredentialFlags(flags)
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
@@ -65,6 +70,18 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	selectedBackend := accounts.CredentialBackend(*backend)
 	if *backend != "auto" && selectedBackend != accounts.CredentialSecretService && selectedBackend != accounts.CredentialVault {
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "unsupported credential-store selection"}, stdout, stderr)
+	}
+	if resume || confirmed {
+		if !resume || !confirmed || *accountRef == "" || *input != "" || *backend != "auto" || options.vault != nil || *rekey ||
+			secretInput.shared != -1 || secretInput.imap != -1 || secretInput.smtp != -1 || secretInput.previousUnlock != -1 {
+			return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "--resume-restored requires --confirm and --account; configure replacement credentials separately"}, stdout, stderr)
+		}
+		paths, profile, err := loadLinuxSelectedAccount(ctx, *accountRef, *expected)
+		if err != nil {
+			return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+		}
+		outcome, err := platformResumeRestoredAccount(ctx, paths, profile, secretInput.unlock, options.interactive)
+		return writeLinuxAccountChange(command, "restored_resumed", *jsonOutput, outcome, err, stdout, stderr)
 	}
 	if (*accountRef == "") != (*expected == 0) {
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "existing account setup requires both --account and --expected-revision"}, stdout, stderr)
@@ -213,6 +230,11 @@ func linuxAccountFailure(cause error) error {
 	var oauthFailure *mailoauth.Error
 	if errors.As(cause, &oauthFailure) {
 		return &commandError{code: oauthFailure.Code, message: oauthFailure.Message, cause: oauthFailure}
+	}
+	for _, restoreErr := range []error{statepaths.ErrRestoreMarker, statepaths.ErrRestoreAccount} {
+		if errors.Is(cause, restoreErr) {
+			return &commandError{code: "restore_quarantine", message: restoreErr.Error(), cause: cause}
+		}
 	}
 	var publication *privatefile.PublicationError
 	result := &commandError{code: "account_configuration_failed", message: "account configuration could not be read or saved", cause: cause}

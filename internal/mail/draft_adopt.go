@@ -74,6 +74,10 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 	if err != nil {
 		return Draft{}, err
 	}
+	epoch, err := s.draftRestoreEpoch(ctx, root)
+	if err != nil {
+		return Draft{}, err
+	}
 	draftRef, err = newDraftReference()
 	if err != nil {
 		return Draft{}, err
@@ -163,6 +167,7 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 	if err := verifyAdoptionDirectory(lease.storage.root, ".", root, rootIdentity); err != nil {
 		return Draft{}, err
 	}
+	draft.restoreEpoch = epoch
 	if err := refreshDraftRevision(&draft); err != nil {
 		return Draft{}, err
 	}

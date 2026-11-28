@@ -99,6 +99,11 @@ func openMirrorCommand(ctx context.Context, accountRef string, options mirrorCom
 	if len(command.profiles) == 0 {
 		return command, &commandError{code: "account_imap_unavailable", message: "configure an enabled account with IMAP access"}
 	}
+	if !options.indexOnly && accountRef != "" {
+		if err := paths.RequireRestoredAccount(ctx, command.profiles[0].ID); err != nil {
+			return command, err
+		}
+	}
 	if options.unlockFD != -1 {
 		profile := command.profiles[0]
 		if profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService {
@@ -138,6 +143,9 @@ func (command linuxMirrorCommand) close() error {
 }
 
 func (command linuxMirrorCommand) configure(ctx context.Context, profile accounts.Account) (transport.ImapConfig, error) {
+	if err := command.paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+		return transport.ImapConfig{}, err
+	}
 	backend, err := openLinuxCredentialBackend(ctx, command.paths, profile, command.options.unlockFD, command.options.interactive, false)
 	if err != nil {
 		return transport.ImapConfig{}, linuxAccountFailure(err)
@@ -236,6 +244,9 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 		return transport.ImapConfig{}, &commandError{code: "offline_source_unavailable", message: "online mail access is disabled for this invocation"}
 	}
 	if err := ctx.Err(); err != nil {
+		return transport.ImapConfig{}, err
+	}
+	if err := paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
 		return transport.ImapConfig{}, err
 	}
 	if access.unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
@@ -397,6 +408,9 @@ func initialLinuxMirrorPreview(ctx context.Context, paths statepaths.Paths, prof
 	}
 	previewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if err := paths.RequireRestoredAccount(previewCtx, profile.ID); err != nil {
+		return "pending"
+	}
 	config, err := linuxMirrorIMAPConfig(previewCtx, paths, profile, backend, interactive)
 	if err != nil {
 		return "pending"

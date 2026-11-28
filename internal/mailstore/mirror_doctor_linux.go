@@ -108,6 +108,17 @@ FROM mirror_sync_catalog c WHERE c.account_id = ?`, profile.ID).Scan(&observedAt
 		coverage.Detail += " Run sync or sync --check to refresh coverage."
 	}
 	checks = append(checks, coverage)
+	var missing, corrupt, inaccessible int
+	if err := store.database.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE health = 'missing'),
+count(*) FILTER (WHERE health = 'corrupt'), count(*) FILTER (WHERE health = 'inaccessible')
+FROM mirror_sources WHERE account_id = ? AND health <> 'verified'`, profile.ID).Scan(&missing, &corrupt, &inaccessible); err != nil {
+		return checks, err
+	}
+	if missing+corrupt+inaccessible > 0 {
+		checks = append(checks, mail.Check{Name: prefix + "sources", Status: "warn", Detail: fmt.Sprintf(
+			"Last verification found %d missing, %d corrupt and %d inaccessible raw objects. Check the backup manifest and restore verified originals before rebuilding the index.",
+			missing, corrupt, inaccessible)})
+	}
 	var pending int
 	if err := store.database.QueryRowContext(ctx, `SELECT count(*) FROM mirror_effects
 WHERE account_id = ? AND (phase <> 'settled' OR certainty IN ('partial', 'unknown'))`, profile.ID).Scan(&pending); err != nil {
