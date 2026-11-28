@@ -77,7 +77,7 @@ func commandAvailable(contract commandContract) bool {
 	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" ||
 		contract.ID == "send.setup" || linuxLocalDraftCommand(contract.ID) || (linuxMirrorAvailable && (contract.ID == "sync" ||
 		contract.ID == "messages.new" || contract.ID == "doctor" ||
-		contract.ID == "update" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") || linuxReadCommand(contract.ID) ||
+		contract.ID == "update" && supportsLinuxUpdateArchitecture(runtime.GOARCH) || linuxReadCommand(contract.ID) ||
 		linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)))
 }
 

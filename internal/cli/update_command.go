@@ -107,8 +107,11 @@ type updateEnvironment struct {
 	homeDirectory        string
 	operatingSystem      string
 	architecture         string
+	verifyManifest       func([]byte, string, string) error
 	verifyPackage        func(context.Context, string, string) error
 	installPackage       func(context.Context, string, string, string, *os.File) error
+	acquireInstallLock   func(context.Context, string) (*os.File, error)
+	validateInstallPath  func(string) error
 	verifyInstallation   func(context.Context, string, string) error
 	removePackageRoot    func(string) error
 	validateLock         func(*os.File) error
@@ -223,20 +226,11 @@ func defaultUpdateEnvironment() (updateEnvironment, error) {
 		readInstalledVersion: readInstalledBinaryVersion,
 		executablePath:       executablePath, homeDirectory: homeDirectory,
 		operatingSystem: runtime.GOOS, architecture: runtime.GOARCH,
-		verifyPackage: verifyReleaseBinary, installPackage: runReleaseInstaller,
 		verifyInstallation: verifyInstalledBinary,
 		urlPolicy:          githubUpdateURLPolicy(),
 		releasePublicKey:   publicKey,
 	}
-	if environment.operatingSystem == "linux" {
-		environment.verifyPackage = func(ctx context.Context, binaryPath, expectedVersion string) error {
-			if err := verifyStaticLinuxELF(binaryPath, runtime.GOARCH); err != nil {
-				return err
-			}
-			return verifyBinaryVersion(ctx, binaryPath, expectedVersion)
-		}
-		environment.installPackage = runPortableBinaryInstaller
-	}
+	configurePlatformUpdateEnvironment(&environment)
 	return environment, nil
 }
 
@@ -258,17 +252,25 @@ func secureUpdateRedirectWithPolicy(
 	return policy.validate(request.URL.String())
 }
 
+func supportsLinuxUpdateArchitecture(architecture string) bool {
+	return architecture == "amd64" || architecture == "arm64"
+}
+
 func performUpdate(
 	ctx context.Context,
 	environment updateEnvironment,
 	reporter *updateReporter,
 ) (updateResult, error) {
 	darwinARM64 := environment.operatingSystem == "darwin" && environment.architecture == "arm64"
-	linuxNative := environment.operatingSystem == "linux" && (environment.architecture == "amd64" || environment.architecture == "arm64")
+	linuxNative := environment.operatingSystem == "linux" && supportsLinuxUpdateArchitecture(environment.architecture)
 	if !darwinARM64 && !linuxNative {
 		return updateResult{}, updateFailure(
 			"update_unsupported_platform", "self-update requires macOS arm64 or Linux amd64/arm64",
 		)
+	}
+	if linuxNative && (environment.verifyManifest == nil || environment.verifyPackage == nil || environment.installPackage == nil ||
+		environment.acquireInstallLock == nil || environment.validateInstallPath == nil) {
+		return updateResult{}, updateFailure("update_install_failed", "Linux update handlers are unavailable")
 	}
 	result, archive, err := prepareUpdate(ctx, environment, reporter)
 	if err != nil {
@@ -331,9 +333,9 @@ func installUpdate(
 	result updateResult,
 	archive []byte,
 ) (resultOut updateResult, resultErr error) {
-	acquireLock := acquireUpdateLock
-	if environment.operatingSystem == "linux" {
-		acquireLock = acquirePortableUpdateLock
+	acquireLock := environment.acquireInstallLock
+	if acquireLock == nil {
+		acquireLock = acquireUpdateLock
 	}
 	installationLock, err := acquireLock(ctx, environment.homeDirectory)
 	if err != nil {
@@ -351,10 +353,9 @@ func installUpdateWithLock(
 	archive []byte,
 	installationLock *os.File,
 ) (updateResult, error) {
-	if environment.operatingSystem == "linux" {
-		info, err := os.Lstat(environment.executablePath)
-		if err != nil || !ownedUpdatePath(info, true) {
-			return updateResult{}, updateFailure("update_install_failed", "the existing Linux binary is not an owned executable regular file")
+	if environment.validateInstallPath != nil {
+		if err := environment.validateInstallPath(environment.executablePath); err != nil {
+			return updateResult{}, err
 		}
 	}
 	installedVersion, err := environment.readInstalledVersion(ctx, environment.executablePath)
@@ -437,12 +438,9 @@ func downloadUpdateAssets(
 	if err != nil {
 		return nil, err
 	}
-	if environment.operatingSystem == "linux" {
-		if err := verifyLinuxReleaseManifest(checksums, latestVersion); err != nil {
+	if environment.verifyManifest != nil {
+		if err := environment.verifyManifest(checksums, latestVersion, archiveName); err != nil {
 			return nil, err
-		}
-		if _, err := checksumForArchive(archiveName, string(checksums)); err != nil {
-			return nil, contextualUpdateFailure("update_checksum_invalid", "verify Linux release manifest", err)
 		}
 	}
 	return downloadAndVerifyUpdateArchive(ctx, environment, archiveURL, archiveName, latestVersion, checksums, reporter)

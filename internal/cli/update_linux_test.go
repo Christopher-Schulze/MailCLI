@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -149,6 +148,19 @@ func TestLinuxDistributionRejectsWrongTargetOrUnverifiedPackage(t *testing.T) {
 			}
 		})
 	}
+	t.Run("non-executable installed target", func(t *testing.T) {
+		server := newLinuxDistributionServer(t, root+".tar.gz", archive, []byte(manifest), false)
+		environment := linuxDistributionEnvironment(t, server)
+		createInstalledUpdateFixture(t, environment, environment.currentVersion, "owned skill")
+		t.Setenv("XDG_STATE_HOME", filepath.Join(environment.homeDirectory, "state"))
+		if err := os.Chmod(environment.executablePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := performUpdate(t.Context(), environment, newUpdateReporter(io.Discard, false, false))
+		if errorCode(err) != "update_install_failed" || err.Error() != "the existing Linux binary is not an owned executable regular file" {
+			t.Fatalf("expected installed target validation before the version probe, got %v", err)
+		}
+	})
 }
 
 func TestLinuxDistributionInterruptedActivation(t *testing.T) {
@@ -252,13 +264,7 @@ func linuxDistributionEnvironment(t *testing.T, server *updateTestServer) update
 	environment.client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		return secureUpdateRedirectWithPolicy(request, via, environment.urlPolicy)
 	}
-	environment.verifyPackage = func(ctx context.Context, binary, expected string) error {
-		if err := verifyStaticLinuxELF(binary, runtime.GOARCH); err != nil {
-			return err
-		}
-		return verifyBinaryVersion(ctx, binary, expected)
-	}
-	environment.installPackage = runPortableBinaryInstaller
+	configurePlatformUpdateEnvironment(&environment)
 	return environment
 }
 

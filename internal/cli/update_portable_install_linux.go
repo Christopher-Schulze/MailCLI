@@ -2,16 +2,91 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"debug/elf"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 )
+
+func configurePlatformUpdateEnvironment(environment *updateEnvironment) {
+	architecture := environment.architecture
+	environment.verifyManifest = verifyLinuxReleaseManifest
+	environment.verifyPackage = func(ctx context.Context, binaryPath, expectedVersion string) error {
+		if err := verifyStaticLinuxELF(binaryPath, architecture); err != nil {
+			return err
+		}
+		return verifyBinaryVersion(ctx, binaryPath, expectedVersion)
+	}
+	environment.installPackage = runPortableBinaryInstaller
+	environment.acquireInstallLock = acquirePortableUpdateLock
+	environment.validateInstallPath = validatePortableUpdatePath
+}
+
+func verifyLinuxReleaseManifest(checksums []byte, releaseVersion, archiveName string) error {
+	prefix := "mailcli_" + releaseVersion + "_"
+	seen := make(map[string]bool, 3)
+	for line := range strings.Lines(string(checksums)) {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || len(fields[0]) != sha256.Size*2 {
+			return updateFailure("update_checksum_invalid", "invalid entry in signed release manifest")
+		}
+		if _, err := hex.DecodeString(fields[0]); err != nil {
+			return updateFailure("update_checksum_invalid", "invalid digest in signed release manifest")
+		}
+		asset := strings.TrimPrefix(fields[1], "*")
+		switch asset {
+		case prefix + "linux_amd64.tar.gz", prefix + "linux_arm64.tar.gz", prefix + "darwin_arm64.tar.gz":
+		default:
+			return updateFailure("update_checksum_invalid", "unexpected artifact in signed release manifest")
+		}
+		if seen[asset] {
+			return updateFailure("update_checksum_invalid", "duplicate artifact in signed release manifest")
+		}
+		seen[asset] = true
+	}
+	if _, err := checksumForArchive(archiveName, string(checksums)); err != nil {
+		return contextualUpdateFailure("update_checksum_invalid", "verify Linux release manifest", err)
+	}
+	return nil
+}
+
+func verifyStaticLinuxELF(binaryPath, architecture string) (resultErr error) {
+	expected := elf.EM_X86_64
+	if architecture == "arm64" {
+		expected = elf.EM_AARCH64
+	}
+	file, err := elf.Open(binaryPath)
+	if err != nil {
+		return fmt.Errorf("open Linux ELF: %w", err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	if file.Class != elf.ELFCLASS64 || file.Data != elf.ELFDATA2LSB || file.Machine != expected || file.Type != elf.ET_EXEC || file.Entry == 0 {
+		return fmt.Errorf("release binary does not match the expected static Linux %s ELF", architecture)
+	}
+	for _, segment := range file.Progs {
+		if segment.Type == elf.PT_INTERP || segment.Type == elf.PT_DYNAMIC {
+			return fmt.Errorf("release ELF requires a dynamic loader or dynamic libraries")
+		}
+	}
+	return nil
+}
+
+func validatePortableUpdatePath(binaryPath string) error {
+	info, err := os.Lstat(binaryPath)
+	if err != nil || !ownedUpdatePath(info, true) {
+		return updateFailure("update_install_failed", "the existing Linux binary is not an owned executable regular file")
+	}
+	return nil
+}
 
 func acquirePortableUpdateLock(ctx context.Context, home string) (*os.File, error) {
 	paths, err := statepaths.Resolve(home, os.Getenv)
