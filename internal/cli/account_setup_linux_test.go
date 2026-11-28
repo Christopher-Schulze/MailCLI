@@ -207,13 +207,28 @@ func runLinuxAccountFixtureCLI(t *testing.T, root, caPath string, input []byte, 
 func runLinuxAccountFixtureCLIWithFault(t *testing.T, root, caPath string, input []byte, secrets []string, exit int,
 	fault []string, args ...string) envelope {
 	t.Helper()
+	return runLinuxAccountFixtureCLIFor(t, root, caPath, input, secrets, exit, 12*time.Second, fault, args...)
+}
+
+func runLinuxAccountFixtureCLIFor(t *testing.T, root, caPath string, input []byte, secrets []string, exit int,
+	timeout time.Duration, fault []string, args ...string) envelope {
+	t.Helper()
+	return runLinuxFixtureProcess(t, "TestLinuxAccountCLIProcess", root, caPath, input, secrets, exit, timeout, fault, args...)
+}
+
+func runLinuxFixtureProcess(t *testing.T, process, root, caPath string, input []byte, secrets []string, exit int,
+	timeout time.Duration, fault []string, args ...string) envelope {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	arguments := append([]string{"-test.run=^TestLinuxAccountCLIProcess$", "--"}, args...)
+	arguments := append([]string{"-test.run=^" + process + "$", "--"}, args...)
+	if binary := os.Getenv("MAILCLI_TEST_MIRROR_BINARY"); process == "TestMirrorCLIProcess" && binary != "" {
+		executable, arguments = binary, args
+	}
 	if len(fault) > 0 {
 		arguments = append(append(slices.Clone(fault[1:]), executable), arguments...)
 		executable = fault[0]

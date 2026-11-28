@@ -1,0 +1,316 @@
+//go:build cgo && (sqlite_fts5 || fts5)
+
+package cli
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/credentials"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
+)
+
+const (
+	linuxMirrorAvailable    = true
+	platformSyncDescription = "Synchronize local mail over IMAP; --check compares current coverage"
+	platformSyncCheckHelp   = "compare server and local mailbox counts and UIDs without fetching bodies"
+)
+
+type LinuxMirrorBackend interface {
+	SyncAccount(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.LinuxSyncMode) (mail.LinuxSyncAccountReport, error)
+	CheckAccount(context.Context, *imapclient.Client, accounts.Account, transport.ImapConfig) (mail.SyncCheckResult, error)
+	NewAccountMessages(context.Context, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.NewMessagesRequest) (mail.NewMailbox, error)
+	Close() error
+}
+
+type linuxMirrorBinding struct {
+	open      func(context.Context, statepaths.Paths, bool) (LinuxMirrorBackend, error)
+	errorCode func(error) string
+}
+
+type linuxMirrorContextKey struct{}
+
+// WithLinuxMirror binds the binary's native store to one CLI invocation.
+func WithLinuxMirror(ctx context.Context,
+	open func(context.Context, statepaths.Paths, bool) (LinuxMirrorBackend, error), classify func(error) string) context.Context {
+	return context.WithValue(ctx, linuxMirrorContextKey{}, linuxMirrorBinding{open: open, errorCode: classify})
+}
+
+type linuxMirrorCommand struct {
+	paths    statepaths.Paths
+	profiles []accounts.Account
+	options  mirrorCommandOptions
+	store    LinuxMirrorBackend
+	client   *imapclient.Client
+	binding  linuxMirrorBinding
+}
+
+func openMirrorCommand(ctx context.Context, accountRef string, options mirrorCommandOptions,
+	write bool) (linuxMirrorCommand, error) {
+	command := linuxMirrorCommand{options: options}
+	binding, ok := ctx.Value(linuxMirrorContextKey{}).(linuxMirrorBinding)
+	if !ok || binding.open == nil || binding.errorCode == nil {
+		return command, &commandError{code: "linux_mail_store_unavailable", message: "the Linux command lacks a native mail store"}
+	}
+	command.binding = binding
+	if options.unlockFD != -1 && (options.unlockFD < 3 || accountRef == "") {
+		return command, &commandError{code: "invalid_argument", message: "--unlock-fd requires a dedicated descriptor and one explicit --account"}
+	}
+	paths, err := statepaths.Default()
+	if err != nil {
+		return command, linuxAccountFailure(err)
+	}
+	catalog, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		return command, linuxAccountFailure(err)
+	}
+	if accountRef == "" {
+		for _, profile := range catalog.Accounts {
+			if profile.Enabled && profile.IMAP != nil {
+				command.profiles = append(command.profiles, profile)
+			}
+		}
+	} else {
+		ref, err := mailref.DecodeAccount(accountRef)
+		if err != nil {
+			return command, &commandError{code: "invalid_argument", message: "supply a valid account ref from accounts list", cause: err}
+		}
+		profile, err := catalog.Find(ref.AccountID)
+		if err != nil {
+			return command, linuxAccountFailure(err)
+		}
+		if profile.Enabled && profile.IMAP != nil {
+			command.profiles = append(command.profiles, profile)
+		}
+	}
+	if len(command.profiles) == 0 {
+		return command, &commandError{code: "account_imap_unavailable", message: "configure an enabled account with IMAP access"}
+	}
+	if options.unlockFD != -1 {
+		profile := command.profiles[0]
+		if profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService {
+			return command, &commandError{code: "invalid_argument", message: "--unlock-fd requires a service vault account"}
+		}
+	}
+	command.paths = paths
+	command.store, err = binding.open(ctx, paths, write)
+	if err != nil {
+		return linuxMirrorCommand{}, linuxSyncCommandError(err, binding.errorCode)
+	}
+	command.client, err = newLinuxMirrorClient(paths)
+	if err != nil {
+		return linuxMirrorCommand{}, errors.Join(linuxSyncCommandError(err, binding.errorCode), command.close())
+	}
+	return command, nil
+}
+
+func newLinuxMirrorClient(paths statepaths.Paths) (*imapclient.Client, error) {
+	return imapclient.NewWithOptions(imapclient.ClientOptions{MutationLockDir: filepath.Join(paths.State, "imap-locks")})
+}
+
+func (command linuxMirrorCommand) close() error {
+	var result error
+	if command.client != nil {
+		result = command.client.Close()
+	}
+	if command.store != nil {
+		result = errors.Join(result, command.store.Close())
+	}
+	return result
+}
+
+func (command linuxMirrorCommand) configure(ctx context.Context, profile accounts.Account) (transport.ImapConfig, error) {
+	backend, err := openLinuxCredentialBackend(ctx, command.paths, profile, command.options.unlockFD, command.options.interactive, false)
+	if err != nil {
+		return transport.ImapConfig{}, linuxAccountFailure(err)
+	}
+	return linuxMirrorIMAPConfig(ctx, profile, backend, command.options.interactive)
+}
+
+func linuxMirrorIMAPConfig(ctx context.Context, profile accounts.Account, backend credentials.Store, interactive bool) (transport.ImapConfig, error) {
+	record, err := credentials.Resolve(ctx, backend, profile, credentials.IMAP, false, interactive)
+	if err != nil {
+		return transport.ImapConfig{}, linuxAccountFailure(err)
+	}
+	if profile.IMAP == nil || profile.IMAP.AuthMethod != accounts.AuthPassword || record.Value.Password == "" {
+		return transport.ImapConfig{}, &commandError{code: "account_imap_unavailable", message: "this Linux build requires a saved IMAP password"}
+	}
+	endpoint := profile.IMAP
+	return transport.ImapConfig{
+		Host: endpoint.Host, Port: endpoint.Port, Username: endpoint.Username, Password: record.Value.Password,
+		RequireStartTLS: endpoint.TLSMode == accounts.TLSStart, ProfileID: profile.ID, ProfileRevision: profile.Revision,
+	}, nil
+}
+
+func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirrorCommandOptions) (_ mail.SyncResult, resultErr error) {
+	command, err := openMirrorCommand(ctx, ref, options, true)
+	if err != nil {
+		return mail.SyncResult{}, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, command.close()) }()
+	result := mail.SyncResult{AccountRef: ref}
+	for _, profile := range command.profiles {
+		config, err := command.configure(ctx, profile)
+		if err != nil {
+			resultErr = errors.Join(resultErr, err)
+			continue
+		}
+		report, err := command.store.SyncAccount(ctx, command.paths, command.client, profile, config, mail.LinuxSyncRefresh)
+		result.Linux = append(result.Linux, report)
+		result.Triggered = result.Triggered || report.CatalogKnown
+		if err != nil {
+			resultErr = errors.Join(resultErr, linuxSyncCommandError(err, command.binding.errorCode))
+		}
+	}
+	return result, resultErr
+}
+
+func platformSyncCheck(ctx context.Context, _ *mail.Service, ref string, options mirrorCommandOptions) (_ mail.SyncCheckResult, resultErr error) {
+	command, err := openMirrorCommand(ctx, ref, options, false)
+	if err != nil {
+		return mail.SyncCheckResult{}, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, command.close()) }()
+	result := mail.SyncCheckResult{AccountRef: ref, Mailboxes: []mail.MailboxDelta{}}
+	var lastFailure error
+	observed := false
+	for _, profile := range command.profiles {
+		config, err := command.configure(ctx, profile)
+		var captured mail.SyncCheckResult
+		if err == nil {
+			captured, err = command.store.CheckAccount(ctx, command.client, profile, config)
+		}
+		if err != nil {
+			lastFailure = linuxSyncCommandError(err, command.binding.errorCode)
+			result.Failures = append(result.Failures, mail.SyncCheckFailure{
+				Account: profile.ID, Code: errorCode(lastFailure), Message: lastFailure.Error(),
+			})
+			continue
+		}
+		observed = true
+		result.Mailboxes = append(result.Mailboxes, captured.Mailboxes...)
+		result.Failures = append(result.Failures, captured.Failures...)
+		result.Skipped = append(result.Skipped, captured.Skipped...)
+		result.MismatchedMailboxes += captured.MismatchedMailboxes
+	}
+	if !observed {
+		return result, lastFailure
+	}
+	result.Complete = len(result.Failures) == 0
+	result.CountsMatch = result.Complete && result.MismatchedMailboxes == 0
+	return result, nil
+}
+
+func platformNewMessages(ctx context.Context, _ *mail.Service, request mail.NewMessagesRequest,
+	options mirrorCommandOptions) (_ mail.NewMessagesResult, resultErr error) {
+	if strings.HasPrefix(request.MailboxRef, "mbx_") {
+		ref, err := mailref.DecodeMailbox(request.MailboxRef)
+		if err != nil {
+			return mail.NewMessagesResult{}, &commandError{code: "invalid_argument", message: "invalid mailbox reference", cause: err}
+		}
+		accountRef, err := mailref.EncodeAccount(ref.AccountID)
+		if err != nil || (request.AccountRef != "" && request.AccountRef != accountRef) {
+			return mail.NewMessagesResult{}, &commandError{code: "invalid_argument", message: "mailbox and account references must match", cause: err}
+		}
+		request.AccountRef = accountRef
+	}
+	command, err := openMirrorCommand(ctx, request.AccountRef, options, false)
+	if err != nil {
+		return mail.NewMessagesResult{}, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, command.close()) }()
+	result := mail.NewMessagesResult{Mailboxes: []mail.NewMailbox{}, Skipped: []mail.SyncCheckSkip{}, Failures: []mail.NewMessagesFailure{}}
+	var lastFailure error
+	for _, profile := range command.profiles {
+		config, err := command.configure(ctx, profile)
+		var row mail.NewMailbox
+		if err == nil {
+			row, err = command.store.NewAccountMessages(ctx, command.client, profile, config, request)
+		}
+		if err != nil {
+			lastFailure = linuxSyncCommandError(err, command.binding.errorCode)
+			result.Failures = append(result.Failures, mail.NewMessagesFailure{
+				Account: profile.ID, Mailbox: request.MailboxRef, Code: errorCode(lastFailure), Message: lastFailure.Error(),
+			})
+			continue
+		}
+		if row.State != mail.NewMailboxStateChecked {
+			result.Failures = append(result.Failures, mail.NewMessagesFailure{
+				Account: row.AccountRef, Mailbox: row.MailboxRef, Code: "mailbox_uidvalidity_changed", Message: row.Reason,
+			})
+		}
+		result.Mailboxes = append(result.Mailboxes, row)
+		result.NewCount += row.NewCount
+	}
+	if len(result.Mailboxes) == 0 && lastFailure != nil {
+		return result, lastFailure
+	}
+	result.Complete = len(result.Failures) == 0
+	return result, nil
+}
+
+func initialLinuxMirrorPreview(ctx context.Context, paths statepaths.Paths, profile accounts.Account,
+	backend credentials.Store, interactive bool) (state string) {
+	binding, ok := ctx.Value(linuxMirrorContextKey{}).(linuxMirrorBinding)
+	if !ok || binding.open == nil {
+		return "pending"
+	}
+	previewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	config, err := linuxMirrorIMAPConfig(previewCtx, profile, backend, interactive)
+	if err != nil {
+		return "pending"
+	}
+	store, err := binding.open(previewCtx, paths, true)
+	if err != nil {
+		return "pending"
+	}
+	command := linuxMirrorCommand{store: store}
+	defer func() {
+		if err := command.close(); err != nil {
+			state = "pending"
+		}
+	}()
+	command.client, err = newLinuxMirrorClient(paths)
+	if err != nil {
+		return "pending"
+	}
+	report, err := store.SyncAccount(previewCtx, paths, command.client, profile, config, mail.LinuxSyncPreview)
+	if err != nil || report.ObservedMailboxes == 0 {
+		return "pending"
+	}
+	return "previewed"
+}
+
+func linuxSyncCommandError(err error, classify func(error) string) error {
+	var existing *commandError
+	if errors.As(err, &existing) {
+		return existing
+	}
+	failure := &commandError{code: "operation_failed", message: "the Linux mail observation could not finish", cause: err}
+	switch classify(err) {
+	case "mailbox_observation_changed":
+		failure.code, failure.message = "mailbox_observation_changed", "mailbox or account changed; retry the observation"
+	case "not_found":
+		failure.code, failure.message = "not_found", "the selected mailbox is unavailable"
+	case "linux_mail_store_unavailable":
+		failure.code, failure.message = "linux_mail_store_unavailable", err.Error()
+	case "disk_space":
+		failure.code, failure.message = "disk_space", "insufficient disk space to commit the Linux mail checkpoint"
+	default:
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			failure.code, failure.message = "operation_canceled", "synchronization was interrupted; committed progress is retained"
+		} else if code := transport.ErrorCode(err); code != "" {
+			failure.code, failure.message = code, err.Error()
+		}
+	}
+	return failure
+}

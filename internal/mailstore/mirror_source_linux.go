@@ -35,9 +35,9 @@ func sourceSnapshot(ctx context.Context, database mirrorQueryer, key LinuxMirror
 	var current mirrorSourceSnapshot
 	err := database.QueryRowContext(ctx, `SELECT b.revision, a.source_bytes, COALESCE(m.source_hash, '')
 FROM mirror_memberships m JOIN mirror_mailboxes b ON b.account_id = m.account_id AND b.id = m.mailbox_id
-AND b.uid_validity = m.uid_validity AND b.selectable = 1
+AND b.uid_validity = m.uid_validity AND b.selectable = 1 AND b.catalog_state = 'listed'
 JOIN mirror_accounts a ON a.id = m.account_id
-WHERE m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ? AND m.uid = ?`,
+WHERE m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ? AND m.uid = ? AND m.present = 1`,
 		key.AccountID, key.MailboxID, key.UIDValidity, key.UID).Scan(&current.revision, &current.accountBytes, &current.hash)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && current.revision != revision) {
 		return mirrorSourceSnapshot{}, ErrLinuxMirrorStale
@@ -67,7 +67,7 @@ func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessa
 	if before.hash == "" && byteCeiling > 0 && length > byteCeiling-before.accountBytes {
 		return "", ErrLinuxMirrorSourceQuota
 	}
-	hash, err := privatefile.PublishBlob(ctx, store.root, key.AccountID, source, length)
+	published, err := privatefile.PublishBlob(ctx, store.root, key.AccountID, source, length)
 	if err != nil {
 		return "", classifyMirrorError(err)
 	}
@@ -77,19 +77,22 @@ func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessa
 			return err
 		}
 		if current.hash != "" {
-			if current.hash != hash {
+			if current.hash != published.Digest {
 				return ErrLinuxMirrorSourceConflict
 			}
-			return nil
+			_, err := transaction.ExecContext(ctx, `UPDATE mirror_sources SET file_stamp = ?, health = 'verified'
+WHERE account_id = ? AND sha256 = ?`, published.Stamp, key.AccountID, published.Digest)
+			return err
 		}
 		var sourceLength int64
 		err = transaction.QueryRowContext(ctx, `SELECT octet_length FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,
-			key.AccountID, hash).Scan(&sourceLength)
+			key.AccountID, published.Digest).Scan(&sourceLength)
 		if errors.Is(err, sql.ErrNoRows) {
 			if byteCeiling > 0 && length > byteCeiling-current.accountBytes {
 				return ErrLinuxMirrorSourceQuota
 			}
-			if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_sources VALUES (?, ?, ?)`, key.AccountID, hash, length); err != nil {
+			if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_sources (account_id, sha256, octet_length, file_stamp)
+VALUES (?, ?, ?, ?)`, key.AccountID, published.Digest, length, published.Stamp); err != nil {
 				return err
 			}
 			if _, err := transaction.ExecContext(ctx, `UPDATE mirror_accounts SET source_bytes = source_bytes + ? WHERE id = ?`,
@@ -100,16 +103,19 @@ func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessa
 			return err
 		} else if sourceLength != length {
 			return ErrLinuxMirrorSourceCorrupt
+		} else if _, err := transaction.ExecContext(ctx, `UPDATE mirror_sources SET file_stamp = ?, health = 'verified'
+WHERE account_id = ? AND sha256 = ?`, published.Stamp, key.AccountID, published.Digest); err != nil {
+			return err
 		}
 		_, err = transaction.ExecContext(ctx, `UPDATE mirror_memberships SET source_hash = ?, raw_state = 'complete'
 WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`,
-			hash, key.AccountID, key.MailboxID, key.UIDValidity, key.UID)
+			published.Digest, key.AccountID, key.MailboxID, key.UIDValidity, key.UID)
 		return err
 	})
 	if err != nil {
 		return "", err
 	}
-	return hash, nil
+	return published.Digest, nil
 }
 
 // CommitRawGap records independent coverage for a source that has not been

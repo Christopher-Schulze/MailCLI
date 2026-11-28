@@ -9,9 +9,13 @@ MAILCLI_BUILD_OS="${GOOS:-$(go env GOHOSTOS)}"
 
 case "${MAILCLI_BUILD_OS}" in
   linux)
-    # At the platform boundary stage only CLI discovery is available. The
-    # Linux store build will select its SQLite toolchain when wired in.
-    CGO_ENABLED=0 GOOS=linux go -C "${MAILCLI_ROOT}" build -mod=readonly \
+    LINUX_CGO=0
+    LINUX_TAGS=()
+    if [[ "$(go env GOHOSTOS)" == linux && "$(go env GOARCH)" == "$(go env GOHOSTARCH)" ]]; then
+      LINUX_CGO=1
+      LINUX_TAGS=(-tags sqlite_fts5)
+    fi
+    CGO_ENABLED="${LINUX_CGO}" GOOS=linux go -C "${MAILCLI_ROOT}" build -mod=readonly "${LINUX_TAGS[@]}" \
       -buildvcs=false -trimpath -ldflags='-s -w' -o "${MAILCLI_BINARY_OUTPUT}" ./cmd/mailcli
     file "${MAILCLI_BINARY_OUTPUT}"
     exit 0

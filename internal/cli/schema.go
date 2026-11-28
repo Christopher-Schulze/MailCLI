@@ -105,11 +105,14 @@ func readEmbeddedCommandSchema(
 	if _, published := expected[commandID]; !published {
 		return "", nil, invalidEmbeddedCommandSchema(path, fmt.Errorf("command %q is not in the published registry", commandID))
 	}
-	if commandID == "send.setup" {
-		compact, err = sendSetupSchemaForPlatform(compact)
-		if err != nil {
-			return "", nil, invalidEmbeddedCommandSchema(path, err)
-		}
+	switch commandID {
+	case "send.setup":
+		compact, err = schemaWithLinuxFlags(compact, runtime.GOOS == "linux")
+	case "sync", "messages.new":
+		compact, err = schemaWithLinuxFlags(compact, linuxMirrorAvailable)
+	}
+	if err != nil {
+		return "", nil, invalidEmbeddedCommandSchema(path, err)
 	}
 	schema, err := augmentNormalizedProjectionSchema(commandID, compact)
 	if err != nil {
@@ -118,7 +121,7 @@ func readEmbeddedCommandSchema(
 	return commandID, schema, nil
 }
 
-func sendSetupSchemaForPlatform(source json.RawMessage) (json.RawMessage, error) {
+func schemaWithLinuxFlags(source json.RawMessage, includeLinux bool) (json.RawMessage, error) {
 	var parameters struct {
 		ID          string            `json:"id"`
 		Version     int               `json:"version"`
@@ -130,7 +133,7 @@ func sendSetupSchemaForPlatform(source json.RawMessage) (json.RawMessage, error)
 	if err := json.Unmarshal(source, &parameters); err != nil {
 		return nil, err
 	}
-	if runtime.GOOS == "linux" {
+	if includeLinux {
 		parameters.Flags = append(parameters.Flags, parameters.LinuxFlags...)
 	}
 	parameters.LinuxFlags = nil

@@ -1,0 +1,830 @@
+//go:build cgo && (sqlite_fts5 || fts5)
+
+package cli
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/credentials"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/mailstore"
+	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
+)
+
+const mirrorFixturePassword = "isolated mailbox transport fixture"
+
+func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
+	for _, extension := range []string{"baseline", "qresync"} {
+		t.Run(extension, func(t *testing.T) {
+			root := t.TempDir()
+			fixture, port, ca := newLinuxMirrorFixture(t, root, extension == "qresync")
+			public, private, err := credentials.GenerateServiceKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			document := linuxSetupDocument{
+				SchemaVersion: 1, PrimarySender: "reader@example.invalid",
+				IMAP: &linuxSetupEndpoint{Host: "127.0.0.1", Port: port, Username: "reader", TLSMode: accounts.TLSImplicit},
+			}
+			input, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setup := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, input, []string{mirrorFixturePassword, private}, 0, 60*time.Second, nil,
+				"accounts", "setup", "--input", "-", "--credential-store", "vault", "--vault-mode", "service", "--vault-recipient", public,
+				"--credential-fd", "3", "--unlock-fd", "4", "--json")
+			if !setup.OK || setup.Data.AccountChange == nil || setup.Data.AccountChange.InitialSync != "previewed" {
+				t.Fatalf("setup did not commit its header preview: %+v", setup.Data.AccountChange)
+			}
+			ref := setup.Data.AccountChange.Ref
+			accountID, err := mailref.DecodeAccount(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := statepaths.Paths{
+				Data: filepath.Join(root, "data", "mailcli"), Config: filepath.Join(root, "config", "mailcli"),
+				State: filepath.Join(root, "state", "mailcli"), Cache: filepath.Join(root, "cache", "mailcli"),
+			}
+			readMirror := func(verify func(*mailstore.LinuxMirror)) {
+				t.Helper()
+				store, err := mailstore.OpenLinuxMirror(t.Context(), paths, mailstore.LinuxMirrorReadOnly)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := store.Close(); err != nil {
+						t.Error(err)
+					}
+				}()
+				verify(store)
+			}
+			invoke := func(exit int, args ...string) envelope {
+				t.Helper()
+				flags := append(slices.Clone(args), "--account", ref, "--unlock-fd", "3", "--json")
+				return runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, nil, []string{private}, exit, 90*time.Second, nil, flags...)
+			}
+			readMirror(func(store *mailstore.LinuxMirror) {
+				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
+				if err != nil || inbox.Inventory.CheckpointUID == nil || *inbox.Inventory.CheckpointUID != 1003 || inbox.Inventory.Complete {
+					t.Fatalf("initial header checkpoint is wrong: %+v, %v", inbox, err)
+				}
+				for uid := uint32(1003); uid <= 1022; uid++ {
+					item, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, uid))
+					if err != nil || item.RawState != mailstore.LinuxMirrorRawMissing || len(item.Header.Headers) == 0 {
+						t.Fatalf("preview UID %d: %+v, %v", uid, item, err)
+					}
+				}
+				if _, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, 1002)); !errors.Is(err, mailstore.ErrLinuxMirrorNotFound) {
+					t.Fatalf("preview exceeded 20 inbox headers: %v", err)
+				}
+			})
+			if fixture.rawReadCount() != 0 {
+				t.Fatal("setup fetched historical body bytes")
+			}
+			fixture.mu.Lock()
+			fixture.truncateNext = true
+			fixture.mu.Unlock()
+			failed := invoke(1, "sync")
+			if failed.OK || failed.Error == nil || failed.Data.SyncResult == nil {
+				t.Fatal("interrupted literal lost the resumable sync evidence")
+			}
+			readMirror(func(store *mailstore.LinuxMirror) {
+				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
+				if err != nil || !inbox.Inventory.Complete {
+					t.Fatalf("the interrupted raw source affected committed header coverage: %+v, %v", inbox, err)
+				}
+				if _, err := store.RawSource(t.Context(), fixtureMirrorKey(inbox, 1022)); !errors.Is(err, mailstore.ErrLinuxMirrorSourceMissing) {
+					t.Fatalf("incomplete literal was treated as a committed source: %v", err)
+				}
+			})
+			resumed := invoke(0, "sync")
+			verifyLinuxFixtureSync(t, resumed, 1024)
+			before := fixture.rawReadCount()
+			verifyLinuxFixtureSync(t, invoke(0, "sync"), 1024)
+			if fixture.rawReadCount() != before {
+				t.Fatal("repeat sync fetched an unchanged raw source")
+			}
+			readMirror(func(store *mailstore.LinuxMirror) {
+				fixture.mu.Lock()
+				defer fixture.mu.Unlock()
+				for name, expected := range fixture.boxes {
+					local, err := store.Mailbox(t.Context(), accountID.AccountID, name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, item := range expected.messages {
+						contents, err := store.RawSource(t.Context(), fixtureMirrorKey(local, uint32(item.uid)))
+						if err != nil || string(contents) != item.source {
+							t.Fatalf("retained source differs for %s UID %d: %v", name, item.uid, err)
+						}
+					}
+				}
+			})
+			fixture.replaceAndFlag()
+			checked := invoke(0, "sync", "--check", "--require-complete").Data.SyncCheck
+			if checked == nil || !checked.Complete || !checked.CountsMatch || len(checked.Mailboxes) != 2 {
+				t.Fatalf("same counts should be independently comparable: %+v", checked)
+			}
+			for _, row := range checked.Mailboxes {
+				if row.IdentityMatches == nil || *row.IdentityMatches != (row.ServerName == "Sent") {
+					t.Fatalf("count equality hid changed UIDs in %+v", row)
+				}
+			}
+			recent := invoke(0, "messages", "new", "--require-complete", "--limit", "3").Data.NewMessages
+			if recent == nil || !recent.Complete || recent.NewCount != 1 || len(recent.Mailboxes) != 1 || len(recent.Mailboxes[0].Messages) != 1 {
+				t.Fatalf("recent server view did not isolate the new UID: %+v", recent)
+			}
+			server, err := mailref.DecodeServer(recent.Mailboxes[0].Messages[0].ServerRef)
+			if err != nil || server.AccountID != accountID.AccountID || server.UIDValidity != 71 ||
+				server.UID != 1023 || !slices.Equal(server.MailboxPath, []string{"INBOX"}) {
+				t.Fatalf("recent server reference %+v, %v", server, err)
+			}
+			if fixture.rawReadCount() != before {
+				t.Fatal("a read-only comparison opened a raw server body")
+			}
+			verifyLinuxFixtureSync(t, invoke(0, "sync"), 1024)
+			readMirror(func(store *mailstore.LinuxMirror) {
+				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, 1)); !errors.Is(err, mailstore.ErrLinuxMirrorNotFound) {
+					t.Fatalf("expunged UID was still visible: %v", err)
+				}
+				updated, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, 2))
+				if err != nil || !slices.Contains(updated.Header.Flags, "\\Seen") {
+					t.Fatalf("server-side flag did not reconcile: %v", err)
+				}
+			})
+			fixture.rebuildInbox()
+			incomplete := invoke(3, "sync", "--check", "--require-complete")
+			if !incomplete.OK || incomplete.Data.SyncCheck == nil || incomplete.Data.SyncCheck.Complete {
+				t.Fatal("changed UIDVALIDITY produced a false complete comparison")
+			}
+			verifyLinuxFixtureSync(t, invoke(0, "sync"), 3)
+			readMirror(func(store *mailstore.LinuxMirror) {
+				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
+				if err != nil || inbox.UIDValidity != 72 {
+					t.Fatalf("rebuilt mailbox was not rebound: %+v, %v", inbox, err)
+				}
+				got, err := store.RawSource(t.Context(), fixtureMirrorKey(inbox, 2))
+				if err != nil || !strings.Contains(string(got), "rebuilt") {
+					t.Fatalf("reused UID inherited the old original: %v", err)
+				}
+			})
+			if extension == "baseline" {
+				fixture.mu.Lock()
+				fixture.partialList = true
+				fixture.mu.Unlock()
+				partial := invoke(3, "sync", "--check", "--require-complete").Data.SyncCheck
+				if partial == nil || partial.Complete || len(partial.Mailboxes) != 1 ||
+					len(partial.Failures) != 1 || partial.Failures[0].Code != "mailbox_catalog_incomplete" {
+					t.Fatalf("partial LIST was reported as a complete inventory: %+v", partial)
+				}
+				fixture.mu.Lock()
+				fixture.partialList = true
+				fixture.mu.Unlock()
+				failed := invoke(1, "sync")
+				if failed.Data.SyncResult == nil || len(failed.Data.SyncResult.Linux) != 1 ||
+					failed.Data.SyncResult.Linux[0].Gap != "catalog_incomplete" {
+					t.Fatal("a failed LIST lost the incomplete catalog evidence")
+				}
+				readMirror(func(store *mailstore.LinuxMirror) {
+					sent, err := store.Mailbox(t.Context(), accountID.AccountID, "Sent")
+					if err != nil || !sent.Inventory.Complete {
+						t.Fatalf("partial catalog retired a previously verified mailbox: %+v, %v", sent, err)
+					}
+				})
+				testLinuxMirrorSourceLimitsAndHealth(t, fixture, paths, accountID.AccountID, invoke)
+				testLinuxMirrorConcurrentObservation(t, fixture, paths, ca, accountID.AccountID, invoke)
+			}
+		})
+	}
+}
+
+func TestMirrorCLIProcess(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_ACCOUNT_CHILD") != "1" {
+		return
+	}
+	delimiter := slices.Index(os.Args, "--")
+	if delimiter < 0 {
+		t.Fatal("fixture command delimiter missing")
+	}
+	ctx := WithLinuxMirror(context.Background(), func(ctx context.Context, paths statepaths.Paths, write bool) (LinuxMirrorBackend, error) {
+		return mailstore.OpenLinuxMirrorForCommand(ctx, paths, write)
+	}, mailstore.LinuxMirrorErrorCode)
+	os.Exit(Run(ctx, nil, os.Args[delimiter+1:], os.Stdout, os.Stderr))
+}
+
+func testLinuxMirrorSourceLimitsAndHealth(t *testing.T, fixture *linuxMirrorFixture, paths statepaths.Paths,
+	account string, invoke func(int, ...string) envelope) {
+	t.Helper()
+	catalog, err := accounts.NewStore(paths).Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPolicy := func(bytes uint64, reserve *uint64) {
+		t.Helper()
+		profile.MailboxPolicy.MaximumStoredBytes, profile.MailboxPolicy.FreeSpaceReserveBytes = bytes, reserve
+		saved, err := accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile = saved
+	}
+	fixture.mu.Lock()
+	box := fixture.boxes["Sent"]
+	box.modseq++
+	box.messages = append(box.messages, mirrorFixtureMail("Sent", box.next, box.modseq))
+	box.next++
+	fixture.mu.Unlock()
+	before := fixture.rawReadCount()
+	largeReserve := uint64(1 << 50)
+	setPolicy(0, &largeReserve)
+	disk := fixtureMailboxReport(t, invoke(0, "sync"), "Sent")
+	if disk.Gap != "disk_space" || disk.RawDeferred != 1 || fixture.rawReadCount() != before {
+		t.Fatalf("disk reserve did not defer an unread source: %+v", disk)
+	}
+	setPolicy(1, nil)
+	quota := fixtureMailboxReport(t, invoke(0, "sync"), "Sent")
+	if quota.Gap != "account_source_budget" || quota.RawDeferred != 1 || fixture.rawReadCount() != before {
+		t.Fatalf("account quota did not defer an unread source: %+v", quota)
+	}
+	setPolicy(0, nil)
+	verifyLinuxFixtureSync(t, invoke(0, "sync"), 4)
+	store, err := mailstore.OpenLinuxMirror(t.Context(), paths, mailstore.LinuxMirrorReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox, err := store.Mailbox(t.Context(), account, "INBOX")
+	if err != nil {
+		t.Fatal(errors.Join(err, store.Close()))
+	}
+	item, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, 2))
+	if err := errors.Join(err, store.Close()); err != nil {
+		t.Fatal(err)
+	}
+	digest := item.SourceHash
+	path := filepath.Join(paths.Data, "mirror", "objects", account, digest[:2], digest)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := slices.Clone(original)
+	tampered[len(tampered)-4] ^= 1
+	if err := os.WriteFile(path, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before = fixture.rawReadCount()
+	corrupt := fixtureMailboxReport(t, invoke(0, "sync"), "INBOX")
+	if corrupt.Gap != "source_corrupt" || corrupt.RawCorrupt != 1 || corrupt.RawComplete != 0 || fixture.rawReadCount() != before {
+		t.Fatalf("same-length damage was hidden or silently downloaded: %+v", corrupt)
+	}
+	retained := path + ".fixture-retained"
+	if err := os.Rename(path, retained); err != nil {
+		t.Fatal(err)
+	}
+	missing := fixtureMailboxReport(t, invoke(0, "sync"), "INBOX")
+	if missing.Gap != "source_missing" || missing.RawMissing != 1 || missing.RawComplete != 0 {
+		t.Fatalf("missing source coverage was inconsistent: %+v", missing)
+	}
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	inaccessible := fixtureMailboxReport(t, invoke(0, "sync"), "INBOX")
+	if inaccessible.Gap != "source_inaccessible" || inaccessible.RawInaccessible != 1 || inaccessible.RawComplete != 0 {
+		t.Fatalf("unsafe permissions were not diagnosed: %+v", inaccessible)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verifyLinuxFixtureSync(t, invoke(0, "sync"), 4)
+	if fixture.rawReadCount() != before {
+		t.Fatal("local source diagnosis performed remote body reads")
+	}
+}
+
+func testLinuxMirrorConcurrentObservation(t *testing.T, fixture *linuxMirrorFixture, paths statepaths.Paths, ca, account string,
+	invoke func(int, ...string) envelope) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	catalog, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := profile.IMAP
+	config := transport.ImapConfig{
+		Host: endpoint.Host, Port: endpoint.Port, Username: endpoint.Username, Password: mirrorFixturePassword,
+		ProfileID: profile.ID, ProfileRevision: profile.Revision,
+	}
+	pemBytes, err := os.ReadFile(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("fixture CA is unreadable")
+	}
+	client, err := newLinuxMirrorClient(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	independent := imapclient.New()
+	client.TLSConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	independent.TLSConfig = client.TLSConfig.Clone()
+	store, err := mailstore.OpenLinuxMirror(ctx, paths, mailstore.LinuxMirrorOpenExisting)
+	if err != nil {
+		t.Fatal(errors.Join(err, client.Close(), independent.Close()))
+	}
+	defer func() {
+		if err := errors.Join(store.Close(), client.Close(), independent.Close()); err != nil {
+			t.Error(err)
+		}
+	}()
+	pause := &mirrorFixturePause{ready: make(chan struct{}), release: make(chan struct{})}
+	fixture.mu.Lock()
+	fixture.pause = pause
+	fixture.mu.Unlock()
+	var once sync.Once
+	release := func() { once.Do(func() { close(pause.release) }) }
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		_, err := store.SyncAccount(ctx, paths, client, profile, config, mail.LinuxSyncRefresh)
+		done <- err
+	}()
+	defer func() {
+		release()
+		cancel()
+		<-done
+	}()
+	select {
+	case <-pause.ready:
+	case <-ctx.Done():
+		t.Fatal("refresh never reached the real IMAP publication barrier")
+	}
+	competing := invoke(1, "sync")
+	if competing.OK || competing.Error == nil || competing.Error.Code != "operation_canceled" {
+		t.Fatalf("second process bypassed the held account synchronization owner: %+v", competing.Error)
+	}
+	fixture.mu.Lock()
+	box := fixture.boxes["INBOX"]
+	box.messages[0].seen = true
+	box.modseq++
+	fixture.mu.Unlock()
+	err = independent.WithMirrorMailbox(ctx, config, "INBOX", imapclient.MirrorObserveOnly, imapclient.MirrorCheckpoint{},
+		func(remote *imapclient.MirrorMailbox) error {
+			batch, err := remote.Inventory(ctx, 0, 0, 1, imapclient.MirrorHeaders)
+			if err != nil {
+				return err
+			}
+			if len(batch.Entries) != 1 || !slices.Contains(batch.Entries[0].Flags, "\\Seen") {
+				return errors.New("newer real IMAP observation lacks the changed flag")
+			}
+			current, err := store.Mailbox(ctx, profile.ID, "INBOX")
+			if err != nil {
+				return err
+			}
+			fresh, err := store.ObserveMailbox(ctx, current)
+			if err != nil {
+				return err
+			}
+			item := batch.Entries[0]
+			return store.CommitInventory(ctx, fresh, []mailstore.LinuxMirrorHeader{
+				{UID: item.UID, Flags: item.Flags, Headers: item.Header, DeclaredOctets: &item.Size, InternalDate: &item.InternalDate,
+					MessageID: mail.NewMessageFromHeader("", item.Header, false).MessageID},
+			}, nil)
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-done; !errors.Is(err, mailstore.ErrLinuxMirrorStale) {
+		t.Fatalf("old in-flight headers overwrote a newer revision: %v", err)
+	}
+	mailbox, err := store.Mailbox(ctx, profile.ID, "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := store.Membership(ctx, fixtureMirrorKey(mailbox, 2))
+	if err != nil || !slices.Contains(item.Header.Flags, "\\Seen") {
+		t.Fatalf("newer committed flags were not retained: %+v, %v", item, err)
+	}
+}
+
+func fixtureMailboxReport(t *testing.T, response envelope, name string) mail.LinuxSyncMailboxReport {
+	t.Helper()
+	if !response.OK || response.Data.SyncResult == nil || len(response.Data.SyncResult.Linux) != 1 {
+		t.Fatalf("expected Linux mailbox evidence for %s: %+v", name, response.Error)
+	}
+	for _, row := range response.Data.SyncResult.Linux[0].Mailboxes {
+		if row.ServerName == name {
+			return row
+		}
+	}
+	t.Fatalf("no Linux mailbox evidence for %s", name)
+	return mail.LinuxSyncMailboxReport{}
+}
+
+func fixtureMirrorKey(mailbox mailstore.LinuxMirrorMailbox, uid uint32) mailstore.LinuxMirrorMessageKey {
+	return mailstore.LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: uid}
+}
+
+func verifyLinuxFixtureSync(t *testing.T, response envelope, want int) {
+	t.Helper()
+	if !response.OK || response.Data.SyncResult == nil || len(response.Data.SyncResult.Linux) != 1 {
+		t.Fatalf("expected standalone sync coverage: %+v", response.Error)
+	}
+	coverage := response.Data.SyncResult.Linux[0]
+	headers, raw := 0, 0
+	if !coverage.CatalogKnown || coverage.SelectedMailboxes != 2 || coverage.ObservedMailboxes != 2 {
+		t.Fatalf("catalog or selectable scope incomplete: %+v", coverage)
+	}
+	for _, mailbox := range coverage.Mailboxes {
+		if !mailbox.InventoryComplete || mailbox.ServerMessages == nil || mailbox.HeaderCount != int(*mailbox.ServerMessages) {
+			t.Fatalf("incomplete mailbox: %+v", mailbox)
+		}
+		headers += mailbox.HeaderCount
+		raw += mailbox.RawComplete
+	}
+	if headers != want || raw != want {
+		t.Fatalf("synced %d headers and %d sources, want %d each", headers, raw, want)
+	}
+}
+
+type mirrorFixtureMessage struct {
+	uid    int
+	modseq int
+	seen   bool
+	header string
+	source string
+}
+
+type mirrorFixtureBox struct {
+	validity int
+	next     int
+	modseq   int
+	messages []mirrorFixtureMessage
+	vanished []mirrorFixtureMessage
+}
+
+type linuxMirrorFixture struct {
+	mu           sync.Mutex
+	boxes        map[string]*mirrorFixtureBox
+	qresync      bool
+	bodies       int
+	truncateNext bool
+	partialList  bool
+	pause        *mirrorFixturePause
+}
+
+type mirrorFixturePause struct {
+	ready   chan struct{}
+	release chan struct{}
+}
+
+func newLinuxMirrorFixture(t *testing.T, root string, qresync bool) (*linuxMirrorFixture, int, string) {
+	t.Helper()
+	certificate := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(certificate.Close)
+	caFile := filepath.Join(root, "mirror-ca.pem")
+	cert := certificate.TLS.Certificates[0]
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := &linuxMirrorFixture{qresync: qresync, boxes: map[string]*mirrorFixtureBox{
+		"INBOX": {validity: 71, next: 1023, modseq: 50}, "Sent": {validity: 26, next: 3, modseq: 50},
+	}}
+	for name, box := range fixture.boxes {
+		for uid := 1; uid < box.next; uid++ {
+			box.messages = append(box.messages, mirrorFixtureMail(name, uid, 50))
+		}
+	}
+	var sessions sync.WaitGroup
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Error(err)
+				}
+				return
+			}
+			sessions.Add(1)
+			go func() {
+				defer sessions.Done()
+				if err := fixture.serve(connection); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EPIPE) &&
+					!errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, fixtureInterruptedRaw) {
+					t.Error(err)
+				}
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Error(err)
+		}
+		<-done
+		sessions.Wait()
+	})
+	return fixture, listener.Addr().(*net.TCPAddr).Port, caFile
+}
+
+func mirrorFixtureMail(name string, uid, modseq int) mirrorFixtureMessage {
+	header := fmt.Sprintf("From: sender@example.invalid\r\nSubject: %s %d\r\nMessage-ID: <%s-%d@example.invalid>\r\n\r\n", name, uid, name, uid)
+	return mirrorFixtureMessage{uid: uid, modseq: modseq, header: header, source: header + "original fixture\r\n", seen: uid%5 == 0}
+}
+
+func (fixture *linuxMirrorFixture) rawReadCount() int {
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	return fixture.bodies
+}
+
+func (fixture *linuxMirrorFixture) replaceAndFlag() {
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	inbox := fixture.boxes["INBOX"]
+	inbox.modseq = 51
+	gone := inbox.messages[0]
+	gone.modseq = 51
+	inbox.vanished = append(inbox.vanished, gone)
+	inbox.messages = inbox.messages[1:]
+	inbox.messages[0].seen, inbox.messages[0].modseq = true, 51
+	inbox.messages = append(inbox.messages, mirrorFixtureMail("INBOX", inbox.next, 51))
+	inbox.next++
+}
+
+func (fixture *linuxMirrorFixture) rebuildInbox() {
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	fixture.boxes["INBOX"] = &mirrorFixtureBox{validity: 72, next: 3, modseq: 4,
+		messages: []mirrorFixtureMessage{mirrorFixtureMail("rebuilt", 2, 4)}}
+}
+
+var fixtureInterruptedRaw = errors.New("controlled interruption during raw literal")
+
+func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) {
+	defer func() { resultErr = errors.Join(resultErr, connection.Close()) }()
+	if err := connection.SetDeadline(time.Now().Add(2 * time.Minute)); err != nil {
+		return err
+	}
+	reader, writer := bufio.NewReader(connection), bufio.NewWriter(connection)
+	capabilities := "IMAP4rev1"
+	if fixture.qresync {
+		capabilities += " QRESYNC"
+	}
+	if _, err := fmt.Fprintf(writer, "* OK [CAPABILITY %s] fixture\r\n", capabilities); err != nil {
+		return err
+	}
+	if err := writer.Flush(); err != nil {
+		return err
+	}
+	selected := ""
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return err
+		}
+		tag, command, found := strings.Cut(strings.TrimSpace(line), " ")
+		if !found {
+			return errors.New("fixture received an untagged command")
+		}
+		verb, args, _ := strings.Cut(command, " ")
+		switch verb {
+		case "CAPABILITY":
+			_, err = fmt.Fprintf(writer, "* CAPABILITY %s\r\n", capabilities)
+		case "LOGIN":
+			if args != fmt.Sprintf("%q %q", "reader", mirrorFixturePassword) {
+				return errors.New("fixture received the wrong credentials")
+			}
+		case "LIST":
+			fixture.mu.Lock()
+			partial := fixture.partialList
+			fixture.partialList = false
+			fixture.mu.Unlock()
+			if partial {
+				if _, err := fmt.Fprintf(writer, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n%s NO partial catalog\r\n", tag); err != nil {
+					return err
+				}
+				if err := writer.Flush(); err != nil {
+					return err
+				}
+				continue
+			}
+			_, err = fmt.Fprint(writer, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n"+
+				"* LIST (\\Sent) \"/\" \"Sent\"\r\n* LIST (\\Noselect) \"/\" \"Parent\"\r\n")
+		case "ENABLE":
+			if args != "QRESYNC" || !fixture.qresync {
+				return errors.New("unexpected fixture ENABLE")
+			}
+			_, err = fmt.Fprint(writer, "* ENABLED QRESYNC\r\n")
+		case "STATUS":
+			name, _, _ := strings.Cut(args, " ")
+			box := fixture.snapshot(strings.Trim(name, "\""))
+			unseen := 0
+			for _, entry := range box.messages {
+				if !entry.seen {
+					unseen++
+				}
+			}
+			_, err = fmt.Fprintf(writer, "* STATUS %s (MESSAGES %d UNSEEN %d UIDNEXT %d UIDVALIDITY %d)\r\n",
+				name, len(box.messages), unseen, box.next, box.validity)
+		case "EXAMINE":
+			name, modifier, _ := strings.Cut(args, " ")
+			selected = strings.Trim(name, "\"")
+			err = fixture.writeSelection(writer, selected, modifier)
+		case "FETCH":
+			err = fixture.writeInventory(writer, selected, args)
+		case "UID":
+			err = fixture.writeSource(writer, selected, args)
+		case "LOGOUT":
+			_, err = fmt.Fprintf(writer, "* BYE closed\r\n%s OK logout\r\n", tag)
+			return errors.Join(err, writer.Flush())
+		default:
+			return fmt.Errorf("Linux synchronization sent unexpected IMAP operation %s", verb)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(writer, "%s OK done\r\n", tag); err != nil {
+			return err
+		}
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+	}
+}
+
+func (fixture *linuxMirrorFixture) snapshot(name string) mirrorFixtureBox {
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	box := fixture.boxes[name]
+	if box == nil {
+		return mirrorFixtureBox{}
+	}
+	return mirrorFixtureBox{validity: box.validity, next: box.next, modseq: box.modseq,
+		messages: slices.Clone(box.messages), vanished: slices.Clone(box.vanished)}
+}
+
+func (fixture *linuxMirrorFixture) writeSelection(writer *bufio.Writer, name, modifier string) error {
+	box := fixture.snapshot(name)
+	if box.validity == 0 {
+		return fmt.Errorf("fixture does not have a selectable mailbox %q", name)
+	}
+	if _, err := fmt.Fprintf(writer, "* %d EXISTS\r\n* OK [UIDVALIDITY %d]\r\n* OK [UIDNEXT %d]\r\n", len(box.messages), box.validity, box.next); err != nil {
+		return err
+	}
+	if modifier == "" {
+		return nil
+	}
+	if !fixture.qresync {
+		return errors.New("client used unavailable extensions")
+	}
+	if _, err := fmt.Fprintf(writer, "* OK [HIGHESTMODSEQ %d]\r\n", box.modseq); err != nil {
+		return err
+	}
+	if modifier == "(CONDSTORE)" {
+		return nil
+	}
+	var validity, modulus int
+	if _, err := fmt.Sscanf(modifier, "(QRESYNC (%d %d))", &validity, &modulus); err != nil {
+		return err
+	}
+	if validity == box.validity {
+		for _, entry := range box.vanished {
+			if entry.modseq > modulus {
+				if _, err := fmt.Fprintf(writer, "* VANISHED (EARLIER) %d\r\n", entry.uid); err != nil {
+					return err
+				}
+			}
+		}
+		for index, entry := range box.messages {
+			if entry.modseq > modulus {
+				if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d FLAGS (%s) MODSEQ (%d))\r\n", index+1, entry.uid, fixtureMirrorFlags(entry), entry.modseq); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (fixture *linuxMirrorFixture) writeInventory(writer *bufio.Writer, name, args string) error {
+	box := fixture.snapshot(name)
+	rangeText, attributes, _ := strings.Cut(args, " ")
+	if strings.Contains(attributes, "BODY.PEEK") {
+		fixture.mu.Lock()
+		pause := fixture.pause
+		fixture.pause = nil
+		fixture.mu.Unlock()
+		if pause != nil {
+			close(pause.ready)
+			<-pause.release
+		}
+	}
+	var first, last int
+	if _, err := fmt.Sscanf(rangeText, "%d:%d", &first, &last); err != nil || first < 1 || last < first ||
+		last > len(box.messages) || last-first+1 > mailstore.LinuxMirrorInventoryBatch {
+		return fmt.Errorf("fixture received invalid inventory range %q", rangeText)
+	}
+	for sequence := first; sequence <= last; sequence++ {
+		item := box.messages[sequence-1]
+		if attributes == "(UID)" {
+			if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d)\r\n", sequence, item.uid); err != nil {
+				return err
+			}
+			continue
+		}
+		if attributes != "(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER]<0.65536>)" {
+			return fmt.Errorf("fixture received an unexpected inventory request %q", attributes)
+		}
+		if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d FLAGS (%s) INTERNALDATE \"01-Nov-2026 12:00:00 +0000\" RFC822.SIZE %d BODY[HEADER]<0> {%d}\r\n%s)\r\n",
+			sequence, item.uid, fixtureMirrorFlags(item), len(item.source), len(item.header), item.header); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (fixture *linuxMirrorFixture) writeSource(writer *bufio.Writer, name, args string) error {
+	var uid, offset, count int
+	if _, err := fmt.Sscanf(args, "FETCH %d (BODY.PEEK[]<%d.%d>)", &uid, &offset, &count); err != nil ||
+		offset < 0 || count < 1 || count > 8<<20 {
+		return fmt.Errorf("fixture received an invalid source request %q", args)
+	}
+	box := fixture.snapshot(name)
+	for index, item := range box.messages {
+		if uid != item.uid {
+			continue
+		}
+		if offset > len(item.source) {
+			return errors.New("fixture received a source request beyond its size")
+		}
+		fixture.mu.Lock()
+		fixture.bodies++
+		cut := fixture.truncateNext
+		fixture.truncateNext = false
+		fixture.mu.Unlock()
+		literal := item.source[offset : offset+min(count, len(item.source)-offset)]
+		if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d BODY[]<%d> {%s}\r\n", index+1, uid, offset, strconv.Itoa(len(literal))); err != nil {
+			return err
+		}
+		if cut {
+			_, err := writer.WriteString(literal[:1])
+			return errors.Join(fixtureInterruptedRaw, err, writer.Flush())
+		}
+		_, err := fmt.Fprintf(writer, "%s)\r\n", literal)
+		return err
+	}
+	return nil
+}
+
+func fixtureMirrorFlags(item mirrorFixtureMessage) string {
+	if item.seen {
+		return "\\Seen"
+	}
+	return ""
+}

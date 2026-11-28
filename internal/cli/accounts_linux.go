@@ -182,6 +182,9 @@ func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome lin
 		result.Ref, result.Revision = ref, outcome.profile.Revision
 		if result.Readiness != nil && result.Readiness.IMAP.State == accounts.LegReady {
 			result.InitialSync = "pending"
+			if outcome.initialSync != "" {
+				result.InitialSync = outcome.initialSync
+			}
 		}
 	}
 	data := responseData{AccountChange: &result}
@@ -214,6 +217,8 @@ func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome lin
 	}
 	if result.InitialSync == "pending" {
 		writeLine(stdout, "Initial sync pending.")
+	} else if result.InitialSync == "previewed" {
+		writeLine(stdout, "Recent inbox headers are available. Run sync to continue.")
 	}
 	return 0
 }

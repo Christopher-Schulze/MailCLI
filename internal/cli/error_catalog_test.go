@@ -99,6 +99,7 @@ func sourceErrorCodes(t *testing.T) map[string][]string {
 func TestErrorCatalogDeclaresEveryEmittedCode(t *testing.T) {
 	emitted := sourceErrorCodes(t)
 	allDefinitions := append(slices.Clone(errorCodeDefinitions), linuxAccountErrorDefinitions...)
+	allDefinitions = append(allDefinitions, linuxMirrorErrorDefinitions...)
 	declared := make(map[string]bool, len(allDefinitions))
 	for _, definition := range allDefinitions {
 		if declared[definition.Code] {

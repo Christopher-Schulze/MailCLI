@@ -25,6 +25,22 @@ func (c *Client) listMailboxes(ctx context.Context, ps *pooledSession) ([]transp
 	if err != nil {
 		return nil, err
 	}
+	return listMailboxInfo(mboxes), nil
+}
+
+// ListMirrorMailboxes preserves bounded, individually parsed rows on partial
+// catalog errors. Callers must treat a nonnil error as an incomplete catalog.
+func (c *Client) ListMirrorMailboxes(ctx context.Context, cfg transport.ImapConfig) ([]transport.MailboxInfo, error) {
+	pooled, release, err := c.acquireIndependent(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	mailboxes, err := c.collectList(ctx, pooled.sess, pooled.sess.nextTag())
+	return listMailboxInfo(mailboxes), err
+}
+
+func listMailboxInfo(mboxes []mailbox) []transport.MailboxInfo {
 	infos := make([]transport.MailboxInfo, len(mboxes))
 	for i, m := range mboxes {
 		wireName := m.wireName
@@ -38,7 +54,7 @@ func (c *Client) listMailboxes(ctx context.Context, ps *pooledSession) ([]transp
 			Flags: append([]string(nil), m.flags...),
 		}
 	}
-	return infos, nil
+	return infos
 }
 
 // SearchUID treats UID SEARCH as candidate discovery, then verifies every

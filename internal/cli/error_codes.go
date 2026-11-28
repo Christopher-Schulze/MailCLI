@@ -297,3 +297,11 @@ var linuxAccountErrorDefinitions = []errorCodeDefinition{
 	{"account_publication_unknown", "The last durable Linux account profile revision must be observed before retrying.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_probe_failed", "Neither configured protocol passed authenticated TLS verification.", []string{"accounts.setup", "send.setup"}},
 }
+
+var linuxMirrorErrorDefinitions = []errorCodeDefinition{
+	{"account_imap_unavailable", "The requested Linux account needs enabled IMAP access and a credential supported by this build.", []string{"sync", "messages.new"}},
+	{"disk_space", "Available space is insufficient to commit the Linux mail checkpoint.", []string{"sync"}},
+	{"linux_mail_store_unavailable", "The Linux mail store is inaccessible or its schema, identity or filesystem cannot be verified.", []string{"sync", "messages.new"}},
+	{"mailbox_observation_changed", "The Linux account or mailbox changed during observation. Committed progress remains available for the next attempt.", []string{"sync", "messages.new"}},
+	{"uid_comparison_incomplete", "The selected Linux mailbox exceeded the bounded UID comparison.", []string{"sync"}},
+}

@@ -110,7 +110,7 @@ func TestLinuxMirrorRejectsFutureSchemaAndSymlinkedWAL(t *testing.T) {
 	}{
 		{"future schema", func(t *testing.T, directory string) {
 			database := sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{}, dsn: filepath.Join(directory, mirrorDatabaseName)})
-			_, err := database.ExecContext(context.Background(), "PRAGMA user_version = 2")
+			_, err := database.ExecContext(context.Background(), fmt.Sprintf("PRAGMA user_version = %d", mirrorSchemaVersion+1))
 			if err := errors.Join(err, database.Close()); err != nil {
 				t.Fatal(err)
 			}

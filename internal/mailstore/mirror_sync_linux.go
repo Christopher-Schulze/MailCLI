@@ -1,0 +1,411 @@
+//go:build cgo
+
+package mailstore
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	stdmail "net/mail"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/privatefile"
+	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
+)
+
+const (
+	linuxSyncInventoryWindows = 8
+	linuxSyncRawBatch         = 16
+	linuxSyncRawLimit         = 1024
+	linuxSyncPreviewLimit     = 20
+	linuxSyncFreeSpaceReserve = 256 << 20
+)
+
+type mirrorRawDeferral struct{ cause error }
+
+func (deferral *mirrorRawDeferral) Error() string { return deferral.cause.Error() }
+func (deferral *mirrorRawDeferral) Unwrap() error { return deferral.cause }
+
+// SyncAccount executes a bounded, restartable observation and raw-source pass.
+// Profile credentials are resolved by the caller before either owner is held.
+func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
+	profile accounts.Account, config transport.ImapConfig, mode mail.LinuxSyncMode) (mail.LinuxSyncAccountReport, error) {
+	report := mail.LinuxSyncAccountReport{AccountID: profile.ID, Mailboxes: []mail.LinuxSyncMailboxReport{}}
+	if client == nil || mode > mail.LinuxSyncPreview || !mailref.ValidUUID(profile.ID) || !profile.Enabled {
+		return report, errors.New("invalid Linux synchronization request")
+	}
+	err := privatefile.WithLock(ctx, filepath.Join(paths.State, "sync"), profile.ID, func() error {
+		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+			return err
+		}
+		listed, err := client.ListMirrorMailboxes(ctx, config)
+		report.ListedMailboxes = len(listed)
+		if err != nil {
+			report.Gap = "catalog_incomplete"
+			return err
+		}
+		catalog, err := buildMirrorCatalog(listed, profile.MailboxPolicy)
+		if err != nil {
+			return err
+		}
+		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+			return err
+		}
+		if err := store.writeMirrorCatalog(ctx, profile, catalog, time.Now().Unix()); err != nil {
+			return err
+		}
+		report.CatalogKnown, report.SelectedMailboxes = true, len(catalog.selected)
+		report.UnmatchedIncludes = catalog.unmatchedInclude
+		var failures error
+		for _, entry := range catalog.selected {
+			if mode == mail.LinuxSyncPreview && !strings.EqualFold(entry.ServerName, "INBOX") {
+				continue
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			mailbox, err := store.syncMirrorMailbox(ctx, paths, client, profile, config, entry, mode)
+			report.Mailboxes = append(report.Mailboxes, mailbox)
+			if mailbox.ServerMessages != nil {
+				report.ObservedMailboxes++
+			}
+			failures = errors.Join(failures, err)
+		}
+		return errors.Join(failures, ctx.Err())
+	})
+	return report, err
+}
+
+func verifyMirrorProfile(ctx context.Context, paths statepaths.Paths, expected accounts.Account) error {
+	catalog, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		return err
+	}
+	current, err := catalog.Find(expected.ID)
+	if err != nil || !current.Enabled || current.Revision != expected.Revision {
+		return errors.Join(ErrLinuxMirrorStale, err)
+	}
+	return nil
+}
+
+func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
+	profile accounts.Account, config transport.ImapConfig, entry mirrorCatalogEntry, mode mail.LinuxSyncMode) (mail.LinuxSyncMailboxReport, error) {
+	report := mail.LinuxSyncMailboxReport{ServerName: entry.ServerName, DisplayPath: entry.DisplayPath}
+	windows := linuxSyncInventoryWindows
+	if mode == mail.LinuxSyncPreview {
+		windows = 1
+	}
+	var mailbox LinuxMirrorMailbox
+	var progress mirrorSyncProgress
+	var resultErr error
+	var deferredGap string
+	for index := range windows {
+		current, saved, finished, err := store.syncInventoryStep(ctx, paths, client, profile, config, entry,
+			mode, index == 0, index == 1, &report)
+		if current.ID != 0 {
+			mailbox, progress = current, saved
+		}
+		resultErr = err
+		if resultErr != nil || finished {
+			break
+		}
+	}
+	if resultErr == nil && mode == mail.LinuxSyncRefresh && mailbox.ID != 0 {
+		resultErr = store.materializeMirrorSources(ctx, paths, client, profile, config, mailbox)
+		var deferral *mirrorRawDeferral
+		if resultErr == nil {
+			report.CheckedSources, resultErr = store.auditMirrorBlobs(ctx, mailbox)
+		} else if errors.As(resultErr, &deferral) {
+			deferredGap, resultErr = mirrorSyncGap(deferral, report), nil
+		}
+	}
+	if mailbox.ID != 0 {
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		durable, err := store.Mailbox(readCtx, mailbox.AccountID, mailbox.ServerName)
+		if err == nil && durable.UIDValidity == mailbox.UIDValidity {
+			mailbox = durable
+			progress, err = store.syncProgress(readCtx, mailbox)
+		} else if err == nil {
+			err = ErrLinuxMirrorStale
+		}
+		resultErr = errors.Join(resultErr, err)
+		counts, err := store.mirrorCounts(readCtx, mailbox)
+		resultErr = errors.Join(resultErr, err)
+		report.InventoryComplete, report.HeaderCount = mailbox.Inventory.Complete, counts.headers
+		report.OldestUID, report.NewestUID = counts.lowestUID, counts.highestUID
+		report.BackfillBefore, report.NewBefore = progress.historyBefore, progress.prefixBefore
+		report.RawComplete, report.RawPending, report.RawDeferred = counts.rawComplete, counts.rawMissing, counts.deferred
+		report.RawOversize, report.RawUnavailable, report.Indexed = counts.oversize, counts.unavailable, counts.indexed
+		report.RawMissing, report.RawCorrupt, report.RawInaccessible = counts.missingBlob, counts.corrupt, counts.inaccessible
+	}
+	report.Gap = mirrorSyncGap(resultErr, report)
+	if resultErr == nil && deferredGap != "" {
+		report.Gap = deferredGap
+	}
+	return report, resultErr
+}
+
+func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
+	profile accounts.Account, config transport.ImapConfig, entry mirrorCatalogEntry, mode mail.LinuxSyncMode,
+	first, preferHistory bool, report *mail.LinuxSyncMailboxReport) (mailbox LinuxMirrorMailbox, progress mirrorSyncProgress, finished bool, resultErr error) {
+	start, err := store.Mailbox(ctx, profile.ID, entry.ServerName)
+	if err != nil && !errors.Is(err, ErrLinuxMirrorNotFound) {
+		return mailbox, progress, false, err
+	}
+	saved, err := store.syncProgress(ctx, start)
+	if err != nil {
+		return mailbox, progress, false, err
+	}
+	checkpoint := imapclient.MirrorCheckpoint{UIDValidity: start.UIDValidity, HighestModSeq: saved.modSequence}
+	err = client.WithMirrorMailbox(ctx, config, entry.ServerName, imapclient.MirrorObserveForPublication, checkpoint,
+		func(remote *imapclient.MirrorMailbox) error {
+			selection := remote.Selection()
+			report.UIDValidity, report.UIDNext, report.Protocol = selection.UIDValidity, selection.UIDNext, string(selection.Protocol)
+			report.ServerMessages = &selection.Exists
+			current, err := store.syncMailboxIdentity(ctx, profile.ID, entry, selection)
+			if err != nil {
+				return err
+			}
+			if start.ID != 0 && (start.ID != current.ID || start.Revision != current.Revision) {
+				return ErrLinuxMirrorStale
+			}
+			previousComplete := current.Inventory.Complete
+			now := time.Now().Unix()
+			current.AccountID, current.ServerName, current.DisplayPath = profile.ID, entry.ServerName, entry.DisplayPath
+			current.Delimiter, current.Roles, current.Selectable = entry.Delimiter, entry.Roles, true
+			current.ObjectID, current.UIDValidity, current.ObservedAt = selection.MailboxID, selection.UIDValidity, &now
+			if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+				return err
+			}
+			mailbox, err = store.ObserveMailbox(ctx, current)
+			if err != nil {
+				return err
+			}
+			report.ObservedUnix = mailbox.ObservedAt
+			progress, err = store.syncProgress(ctx, mailbox)
+			if err != nil {
+				return err
+			}
+			if progress.coveredUIDNext == 0 {
+				progress.coveredUIDNext = selection.UIDNext
+			}
+			if selection.UIDNext < progress.coveredUIDNext || selection.UIDNext < progress.prefixTarget {
+				return ErrLinuxMirrorStale
+			}
+			if first && mode == mail.LinuxSyncRefresh && previousComplete && mailbox.Inventory.Complete {
+				stillQualified := progress.modSequence != 0 && selection.HighestModSeq == progress.modSequence &&
+					selection.UIDNext == progress.coveredUIDNext
+				if !stillQualified && selection.DeltaComplete {
+					deltaErr := store.applyMirrorQResync(ctx, mailbox, selection, progress)
+					if deltaErr != nil && !errors.Is(deltaErr, ErrLinuxMirrorStale) {
+						return deltaErr
+					}
+					stillQualified = deltaErr == nil
+				}
+				if !stillQualified {
+					progress.historyBefore, progress.historyDone, progress.modSequence = 0, false, 0
+				}
+			}
+			if progress.prefixTarget == 0 && selection.UIDNext > progress.coveredUIDNext {
+				progress.prefixBefore, progress.prefixTarget = selection.UIDNext, selection.UIDNext
+			}
+			if mode == mail.LinuxSyncPreview {
+				preferHistory = true
+			}
+			if err := store.fetchMirrorInventoryWindow(ctx, remote, &mailbox, &progress, mode, preferHistory); err != nil {
+				return err
+			}
+			if progress.historyDone && progress.prefixTarget == 0 {
+				if err := remote.VerifyInventory(ctx); err != nil {
+					return err
+				}
+				mailbox.Inventory.Complete, err = store.finishSyncInventory(ctx, mailbox, selection, progress)
+				finished = true
+				return err
+			}
+			return nil
+		})
+	return mailbox, progress, finished, err
+}
+
+func (store *LinuxMirror) fetchMirrorInventoryWindow(ctx context.Context, remote *imapclient.MirrorMailbox,
+	mailbox *LinuxMirrorMailbox, progress *mirrorSyncProgress, mode mail.LinuxSyncMode, preferHistory bool) error {
+	prefix := progress.prefixTarget != 0 && (!preferHistory || progress.historyDone)
+	if !prefix && progress.historyDone {
+		return nil
+	}
+	before, after := progress.historyBefore, uint32(0)
+	if before == 0 {
+		before = progress.coveredUIDNext
+	}
+	if prefix {
+		before, after = progress.prefixBefore, progress.coveredUIDNext-1
+	}
+	bound := LinuxMirrorInventoryBatch
+	if mode == mail.LinuxSyncPreview {
+		bound = linuxSyncPreviewLimit
+	}
+	batch, err := remote.Inventory(ctx, before, after, bound, imapclient.MirrorHeaders)
+	if err != nil {
+		return err
+	}
+	headers := make([]LinuxMirrorHeader, 0, len(batch.Entries))
+	for _, entry := range batch.Entries {
+		headers = append(headers, mirrorInventoryHeader(entry))
+	}
+	first := after + 1
+	cursor := uint32(0)
+	if !batch.ReachedBase {
+		if len(headers) == 0 {
+			return errors.New("IMAP synchronization returned an unbounded empty interval")
+		}
+		cursor = headers[0].UID
+		first = cursor
+	}
+	if prefix {
+		progress.prefixBefore = cursor
+		if batch.ReachedBase {
+			progress.coveredUIDNext, progress.prefixTarget = progress.prefixTarget, 0
+		}
+	} else {
+		progress.historyBefore, progress.historyDone = cursor, batch.ReachedBase
+	}
+	if err := store.commitSyncWindow(ctx, *mailbox, headers, first, before, *progress); err != nil {
+		return err
+	}
+	mailbox.Inventory.Complete = false
+	return nil
+}
+
+func mirrorInventoryHeader(entry imapclient.MirrorInventoryEntry) LinuxMirrorHeader {
+	var messageID string
+	if parsed, err := stdmail.ReadMessage(bytes.NewReader(entry.Header)); err == nil {
+		messageID = strings.TrimSpace(parsed.Header.Get("Message-ID"))
+	}
+	return LinuxMirrorHeader{
+		UID: entry.UID, Flags: entry.Flags, InternalDate: &entry.InternalDate, DeclaredOctets: &entry.Size,
+		Headers: entry.Header, HeaderPartial: entry.HeaderPartial, MessageID: messageID, ProviderObjectID: entry.ObjectID,
+	}
+}
+
+func (store *LinuxMirror) materializeMirrorSources(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
+	profile accounts.Account, config transport.ImapConfig, mailbox LinuxMirrorMailbox) error {
+	var before uint32
+	for processed := 0; processed < linuxSyncRawLimit; {
+		jobs, err := store.pendingMirrorSources(ctx, mailbox, before, min(linuxSyncRawBatch, linuxSyncRawLimit-processed))
+		if err != nil || len(jobs) == 0 {
+			return err
+		}
+		err = client.WithMirrorMailbox(ctx, config, mailbox.ServerName, imapclient.MirrorObserveForPublication,
+			imapclient.MirrorCheckpoint{}, func(remote *imapclient.MirrorMailbox) error {
+				if remote.Selection().UIDValidity != mailbox.UIDValidity {
+					return ErrLinuxMirrorStale
+				}
+				if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+					return err
+				}
+				for _, job := range jobs {
+					if err := store.materializeMirrorSource(ctx, profile, remote, mailbox, job); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		if err != nil {
+			return err
+		}
+		before = jobs[len(jobs)-1].uid
+		processed += len(jobs)
+	}
+	return nil
+}
+
+func (store *LinuxMirror) materializeMirrorSource(ctx context.Context, profile accounts.Account, remote *imapclient.MirrorMailbox,
+	mailbox LinuxMirrorMailbox, job mirrorSourceJob) error {
+	key := LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: job.uid}
+	if job.octets > LinuxMirrorMaximumSource {
+		return store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawOversize)
+	}
+	reserve := uint64(linuxSyncFreeSpaceReserve)
+	if profile.MailboxPolicy.FreeSpaceReserveBytes != nil {
+		reserve = *profile.MailboxPolicy.FreeSpaceReserveBytes
+	}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(store.root.Fd()), &fs); err != nil {
+		return classifyMirrorError(err)
+	}
+	if fs.Bsize <= 0 {
+		return ErrLinuxMirrorFilesystem
+	}
+	needed := reserve + uint64(job.octets)
+	blockSize := uint64(fs.Bsize)
+	if fs.Bavail < needed/blockSize || (fs.Bavail == needed/blockSize && needed%blockSize != 0) {
+		if err := store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawDeferred); err != nil {
+			return err
+		}
+		return &mirrorRawDeferral{cause: ErrLinuxMirrorSpace}
+	}
+	source, err := remote.SourceReader(ctx, job.uid, job.octets)
+	if err == nil {
+		_, err = store.CommitSource(ctx, key, mailbox.Revision, source, job.octets, int64(profile.MailboxPolicy.MaximumStoredBytes))
+	}
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrLinuxMirrorSpace), errors.Is(err, ErrLinuxMirrorSourceQuota):
+		if gapErr := store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawDeferred); gapErr != nil {
+			return gapErr
+		}
+		return &mirrorRawDeferral{cause: err}
+	case transport.ErrorCode(err) == transport.CodeIMAPMessageNotFound:
+		return store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawUnavailable)
+	default:
+		return err
+	}
+}
+
+func mirrorSyncGap(err error, report mail.LinuxSyncMailboxReport) string {
+	switch {
+	case errors.Is(err, ErrLinuxMirrorSourceQuota):
+		return "account_source_budget"
+	case errors.Is(err, ErrLinuxMirrorSpace):
+		return "disk_space"
+	case errors.Is(err, ErrLinuxMirrorStale):
+		return "mailbox_observation_changed"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "interrupted"
+	case err != nil:
+		if code := transport.ErrorCode(err); code != "" {
+			return code
+		}
+		return "observation_failed"
+	case report.ServerMessages == nil:
+		return "unknown_server_count"
+	case !report.InventoryComplete:
+		return "inventory_pending"
+	case report.RawUnavailable != 0:
+		return "source_unavailable"
+	case report.RawCorrupt != 0:
+		return "source_corrupt"
+	case report.RawInaccessible != 0:
+		return "source_inaccessible"
+	case report.RawMissing != 0:
+		return "source_missing"
+	case report.RawOversize != 0:
+		return "source_oversize"
+	case report.RawDeferred != 0 || report.RawPending != 0:
+		return "source_pending"
+	default:
+		return ""
+	}
+}

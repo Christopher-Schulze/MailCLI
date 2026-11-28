@@ -29,6 +29,8 @@ type LinuxMirrorMailbox struct {
 	ServerName  string
 	Delimiter   string
 	Roles       []string
+	DisplayPath []string
+	ObjectID    string
 	Selectable  bool
 	UIDValidity uint32
 	Revision    int64
@@ -55,6 +57,8 @@ type LinuxMirrorHeader struct {
 	MessageID        string
 	ProviderObjectID string
 	Headers          []byte
+	DeclaredOctets   *int64
+	HeaderPartial    bool
 }
 
 type LinuxMirrorRawState string
@@ -79,7 +83,7 @@ type LinuxMirrorMembership struct {
 }
 
 const mirrorMailboxColumns = `account_id, id, server_name, delimiter, roles, selectable, uid_validity,
-revision, observed_at, checkpoint_uid, inventory_complete`
+revision, observed_at, checkpoint_uid, inventory_complete, display_path, server_object_id`
 
 // Mailbox resolves an exact server name within the given profile's account.
 func (store *LinuxMirror) Mailbox(ctx context.Context, accountID, serverName string) (LinuxMirrorMailbox, error) {
@@ -114,16 +118,19 @@ func validateMirrorTokens(tokens []string) error {
 	return nil
 }
 
-func scanMirrorMailbox(row *sql.Row) (LinuxMirrorMailbox, error) {
+func scanMirrorMailbox(row interface{ Scan(...any) error }) (LinuxMirrorMailbox, error) {
 	var mailbox LinuxMirrorMailbox
-	var roles string
+	var roles, path string
 	if err := row.Scan(&mailbox.AccountID, &mailbox.ID, &mailbox.ServerName, &mailbox.Delimiter, &roles,
 		&mailbox.Selectable, &mailbox.UIDValidity, &mailbox.Revision, &mailbox.ObservedAt,
-		&mailbox.Inventory.CheckpointUID, &mailbox.Inventory.Complete); err != nil {
+		&mailbox.Inventory.CheckpointUID, &mailbox.Inventory.Complete, &path, &mailbox.ObjectID); err != nil {
 		return LinuxMirrorMailbox{}, err
 	}
 	if err := json.Unmarshal([]byte(roles), &mailbox.Roles); err != nil {
 		return LinuxMirrorMailbox{}, fmt.Errorf("decode Linux mailbox roles: %w", err)
+	}
+	if err := json.Unmarshal([]byte(path), &mailbox.DisplayPath); err != nil {
+		return LinuxMirrorMailbox{}, fmt.Errorf("decode Linux mailbox path: %w", err)
 	}
 	return mailbox, nil
 }
@@ -134,6 +141,7 @@ func (store *LinuxMirror) ObserveMailbox(ctx context.Context, observed LinuxMirr
 	if !mailref.ValidUUID(observed.AccountID) || !validMirrorName(observed.ServerName) ||
 		len(observed.Delimiter) > 4 || strings.ContainsRune(observed.Delimiter, 0) ||
 		observed.Selectable != (observed.UIDValidity != 0) ||
+		len(observed.ObjectID) > 255 || strings.ContainsRune(observed.ObjectID, 0) || len(observed.DisplayPath) > 128 ||
 		observed.ID < 0 || observed.Revision < 0 || (observed.ID == 0) != (observed.Revision == 0) {
 		return LinuxMirrorMailbox{}, errors.New("invalid Linux mailbox observation")
 	}
@@ -141,6 +149,10 @@ func (store *LinuxMirror) ObserveMailbox(ctx context.Context, observed LinuxMirr
 		return LinuxMirrorMailbox{}, err
 	}
 	roles, err := json.Marshal(observed.Roles)
+	if err != nil {
+		return LinuxMirrorMailbox{}, err
+	}
+	path, err := json.Marshal(observed.DisplayPath)
 	if err != nil {
 		return LinuxMirrorMailbox{}, err
 	}
@@ -153,22 +165,29 @@ ON CONFLICT (id) DO NOTHING`, observed.AccountID); err != nil {
 				return err
 			}
 			row = transaction.QueryRowContext(ctx, `INSERT INTO mirror_mailboxes
-(account_id, server_name, delimiter, roles, selectable, uid_validity, revision, observed_at)
-VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+(account_id, server_name, delimiter, roles, selectable, uid_validity, revision, observed_at, display_path, server_object_id)
+VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
 ON CONFLICT (account_id, server_name) DO NOTHING RETURNING `+mirrorMailboxColumns,
 				observed.AccountID, observed.ServerName, observed.Delimiter, string(roles),
-				observed.Selectable, observed.UIDValidity, observed.ObservedAt)
+				observed.Selectable, observed.UIDValidity, observed.ObservedAt, string(path), observed.ObjectID)
 		} else {
-			row = transaction.QueryRowContext(ctx, `UPDATE mirror_mailboxes SET delimiter = ?, roles = ?,
+			row = transaction.QueryRowContext(ctx, `UPDATE mirror_mailboxes SET server_name = ?, delimiter = ?, roles = ?,
 selectable = ?, checkpoint_uid = CASE WHEN uid_validity = ? THEN checkpoint_uid END,
-inventory_complete = CASE WHEN uid_validity = ? THEN inventory_complete ELSE 0 END,
+inventory_complete = CASE WHEN uid_validity = ? AND catalog_state = 'listed' THEN inventory_complete ELSE 0 END,
+display_path = ?, server_object_id = CASE WHEN ? <> '' THEN ? WHEN uid_validity = ? THEN server_object_id ELSE '' END,
+catalog_state = 'listed',
 uid_validity = ?, revision = revision + 1, observed_at = ?
-WHERE account_id = ? AND id = ? AND server_name = ? AND revision = ?
+WHERE account_id = ? AND id = ? AND revision = ?
+AND (server_name = ? OR (server_object_id <> '' AND server_object_id = ? AND uid_validity = ?))
+AND (server_object_id = '' OR ? = '' OR server_object_id = ? OR uid_validity <> ?)
 AND (uid_validity = ? OR NOT EXISTS (
     SELECT 1 FROM mirror_mailbox_generations WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ?
 )) RETURNING `+mirrorMailboxColumns,
-				observed.Delimiter, string(roles), observed.Selectable, observed.UIDValidity, observed.UIDValidity,
-				observed.UIDValidity, observed.ObservedAt, observed.AccountID, observed.ID, observed.ServerName, observed.Revision,
+				observed.ServerName, observed.Delimiter, string(roles), observed.Selectable, observed.UIDValidity, observed.UIDValidity,
+				string(path), observed.ObjectID, observed.ObjectID, observed.UIDValidity,
+				observed.UIDValidity, observed.ObservedAt, observed.AccountID, observed.ID, observed.Revision,
+				observed.ServerName, observed.ObjectID, observed.UIDValidity,
+				observed.ObjectID, observed.ObjectID, observed.UIDValidity,
 				observed.UIDValidity, observed.AccountID, observed.ID, observed.UIDValidity)
 		}
 		var err error
@@ -191,6 +210,11 @@ VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, committed.AccountID, committed.ID, com
 // CommitInventory publishes a bounded set of headers and its optional
 // checkpoint together, against the current mailbox generation and revision.
 func (store *LinuxMirror) CommitInventory(ctx context.Context, mailbox LinuxMirrorMailbox, headers []LinuxMirrorHeader, progress *LinuxMirrorInventory) error {
+	return store.commitInventory(ctx, mailbox, headers, progress, nil)
+}
+
+func (store *LinuxMirror) commitInventory(ctx context.Context, mailbox LinuxMirrorMailbox, headers []LinuxMirrorHeader,
+	progress *LinuxMirrorInventory, publish func(context.Context, *sql.Tx) error) error {
 	if !mailref.ValidUUID(mailbox.AccountID) || mailbox.ID < 1 || mailbox.UIDValidity == 0 || mailbox.Revision < 1 ||
 		len(headers) > LinuxMirrorInventoryBatch || (progress != nil && progress.CheckpointUID != nil && *progress.CheckpointUID == 0) {
 		return errors.New("invalid Linux mail inventory batch")
@@ -199,7 +223,8 @@ func (store *LinuxMirror) CommitInventory(ctx context.Context, mailbox LinuxMirr
 	seen := make(map[uint32]struct{}, len(headers))
 	for index, header := range headers {
 		if header.UID == 0 || len(header.Headers) > LinuxMirrorMaximumHeaders ||
-			len(header.MessageID) > LinuxMirrorMaximumHeaders || len(header.ProviderObjectID) > 1024 {
+			len(header.MessageID) > LinuxMirrorMaximumHeaders || len(header.ProviderObjectID) > 1024 ||
+			(header.DeclaredOctets != nil && *header.DeclaredOctets < 0) {
 			return errors.New("invalid Linux mail inventory header")
 		}
 		if _, exists := seen[header.UID]; exists {
@@ -218,7 +243,7 @@ func (store *LinuxMirror) CommitInventory(ctx context.Context, mailbox LinuxMirr
 	return store.write(ctx, func(ctx context.Context, transaction *sql.Tx) (resultErr error) {
 		var current int64
 		err := transaction.QueryRowContext(ctx, `SELECT revision FROM mirror_mailboxes
-WHERE account_id = ? AND id = ? AND uid_validity = ? AND selectable = 1`,
+WHERE account_id = ? AND id = ? AND uid_validity = ? AND selectable = 1 AND catalog_state = 'listed'`,
 			mailbox.AccountID, mailbox.ID, mailbox.UIDValidity).Scan(&current)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && current != mailbox.Revision) {
 			return ErrLinuxMirrorStale
@@ -228,26 +253,39 @@ WHERE account_id = ? AND id = ? AND uid_validity = ? AND selectable = 1`,
 		}
 		if len(headers) != 0 {
 			statement, err := transaction.PrepareContext(ctx, `INSERT INTO mirror_memberships
-(account_id, mailbox_id, uid_validity, uid, internal_date, flags, message_id, provider_object_id, headers, observed_revision)
-VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), COALESCE(?, X''), ?)
+(account_id, mailbox_id, uid_validity, uid, internal_date, flags, message_id, provider_object_id, headers, observed_revision, declared_octets, header_partial)
+VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), COALESCE(?, X''), ?, ?, ?)
 ON CONFLICT (account_id, mailbox_id, uid_validity, uid) DO UPDATE SET
 internal_date = excluded.internal_date, flags = excluded.flags, message_id = excluded.message_id,
-provider_object_id = excluded.provider_object_id, headers = excluded.headers, observed_revision = excluded.observed_revision`)
+provider_object_id = COALESCE(excluded.provider_object_id, mirror_memberships.provider_object_id),
+headers = excluded.headers, observed_revision = excluded.observed_revision,
+declared_octets = COALESCE(excluded.declared_octets, mirror_memberships.declared_octets), header_partial = excluded.header_partial
+WHERE mirror_memberships.present = 1`)
 			if err != nil {
 				return err
 			}
 			defer func() { resultErr = errors.Join(resultErr, statement.Close()) }()
 			for index, header := range headers {
-				if _, err := statement.ExecContext(ctx, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, header.UID,
-					header.InternalDate, flags[index], header.MessageID, header.ProviderObjectID, header.Headers, mailbox.Revision); err != nil {
+				result, err := statement.ExecContext(ctx, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, header.UID,
+					header.InternalDate, flags[index], header.MessageID, header.ProviderObjectID, header.Headers, mailbox.Revision,
+					header.DeclaredOctets, header.HeaderPartial)
+				if err != nil {
 					return err
+				}
+				if count, err := result.RowsAffected(); err != nil || count != 1 {
+					return errors.Join(ErrLinuxMirrorStale, err)
 				}
 			}
 		}
 		if progress != nil {
 			_, err := transaction.ExecContext(ctx, `UPDATE mirror_mailboxes SET checkpoint_uid = ?, inventory_complete = ?
 WHERE account_id = ? AND id = ?`, progress.CheckpointUID, progress.Complete, mailbox.AccountID, mailbox.ID)
-			return err
+			if err != nil {
+				return err
+			}
+		}
+		if publish != nil {
+			return publish(ctx, transaction)
 		}
 		return nil
 	})
@@ -274,16 +312,19 @@ func readMirrorMembership(ctx context.Context, database mirrorQueryer, key Linux
 	var flags string
 	err := database.QueryRowContext(ctx, `SELECT m.internal_date, m.flags, m.message_id, COALESCE(m.provider_object_id, ''),
 m.headers, m.observed_revision, m.raw_state, COALESCE(m.source_hash, ''), COALESCE(s.octet_length, 0),
-m.parse_state, CASE WHEN m.index_generation = i.index_generation THEN m.index_generation ELSE 0 END
+m.parse_state, CASE WHEN m.index_generation = i.index_generation THEN m.index_generation ELSE 0 END,
+m.declared_octets, m.header_partial
 FROM mirror_memberships m
 JOIN mirror_mailboxes b ON b.account_id = m.account_id AND b.id = m.mailbox_id AND b.uid_validity = m.uid_validity
 LEFT JOIN mirror_sources s ON s.account_id = m.account_id AND s.sha256 = m.source_hash
 CROSS JOIN mirror_identity i
-WHERE m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ? AND m.uid = ? AND b.selectable = 1`,
+WHERE m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ? AND m.uid = ? AND m.present = 1
+AND b.selectable = 1 AND b.catalog_state = 'listed'`,
 		key.AccountID, key.MailboxID, key.UIDValidity, key.UID).Scan(
 		&membership.Header.InternalDate, &flags, &membership.Header.MessageID, &membership.Header.ProviderObjectID,
 		&membership.Header.Headers, &membership.ObservedRevision, &membership.RawState, &membership.SourceHash,
 		&membership.SourceLength, &membership.ParseState, &membership.IndexGeneration,
+		&membership.Header.DeclaredOctets, &membership.Header.HeaderPartial,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LinuxMirrorMembership{}, ErrLinuxMirrorNotFound

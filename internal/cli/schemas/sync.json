@@ -28,6 +28,16 @@
       "description": "emit JSON"
     }
   ],
+  "linux_flags": [
+    {
+      "name": "--unlock-fd",
+      "value_type": "integer",
+      "takes_value": true,
+      "value_required": true,
+      "minimum": 3,
+      "description": "dedicated service-vault identity descriptor for the selected account"
+    }
+  ],
   "positional_arguments": [],
   "constraints": [
     {

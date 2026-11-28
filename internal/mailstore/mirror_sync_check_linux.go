@@ -1,0 +1,441 @@
+//go:build cgo
+
+package mailstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
+)
+
+const linuxCheckUIDWindows = 64
+const linuxUIDComparisonIncompleteCode = "uid_comparison_incomplete"
+
+var errLinuxCheckBudget = errors.New("bounded Linux UID comparison requires another observation")
+
+// CheckAccount compares server and local identities without fetching message
+// bodies or publishing an observation. An absent local mirror is a zero-row
+// view, so a freshly configured account can still be checked.
+func (store *LinuxMirror) CheckAccount(ctx context.Context, client *imapclient.Client, profile accounts.Account,
+	config transport.ImapConfig) (mail.SyncCheckResult, error) {
+	ref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		return mail.SyncCheckResult{}, err
+	}
+	result := mail.SyncCheckResult{AccountRef: ref, Mailboxes: []mail.MailboxDelta{}}
+	listed, listErr := client.ListMirrorMailboxes(ctx, config)
+	if listErr != nil {
+		if len(listed) == 0 {
+			return result, listErr
+		}
+		result.Failures = append(result.Failures, mail.SyncCheckFailure{
+			Account: ref, Code: "mailbox_catalog_incomplete", Message: "The IMAP server supplied only a partial mailbox catalog.",
+		})
+	}
+	catalog, err := buildMirrorCatalog(listed, profile.MailboxPolicy)
+	if err != nil {
+		return result, err
+	}
+	if listErr == nil {
+		for _, missing := range catalog.unmatchedInclude {
+			result.Failures = append(result.Failures, mail.SyncCheckFailure{
+				Account: ref, Mailbox: missing, Code: "not_found", Message: "Configured mailbox was absent from the complete IMAP catalog.",
+			})
+		}
+	}
+	for _, entry := range catalog.selected {
+		row, err := store.compareMirrorMailbox(ctx, client, profile, config, ref, entry)
+		if err != nil {
+			code, message := mirrorCheckFailure(err)
+			result.Failures = append(result.Failures, mail.SyncCheckFailure{
+				Account: ref, Mailbox: entry.ServerName, Code: code, Message: message,
+			})
+		}
+		result.Mailboxes = append(result.Mailboxes, row)
+	}
+	if store != nil && listErr == nil {
+		localOnly, err := store.compareUnlistedMirrorMailboxes(ctx, profile, catalog.entries, ref)
+		result.Mailboxes = append(result.Mailboxes, localOnly...)
+		if err != nil {
+			code, message := mirrorCheckFailure(err)
+			result.Failures = append(result.Failures, mail.SyncCheckFailure{Account: ref, Code: code, Message: message})
+		}
+	}
+	finishSyncCheck(&result)
+	return result, nil
+}
+
+func (store *LinuxMirror) compareUnlistedMirrorMailboxes(ctx context.Context, profile accounts.Account,
+	listed []mirrorCatalogEntry, accountRef string) (_ []mail.MailboxDelta, resultErr error) {
+	known := make(map[string]struct{}, len(listed))
+	for _, entry := range listed {
+		known[entry.ServerName] = struct{}{}
+	}
+	rows, err := store.database.QueryContext(ctx, `SELECT `+mirrorMailboxColumns+`
+FROM mirror_mailboxes WHERE account_id = ? AND selectable = 1 AND catalog_state = 'listed'
+ORDER BY server_name LIMIT ?`, profile.ID, imapclient.MaxListOperationMailboxes+1)
+	if err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	var missing []mail.MailboxDelta
+	processed := 0
+	for rows.Next() {
+		processed++
+		if processed > imapclient.MaxListOperationMailboxes {
+			return missing, errLinuxCheckBudget
+		}
+		mailbox, err := scanMirrorMailbox(rows)
+		if err != nil {
+			return missing, err
+		}
+		if _, exists := known[mailbox.ServerName]; exists {
+			continue
+		}
+		entry := mirrorCatalogEntry{ServerName: mailbox.ServerName, DisplayPath: mailbox.DisplayPath, Delimiter: mailbox.Delimiter}
+		inScope := len(profile.MailboxPolicy.Include) == 0 || slices.ContainsFunc(profile.MailboxPolicy.Include,
+			func(selector string) bool { return matchesMirrorMailbox(entry, selector) })
+		excluded := slices.ContainsFunc(profile.MailboxPolicy.Exclude, func(selector string) bool { return matchesMirrorMailbox(entry, selector) })
+		if !inScope || excluded {
+			continue
+		}
+		counts, err := store.mirrorCounts(ctx, mailbox)
+		if err != nil {
+			return missing, err
+		}
+		path := mirrorRefPath(entry)
+		ref, err := mailref.EncodeMailbox(profile.ID, path)
+		if err != nil {
+			return missing, err
+		}
+		match := counts.headers == 0
+		missing = append(missing, mail.MailboxDelta{
+			AccountRef: accountRef, MailboxRef: ref, Name: path[len(path)-1], Path: path, ServerName: mailbox.ServerName,
+			State: mail.MailboxDeltaStateLocalOnly, LocalMessagesAvailable: true, LocalMessages: counts.headers,
+			ServerMessagesAvailable: true, Delta: -counts.headers, IdentityMatches: &match,
+		})
+	}
+	return missing, classifyMirrorError(rows.Err())
+}
+
+func (store *LinuxMirror) compareMirrorMailbox(ctx context.Context, client *imapclient.Client, profile accounts.Account,
+	config transport.ImapConfig, ref string, entry mirrorCatalogEntry) (mail.MailboxDelta, error) {
+	path := mirrorRefPath(entry)
+	mailboxRef, err := mailref.EncodeMailbox(profile.ID, path)
+	if err != nil {
+		return mail.MailboxDelta{}, err
+	}
+	row := mail.MailboxDelta{
+		MailboxRef: mailboxRef, AccountRef: ref, Path: path, Name: path[len(path)-1], ServerName: entry.ServerName,
+		State: mail.MailboxDeltaStateUnresolved,
+		Linux: &mail.LinuxSyncMailboxReport{ServerName: entry.ServerName, DisplayPath: path},
+	}
+	var mailbox LinuxMirrorMailbox
+	if store != nil {
+		mailbox, err = store.Mailbox(ctx, profile.ID, entry.ServerName)
+		if err != nil && !errors.Is(err, ErrLinuxMirrorNotFound) {
+			return row, err
+		}
+	}
+	status, err := client.CheckStatus(ctx, config, entry.ServerName)
+	if err != nil {
+		row.State = mail.MailboxDeltaStateInaccessible
+		return row, err
+	}
+	err = client.WithMirrorMailbox(ctx, config, entry.ServerName, imapclient.MirrorObserveOnly,
+		imapclient.MirrorCheckpoint{}, func(remote *imapclient.MirrorMailbox) error {
+			selection := remote.Selection()
+			row.Linux.UIDValidity, row.Linux.UIDNext = selection.UIDValidity, selection.UIDNext
+			row.Linux.Protocol, row.Linux.ServerMessages = string(selection.Protocol), &selection.Exists
+			row.ServerMessages, row.ServerMessagesAvailable = int(selection.Exists), true
+			if status.UIDValidity != selection.UIDValidity || status.UIDNext != selection.UIDNext || status.Messages != int(selection.Exists) {
+				return ErrLinuxMirrorStale
+			}
+			row.Unseen = status.Unseen
+			if mailbox.ID == 0 {
+				match := selection.Exists == 0
+				row.State, row.LocalMessagesAvailable, row.IdentityMatches = mail.MailboxDeltaStateServerOnly, true, &match
+				row.Delta = row.ServerMessages
+				row.Linux.Gap = "local_inventory_empty"
+				return nil
+			}
+			if mailbox.UIDValidity != selection.UIDValidity {
+				row.Linux.Gap = "uidvalidity_changed"
+				return ErrLinuxMirrorStale
+			}
+			return store.compareMirrorSnapshot(ctx, mailbox, remote, &row)
+		})
+	return row, err
+}
+
+func (store *LinuxMirror) compareMirrorSnapshot(ctx context.Context, mailbox LinuxMirrorMailbox,
+	remote *imapclient.MirrorMailbox, row *mail.MailboxDelta) (resultErr error) {
+	connection, err := store.database.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, connection.Close()) }()
+	if _, err := connection.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
+		return classifyMirrorError(err)
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_, err := connection.ExecContext(cleanup, "ROLLBACK")
+		resultErr = errors.Join(resultErr, classifyMirrorError(err))
+	}()
+	current, err := scanMirrorMailbox(connection.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
+FROM mirror_mailboxes WHERE account_id = ? AND id = ?`, mailbox.AccountID, mailbox.ID))
+	if err != nil || current.Revision != mailbox.Revision || current.UIDValidity != mailbox.UIDValidity {
+		return errors.Join(ErrLinuxMirrorStale, err)
+	}
+	counts, err := readMirrorCounts(ctx, connection, current)
+	if err != nil {
+		return err
+	}
+	row.LocalMessagesAvailable, row.LocalMessages = true, counts.headers
+	row.State, row.Delta = mail.MailboxDeltaStateMatched, row.ServerMessages-row.LocalMessages
+	row.Linux.ObservedUnix, row.Linux.InventoryComplete = current.ObservedAt, current.Inventory.Complete
+	row.Linux.HeaderCount, row.Linux.OldestUID, row.Linux.NewestUID = counts.headers, counts.lowestUID, counts.highestUID
+	row.Linux.RawComplete, row.Linux.RawPending, row.Linux.RawDeferred = counts.rawComplete, counts.rawMissing, counts.deferred
+	row.Linux.RawOversize, row.Linux.RawUnavailable, row.Linux.Indexed = counts.oversize, counts.unavailable, counts.indexed
+	row.Linux.RawMissing, row.Linux.RawCorrupt, row.Linux.RawInaccessible = counts.missingBlob, counts.corrupt, counts.inaccessible
+	row.Linux.Gap = mirrorSyncGap(nil, *row.Linux)
+	match := false
+	if row.Delta == 0 {
+		match, err = compareMirrorUIDs(ctx, connection, current, remote)
+		if err != nil {
+			return err
+		}
+	}
+	row.IdentityMatches = &match
+	return nil
+}
+
+type mirrorUIDReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func compareMirrorUIDs(ctx context.Context, database mirrorUIDReader, mailbox LinuxMirrorMailbox, remote *imapclient.MirrorMailbox) (bool, error) {
+	before := remote.Selection().UIDNext
+	for range linuxCheckUIDWindows {
+		batch, err := remote.Inventory(ctx, before, 0, LinuxMirrorInventoryBatch, imapclient.MirrorUIDsOnly)
+		if err != nil {
+			return false, err
+		}
+		lower := uint32(1)
+		if !batch.ReachedBase {
+			lower = batch.Entries[0].UID
+		}
+		known, err := visibleMirrorUIDs(ctx, database, mailbox, lower, before)
+		if err != nil {
+			return false, err
+		}
+		if len(known) != len(batch.Entries) {
+			return false, nil
+		}
+		for _, found := range batch.Entries {
+			if _, exists := known[found.UID]; !exists {
+				return false, nil
+			}
+		}
+		if batch.ReachedBase {
+			return true, remote.VerifyInventory(ctx)
+		}
+		before = lower
+	}
+	return false, errLinuxCheckBudget
+}
+
+func visibleMirrorUIDs(ctx context.Context, database mirrorUIDReader, mailbox LinuxMirrorMailbox, lower, upper uint32) (_ map[uint32]struct{}, resultErr error) {
+	rows, err := database.QueryContext(ctx, `SELECT uid FROM mirror_memberships WHERE account_id = ? AND mailbox_id = ?
+AND uid_validity = ? AND uid >= ? AND uid < ? AND present = 1 LIMIT ?`,
+		mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, lower, upper, LinuxMirrorInventoryBatch+1)
+	if err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	known := make(map[uint32]struct{})
+	for rows.Next() {
+		var uid uint32
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		known[uid] = struct{}{}
+	}
+	return known, rows.Err()
+}
+
+func mirrorCheckFailure(err error) (code, message string) {
+	switch {
+	case errors.Is(err, errLinuxCheckBudget):
+		return linuxUIDComparisonIncompleteCode, "The selected mailbox exceeds the bounded UID comparison."
+	case errors.Is(err, ErrLinuxMirrorStale):
+		return CodeLinuxMirrorChanged, "The mailbox changed before its identity could be compared."
+	default:
+		if code := transport.ErrorCode(err); code != "" {
+			return code, err.Error()
+		}
+		return "operation_failed", err.Error()
+	}
+}
+
+// NewAccountMessages compares the bounded recent server window with local
+// membership. The returned server refs remain readable before synchronization.
+func (store *LinuxMirror) NewAccountMessages(ctx context.Context, client *imapclient.Client, profile accounts.Account,
+	config transport.ImapConfig, request mail.NewMessagesRequest) (mail.NewMailbox, error) {
+	if request.Limit < 1 || request.Limit > mail.MaximumNewMessagesLimit {
+		return mail.NewMailbox{}, errors.New("invalid Linux recent message limit")
+	}
+	listed, err := client.ListMailboxes(ctx, config)
+	if err != nil {
+		return mail.NewMailbox{}, err
+	}
+	catalog, err := buildMirrorCatalog(listed, accounts.MailboxPolicy{})
+	if err != nil {
+		return mail.NewMailbox{}, err
+	}
+	entry, err := recentMirrorMailbox(profile, catalog.entries, request.MailboxRef)
+	if err != nil {
+		return mail.NewMailbox{}, err
+	}
+	path := mirrorRefPath(entry)
+	mailboxRef, err := mailref.EncodeMailbox(profile.ID, path)
+	if err != nil {
+		return mail.NewMailbox{}, err
+	}
+	accountRef, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		return mail.NewMailbox{}, err
+	}
+	result := mail.NewMailbox{
+		AccountRef: accountRef, MailboxRef: mailboxRef, Name: path[len(path)-1],
+		State: mail.NewMailboxStateChecked, MatchedBy: mail.NewMatchedByUID, Messages: []mail.NewMessage{},
+	}
+	var mailbox LinuxMirrorMailbox
+	if store != nil {
+		mailbox, err = store.Mailbox(ctx, profile.ID, entry.ServerName)
+		if err != nil && !errors.Is(err, ErrLinuxMirrorNotFound) {
+			return result, err
+		}
+	}
+	err = client.WithMirrorMailbox(ctx, config, entry.ServerName, imapclient.MirrorObserveOnly, imapclient.MirrorCheckpoint{},
+		func(remote *imapclient.MirrorMailbox) error {
+			selection := remote.Selection()
+			batch, err := remote.Inventory(ctx, 0, 0, 100, imapclient.MirrorHeaders)
+			if err != nil {
+				return err
+			}
+			result.ServerMessages, result.ScannedMessages = int(selection.Exists), len(batch.Entries)
+			result.WindowLimited = result.ScannedMessages < result.ServerMessages
+			var known map[uint32]struct{}
+			if mailbox.ID != 0 && mailbox.UIDValidity != selection.UIDValidity {
+				result.State, result.Reason = mail.NewMailboxStateUIDValidityChange, "The local mirror has a different mailbox generation."
+			} else if mailbox.ID != 0 && len(batch.Entries) != 0 {
+				known, err = visibleMirrorUIDs(ctx, store.database, mailbox, batch.Entries[0].UID, selection.UIDNext)
+				if err != nil {
+					return err
+				}
+			}
+			for index := len(batch.Entries) - 1; index >= 0; index-- {
+				item := batch.Entries[index]
+				if _, exists := known[item.UID]; exists {
+					continue
+				}
+				result.NewCount++
+				if len(result.Messages) >= request.Limit {
+					result.Truncated = true
+					continue
+				}
+				ref, err := mailref.EncodeServer(mailref.Server{
+					AccountID: profile.ID, MailboxPath: path, UIDValidity: selection.UIDValidity, UID: item.UID,
+				})
+				if err != nil {
+					return err
+				}
+				seen := slices.ContainsFunc(item.Flags, func(flag string) bool { return strings.EqualFold(flag, "\\Seen") })
+				result.Messages = append(result.Messages, mail.NewMessageFromHeader(ref, item.Header, seen))
+			}
+			if mailbox.ID != 0 {
+				current, err := store.Mailbox(ctx, mailbox.AccountID, mailbox.ServerName)
+				if err != nil || current.Revision != mailbox.Revision {
+					return errors.Join(ErrLinuxMirrorStale, err)
+				}
+			}
+			return nil
+		})
+	return result, err
+}
+
+func recentMirrorMailbox(profile accounts.Account, entries []mirrorCatalogEntry, selector string) (mirrorCatalogEntry, error) {
+	if selector == "" {
+		selector = "inbox"
+	}
+	var selection mailref.Mailbox
+	if strings.HasPrefix(selector, "mbx_") {
+		var err error
+		selection, err = mailref.DecodeMailbox(selector)
+		if err != nil || selection.AccountID != profile.ID {
+			return mirrorCatalogEntry{}, errors.Join(ErrLinuxMirrorNotFound, err)
+		}
+	}
+	role, override := mirrorRecentRole(profile.MailboxPolicy.Roles, selector)
+	var match mirrorCatalogEntry
+	for _, entry := range entries {
+		if !entry.Selectable {
+			continue
+		}
+		matched := matchesMirrorMailbox(entry, selector)
+		switch {
+		case len(selection.Path) != 0:
+			matched = slices.Equal(mirrorRefPath(entry), selection.Path)
+		case override != "":
+			matched = matchesMirrorMailbox(entry, override)
+		case role != "":
+			matched = matched || slices.ContainsFunc(entry.Roles, func(value string) bool { return strings.EqualFold(value, role) })
+		}
+		if matched {
+			if match.ServerName != "" {
+				return mirrorCatalogEntry{}, errors.New("Linux mailbox selector matched multiple IMAP mailboxes")
+			}
+			match = entry
+		}
+	}
+	if match.ServerName == "" {
+		return mirrorCatalogEntry{}, ErrLinuxMirrorNotFound
+	}
+	return match, nil
+}
+
+func mirrorRecentRole(roles accounts.MailboxRoles, selector string) (string, string) {
+	switch strings.ToLower(selector) {
+	case "sent":
+		return "\\Sent", roles.Sent
+	case "trash":
+		return "\\Trash", roles.Trash
+	case "drafts":
+		return "\\Drafts", roles.Drafts
+	case "junk":
+		return "\\Junk", roles.Junk
+	case "archive":
+		return "\\Archive", roles.Archive
+	default:
+		return "", ""
+	}
+}
+
+func mirrorRefPath(entry mirrorCatalogEntry) []string {
+	if len(entry.DisplayPath) == 0 {
+		return []string{entry.ServerName}
+	}
+	return entry.DisplayPath
+}

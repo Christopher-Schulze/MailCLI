@@ -18,10 +18,15 @@ go build -mod=readonly ./...
 go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials
 go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 go test -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
+go test -mod=readonly -count=1 ./internal/transport/imapclient -run '^TestMirrorIMAP'
 CGO_ENABLED=1 go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/mailstore -run '^TestLinuxMirror' -v
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "${TEST_ROOT}"' EXIT
+MAILCLI_BUILD_OUTPUT="${TEST_ROOT}/mailcli" scripts/build/build.sh
+CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \
+  go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/cli -run '^TestLinux(Mirror|Discovery|RejectsUnavailable)'
+
 run_secret_service_fixture() {
   local FIXTURE_ROOT="${TEST_ROOT}/$1"
   mkdir -m 700 "${FIXTURE_ROOT}" &&
@@ -51,7 +56,6 @@ if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
   printf '%s\n' "${KEYRING_RESULT}"
   [[ "${KEYRING_STATUS}" == 0 ]]
 fi
-MAILCLI_BUILD_OUTPUT="${TEST_ROOT}/mailcli" scripts/build/build.sh
 "$TEST_ROOT/mailcli" help | grep -F 'capabilities:'
 MANIFEST="$("$TEST_ROOT/mailcli" capabilities --json)"
 DIGEST="$(jq -er '.data.capabilities.contract_sha256' <<<"${MANIFEST}")"

@@ -166,9 +166,18 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 	// Output is derived from actual serializer types and has its own strict
 	// fixture coverage; this test still compares all canonical input metadata.
 	delete(schema, "output")
-	if linuxFlags, exists := schema["linux_flags"]; exists && id == "send.setup" {
+	if linuxFlags, exists := schema["linux_flags"]; exists {
 		delete(schema, "linux_flags")
-		if runtime.GOOS == "linux" {
+		linuxEnabled := false
+		switch id {
+		case "send.setup":
+			linuxEnabled = runtime.GOOS == "linux"
+		case "sync", "messages.new":
+			linuxEnabled = linuxMirrorAvailable
+		default:
+			t.Fatalf("%s has undeclared Linux schema flags", id)
+		}
+		if linuxEnabled {
 			var flags, overlay []json.RawMessage
 			if err := json.Unmarshal(schema["flags"], &flags); err != nil {
 				t.Fatal(err)

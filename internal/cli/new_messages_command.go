@@ -17,6 +17,7 @@ func runMessagesNew(ctx context.Context, service *mail.Service, args []string, s
 	limit := flags.Int("limit", mail.DefaultNewMessagesLimit, "maximum new messages listed per mailbox (1-50)")
 	requireComplete := flags.Bool("require-complete", false, "return exit 3 when discovery has incomplete account or mailbox coverage")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
+	unlock := mirrorUnlockFlag(flags)
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
 	}
@@ -27,9 +28,9 @@ func runMessagesNew(ctx context.Context, service *mail.Service, args []string, s
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, newMessagesTimeout)
 	defer cancel()
-	result, err := service.NewMessages(operationCtx, mail.NewMessagesRequest{
+	result, err := platformNewMessages(operationCtx, service, mail.NewMessagesRequest{
 		AccountRef: *accountRef, MailboxRef: *mailboxRef, Limit: *limit,
-	})
+	}, mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput})
 	if err != nil {
 		return failCommand("messages.new", *jsonOutput, err, stdout, stderr)
 	}

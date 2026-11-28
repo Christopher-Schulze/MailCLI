@@ -46,6 +46,9 @@ const (
 )
 
 func commandRequiresMailService(contract commandContract, args []string) bool {
+	if linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new") {
+		return false
+	}
 	switch contract.mailService {
 	case mailServiceAlwaysRequired:
 		return true
@@ -68,7 +71,8 @@ func commandAvailable(contract commandContract) bool {
 	if runtime.GOOS != "linux" {
 		return !contract.linuxOnly
 	}
-	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" || contract.ID == "send.setup"
+	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" ||
+		contract.ID == "send.setup" || (linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new"))
 }
 
 func commandNeedsSignalFor(contract commandContract) bool {
@@ -98,6 +102,17 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways},
 			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPCredentialWritten},
 			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPCredentialWritten},
+		}
+	}
+	if linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new") {
+		contract.storeDependency = "linux-mail-store"
+		contract.dependencies = []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionAlways},
+		}
+		if contract.ID == "sync" {
+			contract.effectClass = "local-write"
+			contract.resultStates = []string{"resumable", "checked_complete", "checked_incomplete"}
 		}
 	}
 	return commandCapability{
@@ -306,7 +321,7 @@ var commandContracts = []commandContract{
 		published:       true,
 	},
 	{
-		ID: "messages.new", handler: runMessagesNew,
+		ID: "messages.new", handler: runMessagesNew, helpDescription: "Compare recent IMAP headers with the local mail store",
 		limitRefs:   []string{"imap_connections_per_account", "maximum_imap_connections_per_account"},
 		effectClass: "read", confirmation: "none",
 		storeDependency: "mail-store",
@@ -571,7 +586,7 @@ var commandContracts = []commandContract{
 		published:    true,
 	},
 	{
-		ID: "sync", handler: runSync, helpDescription: "Sync Mail.app; --check observes IMAP",
+		ID: "sync", handler: runSync, helpDescription: platformSyncDescription,
 		limitRefs:   []string{"imap_connections_per_account", "maximum_imap_connections_per_account"},
 		effectClass: "mail-write", confirmation: "none",
 		storeDependency: "mail-store",
@@ -612,7 +627,7 @@ func init() {
 			commandContracts[index].handler = runPlatformAccountsRemove
 		case "mailboxes.list":
 			commandContracts[index].familyHandler = runMailboxes
-		case "messages.list":
+		case "messages.list", "messages.new":
 			commandContracts[index].familyHandler = runMessages
 		case "attachments.list":
 			commandContracts[index].familyHandler = runAttachments

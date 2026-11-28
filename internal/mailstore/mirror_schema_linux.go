@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	mirrorSchemaVersion = 1
+	mirrorSchemaVersion = 2
 	mirrorApplicationID = 0x4d434c49
 )
 
@@ -115,6 +115,43 @@ CREATE TABLE mirror_effects (
     PRIMARY KEY (account_id, operation_id)
 ) STRICT;`
 
+const mirrorSyncSchemaSQL = `
+ALTER TABLE mirror_mailboxes ADD COLUMN display_path TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE mirror_mailboxes ADD COLUMN server_object_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE mirror_mailboxes ADD COLUMN catalog_state TEXT NOT NULL DEFAULT 'listed' CHECK (catalog_state IN ('listed', 'missing'));
+CREATE INDEX mirror_mailboxes_server_object ON mirror_mailboxes(account_id, server_object_id) WHERE server_object_id <> '';
+ALTER TABLE mirror_memberships ADD COLUMN present INTEGER NOT NULL DEFAULT 1 CHECK (present IN (0, 1));
+ALTER TABLE mirror_memberships ADD COLUMN declared_octets INTEGER CHECK (declared_octets >= 0);
+ALTER TABLE mirror_memberships ADD COLUMN header_partial INTEGER NOT NULL DEFAULT 0 CHECK (header_partial IN (0, 1));
+ALTER TABLE mirror_sources ADD COLUMN file_stamp TEXT NOT NULL DEFAULT '';
+ALTER TABLE mirror_sources ADD COLUMN health TEXT NOT NULL DEFAULT 'verified' CHECK (health IN ('verified', 'missing', 'corrupt', 'inaccessible'));
+CREATE INDEX mirror_memberships_current_source
+    ON mirror_memberships(account_id, mailbox_id, uid_validity, uid DESC)
+    WHERE present = 1 AND raw_state IN ('missing', 'deferred', 'unavailable');
+CREATE TABLE mirror_sync_catalog (
+    account_id TEXT PRIMARY KEY REFERENCES mirror_accounts(id),
+    observed_at INTEGER NOT NULL,
+    include_paths TEXT NOT NULL,
+    exclude_paths TEXT NOT NULL,
+    entries TEXT NOT NULL,
+    listed_mailboxes INTEGER NOT NULL CHECK (listed_mailboxes >= 0),
+    selected_mailboxes INTEGER NOT NULL CHECK (selected_mailboxes BETWEEN 0 AND listed_mailboxes)
+) STRICT;
+CREATE TABLE mirror_sync_progress (
+    account_id TEXT NOT NULL,
+    mailbox_id INTEGER NOT NULL,
+    uid_validity INTEGER NOT NULL,
+    covered_uid_next INTEGER NOT NULL CHECK (covered_uid_next BETWEEN 1 AND 4294967295),
+    prefix_target INTEGER NOT NULL DEFAULT 0 CHECK (prefix_target BETWEEN 0 AND 4294967295),
+    prefix_before INTEGER NOT NULL DEFAULT 0 CHECK (prefix_before BETWEEN 0 AND 4294967295),
+    history_before INTEGER NOT NULL DEFAULT 0 CHECK (history_before BETWEEN 0 AND 4294967295),
+    history_complete INTEGER NOT NULL DEFAULT 0 CHECK (history_complete IN (0, 1)),
+    highest_mod_sequence TEXT NOT NULL DEFAULT '0',
+    audit_after_digest TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (account_id, mailbox_id, uid_validity),
+    FOREIGN KEY (account_id, mailbox_id, uid_validity) REFERENCES mirror_mailbox_generations(account_id, mailbox_id, uid_validity)
+) STRICT;`
+
 type LinuxMirrorIdentity struct {
 	StoreID         string
 	ReferenceEpoch  string
@@ -137,6 +174,11 @@ func readMirrorIdentity(ctx context.Context, database mirrorQueryer, storeID str
 	if version != mirrorSchemaVersion || application != mirrorApplicationID {
 		return identity, fmt.Errorf("%w: application id %d, schema version %d", ErrLinuxMirrorSchema, application, version)
 	}
+	return readMirrorBinding(ctx, database, storeID)
+}
+
+func readMirrorBinding(ctx context.Context, database mirrorQueryer, storeID string) (LinuxMirrorIdentity, error) {
+	var identity LinuxMirrorIdentity
 	if err := database.QueryRowContext(ctx, `SELECT store_id, reference_epoch, index_generation
 FROM mirror_identity WHERE singleton = 1`).Scan(&identity.StoreID, &identity.ReferenceEpoch, &identity.IndexGeneration); err != nil {
 		return identity, err
@@ -148,17 +190,37 @@ FROM mirror_identity WHERE singleton = 1`).Scan(&identity.StoreID, &identity.Ref
 }
 
 func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID string) error {
-	var application, version, objects int
+	var application, version int
 	if err := transaction.QueryRowContext(ctx, "PRAGMA application_id").Scan(&application); err != nil {
 		return err
 	}
 	if err := transaction.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if application != 0 || version != 0 {
-		_, err := readMirrorIdentity(ctx, transaction, storeID)
+	if application == 0 && version == 0 {
+		if err := initializeMirrorV1(ctx, transaction, storeID); err != nil {
+			return err
+		}
+		application, version = mirrorApplicationID, 1
+	}
+	if application != mirrorApplicationID || version < 1 || version > mirrorSchemaVersion {
+		return fmt.Errorf("%w: application id %d, schema version %d", ErrLinuxMirrorSchema, application, version)
+	}
+	if _, err := readMirrorBinding(ctx, transaction, storeID); err != nil {
 		return err
 	}
+	if version == 1 {
+		if _, err := transaction.ExecContext(ctx, mirrorSyncSchemaSQL); err != nil {
+			return err
+		}
+		_, err := transaction.ExecContext(ctx, "PRAGMA user_version = 2")
+		return err
+	}
+	return nil
+}
+
+func initializeMirrorV1(ctx context.Context, transaction *sql.Tx, storeID string) error {
+	var objects int
 	if err := transaction.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil {
 		return err
 	}
@@ -175,6 +237,6 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 	if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_identity VALUES (1, ?, ?, 1)`, storeID, epoch); err != nil {
 		return err
 	}
-	_, err = transaction.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = %d", mirrorApplicationID, mirrorSchemaVersion))
+	_, err = transaction.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = 1", mirrorApplicationID))
 	return err
 }

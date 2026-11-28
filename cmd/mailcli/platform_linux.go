@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"mailcli/internal/cli"
 	"mailcli/internal/mail"
@@ -22,7 +24,12 @@ func run() int {
 		return 2
 	}
 
-	// Linux discovery never opens Apple Mail storage or the macOS Keychain.
+	ctx := context.Background()
+	if cli.RequiresSignalContext(args) {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
 	service := mail.NewService(nil)
-	return runInvocation(context.Background(), service, args, jsonOutput, &invocationTransport{}, nil)
+	return runInvocation(withLinuxMirror(ctx), service, args, jsonOutput, &invocationTransport{}, nil)
 }

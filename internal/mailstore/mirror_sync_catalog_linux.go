@@ -1,0 +1,164 @@
+//go:build cgo
+
+package mailstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
+	"mailcli/internal/accounts"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
+)
+
+type mirrorCatalogEntry struct {
+	ServerName  string   `json:"server_name"`
+	DisplayPath []string `json:"display_path"`
+	Delimiter   string   `json:"delimiter"`
+	Roles       []string `json:"roles"`
+	Selectable  bool     `json:"selectable"`
+	Selected    bool     `json:"selected"`
+}
+
+type mirrorCatalog struct {
+	entries          []mirrorCatalogEntry
+	selected         []mirrorCatalogEntry
+	unmatchedInclude []string
+}
+
+func buildMirrorCatalog(values []transport.MailboxInfo, policy accounts.MailboxPolicy) (mirrorCatalog, error) {
+	catalog := mirrorCatalog{
+		entries: make([]mirrorCatalogEntry, 0, len(values)), selected: make([]mirrorCatalogEntry, 0, len(values)),
+	}
+	seen := make(map[string]struct{}, len(values))
+	included := make(map[string]bool, len(policy.Include))
+	for _, info := range values {
+		entry := mirrorCatalogEntry{
+			ServerName: info.WireName, DisplayPath: info.DisplayPath, Delimiter: info.Delimiter,
+			Selectable: true, Roles: make([]string, 0, 4),
+		}
+		if !validMirrorName(entry.ServerName) {
+			return mirrorCatalog{}, errors.New("IMAP catalog has an invalid mailbox name")
+		}
+		if strings.EqualFold(entry.ServerName, "INBOX") {
+			entry.ServerName = "INBOX"
+		}
+		if _, duplicate := seen[entry.ServerName]; duplicate {
+			return mirrorCatalog{}, errors.New("IMAP catalog repeated a mailbox identity")
+		}
+		seen[entry.ServerName] = struct{}{}
+		for _, flag := range info.Flags {
+			switch strings.ToLower(flag) {
+			case "\\noselect", "\\nonexistent":
+				entry.Selectable = false
+			case "\\all", "\\archive", "\\drafts", "\\flagged", "\\junk", "\\sent", "\\trash", "\\important":
+				entry.Roles = append(entry.Roles, flag)
+			}
+		}
+		allow := len(policy.Include) == 0
+		for _, selection := range policy.Include {
+			if entry.Selectable && matchesMirrorMailbox(entry, selection) {
+				allow, included[selection] = true, true
+			}
+		}
+		deny := slices.ContainsFunc(policy.Exclude, func(exclusion string) bool {
+			return matchesMirrorMailbox(entry, exclusion)
+		})
+		entry.Selected = entry.Selectable && allow && !deny
+		catalog.entries = append(catalog.entries, entry)
+		if entry.Selected {
+			catalog.selected = append(catalog.selected, entry)
+		}
+	}
+	for _, selection := range policy.Include {
+		if !included[selection] {
+			catalog.unmatchedInclude = append(catalog.unmatchedInclude, selection)
+		}
+	}
+	slices.SortStableFunc(catalog.selected, func(left, right mirrorCatalogEntry) int {
+		difference := mirrorMailboxPriority(left, policy) - mirrorMailboxPriority(right, policy)
+		if difference != 0 {
+			return difference
+		}
+		return strings.Compare(left.ServerName, right.ServerName)
+	})
+	return catalog, nil
+}
+
+func matchesMirrorMailbox(entry mirrorCatalogEntry, name string) bool {
+	if name == entry.ServerName || name == strings.Join(entry.DisplayPath, entry.Delimiter) {
+		return true
+	}
+	return strings.EqualFold(name, "INBOX") && strings.EqualFold(entry.ServerName, "INBOX")
+}
+
+func mirrorMailboxPriority(entry mirrorCatalogEntry, policy accounts.MailboxPolicy) int {
+	if strings.EqualFold(entry.ServerName, "INBOX") {
+		return 0
+	}
+	if (policy.Roles.Sent != "" && matchesMirrorMailbox(entry, policy.Roles.Sent)) ||
+		slices.ContainsFunc(entry.Roles, func(role string) bool { return strings.EqualFold(role, "\\Sent") }) {
+		return 1
+	}
+	return 2
+}
+
+func (store *LinuxMirror) writeMirrorCatalog(ctx context.Context, account accounts.Account, catalog mirrorCatalog, observedAt int64) error {
+	include, err := json.Marshal(account.MailboxPolicy.Include)
+	if err != nil {
+		return err
+	}
+	exclude, err := json.Marshal(account.MailboxPolicy.Exclude)
+	if err != nil {
+		return err
+	}
+	entries, err := json.Marshal(catalog.entries)
+	if err != nil {
+		return err
+	}
+	return store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
+		if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_accounts (id) VALUES (?) ON CONFLICT (id) DO NOTHING`, account.ID); err != nil {
+			return err
+		}
+		if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_sync_catalog
+(account_id, observed_at, include_paths, exclude_paths, entries, listed_mailboxes, selected_mailboxes)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (account_id) DO UPDATE SET observed_at = excluded.observed_at, include_paths = excluded.include_paths,
+exclude_paths = excluded.exclude_paths, entries = excluded.entries, listed_mailboxes = excluded.listed_mailboxes,
+selected_mailboxes = excluded.selected_mailboxes`,
+			account.ID, observedAt, string(include), string(exclude), string(entries), len(catalog.entries), len(catalog.selected)); err != nil {
+			return err
+		}
+		_, err := transaction.ExecContext(ctx, `UPDATE mirror_mailboxes
+SET catalog_state = 'missing', revision = revision + 1, inventory_complete = 0, checkpoint_uid = NULL
+WHERE account_id = ? AND catalog_state = 'listed' AND NOT EXISTS (
+    SELECT 1 FROM json_each(?) entry
+    WHERE json_extract(entry.value, '$.server_name') = mirror_mailboxes.server_name
+       OR (lower(json_extract(entry.value, '$.server_name')) = 'inbox' AND lower(mirror_mailboxes.server_name) = 'inbox')
+)`, account.ID, string(entries))
+		return err
+	})
+}
+
+func (store *LinuxMirror) syncMailboxIdentity(ctx context.Context, accountID string, entry mirrorCatalogEntry,
+	observation imapclient.MirrorSelection) (LinuxMirrorMailbox, error) {
+	current, err := store.Mailbox(ctx, accountID, entry.ServerName)
+	if err == nil || !errors.Is(err, ErrLinuxMirrorNotFound) {
+		return current, err
+	}
+	if observation.MailboxID == "" {
+		return LinuxMirrorMailbox{}, nil
+	}
+	current, err = scanMirrorMailbox(store.database.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
+FROM mirror_mailboxes WHERE account_id = ? AND server_object_id = ? AND uid_validity = ?
+AND (SELECT count(*) FROM mirror_mailboxes WHERE account_id = ? AND server_object_id = ?) = 1`,
+		accountID, observation.MailboxID, observation.UIDValidity, accountID, observation.MailboxID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return LinuxMirrorMailbox{}, nil
+	}
+	return current, classifyMirrorError(err)
+}

@@ -50,6 +50,9 @@ func buildErrorCatalog() []errorCatalogEntry {
 	if runtime.GOOS == "linux" {
 		definitions = append(slices.Clone(definitions), linuxAccountErrorDefinitions...)
 	}
+	if linuxMirrorAvailable {
+		definitions = append(definitions, linuxMirrorErrorDefinitions...)
+	}
 	entries := make([]errorCatalogEntry, 0, len(definitions))
 	for _, definition := range definitions {
 		commands := definition.Commands
@@ -60,6 +63,15 @@ func buildErrorCatalog() []errorCatalogEntry {
 			switch definition.Code {
 			case "account_not_found", "account_binding_changed":
 				commands = append(commands, "accounts.setup", "accounts.remove")
+			}
+			if linuxMirrorAvailable {
+				switch definition.Code {
+				case "account_configuration_failed", "account_credential_missing",
+					"account_credential_unlock_required", "account_credential_store_unavailable":
+					commands = append(commands, "sync", "messages.new")
+				case "mailbox_catalog_incomplete":
+					commands = append(commands, "sync")
+				}
 			}
 			if len(commands) == 0 {
 				continue

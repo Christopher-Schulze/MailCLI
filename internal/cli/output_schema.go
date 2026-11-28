@@ -250,6 +250,10 @@ func (builder *outputSchemaBuilder) structFields(value reflect.Type) ([]outputNo
 		if runtime.GOOS != "linux" && value == reflect.TypeFor[mail.Account]() && name == "linux" {
 			continue
 		}
+		if !linuxMirrorAvailable && ((value == reflect.TypeFor[mail.SyncResult]() && name == "linux") ||
+			(value == reflect.TypeFor[mail.MailboxDelta]() && (name == "linux" || name == "identity_matches"))) {
+			continue
+		}
 		fieldType := outputFieldType(value, name, field.Type)
 		node, err := builder.node(fieldType, name, !strings.Contains(options, "omitempty"))
 		if err != nil {

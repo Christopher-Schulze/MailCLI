@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -11,6 +12,19 @@ import (
 )
 
 const syncCheckIncompleteExitCode = 3
+
+type mirrorCommandOptions struct {
+	unlockFD    int
+	interactive bool
+}
+
+func mirrorUnlockFlag(flags *flag.FlagSet) *int {
+	if linuxMirrorAvailable {
+		return flags.Int("unlock-fd", -1, "dedicated service vault identity descriptor for the selected account")
+	}
+	unlock := -1
+	return &unlock
+}
 
 func runMessageMark(
 	ctx context.Context,
@@ -175,9 +189,10 @@ func mutationEvidenceSuffix(evidence *mail.ServerMutationEvidence) string {
 func runSync(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("sync", stderr)
 	accountRef := flags.String("account", "", "account ref; omit to check all mail")
-	checkOnly := flags.Bool("check", false, "check server vs local message counts over IMAP without launching Mail.app")
+	checkOnly := flags.Bool("check", false, platformSyncCheckHelp)
 	requireComplete := flags.Bool("require-complete", false, "return exit 3 when an IMAP check has incomplete coverage")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
+	unlock := mirrorUnlockFlag(flags)
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
 	}
@@ -188,11 +203,16 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 			stdout, stderr,
 		)
 	}
-	operationCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeout := 30 * time.Second
+	if linuxMirrorAvailable && !*checkOnly {
+		timeout = 2 * time.Minute
+	}
+	operationCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput}
 
 	if *checkOnly {
-		checkResult, err := service.SyncCheck(operationCtx, *accountRef)
+		checkResult, err := platformSyncCheck(operationCtx, service, *accountRef, options)
 		if err != nil {
 			return failCommand("sync", *jsonOutput, err, stdout, stderr)
 		}
@@ -213,6 +233,9 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 			writeFormat(stdout, "%s\t%s\t%s\t%d\t%d\t%+d\t%d\t%s\n",
 				mbx.AccountRef, mbx.Name, mbx.State, mbx.LocalMessages, mbx.ServerMessages,
 				mbx.Delta, mbx.Unseen, mbx.ServerName)
+			if mbx.IdentityMatches != nil {
+				writeFormat(stdout, "uid_identity\t%s\t%t\n", mbx.Name, *mbx.IdentityMatches)
+			}
 		}
 		if len(checkResult.Skipped) > 0 {
 			writeLine(stdout, "skipped")
@@ -232,12 +255,25 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 		return exitCode
 	}
 
-	result, err := service.Sync(operationCtx, *accountRef)
+	result, err := platformSync(operationCtx, service, *accountRef, options)
 	if err != nil {
+		if len(result.Linux) != 0 {
+			return failCommandWithData("sync", *jsonOutput, responseData{SyncResult: &result}, err, stdout, stderr)
+		}
 		return failCommand("sync", *jsonOutput, err, stdout, stderr)
 	}
 	if *jsonOutput {
 		return writeSuccess(stdout, "sync", responseData{SyncResult: &result})
+	}
+	if linuxMirrorAvailable {
+		for _, account := range result.Linux {
+			writeFormat(stdout, "%s\t%d/%d mailboxes observed\n", account.AccountID, account.ObservedMailboxes, account.SelectedMailboxes)
+			for _, mailbox := range account.Mailboxes {
+				writeFormat(stdout, "%s\theaders=%d\traw=%d\tindexed=%d\t%s\n",
+					mailbox.ServerName, mailbox.HeaderCount, mailbox.RawComplete, mailbox.Indexed, mailbox.Gap)
+			}
+		}
+		return 0
 	}
 	writeLine(stdout, "mail synchronization triggered")
 	return 0

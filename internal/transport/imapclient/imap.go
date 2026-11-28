@@ -285,6 +285,11 @@ type session struct {
 	capabilitiesKnown bool
 	moveSupported     bool
 	startTLSSupported bool
+	condstore         bool
+	qresync           bool
+	qresyncAttempted  bool
+	qresyncEnabled    bool
+	objectID          bool
 	// dirty marks an IO-level failure (read, write, deadline, cancel): the
 	// connection state is no longer trustworthy and the pooled session must
 	// be discarded. Protocol rejections (NO/BAD) do not set it.
@@ -293,6 +298,7 @@ type session struct {
 
 func (sess *session) observeCapabilities(tokens []string) bool {
 	protocol, move, utf8Accept, utf8Only, startTLS := false, false, false, false, false
+	condstore, qresync, objectID := false, false, false
 	for _, token := range tokens {
 		if !validFlagAtom(token) {
 			return false
@@ -306,6 +312,12 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 			move = true
 		case "STARTTLS":
 			startTLS = true
+		case "CONDSTORE":
+			condstore = true
+		case "QRESYNC":
+			qresync = true
+		case "OBJECTID":
+			objectID = true
 		case "UTF8=ACCEPT":
 			utf8Accept = true
 		case "UTF8=ONLY":
@@ -318,6 +330,7 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 	sess.capabilitiesKnown, sess.moveSupported = true, move
 	sess.utf8Accept, sess.utf8Only = utf8Accept, utf8Only
 	sess.startTLSSupported = startTLS
+	sess.condstore, sess.qresync, sess.objectID = condstore || qresync, qresync, objectID
 	return true
 }
 

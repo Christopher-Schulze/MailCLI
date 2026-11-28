@@ -301,6 +301,7 @@ type fetchResponse struct {
 	bodyLiteral  bool
 	bodyIndex    int
 	sections     []fetchBodySection
+	metadata     mirrorFetchMetadata
 }
 
 // fetchBodySection is one BODY[...] value of a FETCH response; name is the
@@ -336,6 +337,10 @@ type fetchResponseParser struct {
 }
 
 func parseFetchResponse(line string, literals [][]byte) (fetchResponse, error) {
+	return parseFetchResponseFields(line, literals, false)
+}
+
+func parseFetchResponseFields(line string, literals [][]byte, mirrorMetadata bool) (fetchResponse, error) {
 	parser := fetchResponseParser{input: line, literals: literals}
 	if err := parser.parsePrefix(); err != nil {
 		return fetchResponse{}, err
@@ -419,6 +424,10 @@ func parseFetchResponse(line string, literals [][]byte) (fetchResponse, error) {
 			case fetchValueQuoted:
 				response.body = []byte(value.text)
 				response.bodyLiteral = true
+			}
+		case mirrorMetadata:
+			if err := response.metadata.observe(strings.ToUpper(key), value, parser.input[valueStart:parser.position]); err != nil {
+				return fetchResponse{}, err
 			}
 		}
 	}

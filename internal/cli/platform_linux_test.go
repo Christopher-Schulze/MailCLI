@@ -11,7 +11,13 @@ import (
 	"testing"
 )
 
-var linuxDiscoveryCommandIDs = []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.remove", "send.setup"}
+func linuxDiscoveryCommandIDs() []string {
+	ids := []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.remove"}
+	if linuxMirrorAvailable {
+		return append(ids, "messages.new", "send.setup", "sync")
+	}
+	return append(ids, "send.setup")
+}
 
 func TestLinuxDiscoveryContract(t *testing.T) {
 	var stdout, stderr bytes.Buffer
@@ -37,7 +43,7 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 	for _, command := range full.Commands {
 		ids = append(ids, command.ID)
 	}
-	if !reflect.DeepEqual(ids, linuxDiscoveryCommandIDs) {
+	if !reflect.DeepEqual(ids, linuxDiscoveryCommandIDs()) {
 		t.Fatalf("unexpected Linux commands %v", ids)
 	}
 	if full.Limits.Platform != "linux" || full.Limits.Architecture != runtime.GOARCH ||
@@ -64,7 +70,7 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 
 func TestLinuxRejectsUnavailableCommandsBeforeDispatch(t *testing.T) {
 	for _, contract := range commandContracts {
-		if slices.Contains(linuxDiscoveryCommandIDs, contract.ID) {
+		if slices.Contains(linuxDiscoveryCommandIDs(), contract.ID) {
 			continue
 		}
 		t.Run(contract.ID, func(t *testing.T) {

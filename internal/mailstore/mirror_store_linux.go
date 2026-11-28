@@ -32,6 +32,12 @@ var (
 )
 
 const (
+	CodeLinuxMirrorDiskSpace = "disk_space"
+	CodeLinuxMirrorChanged   = "mailbox_observation_changed"
+	CodeLinuxMirrorStore     = "linux_mail_store_unavailable"
+)
+
+const (
 	mirrorDatabaseName   = "mail.sqlite3"
 	mirrorWriteDeadline  = 5 * time.Second
 	mirrorBusyRetryDelay = 20 * time.Millisecond
@@ -158,11 +164,45 @@ func OpenLinuxMirror(ctx context.Context, paths statepaths.Paths, mode LinuxMirr
 }
 
 func (store *LinuxMirror) Close() error {
+	if store == nil {
+		return nil
+	}
 	var databaseErr error
 	if store.database != nil {
 		databaseErr = store.database.Close()
 	}
 	return errors.Join(databaseErr, store.root.Close())
+}
+
+// OpenLinuxMirrorForCommand returns an empty read-only view before the first
+// synchronization. A writable command initializes or migrates the mirror.
+func OpenLinuxMirrorForCommand(ctx context.Context, paths statepaths.Paths, write bool) (*LinuxMirror, error) {
+	mode := LinuxMirrorReadOnly
+	if write {
+		mode = LinuxMirrorCreate
+	}
+	store, err := OpenLinuxMirror(ctx, paths, mode)
+	if !write && errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return store, err
+}
+
+func LinuxMirrorErrorCode(err error) string {
+	switch {
+	case errors.Is(err, ErrLinuxMirrorSourceQuota):
+		return "account_source_budget"
+	case errors.Is(err, ErrLinuxMirrorSpace):
+		return CodeLinuxMirrorDiskSpace
+	case errors.Is(err, ErrLinuxMirrorStale):
+		return CodeLinuxMirrorChanged
+	case errors.Is(err, ErrLinuxMirrorNotFound):
+		return "not_found"
+	case errors.Is(err, ErrLinuxMirrorSchema), errors.Is(err, ErrLinuxMirrorFilesystem),
+		errors.Is(err, ErrLinuxMirrorIdentity), errors.Is(err, ErrLinuxMirrorPermission):
+		return CodeLinuxMirrorStore
+	}
+	return ""
 }
 
 func (store *LinuxMirror) Identity(ctx context.Context) (LinuxMirrorIdentity, error) {

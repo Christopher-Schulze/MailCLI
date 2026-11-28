@@ -772,8 +772,54 @@ type StoreProfiler interface {
 }
 
 type SyncResult struct {
-	AccountRef string `json:"account_ref,omitempty"`
-	Triggered  bool   `json:"triggered"`
+	AccountRef string                   `json:"account_ref,omitempty"`
+	Triggered  bool                     `json:"triggered"`
+	Linux      []LinuxSyncAccountReport `json:"linux,omitempty"`
+}
+
+type LinuxSyncMode uint8
+
+const (
+	LinuxSyncRefresh LinuxSyncMode = iota
+	LinuxSyncPreview
+)
+
+type LinuxSyncAccountReport struct {
+	AccountID         string                   `json:"account_id"`
+	CatalogKnown      bool                     `json:"catalog_known"`
+	ListedMailboxes   int                      `json:"listed_mailboxes"`
+	SelectedMailboxes int                      `json:"selected_mailboxes"`
+	ObservedMailboxes int                      `json:"observed_mailboxes"`
+	UnmatchedIncludes []string                 `json:"unmatched_includes,omitempty"`
+	Gap               string                   `json:"gap,omitempty"`
+	Mailboxes         []LinuxSyncMailboxReport `json:"mailboxes"`
+}
+
+type LinuxSyncMailboxReport struct {
+	ServerName        string   `json:"server_name"`
+	DisplayPath       []string `json:"display_path"`
+	UIDValidity       uint32   `json:"uid_validity"`
+	UIDNext           uint32   `json:"uid_next"`
+	Protocol          string   `json:"protocol"`
+	ServerMessages    *uint32  `json:"server_messages"`
+	ObservedUnix      *int64   `json:"observed_unix"`
+	InventoryComplete bool     `json:"inventory_complete"`
+	HeaderCount       int      `json:"header_count"`
+	OldestUID         uint32   `json:"oldest_uid,omitempty"`
+	NewestUID         uint32   `json:"newest_uid,omitempty"`
+	BackfillBefore    uint32   `json:"backfill_before_uid,omitempty"`
+	NewBefore         uint32   `json:"new_before_uid,omitempty"`
+	RawComplete       int      `json:"raw_complete"`
+	RawPending        int      `json:"raw_pending"`
+	RawDeferred       int      `json:"raw_deferred"`
+	RawOversize       int      `json:"raw_oversize"`
+	RawUnavailable    int      `json:"raw_unavailable"`
+	RawMissing        int      `json:"raw_missing"`
+	RawCorrupt        int      `json:"raw_corrupt"`
+	RawInaccessible   int      `json:"raw_inaccessible"`
+	CheckedSources    int      `json:"checked_sources,omitempty"`
+	Indexed           int      `json:"indexed"`
+	Gap               string   `json:"gap,omitempty"`
 }
 
 // MailboxDeltaState describes how a mailbox identity was covered by a sync
@@ -790,18 +836,20 @@ const (
 )
 
 type MailboxDelta struct {
-	MailboxRef              string            `json:"mailbox_ref"`
-	AccountRef              string            `json:"account_ref"`
-	State                   MailboxDeltaState `json:"state"`
-	Name                    string            `json:"name"`
-	Path                    []string          `json:"path"`
-	ServerName              string            `json:"server_name,omitempty"`
-	LocalMessagesAvailable  bool              `json:"local_messages_available"`
-	ServerMessagesAvailable bool              `json:"server_messages_available"`
-	LocalMessages           int               `json:"local_messages"`
-	ServerMessages          int               `json:"server_messages"`
-	Delta                   int               `json:"delta"`
-	Unseen                  int               `json:"unseen"`
+	MailboxRef              string                  `json:"mailbox_ref"`
+	AccountRef              string                  `json:"account_ref"`
+	State                   MailboxDeltaState       `json:"state"`
+	Name                    string                  `json:"name"`
+	Path                    []string                `json:"path"`
+	ServerName              string                  `json:"server_name,omitempty"`
+	LocalMessagesAvailable  bool                    `json:"local_messages_available"`
+	ServerMessagesAvailable bool                    `json:"server_messages_available"`
+	LocalMessages           int                     `json:"local_messages"`
+	ServerMessages          int                     `json:"server_messages"`
+	Delta                   int                     `json:"delta"`
+	Unseen                  int                     `json:"unseen"`
+	IdentityMatches         *bool                   `json:"identity_matches,omitempty"`
+	Linux                   *LinuxSyncMailboxReport `json:"linux,omitempty"`
 }
 
 type SyncCheckResult struct {

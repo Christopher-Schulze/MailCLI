@@ -12,6 +12,14 @@ import (
 )
 
 func (c *Client) doList(ctx context.Context, sess *session, tag string) ([]mailbox, error) {
+	mailboxes, err := c.collectList(ctx, sess, tag)
+	if err != nil {
+		return nil, err
+	}
+	return mailboxes, nil
+}
+
+func (c *Client) collectList(ctx context.Context, sess *session, tag string) ([]mailbox, error) {
 	if err := c.setDeadline(ctx, sess); err != nil {
 		return nil, wrapCommandIOError(ctx, err, "IMAP LIST deadline")
 	}
@@ -28,29 +36,29 @@ func (c *Client) doList(ctx context.Context, sess *session, tag string) ([]mailb
 			var malformed *malformedResponseError
 			if errors.As(err, &malformed) {
 				sess.dirty = true
-				return nil, listResponseMalformed(malformed)
+				return mailboxes, listResponseMalformed(malformed)
 			}
-			return nil, wrapCommandIOError(ctx, err, "IMAP LIST read")
+			return mailboxes, wrapCommandIOError(ctx, err, "IMAP LIST read")
 		}
 		if wireBytes > MaxListOperationResponseBytes-responseBytes {
-			return nil, listResponseLimitExceeded(sess, "cumulative response bytes", MaxListOperationResponseBytes)
+			return mailboxes, listResponseLimitExceeded(sess, "cumulative response bytes", MaxListOperationResponseBytes)
 		}
 		responseBytes += wireBytes
 		if strings.HasPrefix(line, tag+" ") {
 			status, statusErr := parseTaggedCompletionStatus(line, tag)
 			if statusErr != nil {
-				return nil, malformedTaggedCommandResponse(sess, "LIST", statusErr)
+				return mailboxes, malformedTaggedCommandResponse(sess, "LIST", statusErr)
 			}
 			if status == "OK" {
 				return mailboxes, nil
 			}
-			return nil, rejectedTaggedCompletion(line, tag, "LIST", status)
+			return mailboxes, rejectedTaggedCompletion(line, tag, "LIST", status)
 		}
 		if strings.HasPrefix(line, "* LIST ") && len(mailboxes) >= MaxListOperationMailboxes {
-			return nil, listResponseLimitExceeded(sess, "parsed mailboxes", int64(MaxListOperationMailboxes))
+			return mailboxes, listResponseLimitExceeded(sess, "parsed mailboxes", int64(MaxListOperationMailboxes))
 		}
 		if responseLines >= MaxListOperationResponseLines {
-			return nil, listResponseLimitExceeded(sess, "untagged logical response lines", int64(MaxListOperationResponseLines))
+			return mailboxes, listResponseLimitExceeded(sess, "untagged logical response lines", int64(MaxListOperationResponseLines))
 		}
 		responseLines++
 		if !strings.HasPrefix(line, "* LIST ") {
@@ -59,7 +67,7 @@ func (c *Client) doList(ctx context.Context, sess *session, tag string) ([]mailb
 		parsed, perr := parseListMailbox(line, sess.mailboxEncoding, literals...)
 		if perr != nil {
 			sess.dirty = true
-			return nil, listResponseMalformed(perr)
+			return mailboxes, listResponseMalformed(perr)
 		}
 		mailboxes = append(mailboxes, parsed)
 	}

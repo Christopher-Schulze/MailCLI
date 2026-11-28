@@ -28,9 +28,10 @@ type linuxSetupOptions struct {
 }
 
 type linuxSetupOutcome struct {
-	profile    accounts.Account
-	committed  bool
-	retirement error
+	profile     accounts.Account
+	committed   bool
+	retirement  error
+	initialSync string
 }
 
 func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before accounts.Account,
@@ -114,8 +115,12 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 	if err != nil {
 		return linuxSetupOutcome{}, err
 	}
-	return linuxSetupOutcome{profile: saved, committed: true,
-		retirement: errors.Join(priorUnlockErr, retireLinuxCredentialSlots(ctx, priorBackend, before, saved, options.interactive))}, nil
+	outcome := linuxSetupOutcome{profile: saved, committed: true,
+		retirement: errors.Join(priorUnlockErr, retireLinuxCredentialSlots(ctx, priorBackend, before, saved, options.interactive))}
+	if outcome.retirement == nil && before.IMAP == nil && saved.IMAP != nil && readiness.IMAP.State == accounts.LegReady {
+		outcome.initialSync = initialLinuxMirrorPreview(ctx, paths, saved, backend, options.interactive)
+	}
+	return outcome, nil
 }
 
 func linuxSetupProfile(document linuxSetupDocument, before accounts.Account, shared bool) (accounts.Account, error) {
