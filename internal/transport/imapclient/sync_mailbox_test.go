@@ -258,8 +258,9 @@ func serveMirrorProtocol(listener net.Listener, capabilities string, handle func
 		return err
 	}
 	defer func() {
-		// The client may close its socket immediately after the tagged LOGOUT.
-		if err := connection.Close(); err != nil && !errors.Is(err, syscall.EPIPE) {
+		// A peer that has already closed can reset the socket while TLS sends
+		// close_notify. Only classify errors from this final close here.
+		if err := connection.Close(); err != nil && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 			resultErr = errors.Join(resultErr, err)
 		}
 	}()
