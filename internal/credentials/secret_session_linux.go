@@ -55,7 +55,8 @@ func (bus *localBus) openSecretSession(ctx context.Context) (*secretSession, err
 		return nil, ErrSessionEncryption
 	}
 	private.Add(private, two)
-	defer private.SetInt64(0)
+	privateLimbs := private.Bits()
+	defer clear(privateLimbs[:cap(privateLimbs)])
 
 	public := new(big.Int).Exp(two, private, prime).FillBytes(make([]byte, oakleyGroupSize))
 	var reply dbus.Variant
@@ -82,7 +83,8 @@ func (bus *localBus) openSecretSession(ctx context.Context) (*secretSession, err
 	sharedNumber := new(big.Int).Exp(peerNumber, private, prime)
 	shared := sharedNumber.FillBytes(make([]byte, oakleyGroupSize))
 	defer clear(shared)
-	sharedNumber.SetInt64(0)
+	sharedLimbs := sharedNumber.Bits()
+	clear(sharedLimbs[:cap(sharedLimbs)])
 	key, err := hkdf.Key(sha256.New, shared, nil, "", aes.BlockSize)
 	if err != nil {
 		return nil, errors.Join(ErrSessionEncryption, session.close())

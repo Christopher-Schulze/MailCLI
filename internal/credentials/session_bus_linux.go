@@ -3,6 +3,7 @@ package credentials
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,14 +16,18 @@ import (
 )
 
 const (
-	serviceName = "org.freedesktop.secrets"
-	servicePath = dbus.ObjectPath("/org/freedesktop/secrets")
+	serviceName         = "org.freedesktop.secrets"
+	servicePath         = dbus.ObjectPath("/org/freedesktop/secrets")
+	desktopProbeTimeout = 2 * time.Second
 )
 
 var (
-	ErrUntrustedBus       = errors.New("secret service requires a trusted local user session bus")
-	ErrServiceConnection  = errors.New("secret service connection failed")
-	ErrServiceOwnerChange = errors.New("secret service owner changed during credential access")
+	ErrUntrustedBus          = errors.New("secret service requires a trusted local user session bus")
+	ErrServiceConnection     = errors.New("secret service connection failed")
+	ErrServiceOwnerChange    = errors.New("secret service owner changed during credential access")
+	ErrSessionBusMissing     = fmt.Errorf("local session bus socket is unavailable: %w", ErrServiceUnavailable)
+	ErrSecretServiceInactive = fmt.Errorf("no Secret Service provider owns the desktop bus name: %w", ErrServiceUnavailable)
+	ErrKeyringDenied         = errors.New("the desktop Secret Service denied access")
 )
 
 type localBus struct {
@@ -34,14 +39,21 @@ type localBus struct {
 // or looking up the keyring. Abstract addresses can only be checked on connect.
 func InspectSecretServiceSocket() error {
 	uid := os.Geteuid()
-	address, err := localBusAddress(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), uid)
-	if err != nil || strings.HasPrefix(address, "@") {
+	address, err := localBusAddress(uid)
+	if err != nil {
 		return err
+	}
+	return inspectBusSocket(address, uid)
+}
+
+func inspectBusSocket(address string, uid int) error {
+	if strings.HasPrefix(address, "@") {
+		return nil
 	}
 	var info unix.Stat_t
 	if err := unix.Stat(address, &info); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return ErrServiceUnavailable
+			return ErrSessionBusMissing
 		}
 		return ErrServiceConnection
 	}
@@ -55,11 +67,14 @@ func connectLocalBus(ctx context.Context) (*localBus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	dialCtx, cancel := context.WithTimeout(ctx, desktopProbeTimeout)
 	defer cancel()
 	uid := os.Geteuid()
-	address, err := localBusAddress(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), uid)
+	address, err := localBusAddress(uid)
 	if err != nil {
+		return nil, err
+	}
+	if err := inspectBusSocket(address, uid); err != nil {
 		return nil, err
 	}
 	socket, err := (&net.Dialer{}).DialContext(dialCtx, "unix", address)
@@ -68,7 +83,7 @@ func connectLocalBus(ctx context.Context) (*localBus, error) {
 			return nil, dialCtx.Err()
 		}
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED) {
-			return nil, ErrServiceUnavailable
+			return nil, ErrSessionBusMissing
 		}
 		return nil, ErrServiceConnection
 	}
@@ -103,15 +118,36 @@ func connectLocalBus(ctx context.Context) (*localBus, error) {
 	}
 	var serviceUID uint32
 	err = conn.BusObject().CallWithContext(dialCtx, "org.freedesktop.DBus.GetConnectionUnixUser", 0, owner).Store(&serviceUID)
+	if err != nil && dialCtx.Err() != nil {
+		return nil, errors.Join(dialCtx.Err(), conn.Close())
+	}
 	if err != nil || serviceUID != uint32(uid) {
 		return nil, errors.Join(ErrUntrustedBus, conn.Close())
 	}
 	return &localBus{conn: conn, owner: owner}, nil
 }
 
-func localBusAddress(raw string, uid int) (string, error) {
+func localBusAddress(uid int) (string, error) {
+	raw := os.Getenv("DBUS_SESSION_BUS_ADDRESS")
 	if raw == "" {
-		return filepath.Join("/run/user", strconv.Itoa(uid), "bus"), nil
+		runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+		if runtimeDir == "" {
+			runtimeDir = filepath.Join("/run/user", strconv.Itoa(uid))
+		}
+		if !filepath.IsAbs(runtimeDir) || strings.ContainsRune(runtimeDir, 0) {
+			return "", ErrUntrustedBus
+		}
+		var info unix.Stat_t
+		if err := unix.Lstat(runtimeDir, &info); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return "", ErrSessionBusMissing
+			}
+			return "", ErrServiceConnection
+		}
+		if info.Mode&unix.S_IFMT != unix.S_IFDIR || info.Mode&0o777 != 0o700 || info.Uid != uint32(uid) {
+			return "", ErrUntrustedBus
+		}
+		return filepath.Join(runtimeDir, "bus"), nil
 	}
 	if strings.Contains(raw, ";") {
 		return "", ErrUntrustedBus
@@ -158,8 +194,11 @@ func secretServiceOwner(ctx context.Context, conn *dbus.Conn) (string, error) {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if dbusErrorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" {
-			return "", ErrServiceUnavailable
+		switch dbusErrorName(err) {
+		case "org.freedesktop.DBus.Error.NameHasNoOwner":
+			return "", ErrSecretServiceInactive
+		case "org.freedesktop.DBus.Error.AccessDenied":
+			return "", ErrKeyringDenied
 		}
 		return "", ErrServiceConnection
 	}

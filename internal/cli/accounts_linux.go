@@ -260,6 +260,7 @@ func linuxAccountFailure(cause error) error {
 		}
 	}
 	var publication *privatefile.PublicationError
+	secretServiceMessage := linuxSecretServiceFailureMessage(cause)
 	result := &commandError{code: "account_configuration_failed", message: "account configuration could not be read or saved", cause: cause}
 	switch {
 	case errors.As(cause, &publication):
@@ -272,12 +273,12 @@ func linuxAccountFailure(cause error) error {
 		result.code, result.message = "account_binding_ambiguous", "several accounts own this sender; pass --account"
 	case errors.Is(cause, accounts.ErrInvalidProfile), errors.Is(cause, credentials.ErrUnsafeUnlockSource), errors.Is(cause, credentials.ErrInvalidRecord):
 		result.code, result.message = "invalid_argument", "invalid account profile or protected input"
-	case errors.Is(cause, credentials.ErrUnlockRequired), errors.Is(cause, credentials.ErrVaultAuthentication), errors.Is(cause, credentials.ErrLocked):
+	case errors.Is(cause, credentials.ErrUnlockRequired), errors.Is(cause, credentials.ErrVaultAuthentication), errors.Is(cause, credentials.ErrLocked), errors.Is(cause, credentials.ErrPromptDismissed):
 		result.code, result.message = linuxCredentialUnlockRequiredCode, "unlock the configured account credential store and retry"
 	case errors.Is(cause, credentials.ErrNotFound):
 		result.code, result.message = "account_credential_missing", "provide the required provider password through a dedicated descriptor or a terminal"
-	case errors.Is(cause, credentials.ErrServiceUnavailable):
-		result.code, result.message = linuxCredentialStoreUnavailableCode, "the selected credential store is unavailable in this session"
+	case secretServiceMessage != "":
+		result.code, result.message = linuxCredentialStoreUnavailableCode, secretServiceMessage
 	case errorCode(cause) == transport.CodeUnsupportedProvider:
 		result.code, result.message = transport.CodeUnsupportedProvider, "configure verified manual endpoints with accounts setup for this email domain"
 	case errors.Is(cause, context.Canceled), errors.Is(cause, context.DeadlineExceeded):
@@ -286,4 +287,28 @@ func linuxAccountFailure(cause error) error {
 		result.code, result.message = "invalid_argument", "invalid account configuration"
 	}
 	return result
+}
+
+func linuxSecretServiceFailureMessage(err error) string {
+	switch {
+	case errors.Is(err, credentials.ErrSessionBusMissing):
+		return "No local user session bus is available. Run in the desktop session or configure a service vault."
+	case errors.Is(err, credentials.ErrUntrustedBus):
+		return "The local session bus address or owner could not be trusted. Check the current desktop session."
+	case errors.Is(err, credentials.ErrSecretServiceInactive):
+		return "The local session bus is available. Start its Secret Service provider or configure a service vault."
+	case errors.Is(err, credentials.ErrKeyringUnavailable):
+		return "Secret Service has no default collection. Select one in the desktop keyring."
+	case errors.Is(err, credentials.ErrKeyringDenied):
+		return "Secret Service denied access. Check the desktop keyring's access policy."
+	case errors.Is(err, credentials.ErrServiceOwnerChange):
+		return "The Secret Service provider changed during access. Retry in the current desktop session."
+	case errors.Is(err, credentials.ErrSessionEncryption):
+		return "The active Secret Service provider could not establish an encrypted session."
+	case errors.Is(err, credentials.ErrServiceConnection):
+		return "The local session bus or Secret Service provider could not complete the request."
+	case errors.Is(err, credentials.ErrServiceUnavailable):
+		return "The selected credential store is unavailable in this session."
+	}
+	return ""
 }

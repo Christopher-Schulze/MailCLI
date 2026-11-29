@@ -45,11 +45,79 @@ func TestSecretServiceMissingBusDoesNotCreateState(t *testing.T) {
 	service := NewSecretService(statepaths.Paths{Data: filepath.Join(root, "data")})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := service.Probe(ctx); !errors.Is(err, ErrServiceUnavailable) {
+	if err := service.Probe(ctx); !errors.Is(err, ErrSessionBusMissing) || !errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("unavailable bus: %v", err)
 	}
 	if _, err := os.Stat(service.lockRoot); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("no-bus probe created state: %v", err)
+	}
+}
+
+func TestSecretServiceRuntimeSocketInspection(t *testing.T) {
+	runtimeDir := filepath.Join(t.TempDir(), "runtime")
+	if err := os.Mkdir(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(runtimeDir, "bus")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, test := range []struct {
+		name, address, runtime string
+		want                   error
+	}{
+		{name: "private runtime", runtime: runtimeDir},
+		{name: "explicit address has priority", address: "unix:path=" + socket, runtime: "relative-runtime"},
+		{name: "invalid explicit address", address: "tcp:host=localhost", runtime: runtimeDir, want: ErrUntrustedBus},
+		{name: "relative runtime", runtime: "relative-runtime", want: ErrUntrustedBus},
+		{name: "missing runtime", runtime: filepath.Join(runtimeDir, "missing"), want: ErrSessionBusMissing},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("DBUS_SESSION_BUS_ADDRESS", test.address)
+			t.Setenv("XDG_RUNTIME_DIR", test.runtime)
+			if err := InspectSecretServiceSocket(); !errors.Is(err, test.want) {
+				t.Fatalf("socket inspection = %v, want %v", err, test.want)
+			}
+		})
+	}
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	if err := os.Chmod(runtimeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := InspectSecretServiceSocket(); !errors.Is(err, ErrUntrustedBus) {
+		t.Fatalf("socket inspection accepted a non-private runtime directory: %v", err)
+	}
+	if err := NewSecretService(statepaths.Paths{}).Probe(t.Context()); !errors.Is(err, ErrUntrustedBus) {
+		t.Fatalf("connection accepted a non-private runtime directory: %v", err)
+	}
+	if err := listener.SetDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := listener.AcceptUnix()
+	if err == nil {
+		t.Fatal(errors.Join(errors.New("offline inspection connected to the session bus"), accepted.Close()))
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+func TestSecretServicePolicyDenialsKeepTheirCause(t *testing.T) {
+	bus := &localBus{}
+	for _, name := range []string{"org.freedesktop.DBus.Error.AccessDenied", "org.freedesktop.DBus.Error.AuthFailed"} {
+		t.Run(name, func(t *testing.T) {
+			failure := dbus.Error{Name: name, Body: []any{"fixture detail"}}
+			if err := bus.operationError(t.Context(), failure); !errors.Is(err, ErrKeyringDenied) || strings.Contains(err.Error(), "fixture detail") {
+				t.Fatal("policy denial did not return a redacted category")
+			}
+		})
 	}
 }
 
@@ -105,10 +173,31 @@ func TestSecretServiceNativeRoundTrip(t *testing.T) {
 	if err := service.Probe(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err := InspectSecretServiceCollection(ctx); err != nil {
+		t.Fatalf("unlocked default collection metadata: %v", err)
+	}
 	slot := keyringFixtureSlot(t)
 	created, err := service.Replace(ctx, slot, 0, Value{Password: testKeyringValue}, false)
 	if err != nil || created.Revision != 1 {
 		t.Fatalf("keyring creation: revision=%d, error=%v", created.Revision, err)
+	}
+	bus, err := connectLocalBus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bus.conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	item, err := bus.findItem(ctx, slot, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var label dbus.Variant
+	if err := bus.conn.Object(bus.owner, item).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+		secretItemInterface, "Label").Store(&label); err != nil || label.Value() != "MailCLI "+slot.accountID+" ("+slot.id+")" {
+		t.Fatal("real keyring item did not retain its nonsecret account and slot label")
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -300,11 +389,72 @@ func TestSecretServiceNativeOwnerChangeProcess(t *testing.T) {
 	}
 }
 
+func TestSecretServiceNativeMapsMissingProviderAndCollection(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_KEYRING_DATA") == "" {
+		t.Skip("run the explicit isolated Secret Service integration test")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := os.Getenv("MAILCLI_TEST_KEYRING_PROVIDER")
+	if provider == "" {
+		provider = "gnome-keyring-daemon"
+	}
+	for _, mode := range []string{"no-provider", "no-collection"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			runtimeDir := filepath.Join(root, "runtime")
+			if err := os.Mkdir(runtimeDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, "dbus-run-session", "--", "bash", "-c", `
+set -euo pipefail
+if [[ "$MAILCLI_TEST_KEYRING_METADATA" == "no-collection" ]]; then
+  "$MAILCLI_TEST_KEYRING_PROVIDER" --foreground --components=secrets &
+  daemon=$!
+  trap 'kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true' EXIT
+  gdbus wait --session --timeout 8 org.freedesktop.secrets
+fi
+"$1" -test.run='^TestSecretServiceNativeMetadataProcess$'
+`, "keyring-fixture", executable)
+			child.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+runtimeDir, "XDG_DATA_HOME="+filepath.Join(root, "keyrings"),
+				"XDG_CONFIG_HOME="+filepath.Join(root, "config"), "XDG_STATE_HOME="+filepath.Join(root, "state"),
+				"MAILCLI_TEST_KEYRING_PROVIDER="+provider, "MAILCLI_TEST_KEYRING_METADATA="+mode)
+			if output, err := child.CombinedOutput(); err != nil {
+				t.Fatalf("desktop collection inspection: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestSecretServiceNativeMetadataProcess(t *testing.T) {
+	var want error
+	switch os.Getenv("MAILCLI_TEST_KEYRING_METADATA") {
+	case "no-provider":
+		want = ErrSecretServiceInactive
+	case "no-collection":
+		want = ErrKeyringUnavailable
+	default:
+		return
+	}
+	if err := InspectSecretServiceCollection(t.Context()); !errors.Is(err, want) {
+		t.Fatalf("collection status = %v, want %v", err, want)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := InspectSecretServiceCollection(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled metadata inspection = %v", err)
+	}
+}
+
 func TestSecretServiceNativeRejectsForeignUser(t *testing.T) {
 	if os.Getenv("MAILCLI_TEST_KEYRING_OTHER_USER") != "1" {
 		t.Skip("run the isolated Secret Service test with a second OS user")
 	}
-	root, err := os.MkdirTemp("", "mailcli-keyring-peer-")
+	root, err := os.MkdirTemp("/tmp", "mailcli-keyring-peer-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,11 +482,14 @@ func TestSecretServiceNativeRejectsForeignUser(t *testing.T) {
 		}
 	}()
 	childExecutable := filepath.Join(root, "credential-probe")
-	copied, err := os.OpenFile(childExecutable, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o555)
+	copied, err := os.OpenFile(childExecutable, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o500)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, copyErr := io.Copy(copied, original)
+	if copyErr == nil {
+		copyErr = copied.Chmod(0o555)
+	}
 	if err := errors.Join(copyErr, copied.Close()); err != nil {
 		t.Fatal(err)
 	}
@@ -449,5 +602,8 @@ func TestSecretServiceNativeAmbiguityAndLockedResult(t *testing.T) {
 	}
 	if _, err := service.Read(ctx, slot, false); !errors.Is(err, ErrLocked) {
 		t.Fatalf("noninteractive locked keyring lookup: %v", err)
+	}
+	if err := InspectSecretServiceCollection(ctx); !errors.Is(err, ErrLocked) {
+		t.Fatalf("noninteractive locked collection metadata: %v", err)
 	}
 }

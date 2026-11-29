@@ -185,6 +185,10 @@ func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, pro
 	if !profile.Enabled {
 		return []mail.Check{{Name: name + "credential_policy", Status: "skip", Detail: "Account disabled. Existing local mail remains available."}}
 	}
+	var busErr error
+	if profile.CredentialBackend == accounts.CredentialSecretService {
+		busErr = credentials.InspectSecretServiceSocket()
+	}
 	checks := []mail.Check{}
 	for _, protocol := range []credentials.Protocol{credentials.IMAP, credentials.SMTP} {
 		if protocol == credentials.IMAP && profile.IMAP == nil || protocol == credentials.SMTP && profile.SMTP == nil {
@@ -211,9 +215,9 @@ func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, pro
 			}
 		case accounts.CredentialSecretService:
 			check.Detail = "Secret Service configured. Use --live in an unlocked desktop session to verify the entry."
-			if err := credentials.InspectSecretServiceSocket(); err != nil {
-				check.Status, check.Code = "warn", "account_credential_store_unavailable"
-				check.Detail = "The local session bus socket is unavailable or untrusted. Run in the desktop session or use a local service vault."
+			if busErr != nil {
+				check.Status, check.Code = "warn", linuxCredentialStoreUnavailableCode
+				check.Detail = linuxSecretServiceFailureMessage(busErr)
 			}
 		default:
 			check.Status, check.Code, check.Detail = "warn", "account_credential_missing", "Choose a private credential store with accounts setup."
@@ -271,6 +275,7 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 		}
 	}()
 	smtp := smtpclient.New()
+	secretServiceChecked := false
 	for _, profile := range profiles {
 		accountRef, err := mailref.EncodeAccount(profile.ID)
 		if err != nil {
@@ -290,6 +295,10 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 		if unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
 			checks = append(checks, linuxLiveCheck(prefix+"live", &mail.ValidationError{Message: "only service vault accounts accept --unlock-fd"}))
 			continue
+		}
+		if profile.CredentialBackend == accounts.CredentialSecretService && !secretServiceChecked {
+			secretServiceChecked = true
+			checks = append(checks, linuxSecretServiceCollectionCheck(credentials.InspectSecretServiceCollection(ctx)))
 		}
 		backend, err := openLinuxCredentialBackend(ctx, paths, profile, unlock, interactive, false)
 		if err != nil {
@@ -318,6 +327,26 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 		}
 	}
 	return checks
+}
+
+func linuxSecretServiceCollectionCheck(err error) mail.Check {
+	check := mail.Check{Name: "secret_service_collection", Status: "pass", Detail: "The default Secret Service collection is unlocked."}
+	if err == nil {
+		return check
+	}
+	check.Status = "warn"
+	if errors.Is(err, credentials.ErrLocked) {
+		check.Code, check.Detail = linuxCredentialUnlockRequiredCode, "The default Secret Service collection is locked."
+	} else if code := mail.ContextErrorCode(err); code != "" {
+		check.Code, check.Detail = code, "The default Secret Service collection inspection was interrupted."
+	} else {
+		check.Code = linuxCredentialStoreUnavailableCode
+		check.Detail = linuxSecretServiceFailureMessage(err)
+		if check.Detail == "" {
+			check.Detail = "The default Secret Service collection could not be verified."
+		}
+	}
+	return check
 }
 
 func linuxLiveCheck(name string, err error) mail.Check {
@@ -349,6 +378,9 @@ func linuxLiveCheck(name string, err error) mail.Check {
 	}
 	if transport.IsTLSVerificationFailure(err) {
 		detail = "Verify the endpoint hostname and system CA trust before retrying."
+	}
+	if storeMessage := linuxSecretServiceFailureMessage(err); storeMessage != "" {
+		detail = storeMessage
 	}
 	return mail.Check{Name: name, Status: "fail", Code: code, Detail: detail}
 }

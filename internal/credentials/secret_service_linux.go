@@ -42,6 +42,23 @@ func (*SecretService) Probe(ctx context.Context) error {
 	return bus.conn.Close()
 }
 
+// InspectSecretServiceCollection checks the default collection without reading
+// an item or displaying an unlock prompt.
+func InspectSecretServiceCollection(ctx context.Context) (resultErr error) {
+	ctx, cancel := context.WithTimeout(ctx, desktopProbeTimeout)
+	defer cancel()
+	bus, err := connectLocalBus(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, bus.conn.Close()) }()
+	_, err = bus.defaultCollection(ctx, false)
+	if ownerErr := bus.verifyOwner(ctx); ownerErr != nil {
+		return ownerErr
+	}
+	return err
+}
+
 func (*SecretService) Read(ctx context.Context, slot Slot, interactive bool) (record Record, resultErr error) {
 	if len(slot.endpoints) == 0 {
 		return Record{}, ErrBinding
@@ -181,16 +198,27 @@ func (bus *localBus) defaultCollection(ctx context.Context, interactive bool) (d
 	err := bus.conn.Object(bus.owner, servicePath).CallWithContext(ctx,
 		secretServiceInterface+".ReadAlias", 0, "default").Store(&collection)
 	if err != nil {
-		return "", bus.operationError(ctx, err)
+		err = bus.operationError(ctx, err)
+		if errors.Is(err, ErrNotFound) {
+			return "", ErrKeyringUnavailable
+		}
+		return "", err
 	}
-	if collection == "/" || !collection.IsValid() {
+	if collection == "/" {
 		return "", ErrKeyringUnavailable
+	}
+	if !collection.IsValid() {
+		return "", ErrServiceConnection
 	}
 	var reply dbus.Variant
 	err = bus.conn.Object(bus.owner, collection).CallWithContext(ctx,
 		"org.freedesktop.DBus.Properties.Get", 0, secretCollectionInterface, "Locked").Store(&reply)
 	if err != nil {
-		return "", bus.operationError(ctx, err)
+		err = bus.operationError(ctx, err)
+		if errors.Is(err, ErrNotFound) {
+			return "", ErrKeyringUnavailable
+		}
+		return "", err
 	}
 	locked, ok := reply.Value().(bool)
 	if !ok {
@@ -253,7 +281,7 @@ func (bus *localBus) writeItem(ctx context.Context, slot Slot, collection, item 
 		return bus.mutationResult(ctx, err)
 	}
 	properties := map[string]dbus.Variant{
-		secretItemInterface + ".Label":      dbus.MakeVariant("MailCLI credential"),
+		secretItemInterface + ".Label":      dbus.MakeVariant("MailCLI " + slot.accountID + " (" + slot.id + ")"),
 		secretItemInterface + ".Attributes": dbus.MakeVariant(slot.attributes()),
 	}
 	var created, prompt dbus.ObjectPath
@@ -289,6 +317,8 @@ func (bus *localBus) operationError(ctx context.Context, err error) error {
 		return ErrLocked
 	case "org.freedesktop.Secret.Error.NoSuchObject", "org.freedesktop.DBus.Error.UnknownObject":
 		return ErrNotFound
+	case "org.freedesktop.DBus.Error.AccessDenied", "org.freedesktop.DBus.Error.AuthFailed":
+		return ErrKeyringDenied
 	default:
 		return errors.Join(ErrServiceConnection, bus.verifyOwner(ctx))
 	}
