@@ -399,6 +399,15 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 		result.Phase, result.Retryability, result.ReplayAllowed = mail.OperationPhaseRead, mail.RetrySafe, true
 		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryRetry, Instruction: "Wait for the credential refresh owner to finish, then retry."}
 		return result, true
+	case "oauth_refresh_unsent":
+		switch command {
+		case "doctor", "sync", "messages.new", "messages.list", "messages.get", "messages.raw", "messages.state", "drafts.open", "attachments.list":
+			result.Phase, result.Retryability, result.ReplayAllowed = mail.OperationPhaseRead, mail.RetrySafe, true
+			result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryRetry, Instruction: "Restore connectivity and retry the saved OAuth grant."}
+			return result, true
+		default:
+			return mail.OperationGuidance{}, false
+		}
 	case "account_publication_unknown", "account_credential_publication_unknown", "account_credential_retirement_pending":
 		result.Phase, result.EffectCertainty, result.Retryability = mail.OperationPhaseMutation, mail.EffectUnknown, mail.RetryObserveRequired
 		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryObserve, Command: "accounts.list", Args: []string{"--json"},

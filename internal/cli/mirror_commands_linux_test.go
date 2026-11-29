@@ -239,7 +239,7 @@ func TestMirrorCLIProcess(t *testing.T) {
 		t.Fatal("fixture command delimiter missing")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	ctx, closeInputs := WithLinuxCredentialInputs(ctx)
+	ctx, closeCredentials := WithLinuxCredentialScope(ctx)
 	ctx = WithLinuxMirror(ctx, func(ctx context.Context, paths statepaths.Paths, write bool) (LinuxMirrorBackend, error) {
 		return mailstore.OpenLinuxMirrorForCommand(ctx, paths, write)
 	}, mailstore.LinuxMirrorErrorCode, mailstore.ProbeLinuxSQLite)
@@ -247,7 +247,7 @@ func TestMirrorCLIProcess(t *testing.T) {
 	send, closeSend := NewLinuxSendTransport()
 	code := Run(ctx, mail.NewServiceWithReadTransport(gateway, send), os.Args[delimiter+1:], os.Stdout, os.Stderr)
 	stop()
-	if err := errors.Join(gateway.Close(), closeSend(), closeInputs()); err != nil {
+	if err := errors.Join(gateway.Close(), closeSend(), closeCredentials()); err != nil {
 		t.Fatal(err)
 	}
 	os.Exit(code)

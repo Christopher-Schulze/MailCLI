@@ -102,7 +102,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, "sync")
 					commands = append(commands, errorScopeMutation...)
 				case "oauth_registration_unavailable", "oauth_invalid_binding", "oauth_denied", "oauth_reauthorization_required",
-					"oauth_refresh_uncertain", "oauth_refresh_busy", "oauth_refresh_deferred":
+					"oauth_refresh_uncertain", "oauth_refresh_busy", "oauth_refresh_deferred", "oauth_refresh_unsent":
 					commands = append(commands, "doctor")
 					for _, read := range linuxReadCommands {
 						switch read {

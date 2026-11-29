@@ -5,6 +5,8 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -19,6 +21,81 @@ type OAuthAccess struct {
 	Token    string
 	Revision uint64
 	Expiry   time.Time
+}
+
+const oauthReuseMargin = time.Minute
+
+type oauthAccessContextKey struct{}
+
+type oauthAccessKey struct {
+	state, account, slot string
+}
+
+type oauthAccessEntry struct {
+	access                     OAuthAccess
+	profileRevision            uint64
+	provider, issuer, clientID string
+	scopes                     []string
+}
+
+type oauthAccessCache struct {
+	mu      sync.Mutex
+	entries map[oauthAccessKey]oauthAccessEntry
+}
+
+// WithOAuthAccessCache limits access-token reuse to a single invocation.
+func WithOAuthAccessCache(ctx context.Context) (context.Context, func()) {
+	cache := &oauthAccessCache{}
+	return context.WithValue(ctx, oauthAccessContextKey{}, cache), func() {
+		cache.mu.Lock()
+		clear(cache.entries)
+		cache.mu.Unlock()
+	}
+}
+
+func (cache *oauthAccessCache) lookup(key oauthAccessKey, profileRevision uint64, record Record, scopes []string) (OAuthAccess, bool) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry, exists := cache.entries[key]
+	if !exists {
+		return OAuthAccess{}, false
+	}
+	grant := record.Value.OAuth
+	if entry.profileRevision != profileRevision || entry.access.Revision != record.Revision ||
+		entry.provider != grant.Provider || entry.issuer != grant.Issuer || entry.clientID != grant.ClientID ||
+		!entry.access.Expiry.After(time.Now().Add(oauthReuseMargin)) {
+		delete(cache.entries, key)
+		return OAuthAccess{}, false
+	}
+	for _, scope := range scopes {
+		if scope != "offline_access" && !slices.Contains(entry.scopes, scope) {
+			return OAuthAccess{}, false
+		}
+	}
+	return entry.access, true
+}
+
+func (cache *oauthAccessCache) store(key oauthAccessKey, profileRevision uint64, grant OAuthGrant, token *oauth2.Token, access OAuthAccess) {
+	cutoff := time.Now().Add(oauthReuseMargin)
+	if !access.Expiry.After(cutoff) {
+		return
+	}
+	scopes := grant.Scopes
+	if reported, ok := token.Extra("scope").(string); ok {
+		scopes = strings.Fields(reported)
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.entries == nil {
+		cache.entries = make(map[oauthAccessKey]oauthAccessEntry)
+	}
+	for oldKey, entry := range cache.entries {
+		if !entry.access.Expiry.After(cutoff) || (oldKey.state == key.state && oldKey.account == key.account && entry.profileRevision != profileRevision) {
+			delete(cache.entries, oldKey)
+		}
+	}
+	cache.entries[key] = oauthAccessEntry{access: access, profileRevision: profileRevision,
+		provider: grant.Provider, issuer: grant.Issuer, clientID: grant.ClientID, scopes: scopes}
 }
 
 // RefreshOAuth serializes an exchange for one bound private slot. It uses a
@@ -39,22 +116,23 @@ func RefreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, pr
 	if err != nil {
 		return OAuthAccess{}, err
 	}
+	scopes := provider.Scopes()
 	bound := func(grant *OAuthGrant) bool {
 		if grant == nil || grant.Provider != string(provider.Name()) || grant.Issuer != provider.Issuer() || grant.ClientID != provider.ClientID() {
 			return false
 		}
-		for _, scope := range provider.Scopes() {
+		for _, scope := range scopes {
 			if !slices.Contains(grant.Scopes, scope) {
 				return false
 			}
 		}
 		return true
 	}
-	return refreshOAuth(ctx, paths, backend, profile, slot, interactive, bound, provider.Refresh)
+	return refreshOAuth(ctx, paths, backend, profile, slot, interactive, bound, provider.Refresh, scopes...)
 }
 
 func refreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, profile accounts.Account, slot Slot, interactive bool,
-	bound func(*OAuthGrant) bool, exchange func(context.Context, string) (*oauth2.Token, error)) (OAuthAccess, error) {
+	bound func(*OAuthGrant) bool, exchange func(context.Context, string) (*oauth2.Token, error), scopes ...string) (OAuthAccess, error) {
 	if backend == nil {
 		return OAuthAccess{}, ErrServiceUnavailable
 	}
@@ -71,7 +149,7 @@ func refreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, pr
 		err := privatefile.WithLock(lockCtx, filepath.Join(paths.State, "oauth-refresh"), slot.accountID+"-"+slot.id, func() error {
 			entered = true
 			var err error
-			access, err = exchangeOAuthLocked(lockCtx, paths, backend, profile, slot, bound, exchange)
+			access, err = exchangeOAuthLocked(lockCtx, paths, backend, profile, slot, bound, exchange, scopes)
 			return err
 		})
 		if entered || !errors.Is(err, context.DeadlineExceeded) {
@@ -90,7 +168,7 @@ func refreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, pr
 }
 
 func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend Store, profile accounts.Account, slot Slot,
-	bound func(*OAuthGrant) bool, exchange func(context.Context, string) (*oauth2.Token, error)) (OAuthAccess, error) {
+	bound func(*OAuthGrant) bool, exchange func(context.Context, string) (*oauth2.Token, error), scopes []string) (OAuthAccess, error) {
 	catalog, err := accounts.NewStore(paths).Load(ctx)
 	if err != nil {
 		return OAuthAccess{}, err
@@ -113,6 +191,16 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 	case oauthRefreshInvalid:
 		return OAuthAccess{}, &mailoauth.Error{Code: mailoauth.CodeReauthorizationRequired, Message: "the provider rejected the saved grant. Authorize the account again."}
 	}
+	cache, reusable := ctx.Value(oauthAccessContextKey{}).(*oauthAccessCache)
+	key := oauthAccessKey{state: paths.State, account: slot.accountID, slot: slot.id}
+	if reusable && len(scopes) != 0 {
+		if access, found := cache.lookup(key, current.Revision, record, scopes); found {
+			if err := ctx.Err(); err != nil {
+				return OAuthAccess{}, err
+			}
+			return access, nil
+		}
+	}
 	grant.RefreshState = oauthRefreshPending
 	pending, err := backend.Replace(ctx, slot, record.Revision, Value{OAuth: &grant}, false)
 	if err != nil {
@@ -127,7 +215,7 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 			switch rejected.Code {
 			case mailoauth.CodeReauthorizationRequired, mailoauth.CodeDenied:
 				grant.RefreshState = oauthRefreshInvalid
-			case mailoauth.CodeRefreshDeferred:
+			case mailoauth.CodeRefreshDeferred, mailoauth.CodeRefreshUnsent:
 				grant.RefreshState = oauthRefreshReady
 			}
 			if grant.RefreshState != oauthRefreshPending {
@@ -152,7 +240,11 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 	if err := ctx.Err(); err != nil {
 		return OAuthAccess{}, err
 	}
-	return OAuthAccess{Token: token.AccessToken, Revision: updated.Revision, Expiry: token.Expiry}, nil
+	access := OAuthAccess{Token: token.AccessToken, Revision: updated.Revision, Expiry: token.Expiry}
+	if reusable && len(scopes) != 0 {
+		cache.store(key, current.Revision, grant, token, access)
+	}
+	return access, nil
 }
 
 func refreshUncertain() error {

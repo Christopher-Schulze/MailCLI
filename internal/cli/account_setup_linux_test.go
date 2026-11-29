@@ -304,9 +304,9 @@ func TestLinuxAccountCLIProcess(t *testing.T) {
 	if index < 0 {
 		t.Fatal("fixture command delimiter missing")
 	}
-	ctx, closeInputs := WithLinuxCredentialInputs(context.Background())
+	ctx, closeCredentials := WithLinuxCredentialScope(context.Background())
 	code := Run(ctx, nil, os.Args[index+1:], os.Stdout, os.Stderr)
-	if err := closeInputs(); err != nil {
+	if err := closeCredentials(); err != nil {
 		t.Fatal(err)
 	}
 	os.Exit(code)

@@ -31,14 +31,14 @@ func run() int {
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 	}
-	ctx, closeInputs := cli.WithLinuxCredentialInputs(ctx)
+	ctx, closeCredentials := cli.WithLinuxCredentialScope(ctx)
 	service := mail.NewService(nil)
-	transport := &invocationTransport{closeResource: closeInputs}
+	transport := &invocationTransport{closeResource: closeCredentials}
 	if cli.RequiresMailService(args) {
 		var closeService func() error
 		service, closeService = linuxReadService()
 		if closeService != nil {
-			transport.closeResource = func() error { return errors.Join(closeService(), closeInputs()) }
+			transport.closeResource = func() error { return errors.Join(closeService(), closeCredentials()) }
 		}
 	}
 	return runInvocation(withLinuxMirror(ctx), service, args, jsonOutput, transport, nil)

@@ -367,6 +367,30 @@ func TestRefreshRetainsDefinitiveProviderDeferral(t *testing.T) {
 	}
 }
 
+func TestRefreshKeepsPostDispatchFailureUncertain(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		writer.WriteHeader(http.StatusBadGateway)
+		if _, err := io.WriteString(writer, "fixture response detail"); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	provider := fixtureGoogleOAuth(t, server)
+	token, err := provider.Refresh(t.Context(), "fixture-refresh-value")
+	var failure *Error
+	if token != nil || !errors.As(err, &failure) || failure.Code != CodeUncertain || requests.Load() != 1 || strings.Contains(err.Error(), "fixture response detail") {
+		t.Fatalf("an observed provider request lost its uncertain outcome: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if token, err := provider.Refresh(ctx, "fixture-refresh-value"); token != nil ||
+		!errors.As(err, &failure) || failure.Code != CodeRefreshUnsent || requests.Load() != 1 {
+		t.Fatalf("pre-dispatch cancellation contacted the provider: %v", err)
+	}
+}
+
 func fixtureOAuthToken(t *testing.T, writer http.ResponseWriter) {
 	t.Helper()
 	writer.Header().Set("Content-Type", "application/json")

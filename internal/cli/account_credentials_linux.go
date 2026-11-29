@@ -27,10 +27,14 @@ type linuxCredentialInput struct {
 
 type linuxCredentialInputsKey struct{}
 
-// WithLinuxCredentialInputs ties the protected descriptor lifetime to the invocation.
-func WithLinuxCredentialInputs(ctx context.Context) (context.Context, func() error) {
+// WithLinuxCredentialScope owns protected inputs and reusable OAuth access for the invocation.
+func WithLinuxCredentialScope(ctx context.Context) (context.Context, func() error) {
+	ctx, clearOAuth := credentials.WithOAuthAccessCache(ctx)
 	inputs := &credentials.InheritedInputs{}
-	return context.WithValue(ctx, linuxCredentialInputsKey{}, inputs), inputs.Close
+	return context.WithValue(ctx, linuxCredentialInputsKey{}, inputs), func() error {
+		clearOAuth()
+		return inputs.Close()
+	}
 }
 
 func captureLinuxCredentialInputs(ctx context.Context, descriptors ...int) error {

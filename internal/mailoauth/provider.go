@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -36,6 +39,7 @@ const (
 	CodeExpired                 = "oauth_authorization_expired"
 	CodeInvalidBinding          = "oauth_invalid_binding"
 	CodeRefreshDeferred         = "oauth_refresh_deferred"
+	CodeRefreshUnsent           = "oauth_refresh_unsent"
 )
 
 type Error struct {
@@ -155,9 +159,28 @@ func (provider Provider) tokenContext(ctx context.Context) context.Context {
 }
 
 func (provider Provider) Refresh(ctx context.Context, refresh string) (*oauth2.Token, error) {
-	ctx = provider.tokenContext(ctx)
+	if ctx.Err() != nil {
+		return nil, refreshUnsent()
+	}
+	client := provider.exchangeClient()
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	_, standardTransport := transport.(*http.Transport)
+	var acquired atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { acquired.Store(true) },
+	})
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 	token, err := provider.config.TokenSource(ctx, &oauth2.Token{RefreshToken: refresh}).Token()
 	if err != nil {
+		// The standard HTTP transport reports every acquired HTTP/1 or HTTP/2
+		// connection before sending the request. Require a dial error as well.
+		var dialError *net.OpError
+		if standardTransport && !acquired.Load() && errors.As(err, &dialError) && dialError.Op == "dial" {
+			return nil, refreshUnsent()
+		}
 		return nil, classifyProviderError(err, true)
 	}
 	if err := provider.verifyToken(token); err != nil {
@@ -166,12 +189,20 @@ func (provider Provider) Refresh(ctx context.Context, refresh string) (*oauth2.T
 	return token, nil
 }
 
+func refreshUnsent() error {
+	return &Error{Code: CodeRefreshUnsent, Message: "OAuth refresh stopped before dispatch. Retry after restoring connectivity."}
+}
+
 func (provider Provider) verifyToken(token *oauth2.Token) error {
 	if token == nil || token.AccessToken == "" || len(token.AccessToken) > 32<<10 || token.Expiry.IsZero() ||
 		!token.Expiry.After(time.Now().Add(10*time.Second)) || !strings.EqualFold(token.TokenType, "Bearer") {
 		return &Error{Code: CodeUnavailable, Message: "OAuth provider returned an unusable access token"}
 	}
-	if scopes, ok := token.Extra("scope").(string); ok {
+	if raw := token.Extra("scope"); raw != nil {
+		scopes, ok := raw.(string)
+		if !ok {
+			return &Error{Code: CodeUnavailable, Message: "OAuth provider returned invalid scope information"}
+		}
 		granted := strings.Fields(scopes)
 		for _, expected := range provider.config.Scopes {
 			if expected != "offline_access" && !slices.Contains(granted, expected) {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,6 +59,85 @@ func TestVaultOAuthDeferralRetainsTheSameReadyGrant(t *testing.T) {
 	}
 }
 
+func TestVaultOAuthRefreshRearmsBeforeDispatchAndCommitsAfterCancellation(t *testing.T) {
+	root := t.TempDir()
+	paths := fixtureOAuthPaths(root)
+	public, identity, err := GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := RecipientKeys(identity, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := NewVault(paths, keys)
+	profile, slot := fixtureBoundOAuthCredential(t, paths, vault, accounts.CredentialVault)
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		if err := request.ParseForm(); err != nil || request.Form.Get("refresh_token") != fixtureOAuthInitialRefresh {
+			t.Error("the live fixture received the wrong saved grant")
+		}
+		if err := writeOAuthRefreshFixture(writer, "synthetic-after-cancellation"); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.ServerName = "127.0.0.1"
+	var available atomic.Bool
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "oauth2.googleapis.com:443" {
+			return nil, fmt.Errorf("unexpected OAuth fixture address %q", address)
+		}
+		dialer := &net.Dialer{}
+		if !available.Load() {
+			return dialer.DialContext(ctx, "unix", filepath.Join(root, "offline.sock"))
+		}
+		return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	defaultTransport := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = defaultTransport
+		transport.CloseIdleConnections()
+	})
+	provider, err := mailoauth.New(mailoauth.Google, mailoauth.Registration{ClientID: "fixture.apps.googleusercontent.com"}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = refreshOAuth(t.Context(), paths, vault, profile, slot, false, matchesOAuthFixture, provider.Refresh)
+	var unsent *mailoauth.Error
+	if !errors.As(err, &unsent) || unsent.Code != mailoauth.CodeRefreshUnsent || requests.Load() != 0 {
+		t.Fatalf("a failed real dial stranded or dispatched the OAuth grant: %v", err)
+	}
+	ready, err := vault.Read(t.Context(), slot, false)
+	if err != nil || ready.Revision != 3 || ready.Value.OAuth.RefreshState != oauthRefreshReady ||
+		ready.Value.OAuth.RefreshToken != fixtureOAuthInitialRefresh {
+		t.Fatal("the unsent exchange did not restore the original ready grant")
+	}
+	available.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	access, err := refreshOAuth(ctx, paths, vault, profile, slot, false, matchesOAuthFixture,
+		func(ctx context.Context, grant string) (*oauth2.Token, error) {
+			token, err := provider.Refresh(ctx, grant)
+			if err == nil {
+				cancel()
+			}
+			return token, err
+		})
+	if !errors.Is(err, context.Canceled) || requests.Load() != 1 || access.Token != "" {
+		t.Fatalf("cancellation and the observed exchange were not separated: %v", err)
+	}
+	reopened := NewVault(paths, keys)
+	record, err := reopened.Read(t.Context(), slot, false)
+	if err != nil || record.Revision != 5 || record.Value.OAuth.RefreshState != oauthRefreshReady ||
+		record.Value.OAuth.RefreshToken != "synthetic-after-cancellation" {
+		t.Fatalf("the provider rotation was not committed after caller cancellation: %v", err)
+	}
+}
+
 func TestVaultOAuthRefreshRejectsUnapprovedEndpointBeforeRequest(t *testing.T) {
 	profile := testAccount(t)
 	profile.IMAP.AuthMethod = accounts.AuthOAuth
@@ -70,6 +150,99 @@ func TestVaultOAuthRefreshRejectsUnapprovedEndpointBeforeRequest(t *testing.T) {
 	if _, err := RefreshOAuth(t.Context(), fixtureOAuthPaths(t.TempDir()), nil, profile, IMAP, provider, false); !errors.Is(err, ErrBinding) {
 		t.Fatalf("unapproved IMAP endpoint reached credential resolution: %v", err)
 	}
+}
+
+func TestVaultOAuthAccessReuseFollowsScopeSlotAndGeneration(t *testing.T) {
+	paths := fixtureOAuthPaths(t.TempDir())
+	public, identity, err := GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := RecipientKeys(identity, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := NewVault(paths, keys)
+	profile := testAccount(t)
+	profile.CredentialBackend = accounts.CredentialVault
+	profile.IMAP.AuthMethod, profile.SMTP.AuthMethod = accounts.AuthOAuth, accounts.AuthOAuth
+	profile.SMTP.CredentialID = "second-slot"
+	profiles := accounts.NewStore(paths)
+	profile, err = profiles.Upsert(t.Context(), profile, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const primary = "https://mail.google.com/"
+	const secondary = "fixture-secondary-scope"
+	slots := make(map[Protocol]Slot)
+	for _, protocol := range []Protocol{IMAP, SMTP} {
+		slot, err := SlotFor(profile, protocol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant := OAuthGrant{Provider: "google", ClientID: "fixture.apps.googleusercontent.com", Issuer: "https://accounts.google.com",
+			RefreshToken: fixtureOAuthInitialRefresh, Scopes: []string{primary, secondary}}
+		if _, err := vault.Replace(t.Context(), slot, 0, Value{OAuth: &grant}, false); err != nil {
+			t.Fatal(err)
+		}
+		slots[protocol] = slot
+	}
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		sequence := requests.Add(1)
+		if err := request.ParseForm(); err != nil || request.Form.Get("refresh_token") == "" {
+			t.Error("the fixture did not receive a saved refresh grant")
+		}
+		expires := 3600
+		if sequence == 5 {
+			expires = 45
+		}
+		payload := map[string]any{"access_token": fmt.Sprintf("synthetic-access-%d", sequence), "token_type": "Bearer", "expires_in": expires}
+		if sequence == 1 {
+			payload["scope"] = primary
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(writer).Encode(payload); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	ctx, clearAccess := WithOAuthAccessCache(t.Context())
+	defer clearAccess()
+	exchange := fixtureOAuthExchange(server.URL, server.Client())
+	assertRefresh := func(ctx context.Context, protocol Protocol, scope string, count int32) {
+		t.Helper()
+		access, err := refreshOAuth(ctx, paths, vault, profile, slots[protocol], false, matchesOAuthFixture, exchange, scope)
+		if err != nil || access.Token != fmt.Sprintf("synthetic-access-%d", count) || requests.Load() != count {
+			t.Fatalf("unexpected slot reuse for %s at provider request %d: %v", protocol, count, err)
+		}
+	}
+	assertRefresh(ctx, IMAP, primary, 1)
+	assertRefresh(ctx, IMAP, primary, 1)
+	assertRefresh(ctx, IMAP, secondary, 2)
+	assertRefresh(ctx, IMAP, primary, 2)
+	assertRefresh(ctx, SMTP, primary, 3)
+	record, err := vault.Read(ctx, slots[IMAP], false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := *record.Value.OAuth
+	grant.RefreshToken = "synthetic-other-generation"
+	if _, err := vault.Replace(ctx, slots[IMAP], record.Revision, Value{OAuth: &grant}, false); err != nil {
+		t.Fatal(err)
+	}
+	assertRefresh(ctx, IMAP, primary, 4)
+	profile.DisplayName = "Updated fixture profile"
+	profile, err = profiles.Upsert(t.Context(), profile, profile.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRefresh(ctx, IMAP, primary, 5)
+	assertRefresh(ctx, IMAP, primary, 6)
+	assertRefresh(ctx, IMAP, primary, 6)
+	other, clearOther := WithOAuthAccessCache(t.Context())
+	defer clearOther()
+	assertRefresh(other, IMAP, primary, 7)
 }
 
 func TestVaultOAuthRefreshSerializesProcessesAndPersistsUncertainty(t *testing.T) {

@@ -364,6 +364,8 @@ func linuxLiveCheck(name string, err error) mail.Check {
 		detail = "Review the OAuth registration and authorize the affected protocol again."
 	case "oauth_refresh_deferred":
 		detail = "The OAuth provider deferred authentication. Wait for its retry window before running another live probe."
+	case "oauth_refresh_unsent":
+		detail = "The refresh stopped before dispatch. Restore connectivity and retry with the saved grant."
 	case "restore_quarantine":
 		detail = statepaths.ErrRestoreAccount.Error()
 		if errors.Is(err, statepaths.ErrRestoreMarker) {
