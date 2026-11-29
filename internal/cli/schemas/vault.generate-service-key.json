@@ -1,0 +1,12 @@
+{
+  "id": "vault.generate-service-key@v1",
+  "version": 1,
+  "flags": [
+    {"name":"--output","value_type":"path","takes_value":true,"value_required":true,"description":"new owner-private service identity file"},
+    {"name":"--json","value_type":"boolean","takes_value":false,"description":"emit only the public recipient and protected identity path"}
+  ],
+  "positional_arguments": [],
+  "constraints": [
+    {"kind":"requires","flags":["--output"],"description":"write the private identity to an explicit new file in an owner-private directory"}
+  ]
+}

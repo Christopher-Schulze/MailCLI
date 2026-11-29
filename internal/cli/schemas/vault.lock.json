@@ -1,0 +1,13 @@
+{
+  "id": "vault.lock@v1",
+  "version": 1,
+  "flags": [
+    {"name":"--account","value_type":"ref","takes_value":true,"value_required":true,"description":"interactive vault account reference"},
+    {"name":"--scope","value_type":"enum","takes_value":true,"value_required":true,"values":["session","user"],"default":"session","description":"selected kernel keyring scope"},
+    {"name":"--json","value_type":"boolean","takes_value":false,"description":"emit the final lock result as JSON"}
+  ],
+  "positional_arguments": [],
+  "constraints": [
+    {"kind":"requires","flags":["--account"],"description":"remove the selected vault identity from the requested keyring scope"}
+  ]
+}

@@ -69,4 +69,8 @@ var commandDataFields = map[string][]string{
 	"messages.delete":          {"delete_result"},
 	"sync":                     {"sync_check", "sync_result"},
 	"drafts.handoff-reconcile": {"handoff_reconcile"},
+
+	"vault.unlock":               {"vault"},
+	"vault.lock":                 {"vault"},
+	"vault.generate-service-key": {"vault"},
 }

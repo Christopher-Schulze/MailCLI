@@ -72,10 +72,19 @@ func buildErrorCatalog() []errorCatalogEntry {
 				definition.Meaning = "Self-update requires Linux amd64 or arm64."
 			case "account_not_found", "account_binding_changed":
 				commands = append(commands, "accounts.setup", "accounts.authorize", "accounts.remove")
+				commands = append(commands, "vault.unlock", "vault.lock")
 			case "account_configuration_failed", "account_credential_missing", "account_credential_unlock_required",
 				"account_credential_store_unavailable", "account_credential_publication_unknown", "account_credential_retirement_pending",
 				"account_publication_unknown", "account_probe_failed":
 				commands = append(commands, "accounts.authorize")
+				switch definition.Code {
+				case "account_credential_unlock_required":
+					commands = append(commands, "vault.unlock")
+				case "account_credential_publication_unknown":
+					commands = append(commands, "vault.generate-service-key")
+				case "account_configuration_failed":
+					commands = append(commands, "vault.unlock", "vault.lock", "vault.generate-service-key")
+				}
 			}
 			if linuxMirrorAvailable {
 				switch definition.Code {

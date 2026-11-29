@@ -143,6 +143,15 @@ All commands share the [Output contract](#output-contract); the selected capabil
 - `accounts.remove`: disable a standalone Linux account and retire its owned credentials. The main flags are `--account` and `--confirm`. See [Linux account setup](#linux-account-setup) for retained local data and recovery evidence.
   Example: `mailcli accounts remove --account ACCOUNT_REF --confirm --json`.
   Output: `account_change`.
+- `vault.unlock`: unlock a Linux interactive vault from the protected terminal. The main flags are `--account`, `--scope` and `--ttl`. See [Linux account setup](#linux-account-setup) for the session and user lifetimes.
+  Example: `mailcli vault unlock --account ACCOUNT_REF --ttl 15m --json`.
+  Output: `vault` with the account reference, scope and TTL.
+- `vault.lock`: remove a cached Linux vault identity from the selected keyring. The main flags are `--account` and `--scope`.
+  Example: `mailcli vault lock --account ACCOUNT_REF --scope user --json`.
+  Output: `vault` with the account reference and locked scope.
+- `vault.generate-service-key`: create a private Linux service-vault identity in a new file. The main flag `--output` selects the new path inside an owner-private directory.
+  Example: `mailcli vault generate-service-key --output /absolute/private/mailcli.age --json`.
+  Output: `vault` with the public recipient and private file path.
 - `mailboxes.list`: recursively list mailboxes with stable account-relative paths in account-reference then path order; main flags `--account`, `--limit`, `--cursor`, `--max-bytes`.
   Example: `mailcli mailboxes list --account ACCOUNT_REF --json`.
   Output: `mailboxes`, `page`.
@@ -1253,6 +1262,12 @@ Explicit backend selection migrates the saved credentials after verification. `-
 New interactive vaults use one passphrase-protected age identity per account. Normal unlock derives the passphrase key once and uses the unlocked X25519 identity for credential slots. A passphrase change atomically replaces the identity envelope and keeps the credential files, slot revisions and account revision. Existing directly passphrase-encrypted slots remain readable. Run `accounts setup --account REF --expected-revision REV --rekey-vault` to migrate them. MailCLI stages and verifies a new namespace, preserves the credential bindings and generations, and publishes the new vault at one account revision. An interrupted migration before that publication leaves the previous vault in use.
 
 Keep the entire private `credentials` directory when backing up an identity vault. Its identity envelope and encrypted credential slots belong together. MailCLI clears the owned terminal input and plaintext codec buffers. The age library uses temporary passphrase strings and private key objects in process memory.
+
+Use `mailcli vault unlock --account REF` to unlock an interactive identity vault for the current Linux login. The command reads the passphrase from the protected terminal and caches the identity for 15 minutes by default. Set `--ttl` to a positive duration in whole seconds. Later commands in the same private session can use the cache with `--json`. `vault lock --account REF` drops the session's cached identity. A passphrase change invalidates access through the previous envelope generation.
+
+For a process that needs to outlive the login, explicitly run `vault unlock --account REF --scope user` and set `MAILCLI_VAULT_SCOPE=user` for that process. Other processes running as that UID can opt into the same cached identity until it expires or you run `vault lock --account REF --scope user`. Linux hosts can prevent keyring access or attach a shared default session ring. The protected terminal prompt and supervised service vault remain available on those hosts. A command that already opened the vault retains its in-process authority until its operation ends. [Linux kernel key retention service](https://docs.kernel.org/security/keys/core.html)
+
+Run `vault generate-service-key --output FILE --json` to create a service identity in a new owner-private file. Use the reported public recipient with `accounts setup --vault-mode service --vault-recipient RECIPIENT`. Deliver the private identity through the supervisor or a dedicated `--unlock-fd`. The command emits only the public recipient and protected file path.
 
 Password setup saves the profile before trying its first read-only preview of up to 20 inbox headers for a newly configured IMAP leg. `initial_sync:"previewed"` means the header observation committed, including a valid empty inbox. `initial_sync:"pending"` means `sync` can begin or continue the observation. First IMAP authorization also reports `pending` for an explicit subsequent sync. Setup reads header bytes only. A canceled preview preserves the configured profile.
 

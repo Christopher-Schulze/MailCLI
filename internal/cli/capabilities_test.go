@@ -144,12 +144,14 @@ func expectedCapabilityCommandIDs() []string {
 func expectedLinuxCapabilityCommandIDs(mirror bool) []string {
 	if mirror {
 		return []string{"capabilities", "version", "update", "doctor", "batch", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
+			"vault.unlock", "vault.lock", "vault.generate-service-key",
 			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
 			"attachments.list", "attachments.save", "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update",
 			"drafts.open", "drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "drafts.prune", "messages.reply", "messages.forward",
 			"messages.mark", "messages.move", "messages.copy", "messages.delete", "sync"}
 	}
 	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
+		"vault.unlock", "vault.lock", "vault.generate-service-key",
 		"drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "send.setup", "drafts.discard", "drafts.prune"}
 }
 
@@ -474,6 +476,7 @@ func expectedLinuxCapabilityDependencies(mirror bool) map[string][]commandDepend
 		{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionAlways},
 		imapConfigured, smtpConfigured}
 	want["accounts.remove"] = []commandDependency{credentials}
+	want["vault.unlock"] = []commandDependency{credentials}
 	want["drafts.edit"] = []commandDependency{{Kind: dependencyKindApp, Target: dependencyTargetEditor, Condition: dependencyConditionAlways}}
 	want["send.setup"] = []commandDependency{credentials,
 		{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPCredentialWritten},

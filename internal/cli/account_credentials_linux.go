@@ -94,15 +94,26 @@ func openLinuxCredentialBackend(ctx context.Context, paths statepaths.Paths, pro
 			} else {
 				err = credentials.ErrUnlockRequired
 			}
-		} else if interactive {
-			if profile.Vault != nil && profile.Vault.IdentityID != "" {
-				passphrase, err := readInteractiveVaultPassphrase(ctx, false)
-				if err != nil {
-					return nil, err
-				}
-				defer clear(passphrase)
-				return credentials.OpenInteractiveVault(ctx, paths, profile, passphrase)
+		} else if profile.Vault != nil && profile.Vault.IdentityID != "" {
+			scope := credentials.VaultUnlockScope(os.Getenv("MAILCLI_VAULT_SCOPE"))
+			if scope == "" {
+				scope = credentials.VaultUnlockSession
 			}
+			if scope != credentials.VaultUnlockSession && scope != credentials.VaultUnlockUser {
+				return nil, &commandError{code: "invalid_argument", message: "MAILCLI_VAULT_SCOPE must be session or user"}
+			}
+			vault, err := credentials.OpenCachedInteractiveVault(ctx, paths, profile, scope)
+			if err == nil {
+				return vault, nil
+			}
+			if !errors.Is(err, credentials.ErrUnlockRequired) && !errors.Is(err, credentials.ErrVaultKeyringUnavailable) {
+				return nil, err
+			}
+			if !interactive {
+				return nil, credentials.ErrUnlockRequired
+			}
+			return openLinuxInteractiveVaultFromPrompt(ctx, paths, profile)
+		} else if interactive {
 			keys, err = readInteractiveVaultKeys(ctx, confirm)
 		} else {
 			err = credentials.ErrUnlockRequired
@@ -114,6 +125,15 @@ func openLinuxCredentialBackend(ctx context.Context, paths statepaths.Paths, pro
 	default:
 		return nil, credentials.ErrServiceUnavailable
 	}
+}
+
+func openLinuxInteractiveVaultFromPrompt(ctx context.Context, paths statepaths.Paths, profile accounts.Account) (*credentials.Vault, error) {
+	passphrase, err := readInteractiveVaultPassphrase(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(passphrase)
+	return credentials.OpenInteractiveVault(ctx, paths, profile, passphrase)
 }
 
 func prepareLinuxCredentialBackend(ctx context.Context, paths statepaths.Paths, profile *accounts.Account, unlock int,

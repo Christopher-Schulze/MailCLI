@@ -323,6 +323,22 @@ var commandContracts = []commandContract{
 		resultStates: []string{"disabled", "uncommitted", "publication_unknown"}, linuxOnly: true, published: true, requiresSignal: true,
 	},
 	{
+		ID: "vault.unlock", helpDescription: "Manage vault access",
+		effectClass: "local-write", confirmation: "none", storeDependency: "account-config",
+		dependencies: []commandDependency{{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways}},
+		resultStates: []string{"unlocked"}, linuxOnly: true, published: true, requiresSignal: true, emptyFamilyHelp: true,
+	},
+	{
+		ID: "vault.lock", helpDescription: "Remove an interactive vault identity from the selected Linux keyring",
+		effectClass: "local-write", confirmation: "none", storeDependency: "account-config",
+		resultStates: []string{"locked"}, linuxOnly: true, published: true,
+	},
+	{
+		ID: "vault.generate-service-key", helpDescription: "Create a protected Linux service vault identity",
+		effectClass: "local-write", confirmation: "none", storeDependency: "none",
+		resultStates: []string{"created"}, linuxOnly: true, published: true,
+	},
+	{
 		ID: "mailboxes.list", handler: runMailboxesList, helpDescription: "List and resolve exact mailbox paths",
 		limitRefs:       []string{"maximum_imap_list_response_bytes", "maximum_imap_list_response_lines", "maximum_imap_list_mailboxes"},
 		emptyFamilyHelp: true,
@@ -723,8 +739,16 @@ func init() {
 			commandContracts[index].handler = runVersionCommand
 		case "accounts.list":
 			commandContracts[index].familyHandler = runAccounts
+			if runtime.GOOS == "linux" {
+				commandContracts[index].helpDescription = "Manage mail accounts"
+			}
 		case "accounts.setup", "accounts.authorize", "accounts.remove":
 			commandContracts[index].handler = platformAccountHandler(commandContracts[index].ID)
+		case "vault.unlock", "vault.lock", "vault.generate-service-key":
+			commandContracts[index].handler = platformAccountHandler(commandContracts[index].ID)
+			if commandContracts[index].ID == "vault.unlock" && commandAvailable(commandContracts[index]) {
+				commandContracts[index].familyHandler = runVaultCommandFamily
+			}
 		case "mailboxes.list":
 			commandContracts[index].familyHandler = runMailboxes
 		case "messages.list", "messages.new":

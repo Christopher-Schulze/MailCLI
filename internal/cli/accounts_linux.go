@@ -32,6 +32,12 @@ func platformAccountHandler(commandID string) commandRunner {
 		return runPlatformAccountsAuthorize
 	case "accounts.remove":
 		return runPlatformAccountsRemove
+	case "vault.unlock":
+		return runLinuxVaultUnlock
+	case "vault.lock":
+		return runLinuxVaultLock
+	case "vault.generate-service-key":
+		return runLinuxVaultGenerateServiceKey
 	default:
 		return nil
 	}
@@ -345,6 +351,8 @@ func linuxAccountFailure(cause error) error {
 		result.code, result.message = "invalid_argument", "invalid account profile or protected input"
 	case errors.Is(cause, credentials.ErrUnlockRequired), errors.Is(cause, credentials.ErrVaultAuthentication), errors.Is(cause, credentials.ErrLocked), errors.Is(cause, credentials.ErrPromptDismissed):
 		result.code, result.message = linuxCredentialUnlockRequiredCode, "unlock the configured account credential store and retry"
+	case errors.Is(cause, credentials.ErrVaultKeyringUnavailable):
+		return &commandError{code: "vault_keyring_unavailable", message: "the requested Linux vault keyring scope is unavailable. Use a private login session, the terminal passphrase, or a service vault.", cause: cause}
 	case errors.Is(cause, credentials.ErrNotFound):
 		result.code, result.message = "account_credential_missing", "provide the required provider password through a dedicated descriptor or a terminal"
 	case secretServiceMessage != "":

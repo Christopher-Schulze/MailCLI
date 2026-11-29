@@ -43,6 +43,15 @@ type accountChangeResult struct {
 	RetirementRevisions []uint64                   `json:"retirement_revisions,omitempty"`
 }
 
+type linuxVaultResult struct {
+	State        string `json:"state"`
+	AccountRef   string `json:"account_ref,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	TTLSeconds   uint64 `json:"ttl_seconds,omitempty"`
+	IdentityPath string `json:"identity_path,omitempty"`
+	Recipient    string `json:"recipient,omitempty"`
+}
+
 // responseData is the flat per-command payload union. The field set is
 // deliberately one struct: MarshalJSON shadows message/draft/attachments with
 // projected views, and the envelope layer injects cross-cutting fields.
@@ -57,6 +66,7 @@ type responseData struct {
 	Timings                  []mail.DiagnosticTiming      `json:"timings,omitempty"`
 	Accounts                 *[]mail.Account              `json:"accounts,omitempty"`
 	AccountChange            *accountChangeResult         `json:"account_change,omitempty"`
+	Vault                    *linuxVaultResult            `json:"vault,omitempty"`
 	Complete                 *bool                        `json:"complete,omitempty"`
 	IdentityCoverageComplete *bool                        `json:"identity_coverage_complete,omitempty"`
 	Mailboxes                *[]mail.Mailbox              `json:"mailboxes,omitempty"`
@@ -422,6 +432,8 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 			Instruction: "Read the account revision again before repeating the requested change."}
 	case "account_credential_missing", "account_credential_unlock_required", "account_credential_store_unavailable":
 		result.Recovery.Instruction = "Supply the credential or unlock the saved backend before retrying."
+	case "vault_keyring_unavailable":
+		result.Recovery.Instruction = "Use a private Linux login session for session scope, or unlock the vault through its terminal passphrase or service identity."
 	case "account_probe_failed":
 		result.Phase = mail.OperationPhaseRead
 		result.Recovery.Instruction = "Use the separate IMAP and SMTP readiness results to correct the endpoints or credentials."
@@ -430,7 +442,8 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 	default:
 		return mail.OperationGuidance{}, false
 	}
-	if command != "accounts.list" && command != "accounts.setup" && command != "accounts.authorize" && command != "accounts.remove" && command != "send.setup" {
+	if command != "accounts.list" && command != "accounts.setup" && command != "accounts.authorize" && command != "accounts.remove" &&
+		command != "send.setup" && command != "vault.unlock" && command != "vault.lock" && command != "vault.generate-service-key" {
 		return mail.OperationGuidance{}, false
 	}
 	return result, true
@@ -895,6 +908,10 @@ func runSendCommandFamily(ctx context.Context, service *mail.Service, args []str
 	return runCommandFamily(ctx, service, "send", args, stdout, stderr, nil)
 }
 
+func runVaultCommandFamily(ctx context.Context, service *mail.Service, args []string, stdout, stderr io.Writer) int {
+	return runCommandFamily(ctx, service, "vault", args, stdout, stderr, nil)
+}
+
 func runVersionCommand(_ context.Context, _ *mail.Service, args []string, stdout, stderr io.Writer) int {
 	return runVersion(args, stdout, stderr)
 }
@@ -1215,6 +1232,10 @@ func AttemptedCommand(args []string) string {
 		switch command {
 		case "accounts", "attachments", "batch", "drafts", "mailboxes", "messages", "send":
 			return command + "." + args[1]
+		case "vault":
+			if runtime.GOOS == "linux" {
+				return command + "." + args[1]
+			}
 		}
 	}
 	return command

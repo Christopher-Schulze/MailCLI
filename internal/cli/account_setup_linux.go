@@ -101,7 +101,14 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 				return linuxSetupOutcome{}, err
 			}
 		}
-		priorBackend, err = openLinuxCredentialBackend(ctx, paths, before, options.input.previousUnlock, options.interactive, false)
+		if options.rekeyVault && before.Vault != nil && before.Vault.IdentityID != "" {
+			if !options.interactive {
+				return linuxSetupOutcome{}, credentials.ErrUnlockRequired
+			}
+			priorBackend, err = openLinuxInteractiveVaultFromPrompt(ctx, paths, before)
+		} else {
+			priorBackend, err = openLinuxCredentialBackend(ctx, paths, before, options.input.previousUnlock, options.interactive, false)
+		}
 		if err != nil {
 			return linuxSetupOutcome{}, err
 		}

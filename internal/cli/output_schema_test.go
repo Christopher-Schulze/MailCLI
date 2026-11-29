@@ -424,6 +424,8 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 		// Native account and mirror fixtures validate successful output. OAuth
 		// without a linked registration exercises the actual refusal envelope.
 		coveredElsewhere = append(coveredElsewhere, "accounts.setup", "accounts.authorize", "accounts.remove", "send.setup", "messages.new", "sync")
+		// Native keyring and service provisioning fixtures validate real output.
+		coveredElsewhere = append(coveredElsewhere, "vault.unlock", "vault.lock", "vault.generate-service-key")
 	}
 	for id := range outputs {
 		if !seen[id] && !slices.Contains(coveredElsewhere, id) {
