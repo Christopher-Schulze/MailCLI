@@ -40,7 +40,7 @@ func TestEarlySMTPRepliesHaveFiniteBudgets(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
 				cfg := transport.SubmitConfig{Host: server.host(), Port: server.port(), Username: "user", Password: "s3cret-app-pw"}
-				evidence, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+				evidence, err := server.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 				var unknown *transport.SubmissionError
 				if err == nil || !strings.Contains(err.Error(), "SMTP inbound reply budget exceeded") || errors.As(err, &unknown) || evidence != (transport.SubmitEvidence{}) || ctx.Err() != nil {
 					t.Fatalf("unbounded early reply: evidence=%+v, error=%v, context=%v", evidence, err, ctx.Err())
@@ -62,7 +62,7 @@ func TestSMTPReplyBudgetsPreserveFragmentedTLSExchange(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			cfg := transport.SubmitConfig{Host: server.host(), Port: server.port(), Username: "user", Password: "s3cret-app-pw"}
-			evidence, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f", "g@h.i"}, []byte(testMessage))
+			evidence, err := server.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f", "g@h.i"}, []byte(testMessage))
 			if err != nil || evidence.MessageID != "<m1@a.b>" || !strings.HasPrefix(evidence.ServerResponse, "250") {
 				t.Fatalf("fragmented TLS exchange = %+v, error = %v", evidence, err)
 			}
@@ -85,7 +85,7 @@ func TestSMTPReplyBudgetResetsBetweenCommands(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	cfg := transport.SubmitConfig{Host: server.host(), Port: server.port(), Username: "user", Password: "s3cret-app-pw"}
-	evidence, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f", "g@h.i"}, []byte(testMessage))
+	evidence, err := server.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f", "g@h.i"}, []byte(testMessage))
 	if err != nil || !strings.HasPrefix(evidence.ServerResponse, "250") {
 		t.Fatalf("individually bounded replies were treated as one session budget: %+v, error=%v", evidence, err)
 	}

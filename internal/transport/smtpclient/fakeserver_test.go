@@ -20,8 +20,8 @@ import (
 )
 
 // fakeSMTPServer is an in-process SMTP server implementing the subset of
-// ESMTP the client uses: greeting, EHLO (STARTTLS + AUTH PLAIN), STARTTLS
-// upgrade, AUTH PLAIN, MAIL, RCPT, DATA. It stores the envelope and payload
+// ESMTP the client uses: greeting, EHLO, STARTTLS, password authentication,
+// MAIL, RCPT and DATA. It stores the envelope and payload
 // for assertions.
 type fakeSMTPServer struct {
 	t  *testing.T
@@ -30,27 +30,32 @@ type fakeSMTPServer struct {
 	tlsCert tls.Certificate
 	closed  chan struct{}
 
-	mu          sync.Mutex
-	mailFrom    string
-	mailCommand string
-	rcpts       []string
-	data        []byte
-	authCalls   int
-	secureAuth  int
-	dataCalls   int
+	mu             sync.Mutex
+	mailFrom       string
+	mailCommand    string
+	rcpts          []string
+	data           []byte
+	authCalls      int
+	secureAuth     int
+	authMechanism  string
+	loginResponses int
+	dataCalls      int
 
-	authUser          string
-	authPass          string
-	authFail          bool
-	rejectRcpt        string
-	stallGreeting     bool
-	noStartTLS        bool
-	implicitTLS       bool
-	smtpUTF8          bool
-	eightBitMIME      bool
-	utf8BeforeTLSOnly bool
-	startTLSDelay     time.Duration
-	stallStartTLS     bool
+	authUser              string
+	authPass              string
+	authFail              bool
+	authAdvertisement     string
+	loginPrematureSuccess bool
+	loginExtraChallenge   bool
+	rejectRcpt            string
+	stallGreeting         bool
+	noStartTLS            bool
+	implicitTLS           bool
+	smtpUTF8              bool
+	eightBitMIME          bool
+	utf8BeforeTLSOnly     bool
+	startTLSDelay         time.Duration
+	stallStartTLS         bool
 	// stallFinalReply withholds the 250 reply after DATA until the server
 	// closes, simulating a hung server for ctx-cancel tests.
 	stallFinalReply bool
@@ -74,12 +79,13 @@ func newFakeSMTPServer(t *testing.T, configure ...func(*fakeSMTPServer)) *fakeSM
 		t.Fatalf("listen: %v", err)
 	}
 	s := &fakeSMTPServer{
-		t:        t,
-		ln:       ln,
-		tlsCert:  selfSignedCert(t),
-		closed:   make(chan struct{}),
-		authUser: "user",
-		authPass: "s3cret-app-pw",
+		t:                 t,
+		ln:                ln,
+		tlsCert:           selfSignedCert(t),
+		closed:            make(chan struct{}),
+		authUser:          "user",
+		authPass:          "s3cret-app-pw",
+		authAdvertisement: "AUTH PLAIN",
 	}
 	for _, c := range configure {
 		c(s)
@@ -93,6 +99,17 @@ func newFakeSMTPServer(t *testing.T, configure ...func(*fakeSMTPServer)) *fakeSM
 }
 
 func (s *fakeSMTPServer) host() string { return "127.0.0.1" }
+
+func (s *fakeSMTPServer) clientTLSConfig() *tls.Config {
+	roots := x509.NewCertPool()
+	roots.AddCert(s.tlsCert.Leaf)
+	return &tls.Config{ServerName: s.host(), RootCAs: roots}
+}
+
+func (s *fakeSMTPServer) client() *Client {
+	return New(WithTLSConfig(s.clientTLSConfig()))
+}
+
 func (s *fakeSMTPServer) port() int {
 	_, portStr, err := net.SplitHostPort(s.ln.Addr().String())
 	if err != nil {
@@ -148,9 +165,19 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 		}
 		cmd := strings.TrimRight(line, "\r\n")
 		upper := strings.ToUpper(cmd)
-		phase, _, _ := strings.Cut(upper, " ")
+		phase, arguments, _ := strings.Cut(upper, " ")
 		if phase == "EHLO" && isTLS {
 			phase = "EHLO_TLS"
+		}
+		if phase == "AUTH" {
+			mechanism, _, _ := strings.Cut(arguments, " ")
+			s.mu.Lock()
+			s.authCalls++
+			s.authMechanism = mechanism
+			if isTLS {
+				s.secureAuth++
+			}
+			s.mu.Unlock()
 		}
 		if override, ok := s.replyOverrides[phase]; ok {
 			if !writeLine(conn, override) {
@@ -172,7 +199,13 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 			if s.eightBitMIME && !writeLine(conn, "250-8BITMIME") {
 				return
 			}
-			if !writeLine(conn, "250 AUTH PLAIN") {
+			advertisement := s.authAdvertisement
+			if !isTLS {
+				advertisement = "AUTH PLAIN"
+			} else if advertisement == "" {
+				advertisement = "OK"
+			}
+			if !writeLine(conn, "250 "+advertisement) {
 				return
 			}
 		case upper == "STARTTLS":
@@ -203,12 +236,6 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 			r = bufio.NewReader(tlsConn)
 			isTLS = true
 		case strings.HasPrefix(upper, "AUTH PLAIN"):
-			s.mu.Lock()
-			s.authCalls++
-			if isTLS {
-				s.secureAuth++
-			}
-			s.mu.Unlock()
 			payload := strings.TrimSpace(cmd[len("AUTH PLAIN"):])
 			decoded, decErr := base64.StdEncoding.DecodeString(payload)
 			parts := strings.SplitN(string(decoded), "\x00", 3)
@@ -219,6 +246,14 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 				continue
 			}
 			if !writeLine(conn, "235 2.7.0 Accepted") {
+				return
+			}
+		case upper == "AUTH LOGIN":
+			if !s.handleLogin(conn, r) {
+				return
+			}
+		case upper == "*":
+			if !writeLine(conn, "501 authentication canceled") {
 				return
 			}
 		case strings.HasPrefix(upper, "MAIL FROM:"):
@@ -291,6 +326,37 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 	}
 }
 
+func (s *fakeSMTPServer) handleLogin(conn net.Conn, reader *bufio.Reader) bool {
+	if s.loginPrematureSuccess {
+		return writeLine(conn, "235 2.7.0 Premature success")
+	}
+	for _, challenge := range []struct {
+		prompt, answer string
+	}{{"User Name", s.authUser}, {"Password:", s.authPass}} {
+		if !writeLine(conn, "334 "+base64.StdEncoding.EncodeToString([]byte(challenge.prompt))) {
+			return false
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return false
+		}
+		s.mu.Lock()
+		s.loginResponses++
+		s.mu.Unlock()
+		answer, err := base64.StdEncoding.DecodeString(strings.TrimSpace(line))
+		if err != nil || string(answer) != challenge.answer {
+			return writeLine(conn, "535 5.7.8 Error: authentication failed")
+		}
+	}
+	if s.authFail {
+		return writeLine(conn, "535 5.7.139 rejected "+s.authPass)
+	}
+	if s.loginExtraChallenge {
+		return writeLine(conn, "334 "+base64.StdEncoding.EncodeToString([]byte("Unexpected third challenge")))
+	}
+	return writeLine(conn, "235 2.7.0 Accepted")
+}
+
 func writeLine(conn net.Conn, line string) bool {
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	_, err := conn.Write([]byte(line + "\r\n"))
@@ -352,5 +418,9 @@ func selfSignedCert(t *testing.T) tls.Certificate {
 	if err != nil {
 		t.Fatalf("cert: %v", err)
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse fixture certificate: %v", err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }

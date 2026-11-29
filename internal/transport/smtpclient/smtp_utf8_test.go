@@ -53,7 +53,7 @@ func TestSubmitSMTPUTF8Negotiation(t *testing.T) {
 				server.smtpUTF8, server.eightBitMIME, server.utf8BeforeTLSOnly = test.supported, test.eightBit, test.beforeTLS
 			})
 			cfg := transport.SubmitConfig{Host: server.host(), Port: server.port(), Username: server.authUser, Password: server.authPass}
-			evidence, err := testClient().Submit(context.Background(), cfg, test.from, []string{test.recipient}, []byte(test.message))
+			evidence, err := server.client().Submit(context.Background(), cfg, test.from, []string{test.recipient}, []byte(test.message))
 			server.mu.Lock()
 			defer server.mu.Unlock()
 			if test.wantUnsupported {
@@ -82,7 +82,7 @@ func TestSubmitRejectsInvalidEnvelopeBeforeMAIL(t *testing.T) {
 			server := newFakeSMTPServer(t)
 			cfg := transport.SubmitConfig{Host: server.host(), Port: server.port(), Username: server.authUser, Password: server.authPass}
 			for _, from := range []string{value, "sender@example.com"} {
-				_, err := testClient().Submit(context.Background(), cfg, from, []string{value}, []byte(testMessage))
+				_, err := server.client().Submit(context.Background(), cfg, from, []string{value}, []byte(testMessage))
 				if transport.ErrorCode(err) != transport.CodeInvalidAddress {
 					t.Fatalf("invalid envelope %q: %v", value, err)
 				}
@@ -174,7 +174,7 @@ func TestSubmissionPreflightCancellationAndRewindFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			server := newFakeSMTPServer(t)
 			cfg := transport.SubmitConfig{Host: server.host(), Port: server.port()}
-			_, err := testClient().SubmitReader(test.ctx, cfg, "sender@example.com", []string{"recipient@example.com"}, "", test.reader, int64(len(testMessage)))
+			_, err := server.client().SubmitReader(test.ctx, cfg, "sender@example.com", []string{"recipient@example.com"}, "", test.reader, int64(len(testMessage)))
 			if transport.ErrorCode(err) != test.code {
 				t.Fatalf("preflight = %v, want %s", err, test.code)
 			}
@@ -303,7 +303,7 @@ func TestStoredDraftSMTPUTF8AndAliasIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			submitter := &loopbackDraftSubmitter{Client: testClient(), server: server}
+			submitter := &loopbackDraftSubmitter{Client: server.client(), server: server}
 			mirror := &utf8TestMirror{}
 			service := mail.NewServiceWithTransport(nil, filepath.Join(root, "drafts"), mail.SendTransport{Submitter: submitter, Mirror: mirror, Credentials: utf8TestCredentials{server.authUser: server.authPass}, AccountBindings: bindings})
 			draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{AccountRef: account, From: "Jörg <" + test.sender + ">", BCC: []mail.Recipient{{Address: test.recipient}}, Subject: "UTF8", Body: "Grüße"}})

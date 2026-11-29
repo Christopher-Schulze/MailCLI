@@ -115,10 +115,11 @@ func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, re
 	}
 	_, mechanisms := opened.Extension("AUTH")
 	mechanism := "PLAIN"
+	state, tlsActive := opened.TLSConnectionState()
+	verified := tlsActive && len(state.VerifiedChains) > 0
 	var auth smtp.Auth
 	if cfg.AccessToken != "" {
-		state, verified := opened.TLSConnectionState()
-		if !verified || len(state.VerifiedChains) == 0 || cfg.Password != "" {
+		if !verified || cfg.Password != "" {
 			return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "SMTP XOAUTH2 requires verified TLS and one access token"}
 		}
 		response, err := transport.XOAUTH2Response(cfg.Username, cfg.AccessToken)
@@ -126,37 +127,54 @@ func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, re
 			return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "invalid SMTP XOAUTH2 credentials"}
 		}
 		defer clear(response)
+		if !hasSMTPMechanism(mechanisms, "XOAUTH2") {
+			return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "verified SMTP session does not advertise AUTH XOAUTH2"}
+		}
 		mechanism, auth = "XOAUTH2", &smtpXOAUTH2{host: cfg.Host, response: response}
 	} else {
-		auth = smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
-	}
-	offered := false
-	for advertised := range strings.FieldsSeq(mechanisms) {
-		if strings.EqualFold(advertised, mechanism) {
-			offered = true
-			break
+		if !verified {
+			return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPTLSFailed, Message: "SMTP password authentication requires verified TLS"}
 		}
-	}
-	if !offered {
-		return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "verified SMTP session does not advertise AUTH " + mechanism}
+		legacyPlain, _ := opened.Extension("AUTH=PLAIN")
+		legacyLogin, legacyLoginMechanisms := opened.Extension("AUTH=LOGIN")
+		plainOffered := legacyPlain || hasSMTPMechanism(mechanisms, "PLAIN") || hasSMTPMechanism(legacyLoginMechanisms, "PLAIN")
+		loginOffered := legacyLogin || hasSMTPMechanism(mechanisms, "LOGIN")
+		if loginOffered && !plainOffered {
+			mechanism, auth = "LOGIN", &smtpLOGIN{host: cfg.Host, username: cfg.Username, password: cfg.Password}
+		} else {
+			auth = smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
+		}
 	}
 	if err := opened.Auth(auth); err != nil {
 		if ctx.Err() != nil {
 			return nil, nil, nil, timeoutError(ctx, "AUTH")
 		}
-		if mechanism == "XOAUTH2" {
-			failure := &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "AUTH XOAUTH2 rejected"}
-			var reply *textproto.Error
-			if errors.As(err, &reply) {
-				safe := &textproto.Error{Code: reply.Code}
-				if strings.HasPrefix(reply.Msg, "5.7.139 ") {
-					safe.Msg = "5.7.139 policy rejected authenticated submission"
-				}
-				failure.Err = safe
+		failure := &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "AUTH " + mechanism + " rejected"}
+		var boundedReply *transport.TransportError
+		var reply *textproto.Error
+		if errors.As(err, &boundedReply) {
+			failure.Err = boundedReply
+		} else if errors.As(err, &reply) {
+			safe := &textproto.Error{Code: reply.Code}
+			status, _, _ := strings.Cut(reply.Msg, " ")
+			switch status {
+			case "5.7.139":
+				safe.Msg = "5.7.139 policy rejected authenticated submission"
+			case "5.7.8":
+				safe.Msg = "5.7.8 invalid authentication credentials"
 			}
-			return nil, nil, nil, failure
+			failure.Err = safe
 		}
-		return nil, nil, nil, &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "AUTH PLAIN rejected", Err: err}
+		return nil, nil, nil, failure
 	}
 	return opened, replies, cleanup, nil
+}
+
+func hasSMTPMechanism(list, mechanism string) bool {
+	for advertised := range strings.FieldsSeq(list) {
+		if strings.EqualFold(advertised, mechanism) {
+			return true
+		}
+	}
+	return false
 }

@@ -57,7 +57,7 @@ func TestQuotedMailboxStoredDraftLoopback(t *testing.T) {
 			if test.hidden == "" {
 				test.hidden = `"Hidden Box"@example.com`
 			}
-			submitter := &loopbackDraftSubmitter{Client: testClient(), server: server}
+			submitter := &loopbackDraftSubmitter{Client: server.client(), server: server}
 			mirror := &utf8TestMirror{}
 			service := mail.NewServiceWithTransport(nil, filepath.Join(root, "drafts"), mail.SendTransport{Submitter: submitter, Mirror: mirror, Credentials: utf8TestCredentials{credential: server.authPass}, AccountBindings: bindings})
 			input := mail.DraftInput{AccountRef: account, From: "Jörg <" + test.sender + ">", To: []mail.Recipient{{Name: "Recipient", Address: test.recipient}}, CC: []mail.Recipient{{Name: "Copy", Address: `"Copy Box"@example.com`}}, BCC: []mail.Recipient{{Name: "Hidden", Address: test.hidden}}, Body: "Body"}

@@ -3,7 +3,6 @@ package smtpclient
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
 	"net/smtp"
@@ -21,15 +20,11 @@ import (
 
 const testMessage = "From: a@b.c\r\nTo: d@e.f\r\nMessage-ID: <m1@a.b>\r\nSubject: t\r\n\r\nline1\r\n.hidden\r\n\r\n"
 
-func testClient() *Client {
-	return New(WithTLSConfig(&tls.Config{InsecureSkipVerify: true})) // test-only: fake's self-signed cert
-}
-
 func TestSubmitSuccess(t *testing.T) {
 	srv := newFakeSMTPServer(t)
 	cfg := transport.SubmitConfig{Host: srv.host(), Port: srv.port(), Username: "user", Password: "s3cret-app-pw"}
 
-	ev, err := testClient().Submit(context.Background(), cfg, "a@b.c",
+	ev, err := srv.client().Submit(context.Background(), cfg, "a@b.c",
 		[]string{"d@e.f", "d@e.f", "g@h.i"}, []byte(testMessage))
 	if err != nil {
 		t.Fatalf("Submit: %v", err)
@@ -61,7 +56,7 @@ func TestSubmitReaderSuccess(t *testing.T) {
 	srv := newFakeSMTPServer(t)
 	cfg := transport.SubmitConfig{Host: srv.host(), Port: srv.port(), Username: "user", Password: "s3cret-app-pw"}
 	reader := strings.NewReader(testMessage)
-	ev, err := testClient().SubmitReader(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, "<streamed@a.b>", reader, int64(len(testMessage)))
+	ev, err := srv.client().SubmitReader(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, "<streamed@a.b>", reader, int64(len(testMessage)))
 	if err != nil {
 		t.Fatalf("SubmitReader: %v", err)
 	}
@@ -91,7 +86,7 @@ func TestSubmitFinalReplyRejectsTransientAndPermanent(t *testing.T) {
 			srv := newFakeSMTPServer(t, func(s *fakeSMTPServer) { s.finalReply = tc.reply })
 			cfg := transport.SubmitConfig{Host: srv.host(), Port: srv.port(), Username: "user", Password: "s3cret-app-pw"}
 
-			_, err := testClient().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+			_, err := srv.client().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 			if err == nil {
 				t.Fatal("Submit: want explicit rejection, got nil")
 			}
@@ -119,7 +114,7 @@ func TestSubmitFinalReplyAcceptsCRLFMultilineResponse(t *testing.T) {
 	})
 	cfg := transport.SubmitConfig{Host: srv.host(), Port: srv.port(), Username: "user", Password: "s3cret-app-pw"}
 
-	ev, err := testClient().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	ev, err := srv.client().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 	if err != nil {
 		t.Fatalf("Submit: %v", err)
 	}
@@ -145,7 +140,7 @@ func TestSubmitFinalReplyUncertaintyRetainsUnknownOutcome(t *testing.T) {
 			srv := newFakeSMTPServer(t, tc.setup)
 			cfg := transport.SubmitConfig{Host: srv.host(), Port: srv.port(), Username: "user", Password: "s3cret-app-pw"}
 
-			_, err := testClient().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+			_, err := srv.client().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 			if err == nil {
 				t.Fatal("Submit: want unknown outcome, got nil")
 			}
@@ -164,7 +159,7 @@ func TestSubmitFinalReplyUncertaintyRetainsUnknownOutcome(t *testing.T) {
 }
 
 func TestSubmitReaderRejectsNegativeSize(t *testing.T) {
-	_, err := testClient().SubmitReader(context.Background(), transport.SubmitConfig{}, "a@b.c", []string{"d@e.f"}, "", strings.NewReader(testMessage), -1)
+	_, err := New().SubmitReader(context.Background(), transport.SubmitConfig{}, "a@b.c", []string{"d@e.f"}, "", strings.NewReader(testMessage), -1)
 	if transport.ErrorCode(err) != transport.CodeSMTPRejected {
 		t.Fatalf("error = %v, want smtp_rejected", err)
 	}
@@ -203,7 +198,7 @@ func TestSubmitErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newFakeSMTPServer(t, tc.setup)
 
-			_, err := testClient().Submit(context.Background(), cfg(srv), "a@b.c",
+			_, err := srv.client().Submit(context.Background(), cfg(srv), "a@b.c",
 				[]string{"d@e.f", "bad@x.y"}, []byte(testMessage))
 			if err == nil {
 				t.Fatal("Submit: want error, got nil")
@@ -243,7 +238,7 @@ func TestSubmitContextCanceledBeforeStart(t *testing.T) {
 	cancel()
 
 	start := time.Now()
-	_, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	_, err := srv.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 	if err == nil {
 		t.Fatal("Submit: want error, got nil")
 	}
@@ -262,7 +257,7 @@ func TestSubmitContextDeadlineDuringGreeting(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	_, err := srv.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 	if err == nil {
 		t.Fatal("Submit: want error, got nil")
 	}
@@ -284,7 +279,7 @@ func TestSubmitContextDeadlineBeforeStartTLSHandshake(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	_, err := srv.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 	if err == nil {
 		t.Fatal("Submit: want STARTTLS timeout, got nil")
 	}
@@ -303,7 +298,7 @@ func TestSubmitContextDeadlineDuringStartTLSHandshake(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	_, err := srv.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 	if err == nil {
 		t.Fatal("Submit: want STARTTLS handshake timeout, got nil")
 	}
@@ -325,7 +320,7 @@ func TestSubmitCancellationDuringStartTLSHandshake(t *testing.T) {
 	}()
 
 	start := time.Now()
-	_, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	_, err := srv.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 	if err == nil {
 		t.Fatal("Submit: want STARTTLS cancellation, got nil")
 	}
@@ -345,11 +340,11 @@ func TestSubmitNoDoubleCloseOnCancel(t *testing.T) {
 	// deferred cleanup run.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _ = testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	_, _ = srv.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 	// A second call on a fresh cancelled context must also work without panic.
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	cancel2()
-	_, _ = testClient().Submit(ctx2, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	_, _ = srv.client().Submit(ctx2, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 }
 
 func TestTransferBudgetForSize(t *testing.T) {
@@ -412,7 +407,7 @@ func TestSendDataSetsTransferDeadline(t *testing.T) {
 		t.Fatalf("smtp client: %v", err)
 	}
 	ctx := context.Background()
-	tlsCfg := &tls.Config{InsecureSkipVerify: true}
+	tlsCfg := srv.clientTLSConfig()
 	if err := bumpDeadline(rec, ctx); err != nil {
 		t.Fatalf("deadline: %v", err)
 	}
@@ -514,7 +509,7 @@ func TestSubmitContextCancelDuringStalledReply(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(200*time.Millisecond, cancel)
 	start := time.Now()
-	_, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	_, err := srv.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 	elapsed := time.Since(start)
 	var typed *transport.TransportError
 	if !errors.As(err, &typed) || typed.Code != transport.CodeSMTPTimeout {

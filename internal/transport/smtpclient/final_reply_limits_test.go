@@ -50,7 +50,7 @@ func TestSMTPReplyFloodKeepsSubmissionUnknown(t *testing.T) {
 			cfg := transport.SubmitConfig{Host: server.host(), Port: server.port(), Username: "user", Password: "s3cret-app-pw"}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			evidence, err := testClient().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+			evidence, err := server.client().Submit(ctx, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
 			var unknown *transport.SubmissionError
 			var protocolErr textproto.ProtocolError
 			var rejection *textproto.Error
