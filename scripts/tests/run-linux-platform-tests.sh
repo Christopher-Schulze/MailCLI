@@ -3,8 +3,14 @@ set -euo pipefail
 
 MAILCLI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [[ "${1:-}" != --fixture-worker ]]; then
-  if [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --contracts && "$1" != --full ) ]]; then
-    printf 'Usage: %s [--contracts|--full]\n' "${BASH_SOURCE[0]}" >&2
+  if [[ "${1:-}" == --packages ]]; then
+    [[ "$#" -ge 2 ]] || { printf '%s\n' '--packages requires at least one Go package' >&2; exit 2; }
+    for PACKAGE in "${@:2}"; do
+      [[ "${PACKAGE}" =~ ^mailcli(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$ ]] ||
+        { printf 'Invalid MailCLI package: %s\n' "${PACKAGE}" >&2; exit 2; }
+    done
+  elif [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --contracts && "$1" != --full ) ]]; then
+    printf 'Usage: %s [--contracts|--full|--packages PACKAGE...]\n' "${BASH_SOURCE[0]}" >&2
     exit 2
   fi
   exec bash "${MAILCLI_ROOT}/scripts/utils/run-linux-test-fixture.sh" platform bash "${BASH_SOURCE[0]}" --fixture-worker "$@"
@@ -40,6 +46,11 @@ run_contract_checks() {
 
 case "${1:-}" in
   --contracts) run_contract_checks; exit ;;
+  --packages)
+    shift
+    CGO_ENABLED=1 run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 "$@"
+    exit
+    ;;
   --full)
     export CGO_ENABLED=1
     run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./...

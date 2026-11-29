@@ -391,7 +391,7 @@ verify_staged_scope() {
   BASELINE_HEAD="$(<"$(lease_file baseline_head)")"
   verify_ignored_asset_scope
   : >"$(lease_file changed_paths)"
-  git -C "${MAILCLI_ROOT}" diff --cached --name-only "${BASELINE_HEAD}" -- |
+  git -C "${MAILCLI_ROOT}" diff --cached --name-only --no-renames "${BASELINE_HEAD}" -- |
     LC_ALL=C sort -u >"$(lease_file changed_paths)"
   [[ -s "$(lease_file changed_paths)" ]] || fail "No staged TASK change is available for review"
   while IFS= read -r RELATIVE_PATH; do
@@ -477,6 +477,44 @@ review_lease() {
   printf 'reviewed_patch_sha256=%s\n' "${PATCH_DIGEST}"
 }
 
+non_linux_go_source() {
+  local PATH_NAME="$1"
+  local SNAPSHOT
+  local FIRST_LINE
+  local FOUND=false
+  shift
+  for SNAPSHOT in "$@"; do
+    if ! git -C "${MAILCLI_ROOT}" cat-file -e "${SNAPSHOT}:${PATH_NAME}" 2>/dev/null; then
+      continue
+    fi
+    FOUND=true
+    FIRST_LINE="$(git -C "${MAILCLI_ROOT}" show "${SNAPSHOT}:${PATH_NAME}" | sed -n '1p')" || return 1
+    case "${FIRST_LINE}" in
+      '//go:build darwin' | '//go:build darwin && cgo' | '//go:build !linux' | '//go:build !darwin && !linux') ;;
+      *) return 1 ;;
+    esac
+  done
+  [[ "${FOUND}" == true ]]
+}
+
+requires_native_gate() {
+  local PATH_NAME
+  while IFS= read -r PATH_NAME; do
+    if [[ "${PATH_NAME}" == *.go ]] && non_linux_go_source "${PATH_NAME}" "$@"; then
+      continue
+    fi
+    case "${PATH_NAME}" in
+      *_darwin.go | *_darwin_test.go) continue ;;
+      go.mod | go.sum | .golangci.yml | README.md | docs/documentation.md | internal/* | cmd/* | skills/mailcli-linux/* | \
+        .github/workflows/linux-platform.yml | scripts/build/* | scripts/release/* | scripts/tests/run-linux-* | \
+        scripts/utils/*linux* | scripts/utils/run-native-gate.sh | scripts/utils/manage-write-lease.sh | \
+        scripts/utils/select-gate-packages/* | scripts/utils/check-go-toolchain.sh | scripts/utils/run-vulnerability-check.sh)
+        return 0 ;;
+    esac
+  done <"$(lease_file changed_paths)"
+  return 1
+}
+
 gate_lease() {
   local TOKEN="$1"
   shift
@@ -515,6 +553,9 @@ gate_lease() {
   local BASELINE_ORCHESTRATOR
   local GATE_HARNESS_MODE
   INDEX_TREE="$(git -C "${MAILCLI_ROOT}" write-tree)"
+  if requires_native_gate "${BASELINE_HEAD}" "${INDEX_TREE}"; then
+    bash "${MAILCLI_ROOT}/scripts/utils/run-native-gate.sh" "${MAILCLI_ROOT}" "${BASELINE_HEAD}" "${INDEX_TREE}" || return "$?"
+  fi
   BASELINE_ORCHESTRATOR="$(git -C "${MAILCLI_ROOT}" show "${BASELINE_HEAD}:scripts/tests/test.sh")"
   grep -Fxq '# MAILCLI_GATE_HARNESS=staged-v1' <<<"${BASELINE_ORCHESTRATOR}" ||
     fail 'Baseline gate harness marker is required'
