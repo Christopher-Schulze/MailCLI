@@ -4,11 +4,15 @@ package mailstore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,7 +116,9 @@ func TestLinuxMirrorThreadAndDraftEvidence(t *testing.T) {
 		readFixtureHeader(5, &date, "unresolved", "duplicate"), readFixtureHeader(6, &date, "lost-a", "missing"),
 		readFixtureHeader(7, &date, "lost-b", "missing"), readFixtureHeader(8, &date, "cycle-a", "cycle-b"),
 		readFixtureHeader(9, &date, "cycle-b", "cycle-a"), readFixtureHeader(10, &date, "", "parent"),
+		readFixtureHeader(11, &date, "partial", "parent"),
 	}
+	witnesses[len(witnesses)-1].HeaderPartial = true
 	if err := store.CommitInventory(t.Context(), box, witnesses, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +172,230 @@ func TestLinuxMirrorThreadAndDraftEvidence(t *testing.T) {
 	info, err := os.Stat(filepath.Join(paths.Data, "drafts", adopted.Ref+".json"))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("adopted draft is absent from private XDG data: %v", err)
+	}
+}
+
+func TestLinuxMirrorThreadDeduplicatesProvenContentWithoutLosingMemberships(t *testing.T) {
+	for _, proof := range []string{"verified SHA-256", "provider EMAILID"} {
+		t.Run(proof, func(t *testing.T) {
+			ctx := mail.WithOfflineRead(t.Context())
+			store, reader, profile := seedLinuxReadStore(t)
+			inbox := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+			archive := mirrorFixtureMailbox(t, store, profile.ID, "Private Drafts", 40)
+			rootDate, replyDate := int64(100), int64(101)
+			root := readFixtureHeader(1, &rootDate, "root", "")
+			reply := readFixtureHeader(2, &replyDate, "reply", "root")
+			if proof == "provider EMAILID" {
+				root.ProviderObjectID = "shared-root-object"
+			}
+			duplicate := root
+			duplicate.UID = 9
+			if err := store.CommitInventory(ctx, inbox, []LinuxMirrorHeader{root, reply}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CommitInventory(ctx, archive, []LinuxMirrorHeader{duplicate}, nil); err != nil {
+				t.Fatal(err)
+			}
+			original := string(root.Headers) + "identical original body\r\n"
+			if proof == "verified SHA-256" {
+				commitThreadFixtureSource(t, store, inbox, root.UID, original)
+				commitThreadFixtureSource(t, store, archive, duplicate.UID, original)
+			}
+			page, err := reader.ListMessages(ctx, mail.ListMessagesRequest{Limit: 20})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var seed string
+			for _, item := range page.Messages {
+				if readFixtureUIDs(t, []mail.MessageSummary{item})[0] == reply.UID {
+					seed = item.Ref
+				}
+			}
+			thread, err := reader.MessageThread(ctx, mail.MessageThreadRequest{Ref: seed, Limit: 20})
+			if err != nil || thread.ConversationID == 0 ||
+				!reflect.DeepEqual(readFixtureUIDs(t, thread.Messages), []uint32{1, 9, 2}) {
+				t.Fatalf("equivalent roots did not share all memberships: %+v, %v", thread, err)
+			}
+			assertPackagedMirrorThread(t, ctx, seed, thread)
+			// The explicit retirement interval covers the old membership alone.
+			if err := store.commitSyncWindow(ctx, inbox, nil, 1, 2,
+				mirrorSyncProgress{coveredUIDNext: 3, historyDone: true}); err != nil {
+				t.Fatal(err)
+			}
+			moved, err := reader.MessageThread(ctx, mail.MessageThreadRequest{Ref: seed, Limit: 20})
+			if err != nil || moved.ConversationID != thread.ConversationID ||
+				!reflect.DeepEqual(readFixtureUIDs(t, moved.Messages), []uint32{9, 2}) {
+				t.Fatalf("root move changed conversation identity or surviving memberships: %+v, %v", moved, err)
+			}
+			assertPackagedMirrorThread(t, ctx, seed, moved)
+			for _, item := range moved.Messages {
+				if item.ConversationID != moved.ConversationID {
+					t.Fatalf("member does not carry the stable conversation identity: %+v", item)
+				}
+			}
+			commitThreadFixtureSource(t, store, archive, duplicate.UID, original)
+			conflict := root
+			conflict.UID = 3
+			if err := store.CommitInventory(ctx, inbox, []LinuxMirrorHeader{conflict}, nil); err != nil {
+				t.Fatal(err)
+			}
+			commitThreadFixtureSource(t, store, inbox, conflict.UID, string(conflict.Headers)+"different original body\r\n")
+			ambiguous, err := reader.MessageThread(ctx, mail.MessageThreadRequest{Ref: seed, Limit: 20})
+			if err != nil || ambiguous.ConversationID != 0 ||
+				!reflect.DeepEqual(readFixtureUIDs(t, ambiguous.Messages), []uint32{2}) {
+				t.Fatalf("contradictory immutable content was merged: %+v, %v", ambiguous, err)
+			}
+		})
+	}
+}
+
+func TestLinuxMirrorThreadIndexesPreserveLegacyThreadsAndIsolateRestoreEpoch(t *testing.T) {
+	ctx := mail.WithOfflineRead(t.Context())
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	date := int64(100)
+	headers := []LinuxMirrorHeader{readFixtureHeader(1, &date, "root", ""), readFixtureHeader(2, &date, "reply", "root")}
+	for uid := uint32(3); uid <= 66; uid++ {
+		headers = append(headers, readFixtureHeader(uid, nil, fmt.Sprintf("unrelated-%d", uid), "elsewhere"))
+	}
+	if err := store.CommitInventory(ctx, box, headers, nil); err != nil {
+		t.Fatal(err)
+	}
+	readThread := func(gateway *LinuxReadGateway) mail.MessageThread {
+		t.Helper()
+		page, err := gateway.ListMessages(ctx, mail.ListMessagesRequest{Limit: 2})
+		if err != nil || len(page.Messages) != 2 || !slices.Equal(readFixtureUIDs(t, page.Messages), []uint32{2, 1}) {
+			t.Fatalf("incorrect fixture seed: %+v, %v", page, err)
+		}
+		thread, err := gateway.MessageThread(ctx, mail.MessageThreadRequest{Ref: page.Messages[0].Ref, Limit: 20})
+		if err != nil || thread.ConversationID == 0 || !slices.Equal(readFixtureUIDs(t, thread.Messages), []uint32{1, 2}) {
+			t.Fatalf("incorrect fixture thread: %+v, %v", thread, err)
+		}
+		return thread
+	}
+	before := readThread(reader)
+	for _, probe := range []struct {
+		query string
+		index string
+	}{
+		{mirrorThreadGroupSeek, "mirror_memberships_thread_identity"},
+		{mirrorThreadChildrenSeek, "mirror_memberships_thread_parent"},
+	} {
+		rows, err := store.database.QueryContext(ctx, "EXPLAIN QUERY PLAN "+probe.query, profile.ID, headers[0].MessageID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(errors.Join(err, rows.Close()))
+			}
+			plan = append(plan, detail)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(plan, func(step string) bool {
+			return strings.Contains(step, probe.index+" (account_id=? AND <expr>=?)")
+		}) {
+			t.Fatalf("thread seek %s did not use both indexed keys: %v", probe.index, plan)
+		}
+		t.Logf("%s used account and expression equality with %d unrelated rows outside the thread", probe.index, len(headers)-2)
+	}
+	if _, err := store.database.ExecContext(ctx, `DROP INDEX mirror_memberships_thread_identity;
+DROP INDEX mirror_memberships_thread_parent;
+PRAGMA user_version = 6`); err != nil {
+		t.Fatal(err)
+	}
+	legacy := readThread(reader)
+	if !reflect.DeepEqual(before, legacy) {
+		t.Fatalf("legacy online state changed during offline thread lookup: before %+v, legacy %+v", before, legacy)
+	}
+	assertPackagedMirrorThread(t, ctx, legacy.Ref, legacy)
+	var schemaVersion int
+	if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schemaVersion); err != nil || schemaVersion != 6 {
+		t.Fatalf("offline thread lookup changed the legacy schema: %d, %v", schemaVersion, err)
+	}
+	paths, err := statepaths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := OpenLinuxMirror(ctx, paths, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schemaVersion); err != nil || schemaVersion != mirrorThreadSchemaVersion {
+		t.Fatalf("writable open did not migrate the legacy mirror: %d, %v", schemaVersion, err)
+	}
+	if actual := readThread(reader); !reflect.DeepEqual(before, actual) {
+		t.Fatalf("migration changed thread membership or identity: %+v", actual)
+	}
+	storeID, err := paths.ReadStoreID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := mailref.NewUUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.Data, "restore.pending"), []byte(storeID+"\n"+epoch+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restoredReader := NewLinuxReadGateway(nil)
+	t.Cleanup(func() {
+		if err := restoredReader.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	restored := readThread(restoredReader)
+	if restored.ConversationID == before.ConversationID || restored.Ref == before.Ref {
+		t.Fatalf("restore reused thread identity or original reference: %+v", restored)
+	}
+	_, err = restoredReader.MessageThread(ctx, mail.MessageThreadRequest{Ref: before.Ref, Limit: 20})
+	requireMirrorReadCode(t, err, "stale_reference")
+	assertPackagedMirrorThread(t, ctx, restored.Ref, restored)
+}
+
+func assertPackagedMirrorThread(t *testing.T, ctx context.Context, seed string, expected mail.MessageThread) {
+	t.Helper()
+	binary := os.Getenv("MAILCLI_TEST_MIRROR_BINARY")
+	if binary == "" {
+		return
+	}
+	out, err := exec.CommandContext(ctx, binary, "messages", "thread", "--ref", seed, "--offline", "--json").CombinedOutput()
+	if err != nil {
+		t.Fatalf("packaged thread failed: %s, %v", out, err)
+	}
+	var response struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Thread mail.MessageThread `json:"thread"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil || !response.OK ||
+		response.Data.Thread.ConversationID != expected.ConversationID ||
+		!slices.EqualFunc(response.Data.Thread.Messages, expected.Messages, func(left, right mail.MessageSummary) bool {
+			return left.Ref == right.Ref && left.MessageID == right.MessageID && left.ConversationID == right.ConversationID
+		}) {
+		t.Fatalf("packaged thread differed from the native store view: %s, %v", out, err)
+	}
+}
+
+func commitThreadFixtureSource(t *testing.T, store *LinuxMirror, mailbox LinuxMirrorMailbox, uid uint32, original string) {
+	t.Helper()
+	key := mirrorFixtureKey(mailbox, uid)
+	digest, err := store.CommitSource(t.Context(), key, mailbox.Revision, strings.NewReader(original), int64(len(original)), 0)
+	if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256([]byte(original))) {
+		t.Fatalf("fixture source digest %s: %v", digest, err)
+	}
+	read, err := store.RawSource(t.Context(), key)
+	if err != nil || string(read) != original {
+		t.Fatalf("fixture source bytes differed: %v", err)
 	}
 }
 

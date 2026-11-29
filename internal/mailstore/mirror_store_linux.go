@@ -129,6 +129,12 @@ func OpenLinuxMirror(ctx context.Context, paths statepaths.Paths, mode LinuxMirr
 	uri.RawQuery = query.Encode()
 	store.database = sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{
 		ConnectHook: func(connection *sqlite3.SQLiteConn) error {
+			if err := connection.RegisterFunc(mirrorThreadIdentityFunction, mirrorHeaderThreadIdentity, true); err != nil {
+				return err
+			}
+			if err := connection.RegisterFunc(mirrorThreadParentFunction, mirrorHeaderThreadParent, true); err != nil {
+				return err
+			}
 			return connection.RegisterFunc(mirrorSearchHeadersSQL, filterMirrorSearchHeaders, true)
 		},
 	}, dsn: uri.String()})
@@ -142,7 +148,9 @@ func OpenLinuxMirror(ctx context.Context, paths statepaths.Paths, mode LinuxMirr
 		return nil, fmt.Errorf("%w: embedded SQLite requires FTS5", ErrLinuxMirrorSchema)
 	}
 	if mode == LinuxMirrorCreate {
-		err = store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
+		wait, cancel := context.WithTimeout(ctx, mirrorWriteDeadline)
+		defer cancel()
+		err = store.retryWrite(ctx, wait, func(ctx context.Context, transaction *sql.Tx) error {
 			return initializeLinuxMirror(ctx, transaction, storeID)
 		})
 	} else {
@@ -289,11 +297,17 @@ func (store *LinuxMirror) verifyFiles(ctx context.Context) error {
 }
 
 func (store *LinuxMirror) write(ctx context.Context, apply func(context.Context, *sql.Tx) error) error {
+	ctx, cancel := context.WithTimeout(ctx, mirrorWriteDeadline)
+	defer cancel()
+	return store.retryWrite(ctx, ctx, apply)
+}
+
+// Schema construction owns the writer once it starts and uses the caller's context.
+// Lock contention still uses the ordinary write budget.
+func (store *LinuxMirror) retryWrite(ctx, wait context.Context, apply func(context.Context, *sql.Tx) error) error {
 	if store.readOnly {
 		return ErrLinuxMirrorReadOnly
 	}
-	ctx, cancel := context.WithTimeout(ctx, mirrorWriteDeadline)
-	defer cancel()
 	var busy error
 	for {
 		err := classifyMirrorError(store.writeTransaction(ctx, apply))
@@ -306,9 +320,9 @@ func (store *LinuxMirror) write(ctx context.Context, apply func(context.Context,
 		busy = err
 		timer := time.NewTimer(mirrorBusyRetryDelay)
 		select {
-		case <-ctx.Done():
+		case <-wait.Done():
 			timer.Stop()
-			return errors.Join(err, ctx.Err())
+			return errors.Join(err, wait.Err())
 		case <-timer.C:
 		}
 	}

@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	mirrorSchemaVersion = 6
-	mirrorApplicationID = 0x4d434c49
+	mirrorThreadSchemaVersion = 7
+	mirrorSchemaVersion       = mirrorThreadSchemaVersion
+	mirrorApplicationID       = 0x4d434c49
 )
 
 const mirrorSchemaSQL = `
@@ -170,6 +171,19 @@ CREATE INDEX mirror_memberships_retired_source ON mirror_memberships(account_id,
     WHERE present = 0 AND source_hash IS NOT NULL;
 PRAGMA user_version = 6;`
 
+// Rebuild these indexes in a schema migration if the thread parser semantics change.
+const (
+	mirrorThreadIdentityFunction = "mailcli_mirror_thread_identity_v1"
+	mirrorThreadParentFunction   = "mailcli_mirror_thread_parent_v1"
+)
+
+const mirrorThreadSchemaSQL = `
+CREATE INDEX mirror_memberships_thread_identity ON mirror_memberships(account_id, ` + mirrorThreadIdentityFunction + `(headers))
+    WHERE present = 1 AND header_partial = 0 AND message_id <> '';
+CREATE INDEX mirror_memberships_thread_parent ON mirror_memberships(account_id, ` + mirrorThreadParentFunction + `(headers))
+    WHERE present = 1 AND header_partial = 0 AND message_id <> '';
+PRAGMA user_version = 7;`
+
 type LinuxMirrorIdentity struct {
 	StoreID         string
 	ReferenceEpoch  string
@@ -252,7 +266,13 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 		version = 5
 	}
 	if version == 5 {
-		_, err := transaction.ExecContext(ctx, mirrorCollectionSchemaSQL)
+		if _, err := transaction.ExecContext(ctx, mirrorCollectionSchemaSQL); err != nil {
+			return err
+		}
+		version = 6
+	}
+	if version == 6 {
+		_, err := transaction.ExecContext(ctx, mirrorThreadSchemaSQL)
 		return err
 	}
 	return nil

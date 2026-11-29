@@ -18,12 +18,11 @@ import (
 	"mailcli/internal/mailref"
 )
 
-const linuxThreadCursorVersion = 3
+const linuxThreadCursorVersion = 4
 
 type mirrorThreadNode struct {
-	key    LinuxMirrorMessageKey
-	date   sql.NullInt64
-	parent string
+	key  LinuxMirrorMessageKey
+	date sql.NullInt64
 }
 
 func (gateway *LinuxReadGateway) MessageThread(ctx context.Context, request mail.MessageThreadRequest) (_ mail.MessageThread, resultErr error) {
@@ -47,19 +46,22 @@ func (gateway *LinuxReadGateway) MessageThread(ctx context.Context, request mail
 			resultErr = errors.Join(resultErr, err)
 		}
 	}()
+	expectedMessageID := target.member.Header.MessageID
 	target.member, err = readMirrorMembership(ctx, transaction, target.member.Key)
 	if err != nil {
 		return thread, mirrorReadSourceError(err)
+	}
+	if expectedMessageID != "" && target.member.Header.MessageID != expectedMessageID {
+		return thread, mirrorStaleReference()
 	}
 	seed, _ := mail.ThreadIdentity(string(target.member.Header.Headers))
 	if seed == "" || target.member.Header.HeaderPartial {
 		return gateway.singleMessageThread(target, request)
 	}
-	nodes, err := readMirrorThreadNodes(ctx, transaction, target.profile.ID)
+	root, members, err := readMirrorThreadMembers(ctx, transaction, seed, target.member.Key)
 	if err != nil {
 		return thread, err
 	}
-	root, members := mirrorThreadMembers(nodes, seed, target.member.Key)
 	if len(members) < 2 {
 		return gateway.singleMessageThread(target, request)
 	}
@@ -67,9 +69,8 @@ func (gateway *LinuxReadGateway) MessageThread(ctx context.Context, request mail
 		return thread, err
 	}
 	slices.SortFunc(members, compareMirrorThreadNodes)
-	rootKey := nodes[root].key
-	identity := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%d\x00%d\x00%d", gateway.identity.ReferenceEpoch,
-		rootKey.AccountID, rootKey.MailboxID, rootKey.UIDValidity, rootKey.UID))
+	identity := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%s\x00%s\x00%x", gateway.identity.StoreID,
+		gateway.identity.ReferenceEpoch, target.profile.ID, root.id, root.headerDigest))
 	thread.ConversationID = int64(binary.BigEndian.Uint64(identity[:8]) >> 1)
 	if thread.ConversationID == 0 {
 		thread.ConversationID = 1
@@ -95,69 +96,237 @@ func (gateway *LinuxReadGateway) singleMessageThread(target mirrorReadTarget, re
 	return mail.MessageThread{Ref: request.Ref, Messages: []mail.MessageSummary{summary}}, nil
 }
 
-func readMirrorThreadNodes(ctx context.Context, transaction *sql.Tx, accountID string) (_ map[string]mirrorThreadNode, resultErr error) {
-	rows, err := transaction.QueryContext(ctx, `SELECT m.mailbox_id, m.uid_validity, m.uid, m.internal_date, m.headers
-FROM mirror_memberships m JOIN mirror_mailboxes b ON b.account_id = m.account_id AND b.id = m.mailbox_id AND b.uid_validity = m.uid_validity
-WHERE m.account_id = ? AND m.present = 1 AND b.selectable = 1 AND b.catalog_state = 'listed'
-AND m.message_id <> '' AND m.header_partial = 0`, accountID)
+type mirrorThreadGroup struct {
+	id             string
+	parent         string
+	headerDigest   [sha256.Size]byte
+	members        []mirrorThreadNode
+	source         string
+	objectProofs   map[string]bool
+	verifiedSource bool
+	unlinked       bool
+	conflict       bool
+}
+
+func (group *mirrorThreadGroup) add(node mirrorThreadNode, parent, object, source string, verified bool, headers []byte) {
+	if group.conflict {
+		return
+	}
+	digest := sha256.Sum256(headers)
+	if len(group.members) == 0 {
+		group.parent, group.headerDigest = parent, digest
+	}
+	if parent != group.parent || digest != group.headerDigest || source != "" && group.source != "" && source != group.source {
+		group.conflict, group.members = true, nil
+		return
+	}
+	if source != "" {
+		group.source = source
+	}
+	group.verifiedSource = group.verifiedSource || verified
+	if object != "" {
+		if group.objectProofs == nil {
+			group.objectProofs = make(map[string]bool)
+		}
+		group.objectProofs[object] = group.objectProofs[object] || verified
+	} else if !verified {
+		group.unlinked = true
+	}
+	group.members = append(group.members, node)
+}
+
+func (group *mirrorThreadGroup) usable() bool {
+	if group == nil || group.conflict {
+		return false
+	}
+	if len(group.members) == 1 {
+		return true
+	}
+	if group.unlinked {
+		return false
+	}
+	if !group.verifiedSource {
+		return len(group.objectProofs) == 1
+	}
+	for _, sharesSource := range group.objectProofs {
+		if !sharesSource {
+			return false
+		}
+	}
+	return true
+}
+
+func mirrorHeaderThreadIdentity(headers []byte) string {
+	identity, _ := mail.ThreadIdentity(string(headers))
+	return identity
+}
+
+func mirrorHeaderThreadParent(headers []byte) string {
+	_, parent := mail.ThreadIdentity(string(headers))
+	return parent
+}
+
+const mirrorThreadMembershipScope = " FROM mirror_memberships m "
+const mirrorThreadMailboxJoin = `
+JOIN mirror_mailboxes b
+  ON b.account_id = m.account_id AND b.id = m.mailbox_id AND b.uid_validity = m.uid_validity
+`
+const mirrorThreadMembershipFilter = `
+WHERE m.account_id = ? AND m.present = 1 AND m.header_partial = 0 AND m.message_id <> ''
+AND b.selectable = 1 AND b.catalog_state = 'listed'
+`
+
+const mirrorThreadGroupColumns = `SELECT m.mailbox_id, m.uid_validity, m.uid, m.internal_date,
+COALESCE(m.provider_object_id, ''), COALESCE(s.sha256, ''), COALESCE(s.health = 'verified', 0), m.headers
+`
+const mirrorThreadGroupJoin = mirrorThreadMailboxJoin + `LEFT JOIN mirror_sources s
+  ON s.account_id = m.account_id AND s.sha256 = m.source_hash
+` + mirrorThreadMembershipFilter
+const mirrorThreadGroupRows = mirrorThreadGroupColumns + mirrorThreadMembershipScope + mirrorThreadGroupJoin
+const mirrorThreadGroupSeek = mirrorThreadGroupColumns + mirrorThreadMembershipScope +
+	"INDEXED BY mirror_memberships_thread_identity " + mirrorThreadGroupJoin + " AND " + mirrorThreadIdentityFunction + "(m.headers) = ?"
+
+// The traversal already tracks visited identities, including repeated memberships.
+const mirrorThreadChildrenSeek = `SELECT ` + mirrorThreadIdentityFunction + `(m.headers) ` +
+	mirrorThreadMembershipScope + "INDEXED BY mirror_memberships_thread_parent " + mirrorThreadMailboxJoin +
+	mirrorThreadMembershipFilter + " AND " + mirrorThreadParentFunction + "(m.headers) = ?"
+
+func loadMirrorThreadGroups(ctx context.Context, transaction *sql.Tx, account, identity string,
+	groups map[string]*mirrorThreadGroup) (resultErr error) {
+	query := mirrorThreadGroupRows
+	args := []any{account}
+	if identity != "" {
+		query = mirrorThreadGroupSeek
+		args = append(args, identity)
+	}
+	rows, err := transaction.QueryContext(ctx, query, args...)
+	if err != nil {
+		return classifyMirrorError(err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	for rows.Next() {
+		node := mirrorThreadNode{key: LinuxMirrorMessageKey{AccountID: account}}
+		var object, source string
+		var verified bool
+		var headers []byte
+		if err := rows.Scan(&node.key.MailboxID, &node.key.UIDValidity, &node.key.UID, &node.date,
+			&object, &source, &verified, &headers); err != nil {
+			return err
+		}
+		id, parent := mail.ThreadIdentity(string(headers))
+		if id == "" {
+			continue
+		}
+		group := groups[id]
+		if group == nil {
+			group = &mirrorThreadGroup{id: id}
+			groups[id] = group
+		}
+		group.add(node, parent, object, source, verified, headers)
+	}
+	return classifyMirrorError(rows.Err())
+}
+
+func readMirrorThreadChildren(ctx context.Context, transaction *sql.Tx, account, parent string) (_ []string, resultErr error) {
+	rows, err := transaction.QueryContext(ctx, mirrorThreadChildrenSeek, account, parent)
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
 	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
-	nodes := make(map[string]mirrorThreadNode)
+	var children []string
 	for rows.Next() {
-		node := mirrorThreadNode{key: LinuxMirrorMessageKey{AccountID: accountID}}
-		var headers []byte
-		if err := rows.Scan(&node.key.MailboxID, &node.key.UIDValidity, &node.key.UID, &node.date, &headers); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		identity, parent := mail.ThreadIdentity(string(headers))
-		if identity == "" {
-			continue
+		if id != "" {
+			children = append(children, id)
 		}
-		node.parent = parent
-		if _, exists := nodes[identity]; exists {
-			// An ambiguous identity is kept as an unusable node so a third
-			// occurrence cannot make it unique again.
-			node = mirrorThreadNode{}
-		}
-		nodes[identity] = node
 	}
-	return nodes, classifyMirrorError(rows.Err())
+	return children, classifyMirrorError(rows.Err())
 }
 
-func mirrorThreadMembers(nodes map[string]mirrorThreadNode, seed string, expected LinuxMirrorMessageKey) (string, []mirrorThreadNode) {
-	if nodes[seed].key != expected {
-		return "", nil
+func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed string,
+	expected LinuxMirrorMessageKey) (*mirrorThreadGroup, []mirrorThreadNode, error) {
+	var version int
+	if err := transaction.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return nil, nil, classifyMirrorError(err)
 	}
-	root := seed
-	ancestors := make(map[string]bool)
-	for {
-		if ancestors[root] {
-			return "", nil
+	indexed := version >= mirrorThreadSchemaVersion
+	groups := make(map[string]*mirrorThreadGroup)
+	var legacyChildren map[string][]string
+	if !indexed {
+		if err := loadMirrorThreadGroups(ctx, transaction, expected.AccountID, "", groups); err != nil {
+			return nil, nil, err
 		}
-		ancestors[root] = true
-		parent := nodes[root].parent
-		if nodes[parent].key.UID == 0 {
+		legacyChildren = make(map[string][]string)
+		for id, group := range groups {
+			if group.parent != "" {
+				legacyChildren[group.parent] = append(legacyChildren[group.parent], id)
+			}
+		}
+	}
+	lookup := func(id string) (*mirrorThreadGroup, error) {
+		group, found := groups[id]
+		if found || !indexed {
+			return group, nil
+		}
+		if err := loadMirrorThreadGroups(ctx, transaction, expected.AccountID, id, groups); err != nil {
+			return nil, err
+		}
+		group = groups[id]
+		groups[id] = group
+		return group, nil
+	}
+	root, err := lookup(seed)
+	if err != nil || !root.usable() || !slices.ContainsFunc(root.members, func(node mirrorThreadNode) bool { return node.key == expected }) {
+		return nil, nil, err
+	}
+	seen := make(map[string]bool)
+	for root.parent != "" {
+		seen[root.id] = true
+		if seen[root.parent] {
+			return nil, nil, nil
+		}
+		parent, err := lookup(root.parent)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !parent.usable() {
 			break
 		}
 		root = parent
 	}
-	children := make(map[string][]string)
-	for id, node := range nodes {
-		if node.key.UID != 0 && nodes[node.parent].key.UID != 0 {
-			children[node.parent] = append(children[node.parent], id)
+	clear(seen)
+	seen[root.id] = true
+	queue := []string{root.id}
+	members := slices.Clone(root.members)
+	for index := 0; index < len(queue); index++ {
+		parent := queue[index]
+		children := legacyChildren[parent]
+		if indexed {
+			children, err = readMirrorThreadChildren(ctx, transaction, expected.AccountID, parent)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		for _, id := range children {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			child, err := lookup(id)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !child.usable() || child.parent != parent {
+				continue
+			}
+			queue = append(queue, id)
+			members = append(members, child.members...)
 		}
 	}
-	queue := []string{root}
-	members := []mirrorThreadNode{nodes[root]}
-	for cursor := 0; cursor < len(queue); cursor++ {
-		for _, child := range children[queue[cursor]] {
-			queue = append(queue, child)
-			members = append(members, nodes[child])
-		}
-	}
-	return root, members
+	return root, members, nil
 }
 
 func compareMirrorThreadNodes(left, right mirrorThreadNode) int {
@@ -219,6 +388,7 @@ FROM mirror_mailboxes WHERE account_id = ? AND id = ? AND uid_validity = ? AND c
 		if err != nil {
 			return mail.MessageThread{}, err
 		}
+		summary.ConversationID = thread.ConversationID
 		thread.Messages = append(thread.Messages, summary)
 		if index == 0 {
 			first = row
