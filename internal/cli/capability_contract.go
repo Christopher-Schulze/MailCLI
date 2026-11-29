@@ -3,10 +3,26 @@ package cli
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"runtime"
 	"sync"
 )
 
 var contractDigest = sync.OnceValues(computeContractSHA256)
+
+type platformContract struct {
+	operatingSystem string
+	architecture    string
+	mirror          bool
+}
+
+func nativePlatformContract() platformContract {
+	return platformContract{operatingSystem: runtime.GOOS, architecture: runtime.GOARCH, mirror: linuxMirrorAvailable}
+}
+
+func (platform platformContract) isLinux() bool {
+	return platform.operatingSystem == "linux"
+}
 
 // computeContractSHA256 identifies the complete published contract: every
 // command with its parameter and output schema, the shared $defs, the error
@@ -22,15 +38,23 @@ func computeContractSHA256() (string, error) {
 // fullContractManifest is the unscoped manifest with every output schema,
 // shared $defs and the complete error catalog attached.
 func fullContractManifest() (capabilityManifest, error) {
-	manifest, err := capabilities()
+	schemas, err := embeddedCommandSchemaCatalog()
+	if err != nil {
+		return capabilityManifest{}, err
+	}
+	return nativePlatformContract().fullContractManifest(schemas, errorCatalog())
+}
+
+func (platform platformContract) fullContractManifest(schemas map[string]json.RawMessage, catalog []errorCatalogEntry) (capabilityManifest, error) {
+	manifest, err := platform.capabilities(schemas)
 	if err != nil {
 		return capabilityManifest{}, err
 	}
 	if err := attachOutputSchemas(manifest.Commands); err != nil {
 		return capabilityManifest{}, err
 	}
-	manifest.ErrorCodes = errorCatalogFor(manifest.Commands)
-	if err := publishOutputDefinitions(&manifest); err != nil {
+	manifest.ErrorCodes = selectCatalogErrors(manifest.Commands, catalog)
+	if err := platform.publishOutputDefinitions(&manifest); err != nil {
 		return capabilityManifest{}, err
 	}
 	return manifest, nil

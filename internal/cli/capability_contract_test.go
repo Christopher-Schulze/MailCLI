@@ -10,6 +10,31 @@ import (
 	"testing"
 )
 
+func TestPlatformContractGoldens(t *testing.T) {
+	for _, fixture := range []struct {
+		platform platformContract
+		digest   string
+	}{
+		{platformContract{operatingSystem: "darwin", architecture: "arm64"}, "7285c4f25de7a24416b8dfb5f5ee22513db9f53a26aa1268af830cdf61b9124c"},
+		{platformContract{operatingSystem: "linux", architecture: "arm64", mirror: true}, "3ccc8d526d40ebd11805e26fb8424156f7d4a9cb4b7e43759dea4a34190bb990"},
+	} {
+		t.Run(fixture.platform.operatingSystem, func(t *testing.T) {
+			schemas, err := fixture.platform.loadCommandSchemas(commandSchemaFiles, publishedCommandSchemaIDs())
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest, err := fixture.platform.fullContractManifest(schemas, fixture.platform.buildErrorCatalog())
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest, err := contractSHA256Of(manifest)
+			if err != nil || digest != fixture.digest {
+				t.Fatalf("published contract digest = %q, want %q (%v)", digest, fixture.digest, err)
+			}
+		})
+	}
+}
+
 func TestContractSHA256IdentifiesTheFullContract(t *testing.T) {
 	expected, err := computeContractSHA256()
 	if err != nil {

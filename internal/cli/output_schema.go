@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -84,6 +83,7 @@ type outputJSONInput struct {
 }
 
 type outputSchemaBuilder struct {
+	platform    platformContract
 	definitions map[string]outputNode
 	// definitionTypes proves each public $defs key names exactly one Go type.
 	definitionTypes map[string]reflect.Type
@@ -247,19 +247,19 @@ func (builder *outputSchemaBuilder) structFields(value reflect.Type) ([]outputNo
 		if name == "" {
 			name = field.Name
 		}
-		if runtime.GOOS != "linux" && value == reflect.TypeFor[mail.Account]() && name == "linux" {
+		if !builder.platform.isLinux() && value == reflect.TypeFor[mail.Account]() && name == "linux" {
 			continue
 		}
-		if runtime.GOOS != "linux" && value == reflect.TypeFor[updateResult]() && name == "skill_status" {
+		if !builder.platform.isLinux() && value == reflect.TypeFor[updateResult]() && name == "skill_status" {
 			continue
 		}
-		if runtime.GOOS != "linux" && value == reflect.TypeFor[mail.SendRecoveryIdentity]() {
+		if !builder.platform.isLinux() && value == reflect.TypeFor[mail.SendRecoveryIdentity]() {
 			switch name {
 			case "store_uuid", "tls_mode", "auth_method", "sent_mailbox", "sent_uidvalidity":
 				continue
 			}
 		}
-		if !linuxMirrorAvailable && ((value == reflect.TypeFor[mail.SyncResult]() && (name == "linux" || name == "watch")) ||
+		if !builder.platform.mirror && ((value == reflect.TypeFor[mail.SyncResult]() && (name == "linux" || name == "watch")) ||
 			(value == reflect.TypeFor[mail.MailboxDelta]() && (name == "linux" || name == "identity_matches")) ||
 			(value == reflect.TypeFor[messageListPageProjection]() && name == "local_coverage")) {
 			continue
@@ -400,7 +400,7 @@ func (builder *outputSchemaBuilder) commandData(command string) error {
 	for index := 0; index < value.NumField(); index++ {
 		field := value.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if runtime.GOOS != "linux" && command == "send.setup" && name == "account_change" {
+		if !builder.platform.isLinux() && command == "send.setup" && name == "account_change" {
 			continue
 		}
 		if !slices.Contains(allowed, name) {
@@ -445,7 +445,11 @@ func outputNullableContainer(value reflect.Type) bool {
 }
 
 func publishOutputDefinitions(manifest *capabilityManifest) error {
-	builder := outputSchemaBuilder{definitions: map[string]outputNode{}, definitionTypes: map[string]reflect.Type{}}
+	return nativePlatformContract().publishOutputDefinitions(manifest)
+}
+
+func (platform platformContract) publishOutputDefinitions(manifest *capabilityManifest) error {
+	builder := outputSchemaBuilder{platform: platform, definitions: map[string]outputNode{}, definitionTypes: map[string]reflect.Type{}}
 	if !schemasIncludeOutput(manifest.Commands) {
 		return nil
 	}

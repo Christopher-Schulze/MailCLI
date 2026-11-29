@@ -51,8 +51,8 @@ func verifyLinuxReleaseManifest(checksums []byte, releaseVersion, archiveName st
 		suffix, valid := strings.CutPrefix(asset, prefix)
 		if !valid || len(asset) > 255 || suffix == "" || strings.ContainsAny(suffix[:1], "._-") ||
 			strings.IndexFunc(suffix, func(value rune) bool {
-				return !(value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' ||
-					value >= '0' && value <= '9' || value == '-' || value == '_' || value == '.')
+				return (value < 'a' || value > 'z') && (value < 'A' || value > 'Z') &&
+					(value < '0' || value > '9') && value != '-' && value != '_' && value != '.'
 			}) >= 0 || len(seen) >= 256 {
 			return updateFailure("update_checksum_invalid", "unexpected artifact in signed release manifest")
 		}

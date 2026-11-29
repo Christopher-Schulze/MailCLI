@@ -174,15 +174,19 @@ type unknownSubcommandData struct {
 }
 
 func newErrorData(command string, data responseData, err error) *errorData {
+	return nativePlatformContract().newErrorData(command, data, err)
+}
+
+func (platform platformContract) newErrorData(command string, data responseData, err error) *errorData {
 	code := errorCode(err)
 	if code == transport.CodeIMAPResourceLimitExceeded {
 		code = transport.ErrorCode(err)
 	}
-	guidance := guidanceForResponse(command, data, err)
+	guidance := platform.guidanceForResponse(command, data, err)
 	if command == "send.setup" {
 		guidance = sendSetupErrorGuidance(guidance, data, err)
 	}
-	if runtime.GOOS == "linux" && guidance.EffectCertainty == mail.EffectNone {
+	if platform.isLinux() && guidance.EffectCertainty == mail.EffectNone {
 		if instruction, found := linuxRepairInstructions[code]; found {
 			guidance.Recovery.Instruction = instruction
 		}
@@ -193,9 +197,9 @@ func newErrorData(command string, data responseData, err error) *errorData {
 			}
 		}
 	}
-	if runtime.GOOS == "linux" && code == "restore_quarantine" && guidance.Recovery.Command == "" {
+	if platform.isLinux() && code == "restore_quarantine" && guidance.Recovery.Command == "" {
 		guidance.Retryability, guidance.ReplayAllowed = mail.RetryObserveRequired, false
-		guidance.Recovery = linuxRestoreRecovery()
+		guidance.Recovery = platform.linuxRestoreRecovery()
 	}
 	if command == "update" {
 		result := data.UpdateResult
@@ -262,9 +266,9 @@ func newErrorData(command string, data responseData, err error) *errorData {
 	}
 }
 
-func linuxRestoreRecovery() mail.RecoveryGuidance {
+func (platform platformContract) linuxRestoreRecovery() mail.RecoveryGuidance {
 	command := "accounts.list"
-	if linuxMirrorAvailable {
+	if platform.mirror {
 		command = "doctor"
 	}
 	return mail.RecoveryGuidance{Action: mail.RecoveryInspect, Command: command, Args: []string{"--json"},
@@ -281,7 +285,11 @@ func draftInspectRecovery(ref string, includeFullView bool) mail.RecoveryGuidanc
 }
 
 func guidanceForResponse(command string, data responseData, err error) mail.OperationGuidance {
-	if guidance, ok := linuxAccountOperationGuidance(command, errorCode(err)); ok {
+	return nativePlatformContract().guidanceForResponse(command, data, err)
+}
+
+func (platform platformContract) guidanceForResponse(command string, data responseData, err error) mail.OperationGuidance {
+	if guidance, ok := platform.linuxAccountOperationGuidance(command, errorCode(err)); ok {
 		return guidance
 	}
 	guidance := mail.GuidanceForError(command, err)
@@ -404,8 +412,8 @@ func guidanceForResponse(command string, data responseData, err error) mail.Oper
 	return guidance
 }
 
-func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance, bool) {
-	if runtime.GOOS != "linux" {
+func (platform platformContract) linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance, bool) {
+	if !platform.isLinux() {
 		return mail.OperationGuidance{}, false
 	}
 	result := mail.OperationGuidance{Phase: mail.OperationPhaseValidation, EffectCertainty: mail.EffectNone,

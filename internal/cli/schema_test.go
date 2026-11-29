@@ -260,17 +260,28 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 			schema["constraints"] = combined
 		}
 	}
-	if _, projected := projectionTargetForCommand(id); projected {
-		schema["flags"] = projectionFieldMetadata(t, schema["flags"], "--fields")
+	var descriptions map[string]json.RawMessage
+	if overlay, exists := schema["linux_flag_descriptions"]; exists {
+		delete(schema, "linux_flag_descriptions")
+		if runtime.GOOS == "linux" {
+			if err := json.Unmarshal(overlay, &descriptions); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
+	projectionField := ""
+	if _, projected := projectionTargetForCommand(id); projected {
+		projectionField = "--fields"
+	}
+	schema["flags"] = projectionFieldMetadata(t, schema["flags"], projectionField, descriptions)
 	if id == "batch" {
 		var input map[string]json.RawMessage
 		if err := json.Unmarshal(schema["json_input"], &input); err != nil {
 			t.Fatal(err)
 		}
-		input["item_fields"] = projectionFieldMetadata(t, input["item_fields"], "fields")
+		input["item_fields"] = projectionFieldMetadata(t, input["item_fields"], "fields", nil)
 		if defaultsFields, exists := input["defaults_fields"]; exists {
-			input["defaults_fields"] = projectionFieldMetadata(t, defaultsFields, "fields")
+			input["defaults_fields"] = projectionFieldMetadata(t, defaultsFields, "fields", nil)
 		}
 		encoded, err := json.Marshal(input)
 		if err != nil {
@@ -285,7 +296,7 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 	return encoded
 }
 
-func projectionFieldMetadata(t *testing.T, source json.RawMessage, name string) json.RawMessage {
+func projectionFieldMetadata(t *testing.T, source json.RawMessage, name string, descriptions map[string]json.RawMessage) json.RawMessage {
 	t.Helper()
 	var fields []map[string]json.RawMessage
 	if err := json.Unmarshal(source, &fields); err != nil {
@@ -298,6 +309,9 @@ func projectionFieldMetadata(t *testing.T, source json.RawMessage, name string) 
 		}
 		if fieldName == name {
 			delete(field, "values")
+		}
+		if description, exists := descriptions[fieldName]; exists {
+			field["description"] = description
 		}
 	}
 	encoded, err := json.Marshal(fields)

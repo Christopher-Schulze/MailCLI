@@ -1527,6 +1527,7 @@ A shared version string does not establish artifact identity: HEAD, `origin/main
 1. `cmd/mailcli` owns process startup, resource finalization and process-level output routing.
    It creates one invocation-owned direct transport graph, injects it into the mail service and local store client, and closes the IMAP pool before the local store.
 2. `internal/cli` owns command parsing, validation, output selection, exit codes and confirmation policy.
+   Its platform contract selects command availability, parameter overlays, output fields and recovery publication from the OS, CPU and compiled mirror capability. The embedded parameter schemas are canonical. The same publication methods produce both platform manifests for contract verification.
 3. `internal/mail` owns typed use cases, filters, drafts, send claims, outcome semantics, and local filesystem I/O for drafts, claims, attachments, account bindings and advisory locks.
    Mail-store access and SMTP/IMAP operations go through the injected `Gateway` and `SendTransport` dependencies, whose adapters stay in `internal/mailstore` and `internal/transport`.
    It consumes the failure-classification predicates in `internal/transport/classification.go` and the transport-neutral `ServerMutationOutcome` vocabulary on `ServerMutationEvidence` instead of comparing transport codes; `internal/mailstore` maps wire results to that vocabulary.

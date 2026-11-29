@@ -12,7 +12,7 @@
       "name": "--live",
       "value_type": "boolean",
       "takes_value": false,
-      "description": "run live readiness checks"
+      "description": "run live Mail diagnostics"
     },
     {
       "name": "--diagnostics",
@@ -21,6 +21,7 @@
       "description": "include phase timings"
     }
   ],
+  "linux_flag_descriptions": {"--live": "run live readiness checks"},
   "linux_flags": [
     {"name":"--account","value_type":"ref","takes_value":true,"value_required":true,"description":"inspect one Linux account reference"},
     {"name":"--unlock-fd","value_type":"integer","takes_value":true,"value_required":true,"minimum":3,"description":"dedicated service vault identity descriptor for one live account probe"}

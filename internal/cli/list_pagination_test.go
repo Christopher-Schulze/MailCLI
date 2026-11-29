@@ -94,6 +94,7 @@ func seedLinuxPagingAccounts(t *testing.T, count int) (*accounts.Store, []accoun
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
 	paths, err := statepaths.Default()
 	if err != nil {
 		t.Fatal(err)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,6 +41,10 @@ func publishedCommandSchemaIDs() []string {
 }
 
 func loadCommandSchemas(files fs.FS, expectedIDs []string) (map[string]json.RawMessage, error) {
+	return nativePlatformContract().loadCommandSchemas(files, expectedIDs)
+}
+
+func (platform platformContract) loadCommandSchemas(files fs.FS, expectedIDs []string) (map[string]json.RawMessage, error) {
 	expected, err := expectedCommandSchemaIDs(expectedIDs)
 	if err != nil {
 		return nil, err
@@ -52,7 +55,7 @@ func loadCommandSchemas(files fs.FS, expectedIDs []string) (map[string]json.RawM
 	}
 	schemas := make(map[string]json.RawMessage, len(entries))
 	for _, entry := range entries {
-		id, schema, err := readEmbeddedCommandSchema(files, entry, expected)
+		id, schema, err := platform.readEmbeddedCommandSchema(files, entry, expected)
 		if err != nil {
 			return nil, err
 		}
@@ -84,7 +87,7 @@ func expectedCommandSchemaIDs(expectedIDs []string) (map[string]struct{}, error)
 	return expected, nil
 }
 
-func readEmbeddedCommandSchema(
+func (platform platformContract) readEmbeddedCommandSchema(
 	files fs.FS,
 	entry fs.DirEntry,
 	expected map[string]struct{},
@@ -107,9 +110,9 @@ func readEmbeddedCommandSchema(
 	}
 	switch {
 	case commandID == "send.setup":
-		compact, err = schemaWithLinuxFlags(compact, runtime.GOOS == "linux")
+		compact, err = schemaWithLinuxFlags(compact, platform.isLinux(), platform.isLinux())
 	case commandID == "accounts.setup", commandID == "sync", commandID == "messages.new", commandID == "doctor", linuxReadCommand(commandID), linuxMailboxMutation(commandID), linuxDraftSendCommand(commandID):
-		compact, err = schemaWithLinuxFlags(compact, linuxMirrorAvailable)
+		compact, err = schemaWithLinuxFlags(compact, platform.mirror, platform.isLinux())
 	}
 	if err != nil {
 		return "", nil, invalidEmbeddedCommandSchema(path, err)
@@ -121,31 +124,72 @@ func readEmbeddedCommandSchema(
 	return commandID, schema, nil
 }
 
-func schemaWithLinuxFlags(source json.RawMessage, includeLinux bool) (json.RawMessage, error) {
+func schemaWithLinuxFlags(source json.RawMessage, includeLinuxFlags, includeLinuxDescriptions bool) (json.RawMessage, error) {
 	var parameters struct {
-		ID               string            `json:"id"`
-		Version          int               `json:"version"`
-		Flags            []json.RawMessage `json:"flags"`
-		Positional       json.RawMessage   `json:"positional_arguments"`
-		JSONInput        json.RawMessage   `json:"json_input,omitempty"`
-		Constraints      []json.RawMessage `json:"constraints"`
-		LinuxFlags       []json.RawMessage `json:"linux_flags,omitempty"`
-		LinuxConstraints []json.RawMessage `json:"linux_constraints,omitempty"`
+		ID                    string            `json:"id"`
+		Version               int               `json:"version"`
+		Flags                 []json.RawMessage `json:"flags"`
+		Positional            json.RawMessage   `json:"positional_arguments"`
+		JSONInput             json.RawMessage   `json:"json_input,omitempty"`
+		Constraints           []json.RawMessage `json:"constraints"`
+		LinuxFlags            []json.RawMessage `json:"linux_flags,omitempty"`
+		LinuxConstraints      []json.RawMessage `json:"linux_constraints,omitempty"`
+		LinuxFlagDescriptions map[string]string `json:"linux_flag_descriptions,omitempty"`
 	}
 	if err := json.Unmarshal(source, &parameters); err != nil {
 		return nil, err
 	}
-	if includeLinux {
+	if includeLinuxFlags {
 		parameters.Flags = append(parameters.Flags, parameters.LinuxFlags...)
 		parameters.Constraints = append(parameters.Constraints, parameters.LinuxConstraints...)
 	}
+	if includeLinuxDescriptions {
+		for flag, description := range parameters.LinuxFlagDescriptions {
+			if err := overrideFlagDescription(parameters.Flags, flag, description); err != nil {
+				return nil, err
+			}
+		}
+	}
 	parameters.LinuxFlags = nil
 	parameters.LinuxConstraints = nil
+	parameters.LinuxFlagDescriptions = nil
 	encoded, err := json.Marshal(parameters)
 	if err != nil {
 		return nil, err
 	}
 	return normalizeSchemaJSON(encoded)
+}
+
+// overrideFlagDescription retains the canonical flag property order and all other attributes.
+func overrideFlagDescription(flags []json.RawMessage, name, description string) error {
+	for index, raw := range flags {
+		var flag struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		}
+		if err := json.Unmarshal(raw, &flag); err != nil {
+			return err
+		}
+		if flag.Name != name {
+			continue
+		}
+		old, err := json.Marshal(flag.Description)
+		if err != nil {
+			return err
+		}
+		replacement, err := json.Marshal(description)
+		if err != nil {
+			return err
+		}
+		key := []byte(`"description":`)
+		existing := append(bytes.Clone(key), old...)
+		if !bytes.Contains(raw, existing) {
+			return fmt.Errorf("flag %s has no canonical description", name)
+		}
+		flags[index] = bytes.Replace(raw, existing, append(key, replacement...), 1)
+		return nil
+	}
+	return fmt.Errorf("platform description names missing flag %s", name)
 }
 
 func schemaFileIdentity(entry fs.DirEntry) (string, string, error) {
@@ -217,6 +261,10 @@ func checkedSchemaForCommand(id string) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	return schemaFromCatalog(schemas, id)
+}
+
+func schemaFromCatalog(schemas map[string]json.RawMessage, id string) (json.RawMessage, error) {
 	schema, exists := schemas[id]
 	if !exists {
 		return nil, invalidEmbeddedCommandSchema("schemas/"+id+".json", fmt.Errorf("schema is not in the published inventory"))

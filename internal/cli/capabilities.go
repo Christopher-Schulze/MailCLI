@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -205,7 +204,15 @@ func imapOperationsWithConcurrency(
 }
 
 func capabilities() (capabilityManifest, error) {
-	commands, err := publishedCommandCapabilities()
+	schemas, err := embeddedCommandSchemaCatalog()
+	if err != nil {
+		return capabilityManifest{}, err
+	}
+	return nativePlatformContract().capabilities(schemas)
+}
+
+func (platform platformContract) capabilities(schemas map[string]json.RawMessage) (capabilityManifest, error) {
+	commands, err := platform.publishedCommandCapabilities(schemas)
 	if err != nil {
 		return capabilityManifest{}, err
 	}
@@ -246,10 +253,10 @@ func capabilities() (capabilityManifest, error) {
 		RequireCompleteFlag:               "--require-complete",
 		RequireCompleteIncompleteExitCode: syncCheckIncompleteExitCode,
 	}
-	if runtime.GOOS == "linux" {
+	if platform.isLinux() {
 		limits := capabilityLimits{
-			Platform: runtime.GOOS, Architecture: runtime.GOARCH,
-			OwnsMailIndex: linuxMirrorAvailable, OutputProjection: projection,
+			Platform: platform.operatingSystem, Architecture: platform.architecture,
+			OwnsMailIndex: platform.mirror, OutputProjection: projection,
 			MaximumPageSize: mail.MaximumPageLimit, MaximumDraftInputBytes: maximumDraftInputBytes,
 			MaximumDraftSubjectBytes: mail.MaximumDraftSubjectBytes, MaximumDraftBodyBytes: mail.MaximumDraftBodyBytes,
 			MaximumDraftRecipients: mail.MaximumDraftRecipients, MaximumDraftAttachments: mail.MaximumDraftAttachments,
@@ -262,7 +269,7 @@ func capabilities() (capabilityManifest, error) {
 			},
 		}
 		var linuxCheckPolicy *syncCheckPolicy
-		if linuxMirrorAvailable {
+		if platform.mirror {
 			linuxCheckPolicy = checkPolicy
 			limits.MutationTransport = "imap"
 			limits.SendTransport = "smtp"
@@ -493,7 +500,7 @@ func runCapabilityErrors(spec string, selectors repeatableStringFlag, otherView 
 		}
 	}
 	catalog := errorCatalog()
-	if runtime.GOOS == "linux" {
+	if nativePlatformContract().isLinux() {
 		commands, err := publishedCommandCapabilities()
 		if err != nil {
 			return failCommand("capabilities", jsonOutput, err, stdout, stderr)

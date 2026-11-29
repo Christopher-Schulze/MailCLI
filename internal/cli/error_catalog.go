@@ -2,7 +2,6 @@ package cli
 
 import (
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -37,24 +36,24 @@ type errorCatalogEntry struct {
 	Guidance []errorCatalogGuidance `json:"guidance"`
 }
 
-var errorCatalog = sync.OnceValue(buildErrorCatalog)
+var errorCatalog = sync.OnceValue(func() []errorCatalogEntry { return nativePlatformContract().buildErrorCatalog() })
 
-func buildErrorCatalog() []errorCatalogEntry {
+func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {
 	allCommands := make([]string, 0, len(commandContracts))
 	var linuxReadCommands []string
 	for _, contract := range commandContracts {
-		if commandIsPublished(contract) {
+		if contract.published && platform.commandAvailable(contract) {
 			allCommands = append(allCommands, contract.ID)
-			if linuxMirrorAvailable && (contract.ID == "messages.effect" || linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)) {
+			if platform.mirror && (contract.ID == "messages.effect" || linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)) {
 				linuxReadCommands = append(linuxReadCommands, contract.ID)
 			}
 		}
 	}
 	definitions := errorCodeDefinitions
-	if runtime.GOOS == "linux" {
+	if platform.isLinux() {
 		definitions = append(slices.Clone(definitions), linuxAccountErrorDefinitions...)
 	}
-	if linuxMirrorAvailable {
+	if platform.mirror {
 		definitions = append(definitions, linuxMirrorErrorDefinitions...)
 	}
 	entries := make([]errorCatalogEntry, 0, len(definitions))
@@ -63,7 +62,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 		commands := definition.Commands
 		if slices.Equal(commands, errorScopeAll) {
 			commands = allCommands
-		} else if runtime.GOOS == "linux" {
+		} else if platform.isLinux() {
 			commands = slices.Clone(commands)
 			switch definition.Code {
 			case "account_disabled":
@@ -86,7 +85,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, "vault.unlock", "vault.lock", "vault.generate-service-key")
 				}
 			}
-			if linuxMirrorAvailable {
+			if platform.mirror {
 				switch definition.Code {
 				case "not_found", "invalid_reference", "stale_reference", "account_not_found", "imap_account_busy",
 					"imap_flags_outcome_unknown", "imap_flags_partial", "imap_copy_outcome_unknown", "imap_move_outcome_unknown":
@@ -146,7 +145,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 		}
 		entry := errorCatalogEntry{Code: definition.Code, Meaning: definition.Meaning, Commands: commands}
 		for _, command := range commands {
-			guidance := classifyCatalogCode(command, definition.Code)
+			guidance := platform.classifyCatalogCode(command, definition.Code)
 			index := slices.IndexFunc(entry.Guidance, func(existing errorCatalogGuidance) bool {
 				return sameCatalogGuidance(existing, guidance)
 			})
@@ -158,19 +157,19 @@ func buildErrorCatalog() []errorCatalogEntry {
 		}
 		entries = append(entries, entry)
 	}
-	if runtime.GOOS == "linux" {
+	if platform.isLinux() {
 		slices.SortFunc(entries, func(left, right errorCatalogEntry) int { return strings.Compare(left.Code, right.Code) })
 	}
 	return entries
 }
 
-func classifyCatalogCode(command, code string) errorCatalogGuidance {
-	failure := newErrorData(command, responseData{}, &mail.OperationError{Code: code, Message: code})
+func (platform platformContract) classifyCatalogCode(command, code string) errorCatalogGuidance {
+	failure := platform.newErrorData(command, responseData{}, &mail.OperationError{Code: code, Message: code})
 	guidance := *failure.Guidance
 	return errorCatalogGuidance{
 		Commands: []string{command}, Phase: guidance.Phase, EffectCertainty: guidance.EffectCertainty,
 		Retryability: guidance.Retryability, ReplayAllowed: guidance.ReplayAllowed,
-		Next: failureNextAction(failure, nil).Do, Recovery: catalogRecovery(command, code),
+		Next: platform.failureNextAction(failure, nil).Do, Recovery: platform.catalogRecovery(command, code),
 	}
 }
 
@@ -187,17 +186,17 @@ var (
 	setupObservedCodes  = []string{"operation_failed", "operation_timeout", "finalization_failed"}
 )
 
-func catalogRecovery(command, code string) *errorCatalogRecovery {
+func (platform platformContract) catalogRecovery(command, code string) *errorCatalogRecovery {
 	fromRuntime := func(recovery mail.RecoveryGuidance) *errorCatalogRecovery {
 		return &errorCatalogRecovery{Action: recovery.Action, Command: recovery.Command, Args: recovery.Args}
 	}
-	if guidance, ok := linuxAccountOperationGuidance(command, code); ok && guidance.Recovery.Command != "" {
+	if guidance, ok := platform.linuxAccountOperationGuidance(command, code); ok && guidance.Recovery.Command != "" {
 		return fromRuntime(guidance.Recovery)
 	}
 	switch {
-	case runtime.GOOS == "linux" && code == "restore_quarantine":
-		return fromRuntime(linuxRestoreRecovery())
-	case linuxMirrorAvailable && command == "messages.effect" && slices.Contains([]string{
+	case platform.isLinux() && code == "restore_quarantine":
+		return fromRuntime(platform.linuxRestoreRecovery())
+	case platform.mirror && command == "messages.effect" && slices.Contains([]string{
 		"imap_flags_partial", "imap_flags_outcome_unknown", "imap_copy_outcome_unknown", "imap_move_outcome_unknown",
 	}, code):
 		return fromRuntime(mail.MailboxEffectRecovery("ACCOUNT_REF", "OPERATION_ID"))
@@ -223,12 +222,16 @@ func sameCatalogGuidance(left, right errorCatalogGuidance) bool {
 // errorCatalogFor returns the entries whose commands intersect the selected
 // commands, restricted to those commands.
 func errorCatalogFor(commands []commandCapability) []errorCatalogEntry {
+	return selectCatalogErrors(commands, errorCatalog())
+}
+
+func selectCatalogErrors(commands []commandCapability, catalog []errorCatalogEntry) []errorCatalogEntry {
 	selected := make(map[string]bool, len(commands))
 	for _, command := range commands {
 		selected[command.ID] = true
 	}
 	var entries []errorCatalogEntry
-	for _, entry := range errorCatalog() {
+	for _, entry := range catalog {
 		scoped := errorCatalogEntry{Code: entry.Code, Meaning: entry.Meaning}
 		for _, command := range entry.Commands {
 			if selected[command] {

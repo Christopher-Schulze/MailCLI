@@ -58,13 +58,13 @@ func ReadDraftSourceDependencies(ctx context.Context, directory string) (_ Draft
 		if err != nil {
 			return dependencies, err
 		}
-		if document.Draft.Ref != ref {
+		if document.Ref != ref {
 			return dependencies, errors.New("draft reference does not match its file")
 		}
-		if document.Draft.SourceRef != "" {
-			dependencies.SourceRefs = append(dependencies.SourceRefs, document.Draft.SourceRef)
+		if document.SourceRef != "" {
+			dependencies.SourceRefs = append(dependencies.SourceRefs, document.SourceRef)
 		}
-		for _, attachment := range document.Draft.Attachments {
+		for _, attachment := range document.Attachments {
 			dependencies.AttachmentSums = append(dependencies.AttachmentSums, attachment.SHA256)
 		}
 	}

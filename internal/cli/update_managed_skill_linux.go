@@ -361,8 +361,8 @@ func managedSkillDigest(directory, stage string) (string, error) {
 			return err
 		}
 		if len(entries) >= maximumExtractedFileCount || strings.IndexFunc(name, func(value rune) bool {
-			return !(value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' ||
-				value >= '0' && value <= '9' || strings.ContainsRune("_./-", value))
+			return (value < 'a' || value > 'z') && (value < 'A' || value > 'Z') &&
+				(value < '0' || value > '9') && !strings.ContainsRune("_./-", value)
 		}) >= 0 {
 			return privatefile.ErrUnsafe
 		}

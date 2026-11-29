@@ -8,7 +8,7 @@
       "takes_value": true,
       "value_required": true,
       "repeatable": true,
-      "description": "source draft message reference to copy into a local review draft"
+      "description": "Mail.app draft message ref"
     },
     {
       "name": "--json",
@@ -63,6 +63,7 @@
       "description": "dedicated descriptor holding the service vault identity for an online read"
     }
   ],
+  "linux_flag_descriptions": {"--ref": "source draft message reference to copy into a local review draft"},
   "positional_arguments": [
     "REF"
   ],

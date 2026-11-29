@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"runtime"
 	"slices"
 	"strings"
@@ -71,16 +72,20 @@ func commandIsPublished(contract commandContract) bool {
 }
 
 func commandAvailable(contract commandContract) bool {
+	return nativePlatformContract().commandAvailable(contract)
+}
+
+func (platform platformContract) commandAvailable(contract commandContract) bool {
 	if contract.ID == "messages.effect" || contract.ID == "restore.begin" {
-		return linuxMirrorAvailable
+		return platform.mirror
 	}
-	if runtime.GOOS != "linux" {
+	if !platform.isLinux() {
 		return !contract.linuxOnly
 	}
 	return contract.linuxOnly || contract.ID == "accounts.list" || contract.ID == "capabilities" || contract.ID == "version" ||
-		contract.ID == "send.setup" || linuxLocalDraftCommand(contract.ID) || (linuxMirrorAvailable && (contract.ID == "sync" ||
+		contract.ID == "send.setup" || linuxLocalDraftCommand(contract.ID) || (platform.mirror && (contract.ID == "sync" ||
 		contract.ID == "messages.new" || contract.ID == "doctor" ||
-		contract.ID == "update" && supportsLinuxUpdateArchitecture(runtime.GOARCH) || linuxReadCommand(contract.ID) ||
+		contract.ID == "update" && supportsLinuxUpdateArchitecture(platform.architecture) || linuxReadCommand(contract.ID) ||
 		linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)))
 }
 
@@ -97,15 +102,19 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 	if err != nil {
 		return commandCapability{}, err
 	}
+	return nativePlatformContract().commandCapabilityFor(contract, schema), nil
+}
+
+func (platform platformContract) commandCapabilityFor(contract commandContract, schema json.RawMessage) commandCapability {
 	audience := contract.audience
 	if audience == "" {
 		audience = commandAudienceAgent
 	}
-	if runtime.GOOS == "linux" && contract.ID == "accounts.list" {
+	if platform.isLinux() && contract.ID == "accounts.list" {
 		contract.storeDependency, contract.dependencies, contract.limitRefs = "account-config", nil, nil
 		contract.resultStates = []string{"complete"}
 	}
-	if runtime.GOOS == "linux" && contract.ID == "send.setup" {
+	if platform.isLinux() && contract.ID == "send.setup" {
 		contract.effectClass, contract.storeDependency, contract.limitRefs = "local-write", "account-config", nil
 		contract.dependencies = []commandDependency{
 			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways},
@@ -113,7 +122,7 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPCredentialWritten},
 		}
 	}
-	if linuxMirrorAvailable && (contract.ID == "sync" || contract.ID == "messages.new") {
+	if platform.mirror && (contract.ID == "sync" || contract.ID == "messages.new") {
 		contract.storeDependency = "linux-mail-store"
 		contract.dependencies = []commandDependency{
 			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways},
@@ -132,7 +141,7 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline,
 		})
 	}
-	if linuxMirrorAvailable && contract.ID == "doctor" {
+	if platform.mirror && contract.ID == "doctor" {
 		contract.storeDependency = "account-config+linux-mail-store+draft-store"
 		contract.dependencies = []commandDependency{
 			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfDoctorLive},
@@ -141,13 +150,13 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
 		}
 	}
-	if linuxMirrorAvailable && contract.ID == "accounts.setup" {
+	if platform.mirror && contract.ID == "accounts.setup" {
 		contract.resultStates = append(slices.Clone(contract.resultStates), "restored_resumed")
 		contract.dependencies = append(slices.Clone(contract.dependencies), commandDependency{
 			Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline,
 		})
 	}
-	if linuxMirrorAvailable && linuxMailboxMutation(contract.ID) {
+	if platform.mirror && linuxMailboxMutation(contract.ID) {
 		contract.storeDependency = "linux-mail-store"
 		contract.limitRefs = []string{"mutation_transport", "imap_connections_per_account", "maximum_imap_connections_per_account"}
 		contract.dependencies = []commandDependency{
@@ -156,7 +165,7 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
 		}
 	}
-	if linuxMirrorAvailable && linuxDraftSendCommand(contract.ID) {
+	if platform.mirror && linuxDraftSendCommand(contract.ID) {
 		contract.storeDependency = "draft-store+account-config"
 		contract.limitRefs = []string{"send_transport", "raw_mime_send", "maximum_draft_recipients", "maximum_draft_attachments",
 			"maximum_draft_attachment_bytes", "imap_connections_per_account", "maximum_imap_connections_per_account"}
@@ -176,7 +185,7 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 			})
 		}
 	}
-	if linuxMirrorAvailable && linuxReadCommand(contract.ID) {
+	if platform.mirror && linuxReadCommand(contract.ID) {
 		contract.storeDependency = "linux-mail-store"
 		contract.dependencies = nil
 		switch contract.ID {
@@ -218,7 +227,7 @@ func commandCapabilityFor(contract commandContract) (commandCapability, error) {
 		Dependencies:    capabilityDependencyList(contract.dependencies),
 		ResultStates:    slices.Clone(contract.resultStates),
 		LimitRefs:       commandLimitReferences(contract),
-	}, nil
+	}
 }
 
 func capabilityDependencyList(dependencies []commandDependency) []commandDependency {
@@ -872,16 +881,24 @@ func commandRootContracts() []commandContract {
 }
 
 func publishedCommandCapabilities() ([]commandCapability, error) {
+	schemas, err := embeddedCommandSchemaCatalog()
+	if err != nil {
+		return nil, err
+	}
+	return nativePlatformContract().publishedCommandCapabilities(schemas)
+}
+
+func (platform platformContract) publishedCommandCapabilities(schemas map[string]json.RawMessage) ([]commandCapability, error) {
 	commands := make([]commandCapability, 0, len(commandContracts))
 	for _, contract := range commandContracts {
-		if !commandIsPublished(contract) {
+		if !contract.published || !platform.commandAvailable(contract) {
 			continue
 		}
-		capability, err := commandCapabilityFor(contract)
+		schema, err := schemaFromCatalog(schemas, contract.ID)
 		if err != nil {
 			return nil, err
 		}
-		commands = append(commands, capability)
+		commands = append(commands, platform.commandCapabilityFor(contract, schema))
 	}
 	return commands, nil
 }

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"runtime"
 	"strings"
 
 	"mailcli/internal/mail"
@@ -50,6 +49,10 @@ func envelopeNextAction(value envelope) *nextAction {
 }
 
 func failureNextAction(failure *errorData, previous *nextAction) *nextAction {
+	return nativePlatformContract().failureNextAction(failure, previous)
+}
+
+func (platform platformContract) failureNextAction(failure *errorData, previous *nextAction) *nextAction {
 	if failure == nil || failure.Guidance == nil {
 		return &nextAction{Do: "check_state", Why: "Recovery evidence is missing; inspect the state without replaying the operation."}
 	}
@@ -60,13 +63,13 @@ func failureNextAction(failure *errorData, previous *nextAction) *nextAction {
 	case guidance.EffectCertainty != mail.EffectNone:
 	case canceled:
 		next.Do, next.Why = "stop", "The caller canceled the operation; do not restart it automatically."
-	case runtime.GOOS == "linux" && failure.Code == "restore_quarantine":
+	case platform.isLinux() && failure.Code == "restore_quarantine":
 	case guidance.Retryability == mail.RetryTerminal:
 		next.Do, next.Why = "stop", boundedWhy("Stop: ", failure.Message)
 		if why, found := terminalWhy[failure.Code]; found {
 			next.Why = why
 		}
-		if runtime.GOOS == "linux" && failure.Code == "update_unsupported_platform" {
+		if platform.isLinux() && failure.Code == "update_unsupported_platform" {
 			next.Why = "Self-update requires a native Linux build for amd64 or arm64."
 		}
 	case failure.environmentRepair || environmentFailure(failure.Code) || (previous != nil && previous.Do == "ask_user"):
@@ -74,7 +77,7 @@ func failureNextAction(failure *errorData, previous *nextAction) *nextAction {
 		if why, found := environmentRepairWhy[failure.Code]; found {
 			next.Why = why
 		}
-		if runtime.GOOS == "linux" {
+		if platform.isLinux() {
 			if why, found := linuxRepairInstructions[failure.Code]; found {
 				next.Why = why
 			}

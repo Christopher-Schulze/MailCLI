@@ -249,11 +249,12 @@ func inheritedCredentialFixture(t *testing.T, source, content string) *os.File {
 			}
 		}
 		mode := unix.O_RDONLY
-		if source == "write-only" {
+		switch source {
+		case "write-only":
 			mode = unix.O_WRONLY
-		} else if source == "path" {
+		case "path":
 			mode = unix.O_PATH
-		} else if source == "control" {
+		case "control":
 			mode = unix.O_ACCMODE
 		}
 		file, err = os.OpenFile(path, mode, 0)
