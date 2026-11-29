@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ func TestLinuxMirrorWatchOwnsAccountAndRecoversIdleHints(t *testing.T) {
 	fixture.watching = idle
 	fixture.mu.Unlock()
 	first := startLinuxFixtureWatch(t, root, account)
+	awaitLinuxWatchFixture(t, first, first.stderr.live)
 	awaitLinuxWatchFixture(t, first, idle.idleReady)
 	second := startLinuxFixtureWatch(t, root, account)
 	timer := time.NewTimer(2200 * time.Millisecond)
@@ -65,6 +67,85 @@ func TestLinuxMirrorWatchOwnsAccountAndRecoversIdleHints(t *testing.T) {
 		t.Fatalf("foreground watch did not retain both observations after SIGTERM: %+v", completed.Data.SyncResult)
 	}
 	run(0, nil, "sync", "--account", account)
+}
+
+func TestLinuxMirrorWatchDrainsIndexAndRespectsIdleSelection(t *testing.T) {
+	root, fixture, _, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	paths := statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli")}
+	profiles := accounts.NewStore(paths)
+	catalog, err := profiles.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := mailref.DecodeAccount(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(identity.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.MailboxPolicy.Exclude = []string{"INBOX"}
+	if _, err := profiles.Upsert(t.Context(), profile, profile.Revision); err != nil {
+		t.Fatal(err)
+	}
+	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1), idleBox: "Sent"}
+	fixture.mu.Lock()
+	fixture.watching = idle
+	box := fixture.boxes["Sent"]
+	for range 70 {
+		box.modseq++
+		box.messages = append(box.messages, mirrorFixtureMail("Sent", box.next, box.modseq))
+		box.next++
+	}
+	fixture.mu.Unlock()
+	watch := startLinuxFixtureWatch(t, root, account)
+	awaitLinuxWatchFixture(t, watch, watch.stderr.live)
+	awaitLinuxWatchFixture(t, watch, idle.idleReady)
+	result := stopLinuxFixtureWatch(t, watch)
+	if report := result.Data.SyncResult; report == nil || len(report.Watch) != 1 || report.Watch[0].CompletedPasses < 2 {
+		t.Fatalf("watch went idle before completing the bounded index backlog: %+v", report)
+	}
+}
+
+func TestLinuxMirrorWatchReconcilesWithoutAnIdleHint(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_WATCH_NO_HINT") != "1" {
+		t.Skip("requires the five-minute native watcher integration run")
+	}
+	root, fixture, run, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1), timeout: 6 * time.Minute}
+	fixture.mu.Lock()
+	fixture.watching = idle
+	fixture.mu.Unlock()
+	watch := startLinuxFixtureWatchWithLimit(t, root, account, 6*time.Minute)
+	awaitLinuxWatchFixture(t, watch, idle.idleReady)
+	started := time.Now()
+	fixture.mu.Lock()
+	box := fixture.boxes["INBOX"]
+	box.modseq++
+	box.messages = append(box.messages, mirrorFixtureMail("INBOX", box.next, box.modseq))
+	box.next++
+	fixture.mu.Unlock()
+	deadline := time.NewTimer(5*time.Minute + 20*time.Second)
+	defer deadline.Stop()
+	select {
+	case <-idle.idleReady:
+	case err := <-watch.done:
+		t.Fatalf("watch exited before the fallback inventory: %v", err)
+	case <-deadline.C:
+		t.Fatal("watch omitted its normal no-hint inventory")
+	}
+	if elapsed := time.Since(started); elapsed < 5*time.Minute-2*time.Second {
+		t.Fatalf("watch performed a retry before its fallback timer: %v", elapsed)
+	}
+	pageData := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
+	var page mail.MessagePage
+	if pageData == nil || json.Unmarshal(*pageData, &page) != nil || len(page.Messages) != 9 {
+		t.Fatal("the fallback inventory did not publish new mail")
+	}
+	stopLinuxFixtureWatch(t, watch)
 }
 
 func TestLinuxMirrorWatchStopsAuthenticationAfterRejection(t *testing.T) {
@@ -105,6 +186,74 @@ func TestLinuxMirrorWatchStopsAuthenticationAfterRejection(t *testing.T) {
 	if logins != 1 || result.Data.SyncResult == nil || len(result.Data.SyncResult.Watch) != 1 ||
 		result.Data.SyncResult.Watch[0].Code != "imap_auth_failed" || result.Data.SyncResult.Watch[0].State != "blocked" {
 		t.Fatalf("revoked credential was replayed or misclassified: %d, %+v", logins, result.Data.SyncResult)
+	}
+}
+
+func TestLinuxMirrorWatchRetiresRotatedProfiles(t *testing.T) {
+	root, fixture, _, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	identity, err := mailref.DecodeAccount(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles := accounts.NewStore(statepaths.Paths{
+		Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli"),
+	})
+	catalog, err := profiles.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(identity.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1)}
+	fixture.mu.Lock()
+	fixture.watching = idle
+	fixture.mu.Unlock()
+	watch := startLinuxFixtureWatch(t, root, account)
+	awaitLinuxWatchFixture(t, watch, idle.idleReady)
+	for revision := range 3 {
+		profile.DisplayName = fmt.Sprintf("live profile %d", revision)
+		profile, err = profiles.Upsert(t.Context(), profile, profile.Revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle.idleChange <- struct{}{}
+		awaitLinuxWatchFixture(t, watch, idle.idleReady)
+		deadline := time.Now().Add(time.Second)
+		for {
+			fixture.mu.Lock()
+			logins, active := idle.logins, fixture.active
+			fixture.mu.Unlock()
+			if logins == revision+2 && active == 1 {
+				break
+			}
+			if logins > revision+2 || time.Now().After(deadline) {
+				t.Fatalf("rotation %d retained obsolete sessions: %d authentications, %d active sockets", revision, logins, active)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	stopLinuxFixtureWatch(t, watch)
+}
+
+func TestLinuxMirrorWatchReportsUnusableStoreOnStartup(t *testing.T) {
+	root, fixture, run, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	database := filepath.Join(root, "data", "mailcli", "mirror", "mail.sqlite3")
+	if err := os.Chmod(database, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixture.mu.Lock()
+	before := fixture.connections
+	fixture.mu.Unlock()
+	value := run(1, nil, "sync", "--watch", "--account", account)
+	fixture.mu.Lock()
+	after := fixture.connections
+	fixture.mu.Unlock()
+	if value.Error == nil || value.Error.Code != "linux_mail_store_unavailable" || before != after {
+		t.Fatalf("fatal startup did not report the store before authentication: %+v, connections %d -> %d", value.Error, before, after)
 	}
 }
 
@@ -302,6 +451,7 @@ func TestLinuxMirrorWatchUsesSystemdSupervisorCredentials(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		parameters := []string{"--user", "--wait", "--pipe", "--collect", "--quiet", "--unit=" + unit,
 			"--property=LoadCredential=fixture-vault-identity:" + key,
+			"--property=TimeoutStopSec=5s",
 			"--property=UnsetEnvironment=DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS"}
 		for _, value := range environment {
 			parameters = append(parameters, "--setenv="+value)
@@ -319,8 +469,12 @@ func TestLinuxMirrorWatchUsesSystemdSupervisorCredentials(t *testing.T) {
 			_ = stop()
 		})
 		awaitLinuxWatchFixture(t, watch, idle.idleReady)
+		started := time.Now()
 		if result := stopLinuxFixtureWatch(t, watch); result.Data.SyncResult == nil || !result.Data.SyncResult.Triggered {
 			t.Fatal("supervised watch could not unlock and synchronize after service restart")
+		}
+		if elapsed := time.Since(started); elapsed >= 5*time.Second {
+			t.Fatalf("supervised watcher exceeded its documented stop budget: %v", elapsed)
 		}
 	}
 }
@@ -438,14 +592,37 @@ func linuxFixtureAccountRef(t *testing.T, reference string) string {
 type linuxFixtureWatchProcess struct {
 	process *exec.Cmd
 	output  bytes.Buffer
-	stderr  bytes.Buffer
+	stderr  linuxFixtureWatchDiagnostics
 	done    chan error
 	stop    func() error
 }
 
+type linuxFixtureWatchDiagnostics struct {
+	buffer bytes.Buffer
+	live   chan struct{}
+	once   sync.Once
+}
+
+func (diagnostics *linuxFixtureWatchDiagnostics) String() string {
+	return diagnostics.buffer.String()
+}
+
+func (diagnostics *linuxFixtureWatchDiagnostics) Write(payload []byte) (int, error) {
+	count, err := diagnostics.buffer.Write(payload)
+	if bytes.Contains(diagnostics.buffer.Bytes(), []byte("state=watching")) {
+		diagnostics.once.Do(func() { close(diagnostics.live) })
+	}
+	return count, err
+}
+
 func startLinuxFixtureWatch(t *testing.T, root, account string) *linuxFixtureWatchProcess {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	return startLinuxFixtureWatchWithLimit(t, root, account, 45*time.Second)
+}
+
+func startLinuxFixtureWatchWithLimit(t *testing.T, root, account string, limit time.Duration) *linuxFixtureWatchProcess {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	binary, args, environment := linuxFixtureWatchInvocation(t, root, account)
 	process := exec.CommandContext(ctx, binary, args...)
 	process.Env = append(slices.DeleteFunc(os.Environ(), func(value string) bool {
@@ -475,7 +652,8 @@ func linuxFixtureWatchInvocation(t *testing.T, root, account string) (string, []
 
 func startLinuxFixtureWatchProcess(t *testing.T, process *exec.Cmd, cancel context.CancelFunc, stop func() error) *linuxFixtureWatchProcess {
 	t.Helper()
-	watch := &linuxFixtureWatchProcess{process: process, done: make(chan error, 1), stop: stop}
+	watch := &linuxFixtureWatchProcess{process: process, done: make(chan error, 1), stop: stop,
+		stderr: linuxFixtureWatchDiagnostics{live: make(chan struct{})}}
 	process.Stdout, process.Stderr = &watch.output, &watch.stderr
 	if err := process.Start(); err != nil {
 		cancel()

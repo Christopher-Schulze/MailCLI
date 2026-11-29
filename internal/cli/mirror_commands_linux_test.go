@@ -752,6 +752,7 @@ type linuxMirrorFixture struct {
 	uidProbes    int
 	flagWindows  int
 	connections  int
+	active       int
 	truncateNext bool
 	partialList  bool
 	pause        *mirrorFixturePause
@@ -774,6 +775,8 @@ type mirrorFixtureSending struct {
 type mirrorFixtureWatch struct {
 	idleReady  chan struct{}
 	idleChange chan struct{}
+	idleBox    string
+	timeout    time.Duration
 	logins     int
 	authReject bool
 	listFails  int
@@ -844,10 +847,16 @@ func newLinuxMirrorFixture(t *testing.T, root string, qresync bool) (*linuxMirro
 			// A previous subprocess can leave a LOGOUT command in flight.
 			fixture.mu.Lock()
 			fixture.connections++
+			fixture.active++
 			fixture.mu.Unlock()
 			sessions.Add(1)
 			go func() {
 				defer sessions.Done()
+				defer func() {
+					fixture.mu.Lock()
+					fixture.active--
+					fixture.mu.Unlock()
+				}()
 				if err := fixture.serve(connection); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EPIPE) &&
 					!errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, errFixtureInterruptedRaw) {
 					t.Error(err)
@@ -901,7 +910,13 @@ var errFixtureInterruptedRaw = errors.New("controlled interruption during raw li
 
 func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) {
 	defer func() { resultErr = errors.Join(resultErr, connection.Close()) }()
-	if err := connection.SetDeadline(time.Now().Add(2 * time.Minute)); err != nil {
+	timeout := 2 * time.Minute
+	fixture.mu.Lock()
+	if fixture.watching != nil && fixture.watching.timeout != 0 {
+		timeout = fixture.watching.timeout
+	}
+	fixture.mu.Unlock()
+	if err := connection.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
 	reader, writer := bufio.NewReader(connection), bufio.NewWriter(connection)
@@ -1093,8 +1108,15 @@ func (fixture *linuxMirrorFixture) serveMirrorIdle(reader *bufio.Reader, writer 
 	fixture.mu.Lock()
 	watch := fixture.watching
 	fixture.mu.Unlock()
-	if watch == nil || watch.idleReady == nil || selected != "INBOX" {
+	if watch == nil || watch.idleReady == nil {
 		return errors.New("unexpected fixture IMAP IDLE")
+	}
+	box := watch.idleBox
+	if box == "" {
+		box = "INBOX"
+	}
+	if selected != box {
+		return fmt.Errorf("fixture selected %q for IDLE instead of %q", selected, box)
 	}
 	if _, err := fmt.Fprint(writer, "+ fixture idle\r\n"); err != nil {
 		return err
@@ -1118,7 +1140,7 @@ func (fixture *linuxMirrorFixture) serveMirrorIdle(reader *bufio.Reader, writer 
 	case err := <-results:
 		return err
 	case <-watch.idleChange:
-		count := len(fixture.snapshot("INBOX").messages)
+		count := len(fixture.snapshot(box).messages)
 		if _, err := fmt.Fprintf(writer, "* %d EXISTS\r\n", count); err != nil {
 			return err
 		}

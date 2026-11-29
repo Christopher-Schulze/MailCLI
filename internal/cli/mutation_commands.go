@@ -267,6 +267,9 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	}
 	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput, indexOnly: indexOnly, rebuildIndex: rebuildIndex, connections: connections}
 	if watch {
+		if buffered, ok := stderr.(*commandDiagnosticBuffer); ok {
+			stderr = buffered.processOutput
+		}
 		result, err := platformSyncWatch(ctx, *accountRef, options, stderr)
 		if err != nil {
 			return failCommandWithData("sync", *jsonOutput, responseData{SyncResult: &result}, err, stdout, stderr)

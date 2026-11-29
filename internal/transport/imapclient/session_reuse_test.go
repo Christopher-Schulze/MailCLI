@@ -1,9 +1,11 @@
 package imapclient
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -779,6 +781,80 @@ func TestSessionKeyHasUnambiguousFields(t *testing.T) {
 	second := transport.ImapConfig{Host: "a:1/b", Port: 2, Username: "c"}
 	if sessionKey(first) == sessionKey(second) {
 		t.Fatal("distinct host, port, and username tuples must not share a pool identity")
+	}
+}
+
+func TestCloseSharesOneDeadlineAcrossStalledSessions(t *testing.T) {
+	client := New()
+	key := sessionIdentity{host: "close-fixture"}
+	pool := client.poolLocked(key)
+	peers := make([]net.Conn, 0, 3)
+	for range 3 {
+		conn, peer := net.Pipe()
+		peers = append(peers, peer)
+		if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := peer.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		pool.sessions = append(pool.sessions, &pooledSession{key: key, sess: &session{
+			conn: conn, bw: bufio.NewWriter(conn), nextTag: func() string { return "A001" },
+		}})
+	}
+	started := time.Now()
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("shutdown serialized the per-session deadlines: %v", elapsed)
+	}
+	for _, peer := range peers {
+		var one [1]byte
+		if _, err := peer.Read(one[:]); !errors.Is(err, io.EOF) {
+			t.Fatalf("a stalled session was not closed: %v", err)
+		}
+	}
+}
+
+func TestRefreshCredentialsRetiresOldProfilePools(t *testing.T) {
+	server := newFakeServer(t, fakeServerConfig{authOK: true, otherMboxes: []string{"INBOX"}})
+	client, config := newFakeClient(t, server)
+	defer func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	config.ProfileID = "profile-fixture"
+	var previous transport.ImapConfig
+	for revision := uint64(1); revision <= 5; revision++ {
+		config.ProfileRevision = revision
+		client.RefreshCredentials(previous, config)
+		if _, err := client.ListMailboxes(t.Context(), config); err != nil {
+			t.Fatal(err)
+		}
+		previous = config
+		stats := client.PoolStats()
+		if stats.AccountPools != 1 || stats.PooledSessions != 1 || len(client.credentialGenerations) != 0 {
+			t.Fatalf("obsolete profile revisions remained live: %+v", stats)
+		}
+	}
+	for _, replacement := range []string{"rotated-password-one", "rotated-password-two"} {
+		config.Password = replacement
+		server.SetAuthPassword(replacement)
+		client.RefreshCredentials(previous, config)
+		if _, err := client.ListMailboxes(t.Context(), config); err != nil {
+			t.Fatal(err)
+		}
+		previous = config
+		if stats := client.PoolStats(); stats.AccountPools != 1 || stats.PooledSessions != 1 {
+			t.Fatalf("same-profile credential rotation retained a stale session: %+v", stats)
+		}
+	}
+	if server.ConnectionCount() != 7 {
+		t.Fatal("account and password changes did not use fresh authenticated connections")
 	}
 }
 

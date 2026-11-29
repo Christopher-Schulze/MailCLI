@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +45,9 @@ func platformSyncWatch(ctx context.Context, accountRef string, options mirrorCom
 		}
 	}
 	results := make([]mail.LinuxWatchAccount, len(command.profiles))
+	failures := make([]error, len(command.profiles))
+	watchCtx, stop := context.WithCancel(ctx)
+	defer stop()
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	slots := make(chan struct{}, linuxWatchAccounts)
 	var workers sync.WaitGroup
@@ -50,7 +55,10 @@ func platformSyncWatch(ctx context.Context, accountRef string, options mirrorCom
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			results[index] = command.watchProfile(ctx, profile, inherited, slots, logger)
+			results[index], failures[index] = command.watchProfile(watchCtx, profile, inherited, slots, logger)
+			if failures[index] != nil {
+				stop()
+			}
 		}()
 	}
 	workers.Wait()
@@ -63,20 +71,22 @@ func platformSyncWatch(ctx context.Context, accountRef string, options mirrorCom
 			result.Watch[index].State = "stopped"
 		}
 	}
-	return result, nil
+	return result, errors.Join(failures...)
 }
 
 func (command linuxMirrorCommand) watchProfile(ctx context.Context, initial accounts.Account, inherited credentials.Store,
-	slots chan struct{}, logger *slog.Logger) mail.LinuxWatchAccount {
+	slots chan struct{}, logger *slog.Logger) (mail.LinuxWatchAccount, error) {
 	result := mail.LinuxWatchAccount{AccountID: initial.ID, State: "stopped"}
 	delay := linuxWatchMinBackoff
 	for ctx.Err() == nil {
 		err := privatefile.WithLock(ctx, filepath.Join(command.paths.State, "watch"), initial.ID, func() error {
-			command.runWatchedProfile(ctx, initial, inherited, slots, logger, &result)
-			return nil
+			return command.runWatchedProfile(ctx, initial, inherited, slots, logger, &result)
 		})
+		if watchFailureCode(err) == "linux_mail_store_unavailable" {
+			return result, err
+		}
 		if err == nil || ctx.Err() != nil {
-			return result
+			return result, nil
 		}
 		code := transport.CodeIMAPLockUnavailable
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -88,17 +98,18 @@ func (command linuxMirrorCommand) watchProfile(ctx context.Context, initial acco
 		}
 		delay = min(delay*2, linuxWatchMaxBackoff)
 	}
-	return result
+	return result, nil
 }
 
 func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial accounts.Account, inherited credentials.Store,
-	slots chan struct{}, logger *slog.Logger, result *mail.LinuxWatchAccount) {
+	slots chan struct{}, logger *slog.Logger, result *mail.LinuxWatchAccount) error {
 	store := accounts.NewStore(command.paths)
 	delay := linuxWatchMinBackoff
 	var blockedRevision uint64
 	var config transport.ImapConfig
 	var configuredAt time.Time
-	idle := len(command.profiles) <= linuxWatchAccounts
+	allowIdle := len(command.profiles) <= linuxWatchAccounts
+	var previous []watchMailboxProgress
 	for ctx.Err() == nil {
 		catalog, err := store.Load(ctx)
 		if err != nil {
@@ -109,6 +120,7 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 		}
 		profile, err := catalog.Find(initial.ID)
 		if err != nil || !profile.Enabled || profile.IMAP == nil {
+			command.client.RefreshCredentials(config, transport.ImapConfig{})
 			config = transport.ImapConfig{}
 			watchStatus(result, logger, "blocked", "account_imap_unavailable")
 			waitLinuxWatch(ctx, linuxWatchProfilePoll)
@@ -119,6 +131,7 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 			continue
 		}
 		if err := command.paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
+			command.client.RefreshCredentials(config, transport.ImapConfig{})
 			config = transport.ImapConfig{}
 			watchStatus(result, logger, "blocked", watchFailureCode(err))
 			waitLinuxWatch(ctx, linuxWatchProfilePoll)
@@ -126,19 +139,23 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case slots <- struct{}{}:
 		}
 		if ctx.Err() != nil {
 			<-slots
-			return
+			return nil
 		}
 		// Only actual work occupies a worker slot. Credential resolution has
 		// no terminal prompt and happens before SyncAccount takes ownership.
 		pass, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		previousConfig := config
 		config, configuredAt, err = command.watchConfig(pass, initial, profile, inherited, config, configuredAt)
+		command.client.RefreshCredentials(previousConfig, config)
+		var report mail.LinuxSyncAccountReport
 		if err == nil {
-			report, syncErr := command.store.SyncAccount(pass, command.paths, command.client, profile, config, mail.LinuxSyncRefresh)
+			var syncErr error
+			report, syncErr = command.store.SyncAccount(pass, command.paths, command.client, profile, config, mail.LinuxSyncRefresh)
 			if report.CatalogKnown && syncErr == nil {
 				result.CompletedPasses++
 			}
@@ -149,13 +166,17 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 		cancel()
 		<-slots
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if err != nil {
 			code := watchFailureCode(err)
 			switch code {
+			case "linux_mail_store_unavailable":
+				watchStatus(result, logger, "failed", code)
+				return err
 			case transport.CodeIMAPAuthFailed, mailoauth.CodeReauthorizationRequired, mailoauth.CodeUncertain, mailoauth.CodeDenied:
 				blockedRevision = profile.Revision
+				command.client.RefreshCredentials(config, transport.ImapConfig{})
 				config = transport.ImapConfig{}
 				watchStatus(result, logger, "blocked", code)
 				waitLinuxWatch(ctx, linuxWatchProfilePoll)
@@ -166,26 +187,76 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 			}
 			continue
 		}
+		progress, pending, blocked, mailbox := inspectWatchPass(report)
+		advanced := !slices.Equal(previous, progress)
+		previous = progress
+		if pending && advanced {
+			delay = linuxWatchMinBackoff
+			watchStatus(result, logger, "watching", "")
+			waitLinuxWatch(ctx, linuxWatchMinBackoff)
+			continue
+		}
+		if blocked != "" {
+			watchStatus(result, logger, "backoff", blocked)
+			waitLinuxWatch(ctx, watchRetryDelay(delay, nil))
+			delay = min(delay*2, linuxWatchMaxBackoff)
+			continue
+		}
 		delay = linuxWatchMinBackoff
 		watchStatus(result, logger, "watching", "")
-		if idle {
+		if allowIdle && mailbox != "" {
 			started := time.Now()
-			supported, changed, err := command.client.WaitForMirrorIdle(ctx, config, "INBOX", linuxWatchInterval)
+			supported, changed, err := command.client.WaitForMirrorIdle(ctx, config, mailbox, linuxWatchInterval)
 			if ctx.Err() != nil {
-				return
+				return nil
 			}
 			if supported && err == nil && changed {
 				waitLinuxWatch(ctx, linuxWatchMinBackoff)
 				continue
 			}
-			if err == nil {
-				idle = supported
+			if err != nil {
+				watchStatus(result, logger, "backoff", watchFailureCode(err))
 			}
 			waitLinuxWatch(ctx, linuxWatchInterval-time.Since(started))
 			continue
 		}
 		waitLinuxWatch(ctx, linuxWatchInterval)
 	}
+	return nil
+}
+
+type watchMailboxProgress struct {
+	mailbox                     string
+	validity, next              uint32
+	backfillBefore, newBefore   uint32
+	headers, originals, indexed int
+}
+
+func inspectWatchPass(report mail.LinuxSyncAccountReport) ([]watchMailboxProgress, bool, string, string) {
+	progress := make([]watchMailboxProgress, 0, len(report.Mailboxes))
+	var pending bool
+	var blocked, idleMailbox string
+	for _, mailbox := range report.Mailboxes {
+		if mailbox.ServerMessages != nil && (idleMailbox == "" || strings.EqualFold(mailbox.ServerName, "INBOX")) {
+			idleMailbox = mailbox.ServerName
+		}
+		progress = append(progress, watchMailboxProgress{
+			mailbox: mailbox.ServerName, validity: mailbox.UIDValidity, next: mailbox.UIDNext,
+			backfillBefore: mailbox.BackfillBefore, newBefore: mailbox.NewBefore, headers: mailbox.HeaderCount,
+			originals: mailbox.RawComplete, indexed: mailbox.Indexed,
+		})
+		switch mailbox.Gap {
+		case "inventory_pending", "index_pending":
+			pending = true
+		case "source_pending":
+			pending = pending || mailbox.RawPending > 0
+		case "account_source_budget", "disk_space", "source_inaccessible":
+			if blocked == "" {
+				blocked = mailbox.Gap
+			}
+		}
+	}
+	return progress, pending, blocked, idleMailbox
 }
 
 func (command linuxMirrorCommand) watchConfig(ctx context.Context, initial, profile accounts.Account, inherited credentials.Store,

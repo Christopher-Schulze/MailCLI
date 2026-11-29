@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ const (
 	DefaultMaxConnectionsPerAccount = 2
 	// MaximumConnectionsPerAccount is the largest supported configured limit.
 	MaximumConnectionsPerAccount = 8
+	poolShutdownBudget           = 2 * time.Second
 )
 
 // ClientOptions configures immutable IMAP client resource limits. A zero
@@ -84,6 +86,7 @@ type accountSessionPool struct {
 	operations int
 	changed    chan struct{}
 	stateGate  *semaphore.Weighted
+	retired    bool
 }
 
 // pooledSession wraps one authenticated connection with its selected mailbox
@@ -245,6 +248,9 @@ func (c *Client) removeEmptyPoolLocked(key sessionIdentity, pool *accountSession
 	if pool.operations == 0 && len(pool.sessions) == 0 && pool.connecting == 0 && pool.dedicated == 0 &&
 		c.pools[key] == pool {
 		delete(c.pools, key)
+		if pool.retired {
+			delete(c.credentialGenerations, key)
+		}
 	}
 }
 
@@ -391,7 +397,7 @@ func startCancellationWatcher(
 		defer close(done)
 		select {
 		case <-ctx.Done():
-			_ = connection.Close()
+			_ = closeIMAPSocket(connection)
 		case <-watchCtx.Done():
 		}
 	}()
@@ -486,7 +492,7 @@ func (c *Client) releaseSession(ctx context.Context, pool *accountSessionPool, p
 	signalPoolLocked(pool)
 	c.mu.Unlock()
 	if stale {
-		_ = pooled.sess.conn.Close()
+		_ = closeIMAPSocket(pooled.sess.conn)
 	}
 }
 
@@ -501,8 +507,15 @@ func removePooledSessionLocked(pool *accountSessionPool, target *pooledSession) 
 
 func closePooledConnections(sessions []*pooledSession) {
 	for _, pooled := range sessions {
-		_ = pooled.sess.conn.Close()
+		_ = closeIMAPSocket(pooled.sess.conn)
 	}
+}
+
+func closeIMAPSocket(connection net.Conn) error {
+	if secure, ok := connection.(*tls.Conn); ok {
+		return secure.NetConn().Close()
+	}
+	return connection.Close()
 }
 
 func (c *Client) acquireDedicated(ctx context.Context, cfg transport.ImapConfig) (func(), error) {
@@ -560,15 +573,43 @@ func (c *Client) acquireDedicated(ctx context.Context, cfg transport.ImapConfig)
 // IMAP identity. Idle sessions are closed immediately. In-flight sessions are
 // discarded on release; password material is never retained in the pool key.
 func (c *Client) InvalidateCredentials(cfg transport.ImapConfig) {
-	key := sessionKey(cfg)
+	c.invalidateCredentials(sessionKey(cfg), false)
+}
+
+// RetireCredentials closes the sessions for a binding the caller discarded.
+// The generation can be released once its last outstanding operation exits.
+func (c *Client) RetireCredentials(cfg transport.ImapConfig) {
+	c.invalidateCredentials(sessionKey(cfg), true)
+}
+
+// RefreshCredentials retires the previous binding when its account or token
+// generation changes. A changed secret under the same identity also reauthenticates.
+func (c *Client) RefreshCredentials(previous, current transport.ImapConfig) {
+	if previous.Host == "" {
+		return
+	}
+	if current.Host == "" || sessionKey(previous) != sessionKey(current) {
+		c.RetireCredentials(previous)
+	} else if previous.Password != current.Password || previous.AccessToken != current.AccessToken {
+		c.InvalidateCredentials(previous)
+	}
+}
+
+func (c *Client) invalidateCredentials(key sessionIdentity, retire bool) {
 	var stale []*pooledSession
 	c.mu.Lock()
+	pool := c.pools[key]
+	if pool == nil && retire {
+		delete(c.credentialGenerations, key)
+		c.mu.Unlock()
+		return
+	}
 	if c.credentialGenerations == nil {
 		c.credentialGenerations = make(map[sessionIdentity]uint64)
 	}
 	c.credentialGenerations[key] = nextCredentialGeneration(c.credentialGenerations[key])
-	pool := c.pools[key]
 	if pool != nil {
+		pool.retired = retire
 		for index := len(pool.sessions) - 1; index >= 0; index-- {
 			pooled := pool.sessions[index]
 			pooled.invalidated = true
@@ -599,18 +640,45 @@ func (c *Client) Close() error {
 		pooled = append(pooled, pool.sessions...)
 	}
 	c.pools = nil
+	c.credentialGenerations = nil
 	c.mu.Unlock()
 	c.lifecycle.Unlock()
-	var joined []error
-	for _, session := range pooled {
-		logoutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = c.doLogout(logoutCtx, session.sess, session.sess.nextTag())
-		cancel()
-		// A disconnected peer can reject the TLS close notification even
-		// though the underlying connection has been closed.
-		if err := session.sess.conn.Close(); err != nil && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
-			joined = append(joined, err)
+	if len(pooled) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), poolShutdownBudget)
+	defer cancel()
+	joined := make([]error, len(pooled))
+	var closing sync.WaitGroup
+	for index, pooled := range pooled {
+		closing.Go(func() {
+			joined[index] = c.closeSession(ctx, pooled.sess)
+		})
+	}
+	closing.Wait()
+	return errors.Join(joined...)
+}
+
+func (c *Client) closeSession(ctx context.Context, session *session) error {
+	forced := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = closeIMAPSocket(session.conn)
+		close(forced)
+	})
+	if !session.dirty && ctx.Err() == nil {
+		_ = c.doLogout(ctx, session, session.nextTag())
+	}
+	err := session.conn.Close()
+	if !stop() {
+		<-forced
+		if errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil
 		}
 	}
-	return errors.Join(joined...)
+	// The underlying socket still closes when a disconnected peer rejects
+	// the TLS close notification.
+	if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+		return nil
+	}
+	return err
 }

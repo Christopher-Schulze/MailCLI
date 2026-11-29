@@ -226,7 +226,7 @@ func LinuxMirrorErrorCode(err error) string {
 	case errors.Is(err, ErrLinuxMirrorNotFound):
 		return "not_found"
 	case errors.Is(err, ErrLinuxMirrorSchema), errors.Is(err, ErrLinuxMirrorFilesystem),
-		errors.Is(err, ErrLinuxMirrorIdentity), errors.Is(err, ErrLinuxMirrorPermission):
+		errors.Is(err, ErrLinuxMirrorIdentity), errors.Is(err, ErrLinuxMirrorPermission), errors.Is(err, privatefile.ErrUnsafe):
 		return CodeLinuxMirrorStore
 	}
 	return ""
