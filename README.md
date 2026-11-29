@@ -3,24 +3,33 @@
 Local mail access for the shell and coding agents. MailCLI uses Apple Mail on macOS and its own IMAP mirror on Linux.
 
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
-[![Platform](https://img.shields.io/badge/macOS-Apple%20silicon-000000?logo=apple)](#compatibility)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-000000?logo=apple)](#install-for-macos)
+[![Linux](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-354052?logo=linux&logoColor=white)](#install-for-linux)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
 
 ## Install
 
 ### Latest release
 
-If you trust GitHub HTTPS, install the latest release on macOS Apple silicon.
+#### Install for macOS
 
 ```bash
 /bin/bash -o pipefail -c 'curl -fsSL --proto-redir =https https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/install-latest.sh | bash'
 ```
 
-The [one-command installer](scripts/release/install-latest.sh) resolves GitHub's latest published release and installs its CLI and agent skill. First installation trusts GitHub HTTPS: the script checks the archive against the separately downloaded `SHA256SUMS` and validates its layout and binary version, but does **not** independently verify the release's Ed25519 signature. A checksum from the same host detects mismatched downloads; it does not authenticate the publisher. Any failed check stops installation. Later `mailcli update` runs the signature verification in Go.
+#### Install for Linux
+
+```sh
+sh -c 'installer=$(curl -q -fsSL --proto =https --proto-redir =https --max-time 30 --max-filesize 65536 https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/verify-install-linux.sh) && sh -c "$installer" mailcli-install --latest'
+```
+
+The macOS installer installs the CLI and agent skill on Apple silicon using GitHub HTTPS and a checksum. Later `mailcli update` verifies the Ed25519 signature. [macOS installer details](docs/documentation.md#installer)
+
+The Linux installer selects amd64 or arm64 and verifies the signed manifest with OpenSSL 3. If the latest release has no matching archive, it builds from `main` using Git, Bash, the Go version in `go.mod`, and a native C compiler. [Linux installer details](docs/documentation.md#linux-installation-and-updates)
 
 ### Build from source
 
-Install the exact Go version declared in `go.mod` and the Xcode Command Line Tools, then build and install the CLI and skill yourself:
+Install the exact Go version declared in `go.mod` and the Xcode Command Line Tools on macOS or a native C compiler on Linux.
 
 ```bash
 git clone https://github.com/Christopher-Schulze/MailCLI.git
@@ -28,15 +37,9 @@ cd MailCLI
 ./scripts/build/install-local.sh
 ```
 
-The source installer uses the same rollback-safe transaction; a first argument or `MAILCLI_SKILL_DESTINATION` selects other destinations. Every new binary, from a source build or an update, asks once for Keychain access; choose Always Allow. The release binary is ad-hoc signed, not notarized; if Gatekeeper blocks the verified binary, remove only its quarantine attribute with `xattr -d com.apple.quarantine ~/.local/bin/mailcli`.
+The source installer accepts a custom binary path as its first argument. On macOS, `MAILCLI_SKILL_DESTINATION` selects the skill destination. Every new macOS binary asks once for Keychain access. Choose Always Allow. If Gatekeeper blocks the verified ad-hoc signed release binary, remove its quarantine attribute with `xattr -d com.apple.quarantine ~/.local/bin/mailcli`.
 
-### Linux
-
-MailCLI runs on Linux amd64 and arm64 from a verified static executable. It stores profiles, the local mail mirror, drafts and credentials on the Linux machine. A desktop can use its existing Secret Service. An SSH-only host can use the built-in encrypted file vault. Start with `mailcli doctor --json` and `mailcli accounts setup`.
-
-Use the archive for your CPU when [GitHub Releases](https://github.com/Christopher-Schulze/MailCLI/releases/latest) lists it. Verify `SHA256SUMS.sig` with the trusted MailCLI signing key before checking the archive hash. You can verify on a trusted workstation and transfer the verified executable to `~/.local/bin/mailcli`. The packaged installer supports a custom prefix and an optional Linux skill. Use `mailcli update --check --json` to check availability and `mailcli update` to apply a signed binary update.
-
-For a native source build, use Linux with the Go version pinned in `go.mod` and a C compiler, then run `bash scripts/build/build.sh`. The [Linux installation instructions](docs/documentation.md#linux-installation-and-updates) cover both paths and the runtime requirements.
+On Linux, add `--with-skill` before the optional binary path to install the agent skill.
 
 ## First commands
 
