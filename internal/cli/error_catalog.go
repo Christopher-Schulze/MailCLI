@@ -68,6 +68,8 @@ func buildErrorCatalog() []errorCatalogEntry {
 			switch definition.Code {
 			case "account_disabled":
 				definition.Meaning = "The target Linux account profile is disabled."
+			case "update_unsupported_platform":
+				definition.Meaning = "Self-update requires Linux amd64 or arm64."
 			case "account_not_found", "account_binding_changed":
 				commands = append(commands, "accounts.setup", "accounts.authorize", "accounts.remove")
 			case "account_configuration_failed", "account_credential_missing", "account_credential_unlock_required",

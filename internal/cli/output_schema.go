@@ -250,7 +250,13 @@ func (builder *outputSchemaBuilder) structFields(value reflect.Type) ([]outputNo
 		if runtime.GOOS != "linux" && value == reflect.TypeFor[mail.Account]() && name == "linux" {
 			continue
 		}
-		if !linuxMirrorAvailable && ((value == reflect.TypeFor[mail.SyncResult]() && name == "linux") ||
+		if runtime.GOOS != "linux" && value == reflect.TypeFor[mail.SendRecoveryIdentity]() {
+			switch name {
+			case "store_uuid", "tls_mode", "auth_method", "sent_mailbox", "sent_uidvalidity":
+				continue
+			}
+		}
+		if !linuxMirrorAvailable && ((value == reflect.TypeFor[mail.SyncResult]() && (name == "linux" || name == "watch")) ||
 			(value == reflect.TypeFor[mail.MailboxDelta]() && (name == "linux" || name == "identity_matches")) ||
 			(value == reflect.TypeFor[messageListPageProjection]() && name == "local_coverage")) {
 			continue

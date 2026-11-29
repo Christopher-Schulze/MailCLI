@@ -281,7 +281,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"update_redirect_invalid", "A release redirect is malformed.", errorScopeUpdate},
 	{"update_redirect_limit", "A release download exceeded the redirect limit.", errorScopeUpdate},
 	{"update_signature_invalid", "The SHA256SUMS signature is invalid.", errorScopeUpdate},
-	{"update_unsupported_platform", "Self-update requires macOS arm64 or Linux amd64/arm64.", errorScopeUpdate},
+	{"update_unsupported_platform", "Self-update requires darwin/arm64.", errorScopeUpdate},
 	{"update_url_insecure", "A release URL is not HTTPS.", errorScopeUpdate},
 	{"update_url_invalid", "A release URL is malformed.", errorScopeUpdate},
 	{"update_url_invalid_port", "A release URL uses a non-default port.", errorScopeUpdate},
