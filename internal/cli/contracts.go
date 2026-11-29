@@ -71,6 +71,9 @@ func commandIsPublished(contract commandContract) bool {
 }
 
 func commandAvailable(contract commandContract) bool {
+	if contract.ID == "messages.effect" {
+		return linuxMirrorAvailable
+	}
 	if runtime.GOOS != "linux" {
 		return !contract.linuxOnly
 	}
@@ -429,6 +432,18 @@ var commandContracts = []commandContract{
 		resultStates: []string{"resolved"},
 		mailService:  mailServiceAlwaysRequired,
 		published:    true,
+	},
+	{
+		ID: "messages.effect", handler: runMailboxEffect,
+		helpDescription: "Inspect or observe an exact mailbox effect",
+		effectClass:     "local-write", confirmation: "none", storeDependency: "linux-mail-store",
+		dependencies: []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfOnline},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfOnline},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
+		},
+		resultStates: []string{"dispatching", "observed", "settled", "conflict", "unresolved"},
+		mailService:  mailServiceAlwaysRequired, published: true, requiresSignal: true,
 	},
 	{
 		ID: "messages.thread", handler: runMessageThread,

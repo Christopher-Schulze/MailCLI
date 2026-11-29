@@ -91,6 +91,7 @@ type responseData struct {
 	Page                     *json.RawMessage             `json:"page,omitempty"`
 	Message                  *mail.Message                `json:"message,omitempty"`
 	MessageState             *mail.MessageSummary         `json:"message_state,omitempty"`
+	MailboxEffect            *mail.MailboxEffect          `json:"mailbox_effect,omitempty"`
 	State                    *mail.MessageState           `json:"state,omitempty"`
 	Thread                   *mail.MessageThread          `json:"thread,omitempty"`
 	RawSource                *string                      `json:"raw_source,omitempty"`
@@ -429,7 +430,7 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 		return result, true
 	case "oauth_refresh_unsent":
 		switch command {
-		case "doctor", "sync", "messages.new", "messages.list", "messages.get", "messages.raw", "messages.state", "drafts.open", "attachments.list":
+		case "doctor", "sync", "messages.new", "messages.list", "messages.get", "messages.raw", "messages.state", "messages.effect", "drafts.open", "attachments.list":
 			result.Phase, result.Retryability, result.ReplayAllowed = mail.OperationPhaseRead, mail.RetrySafe, true
 			result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryRetry, Instruction: "Restore connectivity and retry the saved OAuth grant."}
 			return result, true

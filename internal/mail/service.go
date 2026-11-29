@@ -372,6 +372,33 @@ func (s *Service) TransferMessage(ctx context.Context, request TransferMessageRe
 	return MessageSummary{}, unavailableMailboxMutation()
 }
 
+func (s *Service) MailboxEffect(ctx context.Context, request MailboxEffectRequest) (MailboxEffect, error) {
+	if request.AccountRef == "" || request.OperationID == "" {
+		return MailboxEffect{}, validationError("account reference and operation ID are required")
+	}
+	if observer, ok := s.reads.(interface {
+		MailboxEffect(context.Context, MailboxEffectRequest) (MailboxEffect, error)
+	}); ok {
+		return observer.MailboxEffect(ctx, request)
+	}
+	return MailboxEffect{}, unavailableMailboxMutation()
+}
+
+func ValidMailboxEffectOperationID(value string) bool {
+	prefix, digest, ok := strings.Cut(value, "_")
+	if !ok || len(digest) != 64 {
+		return false
+	}
+	switch prefix {
+	case "store", "copy", "move", "delete":
+		return !strings.ContainsFunc(digest, func(character rune) bool {
+			return (character < '0' || character > '9') && (character < 'a' || character > 'f')
+		})
+	default:
+		return false
+	}
+}
+
 func (s *Service) DeleteMessage(ctx context.Context, request DeleteMessageRequest) (DeleteResult, error) {
 	if request.Ref == "" {
 		return DeleteResult{}, validationError("message ref is required")

@@ -220,7 +220,7 @@ func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jso
 	}
 	access := &linuxReadAccess{unlock: -1}
 	switch id {
-	case "messages.get", "messages.raw", "messages.state", "attachments.list", "attachments.save",
+	case "messages.get", "messages.raw", "messages.state", "messages.effect", "attachments.list", "attachments.save",
 		"drafts.open", "drafts.adopt", "messages.reply", "messages.forward":
 		flags.IntVar(&access.unlock, "unlock-fd", -1, "dedicated descriptor holding the service vault identity for an online read")
 	case "messages.mark", "messages.move", "messages.copy", "messages.delete":
@@ -230,6 +230,15 @@ func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jso
 	}
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return ctx, code
+	}
+	if id == "messages.effect" {
+		observe := flags.Lookup("observe").Value.String() == "true"
+		if observe && offline || !observe && access.unlock != -1 {
+			return ctx, failCommand(id, *jsonOutput, &mail.ValidationError{Message: "--observe requires online access; --unlock-fd requires --observe"}, stdout, stderr)
+		}
+		if !observe {
+			return mail.WithOfflineRead(ctx), -1
+		}
 	}
 	if access.unlock != -1 && (offline || access.unlock < 3) {
 		return ctx, failCommand(id, *jsonOutput, &mail.ValidationError{Message: "--unlock-fd requires online access and a descriptor of at least 3"}, stdout, stderr)

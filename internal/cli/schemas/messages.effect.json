@@ -1,0 +1,73 @@
+{
+  "id": "messages.effect@v1",
+  "version": 1,
+  "flags": [
+    {
+      "name": "--account",
+      "value_type": "ref",
+      "takes_value": true,
+      "value_required": true,
+      "description": "account ref that owns the exact mailbox effect"
+    },
+    {
+      "name": "--operation-id",
+      "value_type": "string",
+      "takes_value": true,
+      "value_required": true,
+      "description": "stable journal operation ID returned by the mailbox change"
+    },
+    {
+      "name": "--observe",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "observe the exact effect and settle its verified local projection"
+    },
+    {
+      "name": "--offline",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "inspect the journal without network or credential access"
+    },
+    {
+      "name": "--unlock-fd",
+      "value_type": "integer",
+      "takes_value": true,
+      "value_required": true,
+      "minimum": 3,
+      "description": "dedicated descriptor holding the service vault identity for observation"
+    },
+    {
+      "name": "--json",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "emit JSON"
+    }
+  ],
+  "positional_arguments": [],
+  "constraints": [
+    {
+      "kind": "requires",
+      "flags": [
+        "--account",
+        "--operation-id"
+      ],
+      "description": "Supply the owning account reference and exact operation ID."
+    },
+    {
+      "kind": "mutually_exclusive",
+      "flags": [
+        "--observe",
+        "--offline"
+      ],
+      "description": "Observation requires online access."
+    },
+    {
+      "kind": "requires",
+      "flags": [
+        "--unlock-fd",
+        "--observe"
+      ],
+      "description": "An unlock descriptor is only for explicit observation."
+    }
+  ]
+}

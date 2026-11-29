@@ -20,6 +20,7 @@ import (
 
 func TestLinuxMirrorMailboxEffectsSurviveProcessAndProjectionFailure(t *testing.T) {
 	root, fixture, invoke, refs, sent := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
 	uid := func(name string, uid int) mirrorFixtureMessage {
 		t.Helper()
 		for _, entry := range fixture.snapshot(name).messages {
@@ -78,6 +79,19 @@ func TestLinuxMirrorMailboxEffectsSurviveProcessAndProjectionFailure(t *testing.
 		copyProof.ServerTruth.DestinationUIDValidity != 26 || uid("Sent", 3).source != uid("INBOX", 2).source {
 		t.Fatalf("copy did not retain its verified destination UID: %+v", copyProof)
 	}
+	copiedEnvelope, effectOutput := captureLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, filepath.Join(root, "mirror-ca.pem"),
+		nil, nil, 0, time.Minute, nil, "messages", "effect", "--account", account, "--operation-id", copyProof.ServerTruth.OperationID, "--json")
+	manifest, outputs := fixtureOutputContracts(t)
+	validateCommandFixture(t, effectOutput, manifest, outputs)
+	copied := copiedEnvelope.Data.MailboxEffect
+	if copied == nil || copied.Phase != "settled" || copied.Certainty != mail.EffectComplete || copied.SourceRef != refs[2] {
+		t.Fatalf("completed copy lost its independently bound source or journal evidence: %+v", copied)
+	}
+	destinationRef, err := mailref.DecodeMessage(copied.TargetRef)
+	if err != nil || destinationRef.ExpectedIMAPUID != 3 || destinationRef.ExpectedIMAPUIDValidity != 26 ||
+		!slices.Equal(destinationRef.MailboxPath, []string{"Sent"}) {
+		t.Fatalf("COPYUID did not resolve the exact destination reference: %+v, %v", destinationRef, err)
+	}
 	invoke(0, nil, copyArgs...)
 	set(func(state *mirrorFixtureMutations) { state.discardReply = true })
 	lostArgs := []string{"messages", "copy", refs[3], "--mailbox", sent}
@@ -92,6 +106,25 @@ func TestLinuxMirrorMailboxEffectsSurviveProcessAndProjectionFailure(t *testing.
 	}
 	if copies, _, _ := counts(); copies != 2 || uid("Sent", 4).source != uid("INBOX", 3).source {
 		t.Fatalf("COPY response loss replayed the command or lost the fixture copy: %d", copies)
+	}
+	lostOperation := lost.Data.MessageState.ServerTruth.OperationID
+	if lost.Error.Guidance == nil || lost.Error.Guidance.ReplayAllowed ||
+		lost.Error.Guidance.Recovery.Command != "messages.effect" ||
+		!slices.Equal(lost.Error.Guidance.Recovery.Args, []string{"--account", account, "--operation-id", lostOperation, "--json"}) {
+		t.Fatalf("uncertain copy did not route to its exact inspect action: %+v", lost.Error.Guidance)
+	}
+	fixture.mu.Lock()
+	beforeInspection := fixture.connections
+	fixture.mu.Unlock()
+	lostInspect := []string{"messages", "effect", "--account", account, "--operation-id", lostOperation}
+	inspected := invoke(0, nil, lostInspect...).Data.MailboxEffect
+	observed := invoke(0, nil, append(slices.Clone(lostInspect), "--observe")...).Data.MailboxEffect
+	fixture.mu.Lock()
+	afterInspection := fixture.connections
+	fixture.mu.Unlock()
+	if inspected == nil || observed == nil || inspected.Certainty != mail.EffectUnknown || observed.Certainty != mail.EffectUnknown ||
+		inspected.TargetRef != "" || observed.TargetRef != "" || observed.Observation != "unresolved" || beforeInspection != afterInspection {
+		t.Fatalf("missing COPYUID produced a fabricated reference or opened a provider connection: %+v / %+v", inspected, observed)
 	}
 
 	fixture.mu.Lock()
@@ -113,6 +146,11 @@ func TestLinuxMirrorMailboxEffectsSurviveProcessAndProjectionFailure(t *testing.
 	if moved == nil || moved.ServerTruth == nil || moved.ServerTruth.DestinationUID != 5 ||
 		uid("INBOX", 4).uid != 0 || uid("Sent", 5).uid != 5 {
 		t.Fatalf("native MOVE did not prove both memberships: %+v", moved)
+	}
+	movedRef, err := mailref.DecodeMessage(moved.Ref)
+	if err != nil || movedRef.ExpectedIMAPUID != 5 || movedRef.ExpectedIMAPUIDValidity != 26 ||
+		!slices.Equal(movedRef.MailboxPath, []string{"Sent"}) {
+		t.Fatalf("successful MOVE returned its retired source ref: %+v, %v", movedRef, err)
 	}
 	set(func(state *mirrorFixtureMutations) {
 		state.nativeMove = false
@@ -160,13 +198,17 @@ WHEN OLD.uid = 8 BEGIN SELECT RAISE(ABORT, 'fixture rejects local projection'); 
 		t.Fatal(err)
 	}
 	pending := []string{"messages", "mark", refs[8], "--read", "true"}
-	checkError(invoke(1, nil, pending...), "imap_flags_outcome_unknown")
+	failedProjection := invoke(1, nil, pending...)
+	checkError(failedProjection, "imap_flags_outcome_unknown")
+	if failedProjection.Data.MessageState == nil || failedProjection.Data.MessageState.ServerTruth == nil {
+		t.Fatal("failed projection omitted the independent server effect evidence")
+	}
 	if !uid("INBOX", 8).seen {
 		t.Fatal("controlled DB failure happened before the verified server effect")
 	}
 	var storedPhase, storedCertainty string
 	if err := local.QueryRowContext(t.Context(), `SELECT phase, certainty FROM mirror_effects
-WHERE json_extract(evidence, '$.Intent.Source.UID') = 8`).Scan(&storedPhase, &storedCertainty); err != nil ||
+WHERE json_extract(CAST(evidence AS TEXT), '$.Intent.Source.UID') = 8`).Scan(&storedPhase, &storedCertainty); err != nil ||
 		storedPhase != "observed" || storedCertainty != "complete" {
 		t.Fatalf("server result did not survive the rejected projection: %s/%s, %v", storedPhase, storedCertainty, err)
 	}
@@ -175,9 +217,12 @@ WHERE json_extract(evidence, '$.Intent.Source.UID') = 8`).Scan(&storedPhase, &st
 	}
 	credentialDirectory := os.Getenv("CREDENTIALS_DIRECTORY")
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
-	recovered := invoke(0, nil, pending...).Data.MessageState
+	effect := failedProjection.Data.MessageState.ServerTruth.OperationID
+	recovered := invoke(0, nil, "messages", "effect", "--account", account, "--operation-id", effect, "--observe").Data.MailboxEffect
+	offline := invoke(0, nil, "messages", "state", refs[8], "--offline").Data.State
 	t.Setenv("CREDENTIALS_DIRECTORY", credentialDirectory)
-	if recovered == nil || !recovered.Read || recovered.ServerTruth == nil || recovered.ServerTruth.Outcome != mail.ServerMutationOutcomeCompleted {
+	if recovered == nil || recovered.Certainty != mail.EffectComplete || recovered.Phase != "settled" || recovered.Observation != "projected" ||
+		offline == nil || !offline.LocalIndexFlags.Read || recovered.ServerTruth == nil || recovered.ServerTruth.Outcome != mail.ServerMutationOutcomeCompleted {
 		t.Fatalf("restart did not recover locally with credentials unavailable: %+v", recovered)
 	}
 	if copies, stores, expunges := counts(); copies != 5 || stores != 3 || expunges != 1 {
@@ -196,9 +241,76 @@ WHERE json_extract(evidence, '$.Intent.Source.UID') = 8`).Scan(&storedPhase, &st
 		!slices.Contains(uid("INBOX", 7).flags, "$External") || slices.Contains(uid("INBOX", 7).flags, `\Flagged`) {
 		t.Fatalf("conditional rejection failed to preserve the competing flag: %+v", rejected.Data.MessageState)
 	}
+	conflict := invoke(0, nil, "messages", "effect", "--account", account, "--operation-id", rejected.Data.MessageState.ServerTruth.OperationID).Data.MailboxEffect
+	if conflict == nil || conflict.Certainty != mail.EffectNone || conflict.CauseCode != "imap_mutation_failed" ||
+		conflict.ServerTruth == nil || conflict.ServerTruth.Outcome != mail.ServerMutationOutcomeRejected {
+		t.Fatalf("conditional conflict lost its typed journal outcome: %+v", conflict)
+	}
 	invoke(0, nil, conditional...)
 	if !slices.Contains(uid("INBOX", 7).flags, "$External") || !slices.Contains(uid("INBOX", 7).flags, `\Flagged`) {
 		t.Fatal("conditional re-observation did not preserve unrelated flags")
+	}
+}
+
+func TestLinuxMirrorEffectObservationPreservesNewerConflictingFlags(t *testing.T) {
+	root, fixture, run, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	database, err := sql.Open("sqlite3", filepath.Join(root, "data", "mailcli", "mirror", "mail.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := database.ExecContext(t.Context(), `CREATE TRIGGER reject_effect_projection BEFORE UPDATE ON mirror_memberships
+WHEN OLD.uid = 8 BEGIN SELECT RAISE(ABORT, 'fixture rejects old projection'); END`); err != nil {
+		t.Fatal(err)
+	}
+	failed := run(1, nil, "messages", "mark", refs[8], "--read", "true")
+	check := failed.Data.MessageState
+	if check == nil || check.ServerTruth == nil || check.ServerTruth.Outcome != mail.ServerMutationOutcomeCompleted {
+		t.Fatalf("fixture did not establish a completed server effect: %+v", failed)
+	}
+	message, err := mailref.DecodeMessage(refs[8])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(t.Context(), "DROP TRIGGER reject_effect_projection"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(t.Context(), `UPDATE mirror_memberships SET observed_revision = observed_revision + 1
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`,
+		message.AccountID, message.ExpectedStoreMailboxID, message.ExpectedIMAPUIDValidity, message.ExpectedIMAPUID); err != nil {
+		t.Fatal(err)
+	}
+	setSeen := func(seen bool) {
+		fixture.mu.Lock()
+		defer fixture.mu.Unlock()
+		box := fixture.boxes["INBOX"]
+		for index := range box.messages {
+			if box.messages[index].uid == 8 {
+				box.messages[index].seen = seen
+				return
+			}
+		}
+		t.Fatal("missing fixture membership")
+	}
+	setSeen(false)
+	observe := []string{"messages", "effect", "--account", account, "--operation-id", check.ServerTruth.OperationID, "--observe"}
+	conflict := run(0, nil, observe...).Data.MailboxEffect
+	if conflict == nil || conflict.Phase != "observed" || conflict.Certainty != mail.EffectComplete ||
+		conflict.Observation != "conflict" || conflict.ObservationCode != "imap_flags_mismatch" {
+		t.Fatalf("a zero-row projection masked the newer conflicting flags: %+v", conflict)
+	}
+	setSeen(true)
+	verified := run(0, nil, observe...).Data.MailboxEffect
+	fixture.mu.Lock()
+	remoteStores := fixture.mutations.storeCount
+	fixture.mu.Unlock()
+	if verified == nil || verified.Phase != "settled" || verified.Observation != "verified" || remoteStores != 1 {
+		t.Fatalf("fresh observation did not repair the stale projection without a second STORE: %+v, stores=%d", verified, remoteStores)
 	}
 }
 

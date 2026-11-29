@@ -43,6 +43,7 @@ var commandDataFields = map[string][]string{
 	"messages.get":             {"content_export", "message"},
 	"messages.raw":             {"content_export", "raw_source"},
 	"messages.state":           {"state"},
+	"messages.effect":          {"mailbox_effect"},
 	"messages.thread":          {"thread"},
 	"messages.new":             {"new_messages"},
 	"attachments.list":         {"attachments", "content_complete", "content_source", "missing_parts", "page"},

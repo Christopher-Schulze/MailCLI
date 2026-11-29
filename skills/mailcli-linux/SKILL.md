@@ -19,7 +19,7 @@ Use `--json` for structured calls. Check the exit status, `ok`, `next.do` and re
 | Read | `messages.list`,`messages.filter`,`messages.search`,`messages.get`,`messages.raw`,`messages.thread`,`messages.new`,`attachments.list`,`attachments.save` | [Reading](references/reading.md) |
 | Draft | `drafts.create`,`drafts.list`,`drafts.inspect`,`drafts.preview`,`drafts.edit`,`drafts.update`,`drafts.open`,`drafts.adopt`,`drafts.discard`,`drafts.prune`,`messages.reply`,`messages.forward` | [Drafts](references/drafts.md) |
 | Send | `drafts.send`,`drafts.reconcile` | [Sending](references/sending.md) |
-| Mutate or sync | `messages.state`,`messages.mark`,`messages.move`,`messages.copy`,`messages.delete`,`sync` | [Mutations and sync](references/mutations.md) |
+| Mutate, observe or sync | `messages.state`,`messages.effect`,`messages.mark`,`messages.move`,`messages.copy`,`messages.delete`,`sync` | [Mutations and sync](references/mutations.md) |
 | Setup | `version`,`update`,`doctor`,`accounts.setup`,`accounts.authorize`,`accounts.remove`,`send.setup`,`vault.unlock`,`vault.lock`,`vault.generate-service-key` | [Setup](references/setup.md) |
 | Batch | `batch` | [Output and recovery](references/output-and-recovery.md) |
 

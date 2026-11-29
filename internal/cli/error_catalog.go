@@ -45,7 +45,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 	for _, contract := range commandContracts {
 		if commandIsPublished(contract) {
 			allCommands = append(allCommands, contract.ID)
-			if linuxMirrorAvailable && (linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)) {
+			if linuxMirrorAvailable && (contract.ID == "messages.effect" || linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)) {
 				linuxReadCommands = append(linuxReadCommands, contract.ID)
 			}
 		}
@@ -87,6 +87,11 @@ func buildErrorCatalog() []errorCatalogEntry {
 				}
 			}
 			if linuxMirrorAvailable {
+				switch definition.Code {
+				case "not_found", "invalid_reference", "stale_reference", "account_not_found", "imap_account_busy",
+					"imap_flags_outcome_unknown", "imap_flags_partial", "imap_copy_outcome_unknown", "imap_move_outcome_unknown":
+					commands = append(commands, "messages.effect")
+				}
 				switch definition.Code {
 				case "restore_quarantine":
 					commands = append(commands, "sync", "doctor", "batch", "messages.new")
@@ -187,6 +192,10 @@ func catalogRecovery(command, code string) *errorCatalogRecovery {
 	switch {
 	case runtime.GOOS == "linux" && code == "restore_quarantine":
 		return fromRuntime(linuxRestoreRecovery())
+	case linuxMirrorAvailable && command == "messages.effect" && slices.Contains([]string{
+		"imap_flags_partial", "imap_flags_outcome_unknown", "imap_copy_outcome_unknown", "imap_move_outcome_unknown",
+	}, code):
+		return fromRuntime(mail.MailboxEffectRecovery("ACCOUNT_REF", "OPERATION_ID"))
 	case code == "draft_revision_conflict":
 		return fromRuntime(draftInspectRecovery("REF", true))
 	case slices.Contains([]string{"draft_revision_unavailable", "smtp_source_invalid"}, code),

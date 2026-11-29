@@ -28,7 +28,7 @@ func TestResponseDataFieldOrderPinned(t *testing.T) {
 	want := []string{
 		"name", "version", "contract_sha256", "capabilities", "checks", "timings",
 		"accounts", "account_change", "provider_discovery", "vault", "complete", "identity_coverage_complete", "mailboxes",
-		"mailbox", "page", "message", "message_state", "state", "thread",
+		"mailbox", "page", "message", "message_state", "mailbox_effect", "state", "thread",
 		"raw_source", "attachments", "projection", "content_export",
 		"content_source", "content_complete", "missing_parts",
 		"saved_attachment", "draft", "draft_preview", "draft_handoff",

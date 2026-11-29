@@ -599,6 +599,26 @@ type SendResult struct {
 	Receipt            *SendReceipt `json:"receipt,omitempty"`
 }
 
+type MailboxEffectRequest struct {
+	AccountRef  string
+	OperationID string
+	Observe     bool
+}
+
+type MailboxEffect struct {
+	AccountRef      string                  `json:"account_ref"`
+	OperationID     string                  `json:"operation_id"`
+	Phase           string                  `json:"phase"`
+	Certainty       EffectCertainty         `json:"certainty"`
+	Historical      bool                    `json:"historical"`
+	SourceRef       string                  `json:"source_ref,omitempty"`
+	TargetRef       string                  `json:"target_ref,omitempty"`
+	CauseCode       string                  `json:"cause_code,omitempty"`
+	Observation     string                  `json:"observation,omitempty"`
+	ObservationCode string                  `json:"observation_code,omitempty"`
+	ServerTruth     *ServerMutationEvidence `json:"server_truth,omitempty"`
+}
+
 // ServerMutationOutcome is the transport-neutral outcome vocabulary carried
 // by ServerMutationEvidence.Outcome. Adapters at the transport boundary map
 // wire-level mutation outcomes onto these values; domain code compares them

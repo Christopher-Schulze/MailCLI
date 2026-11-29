@@ -7,3 +7,5 @@ Resolve the active profile, mailbox and exact current ref. Inspect cached flags 
 Use `sync --watch` for an explicitly requested foreground worker. Choose an account before passing a dedicated service vault descriptor. A JSON watcher emits its final report on exit. Inspect local Doctor and retained watch diagnostics if work stalls.
 
 Keep mailbox operation outcomes, including uncertain or partially applied effects. Read [Output and recovery](output-and-recovery.md) before issuing another change on an unresolved target.
+
+Use `messages effect --account ACCOUNT_REF --operation-id OPERATION_ID --json` to inspect the exact retained operation without network access. Add `--observe` when authorized to verify its status and finish a proved local projection. Check phase, certainty and observation separately. An unresolved or conflicting observation keeps the original operation fenced.

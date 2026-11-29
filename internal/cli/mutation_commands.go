@@ -100,6 +100,42 @@ func runMessageState(
 	return 0
 }
 
+func runMailboxEffect(ctx context.Context, service *mail.Service, args []string, stdout, stderr io.Writer) int {
+	const command = "messages.effect"
+	flags := newFlagSet("messages effect", stderr)
+	account := flags.String("account", "", "account ref")
+	operation := flags.String("operation-id", "", "mailbox effect journal operation ID")
+	observe := flags.Bool("observe", false, "observe the exact effect and settle its verified local projection")
+	jsonOutput := flags.Bool("json", false, "emit JSON")
+	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
+	if code >= 0 {
+		return code
+	}
+	operationCtx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	effect, err := service.MailboxEffect(operationCtx, mail.MailboxEffectRequest{
+		AccountRef: *account, OperationID: *operation, Observe: *observe,
+	})
+	data := responseData{}
+	if effect.OperationID != "" {
+		data.MailboxEffect = &effect
+	}
+	if err != nil {
+		return failCommandWithData(command, *jsonOutput, data, err, stdout, stderr)
+	}
+	if *jsonOutput {
+		return writeSuccess(stdout, command, data)
+	}
+	writeFormat(stdout, "%s\t%s\t%s\t%s\n", effect.OperationID, effect.Phase, effect.Certainty, effect.Observation)
+	if effect.SourceRef != "" {
+		writeFormat(stdout, "source_ref\t%s\n", effect.SourceRef)
+	}
+	if effect.TargetRef != "" {
+		writeFormat(stdout, "target_ref\t%s\n", effect.TargetRef)
+	}
+	return 0
+}
+
 func runMessageTransfer(
 	ctx context.Context,
 	service *mail.Service,

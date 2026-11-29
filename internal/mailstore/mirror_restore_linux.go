@@ -46,15 +46,22 @@ func (store *LinuxMirror) guardHistoricalEffect(ctx context.Context, intent mirr
 	}
 	var blocked bool
 	key := intent.Source
-	err := store.database.QueryRowContext(ctx, `SELECT EXISTS (
-SELECT 1 FROM mirror_effects
+	err := store.database.QueryRowContext(ctx, `WITH unresolved(payload) AS (
+SELECT CAST(evidence AS TEXT) FROM mirror_effects
 WHERE account_id = ? AND (phase <> 'settled' OR certainty IN ('partial', 'unknown'))
-AND CASE WHEN json_valid(CAST(evidence AS TEXT)) THEN
-    json_extract(evidence, '$.Intent.Epoch') IS NOT ?
-    AND json_extract(evidence, '$.Intent.Source.MailboxID') = ?
-    AND json_extract(evidence, '$.Intent.Source.UIDValidity') = ?
-    AND json_extract(evidence, '$.Intent.Source.UID') = ?
-ELSE 1 END)`, key.AccountID, store.restoreEpoch, key.MailboxID, key.UIDValidity, key.UID).Scan(&blocked)
+)
+SELECT EXISTS (SELECT 1 FROM unresolved WHERE CASE WHEN json_valid(payload) THEN
+    CASE WHEN json_type(payload, '$.Intent.Epoch') IS 'text'
+        AND json_extract(payload, '$.Intent.Source.AccountID') IS ?
+        AND json_type(payload, '$.Intent.Source.MailboxID') IS 'integer'
+        AND json_type(payload, '$.Intent.Source.UIDValidity') IS 'integer'
+        AND json_type(payload, '$.Intent.Source.UID') IS 'integer' THEN
+        json_extract(payload, '$.Intent.Epoch') <> ?
+        AND json_extract(payload, '$.Intent.Source.MailboxID') = ?
+        AND json_extract(payload, '$.Intent.Source.UIDValidity') = ?
+        AND json_extract(payload, '$.Intent.Source.UID') = ?
+    ELSE 1 END
+ELSE 1 END)`, key.AccountID, key.AccountID, store.restoreEpoch, key.MailboxID, key.UIDValidity, key.UID).Scan(&blocked)
 	if err != nil {
 		return classifyMirrorError(err)
 	}

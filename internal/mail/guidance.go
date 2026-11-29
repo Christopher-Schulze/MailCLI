@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"runtime"
 	"strings"
 
+	"mailcli/internal/mailref"
 	"mailcli/internal/transport"
 )
 
@@ -633,7 +635,7 @@ func effectfulCommand(command string) bool {
 		"vault.unlock", "vault.lock", "vault.generate-service-key",
 		"drafts.create", "drafts.edit", "drafts.handoff", "drafts.update", "drafts.adopt",
 		"drafts.send", "drafts.reconcile", "drafts.handoff-reconcile", "drafts.discard", "drafts.prune",
-		"messages.reply", "messages.forward":
+		"messages.reply", "messages.forward", "messages.effect":
 		return true
 	default:
 		return isMailboxMutationCommand(command)
@@ -731,8 +733,23 @@ func guidanceForMutationUnknown(err error) OperationGuidance {
 				guidance.Recovery.Action = RecoveryRetry
 			}
 		}
+		if runtime.GOOS == "linux" && guidance.Recovery.Action == RecoveryObserve &&
+			ValidMailboxEffectOperationID(outcome.Evidence.OperationID) && mailref.ValidUUID(outcome.Evidence.SourceAccount) {
+			if account, err := mailref.EncodeAccount(outcome.Evidence.SourceAccount); err == nil {
+				guidance.Recovery = MailboxEffectRecovery(account, outcome.Evidence.OperationID)
+				if outcome.Evidence.Outcome == transport.MutationOutcomeCompleted || outcome.Evidence.Outcome == transport.MutationOutcomeObserved {
+					guidance.EffectCertainty = EffectComplete
+				}
+			}
+		}
 	}
 	return guidance
+}
+
+func MailboxEffectRecovery(account, operationID string) RecoveryGuidance {
+	return RecoveryGuidance{Action: RecoveryObserve, Command: "messages.effect", OperationID: operationID,
+		Args:        []string{"--account", account, "--operation-id", operationID, "--json"},
+		Instruction: "Inspect the durable mailbox effect. Add --observe to verify the exact recorded operation without replay."}
 }
 
 func guidanceForSMTPRejection(err error) OperationGuidance {

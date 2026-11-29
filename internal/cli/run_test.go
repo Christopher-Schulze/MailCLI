@@ -570,6 +570,10 @@ func TestJSONGroupSubcommandFailuresReturnValidChoices(t *testing.T) {
 			switch groups[index].name {
 			case "accounts":
 				groups[index].validSubcommands = []string{"list", "setup", "authorize", "remove"}
+			case "messages":
+				if linuxMirrorAvailable {
+					groups[index].validSubcommands = slices.Insert(groups[index].validSubcommands, 6, "effect")
+				}
 			case "drafts":
 				groups[index].validSubcommands = slices.DeleteFunc(groups[index].validSubcommands, func(name string) bool {
 					return name == "handoff" || name == "handoff-reconcile"

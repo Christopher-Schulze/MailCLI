@@ -54,6 +54,14 @@ func TestLinuxMirrorRestoreFencesHistoricalMutationAndKeepsOfflineMail(t *testin
 		return fixture.connections
 	}
 	before, secondBefore := connections(imap), connections(secondIMAP)
+	operation := lost.Data.MessageState.ServerTruth.OperationID
+	inspect := []string{"messages", "effect", "--account", account, "--operation-id", operation}
+	historical := probe(0, inspect...).Data.MailboxEffect
+	if historical == nil || !historical.Historical || historical.Certainty != mail.EffectUnknown ||
+		historical.SourceRef != "" || historical.TargetRef != "" {
+		t.Fatalf("historical effect was hidden or issued a fresh reference: %+v", historical)
+	}
+	assertFixtureSendCode(t, probe(1, append(slices.Clone(inspect), "--observe")...), "restore_quarantine")
 	ref := restoreFixtureMessageRef(t, probe(0, "messages", "list", "--account", account, "--offline"), 3)
 	if ref == refs[3] {
 		t.Fatal("the restore did not issue a new reference epoch")

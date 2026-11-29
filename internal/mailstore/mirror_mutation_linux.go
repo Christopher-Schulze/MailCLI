@@ -12,7 +12,6 @@ import (
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
-	"mailcli/internal/privatefile"
 	"mailcli/internal/transport"
 	"mailcli/internal/transport/imapclient"
 )
@@ -122,7 +121,7 @@ func (gateway *LinuxReadGateway) mutateMirror(ctx context.Context, ref string, i
 	if err != nil {
 		return mail.MessageSummary{}, err
 	}
-	record, err := gateway.store.readEffect(ctx, intent, operationID)
+	record, err := gateway.store.readEffect(ctx, source.profile.ID, operationID)
 	if err != nil {
 		return mail.MessageSummary{}, mirrorMutationStoreError(err)
 	}
@@ -135,32 +134,22 @@ func (gateway *LinuxReadGateway) mutateMirror(ctx context.Context, ref string, i
 		}
 	}
 	var result mail.MessageSummary
-	entered := false
-	err = privatefile.WithLock(ctx, filepath.Join(gateway.paths.State, "sync"), source.profile.ID, func() (resultErr error) {
-		entered = true
-		if err := verifyMirrorProfile(ctx, gateway.paths, source.profile); err != nil {
-			return mirrorStaleReference()
-		}
-		store, err := OpenLinuxMirror(ctx, gateway.paths, LinuxMirrorOpenExisting)
-		if err != nil {
-			return mirrorMutationStoreError(err)
-		}
-		defer func() { resultErr = errors.Join(resultErr, store.Close()) }()
-		binding, err := store.Identity(ctx)
-		if err != nil || binding.ReferenceEpoch != intent.Epoch || binding.StoreID != gateway.identity.StoreID {
-			return mirrorMutationStoreError(errors.Join(ErrLinuxMirrorStale, err))
-		}
-		if err := verifyMirrorCatalogScope(ctx, store.database, source.profile); err != nil {
+	err = gateway.withMirrorEffectStore(ctx, source.profile, func(store *LinuxMirror) (resultErr error) {
+		if err := store.guardHistoricalEffect(ctx, intent); err != nil {
 			return err
 		}
-		record, err := store.readEffect(ctx, intent, operationID)
+		record, err := store.readEffect(ctx, source.profile.ID, operationID)
 		if err != nil {
 			return mirrorMutationStoreError(err)
 		}
-		// Re-read under the sync owner. A resolved result can be projected
-		// locally even when the provider or credential store is unavailable.
 		var client *imapclient.Client
-		if needsNetwork {
+		if record.needsServer(intent.Command) {
+			if !needsNetwork {
+				config, err = gateway.remoteReadConfig(ctx, source)
+				if err != nil {
+					return err
+				}
+			}
 			client, err = imapclient.NewWithOptions(imapclient.ClientOptions{MutationLockDir: filepath.Join(gateway.paths.State, "imap-locks")})
 			if err != nil {
 				return err
@@ -170,13 +159,17 @@ func (gateway *LinuxReadGateway) mutateMirror(ctx context.Context, ref string, i
 		record, err = gateway.applyMirrorMutation(ctx, store, client, config, source, record, intent, operationID, allowDraft)
 		result = gateway.mirrorMutationSummary(ctx, source, record.effect.Server)
 		if err == nil && intent.Command == "MOVE" {
-			result.MailboxRef = intent.Destination
+			target, targetErr := gateway.mirrorEffectTarget(ctx, store, record.effect)
+			if targetErr != nil {
+				return mirrorEffectUnresolved(record, targetErr)
+			}
+			if target.Ref != "" {
+				target.ServerTruth = result.ServerTruth
+				result = target
+			}
 		}
 		return err
 	})
-	if !entered && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		err = operationErrorWithCause("imap_account_busy", "the Linux account is busy synchronizing or applying another mailbox change", err)
-	}
 	return result, err
 }
 
@@ -189,7 +182,8 @@ func (gateway *LinuxReadGateway) applyMirrorMutation(ctx context.Context, store 
 	case record.certainty == "complete" && (intent.Command != "STORE" || client == nil):
 		return record, nil
 	case record.certainty == "unknown" || record.certainty == "partial":
-		return reconcileMirrorEffect(ctx, store, client, config, operationID, record)
+		updated, _, err := reconcileMirrorEffect(ctx, store, client, config, operationID, record)
+		return updated, err
 	case client == nil:
 		return record, mirrorMutationStoreError(ErrLinuxMirrorStale)
 	}
@@ -356,6 +350,9 @@ func mirrorFlagsMatch(flags []string, intent mirrorEffectIntent) bool {
 
 func recordMirrorEffect(ctx context.Context, store *LinuxMirror, operationID string, effect mirrorEffect,
 	certainty string, cause error) (mirrorEffectRecord, error) {
+	if code := transport.ErrorCode(cause); code != "" {
+		effect.CauseCode = code
+	}
 	record := mirrorEffectRecord{effect: effect, phase: mirrorEffectObserved, certainty: certainty}
 	if certainty == "none" {
 		record.phase = mirrorEffectSettled
@@ -367,7 +364,14 @@ func recordMirrorEffect(ctx context.Context, store *LinuxMirror, operationID str
 	if certainty == "none" {
 		return record, cause
 	}
-	return settleMirrorEffect(ctx, store, operationID, record)
+	settled, err := settleMirrorEffect(ctx, store, operationID, record)
+	if err != nil && cause != nil {
+		var outcome *transport.MutationOutcomeError
+		if errors.As(err, &outcome) {
+			outcome.Err = errors.Join(outcome.Err, cause)
+		}
+	}
+	return settled, err
 }
 
 func settleMirrorEffect(ctx context.Context, store *LinuxMirror, operationID string, record mirrorEffectRecord) (mirrorEffectRecord, error) {
@@ -386,51 +390,93 @@ func settleMirrorEffect(ctx context.Context, store *LinuxMirror, operationID str
 }
 
 func reconcileMirrorEffect(ctx context.Context, store *LinuxMirror, client *imapclient.Client, config transport.ImapConfig,
-	operationID string, record mirrorEffectRecord) (mirrorEffectRecord, error) {
+	operationID string, record mirrorEffectRecord) (mirrorEffectRecord, string, error) {
 	if client == nil {
-		return record, mirrorEffectUnresolved(record, nil)
+		return record, "unresolved", mirrorEffectUnresolved(record, nil)
 	}
 	effect := record.effect
-	source, server := effect.Intent.Source, effect.Server
+	source := effect.Intent.Source
+	box, err := store.Mailbox(ctx, source.AccountID, effect.SourceWire)
+	if err != nil || box.ID != source.MailboxID || box.UIDValidity != source.UIDValidity || !box.Selectable {
+		return record, "conflict", mirrorEffectUnresolved(record, errors.Join(ErrLinuxMirrorStale, err))
+	}
 	if effect.Intent.Command == "STORE" {
 		state, err := client.FetchFlags(ctx, config, effect.SourceWire, source.UID, source.UIDValidity)
-		if err != nil || state.Missing || !mirrorFlagsMatch(state.Flags, effect.Intent) {
-			return record, mirrorEffectUnresolved(record, err)
+		if err != nil {
+			return record, "unavailable", mirrorEffectUnresolved(record, err)
+		}
+		if state.Missing {
+			return record, "conflict", mirrorEffectUnresolved(record, &transport.TransportError{
+				Code: transport.CodeIMAPMessageNotFound, Message: "the journaled UID is absent in its recorded generation",
+			})
+		}
+		if !mirrorFlagsMatch(state.Flags, effect.Intent) {
+			return record, "conflict", mirrorEffectUnresolved(record, &transport.TransportError{
+				Code: transport.CodeIMAPFlagsMismatch, Message: "the observed flags diverge from the journaled request",
+			})
 		}
 		effect.Server.ActualFlags, effect.Server.UIDValidity = state.Flags, state.UIDValidity
 		effect.Server.FlagsState, effect.Server.FlagsSource = transport.FlagObservationObserved, "FETCH"
 	} else {
-		if server.CopySourceUID != source.UID || server.CopyDestinationUID < effect.DestinationUIDNext ||
-			server.CopyUIDValidity != effect.DestinationValidity || effect.DestinationValidity == 0 {
-			return record, mirrorEffectUnresolved(record, nil)
+		uid, mapped := effect.copyBinding()
+		if !mapped {
+			return record, "unresolved", mirrorEffectUnresolved(record, nil)
 		}
-		destination, err := client.FetchFlags(ctx, config, effect.DestinationWire, server.CopyDestinationUID, server.CopyUIDValidity)
-		if err != nil || destination.Missing {
-			return record, mirrorEffectUnresolved(record, err)
+		destination, err := store.Mailbox(ctx, source.AccountID, effect.DestinationWire)
+		if err != nil && !errors.Is(err, ErrLinuxMirrorNotFound) {
+			return record, "unavailable", mirrorEffectUnresolved(record, err)
 		}
-		effect.Server.DestinationFlags = destination.Flags
-		effect.Server.DestinationUID, effect.Server.DestinationUIDValidity = server.CopyDestinationUID, server.CopyUIDValidity
-		effect.Server.CompletedEffects = []string{"copy"}
+		if err == nil {
+			if destination.UIDValidity != effect.DestinationValidity || !destination.Selectable ||
+				effect.DestinationID != 0 && destination.ID != effect.DestinationID {
+				return record, "conflict", mirrorEffectUnresolved(record, ErrLinuxMirrorStale)
+			}
+			effect.DestinationID, effect.DestinationRevision = destination.ID, destination.Revision
+		}
+		flags, err := client.FetchFlags(ctx, config, effect.DestinationWire, uid, effect.DestinationValidity)
+		if err != nil {
+			return record, "unavailable", mirrorEffectUnresolved(record, err)
+		}
+		if flags.Missing {
+			return record, "conflict", mirrorEffectUnresolved(record, &transport.TransportError{
+				Code: transport.CodeIMAPMessageNotFound, Message: "the mapped destination UID is absent in its recorded generation",
+			})
+		}
+		effect.Server.DestinationFlags = flags.Flags
+		effect.Server.DestinationUID, effect.Server.DestinationUIDValidity = uid, flags.UIDValidity
+		if !slices.Contains(effect.Server.CompletedEffects, "copy") {
+			effect.Server.CompletedEffects = append(effect.Server.CompletedEffects, "copy")
+		}
 		if effect.Intent.Command != "COPY" {
 			state, err := client.FetchFlags(ctx, config, effect.SourceWire, source.UID, source.UIDValidity)
-			if err != nil || !state.Missing {
-				return record, mirrorEffectUnresolved(record, err)
+			if err != nil {
+				return record, "unavailable", mirrorEffectUnresolved(record, err)
 			}
-			effect.Server.CompletedEffects = append(effect.Server.CompletedEffects, "move")
+			if !state.Missing {
+				return record, "conflict", mirrorEffectUnresolved(record, &transport.TransportError{
+					Code: transport.CodeIMAPMoveOutcomeUnknown, Message: "the original UID remains present in its recorded generation",
+				})
+			}
+			if !slices.Contains(effect.Server.CompletedEffects, "move") {
+				effect.Server.CompletedEffects = append(effect.Server.CompletedEffects, "move")
+			}
 		}
 	}
-	// Reconciliation is a new observation under the sync owner. Bound it
-	// to the current projection before settling the older journal entry.
-	box, err := store.Mailbox(ctx, source.AccountID, effect.SourceWire)
-	if err == nil && box.ID == source.MailboxID && box.UIDValidity == source.UIDValidity {
-		effect.SourceRevision = box.Revision
-		member, err := store.Membership(ctx, source)
-		if err == nil {
-			effect.MembershipRevision = member.ObservedRevision
-		}
+	// A new authenticated observation may advance local projection. An already
+	// retired source keeps its historical revision for the idempotence check.
+	effect.SourceRevision = box.Revision
+	member, err := store.Membership(ctx, source)
+	if err == nil {
+		effect.MembershipRevision = member.ObservedRevision
+	} else if !errors.Is(err, ErrLinuxMirrorNotFound) {
+		return record, "unavailable", mirrorEffectUnresolved(record, err)
 	}
 	effect.Server.Outcome = transport.MutationOutcomeObserved
-	return recordMirrorEffect(ctx, store, operationID, effect, "complete", nil)
+	result, err := recordMirrorEffect(ctx, store, operationID, effect, "complete", nil)
+	if err != nil {
+		return result, "projection_pending", err
+	}
+	return result, "verified", nil
 }
 
 func mirrorEffectUnresolved(record mirrorEffectRecord, cause error) error {

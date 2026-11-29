@@ -423,7 +423,7 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 	if linuxMirrorAvailable {
 		// Native account and mirror fixtures validate successful output. OAuth
 		// without a linked registration exercises the actual refusal envelope.
-		coveredElsewhere = append(coveredElsewhere, "accounts.setup", "accounts.authorize", "accounts.remove", "send.setup", "messages.new", "sync")
+		coveredElsewhere = append(coveredElsewhere, "accounts.setup", "accounts.authorize", "accounts.remove", "send.setup", "messages.new", "messages.effect", "sync")
 		// Native keyring and service provisioning fixtures validate real output.
 		coveredElsewhere = append(coveredElsewhere, "vault.unlock", "vault.lock", "vault.generate-service-key")
 	}
