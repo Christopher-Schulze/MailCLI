@@ -362,6 +362,7 @@ func TestLinuxMirrorMutationBatchUsesExactUIDsAndConfirmation(t *testing.T) {
 		fixture.mu.Lock()
 		fixture.mutations.nativeMove = test.operation == "move"
 		fixture.mutations.uidExpunge = test.confirm
+		before := fixture.connections
 		fixture.mu.Unlock()
 		first, middle, last := test.first, test.first, test.last
 		first.ID, middle.ID, last.ID, middle.Ref = "first", "stale", "last", staleRef
@@ -387,6 +388,12 @@ func TestLinuxMirrorMutationBatchUsesExactUIDsAndConfirmation(t *testing.T) {
 			batch.Items[0].State != mail.BatchItemCompleted || batch.Items[1].State != mail.BatchItemFailed ||
 			batch.Items[2].State != mail.BatchItemCompleted || batch.Items[1].Error == nil || batch.Items[1].Error.Code != "stale_reference" {
 			t.Fatalf("%s batch did not preserve mixed UID outcomes in input order: %+v, %+v", test.operation, batch, result.Error)
+		}
+		fixture.mu.Lock()
+		connections := fixture.connections - before
+		fixture.mu.Unlock()
+		if connections != 1 {
+			t.Fatalf("%s batch made %d authenticated connections for two compatible effects", test.operation, connections)
 		}
 	}
 }
@@ -471,7 +478,7 @@ func TestLinuxMirrorMutationsSerializeWithSyncAcrossProcesses(t *testing.T) {
 	}
 	syncResult := invoke(1, nil, "sync", "--account", account)
 	mark := <-markResult
-	if syncResult.Error == nil || syncResult.Error.Code != "operation_canceled" ||
+	if syncResult.Error == nil || syncResult.Error.Code != "imap_account_busy" ||
 		mark.Error == nil || mark.Error.Code != "imap_account_busy" || mark.Error.Guidance == nil ||
 		mark.Error.Guidance.EffectCertainty != mail.EffectNone {
 		t.Fatalf("a waiting process bypassed the active account owner: %+v / %+v", syncResult.Error, mark.Error)

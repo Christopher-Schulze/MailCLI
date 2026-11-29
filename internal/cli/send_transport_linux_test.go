@@ -141,6 +141,51 @@ func TestLinuxMirrorReviewedSubmissionUsesExactSentBytes(t *testing.T) {
 	}
 }
 
+func TestLinuxMirrorSendDefersAcceptedCopyWhileSyncOwnsAccount(t *testing.T) {
+	_, imap, smtp, account, run := newLinuxReviewedSendFixture(t)
+	draft := createLinuxReviewedFixtureDraft(t, run, mail.DraftInput{AccountRef: account, From: "reader@example.invalid",
+		Subject: "Accepted before account wait", Body: "Keep the accepted message.", To: []mail.Recipient{{Address: "to@example.invalid"}}})
+	pause := &mirrorFixturePause{ready: make(chan struct{}), release: make(chan struct{})}
+	imap.mu.Lock()
+	inbox := imap.boxes["INBOX"]
+	inbox.messages = append(inbox.messages, mirrorFixtureMail("INBOX", 1, 2))
+	inbox.next, inbox.modseq = 2, 2
+	imap.pause = pause
+	imap.mu.Unlock()
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(pause.release) }) }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(0, nil, "sync", "--account", account)
+	}()
+	defer func() {
+		unblock()
+		<-done
+	}()
+	select {
+	case <-pause.ready:
+	case <-time.After(8 * time.Second):
+		t.Fatal("sync did not reach the IMAP inventory barrier")
+	}
+	blocked := run(1, nil, "drafts", "send", draft.Ref, "--expected-revision", draft.Revision, "--confirm")
+	assertFixtureSendCode(t, blocked, "send_mirror_pending")
+	if result := blocked.Data.SendResult; result == nil || !result.SubmissionAccepted || result.SentCopyObserved ||
+		!result.DraftRetained || blocked.Error.Guidance == nil || blocked.Error.Guidance.ReplayAllowed {
+		t.Fatalf("account contention lost SMTP acceptance or allowed submission to repeat: %+v", blocked)
+	}
+	if data, deliveries := smtp.snapshot(); data != 1 || len(deliveries) != 1 || len(imap.snapshot("Sent").messages) != 0 {
+		t.Fatal("the blocked Sent operation did not preserve the one accepted SMTP delivery")
+	}
+	unblock()
+	<-done
+	finished := run(0, nil, "drafts", "reconcile", draft.Ref).Data.SendResult
+	assertFixtureSentResult(t, finished, draft.Revision, true, true)
+	if data, _ := smtp.snapshot(); data != 1 || len(imap.snapshot("Sent").messages) != 1 {
+		t.Fatal("reconciliation did not perform exactly the missing Sent copy")
+	}
+}
+
 func TestLinuxMirrorSendRecoveryDoesNotReplaySMTPOrAppend(t *testing.T) {
 	root, imap, smtp, account, run := newLinuxReviewedSendFixture(t)
 	input := mail.DraftInput{AccountRef: account, From: "reader@example.invalid", Subject: "recovery",

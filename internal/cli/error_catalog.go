@@ -95,6 +95,9 @@ func buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, "restore.begin")
 				}
 				switch definition.Code {
+				case "imap_account_busy":
+					commands = append(commands, "sync")
+					definition.Meaning = "The requested Linux account work did not start because another operation holds its lock."
 				case "restore_quarantine":
 					commands = append(commands, "sync", "doctor", "batch", "messages.new", "restore.begin")
 					commands = append(commands, linuxReadCommands...)

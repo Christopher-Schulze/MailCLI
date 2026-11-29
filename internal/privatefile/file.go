@@ -106,7 +106,7 @@ func Update(ctx context.Context, directory, name string, maximum int64, transfor
 	if err != nil {
 		return err
 	}
-	lock, err := acquireLock(ctx, root, name)
+	lock, err := acquireLock(ctx, root, name, lockWait)
 	if err != nil {
 		return errors.Join(err, root.Close())
 	}

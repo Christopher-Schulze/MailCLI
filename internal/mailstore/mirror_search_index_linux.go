@@ -10,7 +10,6 @@ import (
 	"fmt"
 	stdmail "net/mail"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -115,7 +114,7 @@ func readMirrorSearchDocument(ctx context.Context, store *LinuxMirror, source mi
 func (store *LinuxMirror) RefreshSearchIndex(ctx context.Context, paths statepaths.Paths, profile accounts.Account, rebuild bool) (int, bool, error) {
 	var indexed int
 	var pending bool
-	err := privatefile.WithLock(ctx, filepath.Join(paths.State, "sync"), profile.ID, func() error {
+	err := paths.WithAccountOwner(ctx, profile.ID, func() error {
 		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
 			return err
 		}

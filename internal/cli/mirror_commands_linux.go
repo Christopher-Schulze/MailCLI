@@ -466,6 +466,10 @@ func linuxSyncCommandError(err error, classify func(error) string) error {
 	if errors.As(err, &operation) {
 		return operation
 	}
+	var waiting *statepaths.AccountOwnerWaitError
+	if errors.As(err, &waiting) {
+		return waiting
+	}
 	failure := &commandError{code: "operation_failed", message: "the Linux mail observation could not finish", cause: err}
 	switch classify(err) {
 	case "mailbox_observation_changed":

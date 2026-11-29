@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 )
 
@@ -85,6 +86,17 @@ type OperationGuidance struct {
 // command and operation identity after this base classification.
 func GuidanceForError(command string, err error) OperationGuidance {
 	code := guidanceErrorCode(err)
+	var waiting *statepaths.AccountOwnerWaitError
+	if errors.As(err, &waiting) && code != transport.CodeIMAPAccountBusy {
+		phase := OperationPhaseMutation
+		if command == "sync" {
+			phase = OperationPhaseRead
+		}
+		return OperationGuidance{
+			Phase: phase, EffectCertainty: EffectNone,
+			Retryability: RetrySafe, ReplayAllowed: true, Recovery: RecoveryGuidance{Action: RecoveryRetry},
+		}
+	}
 	var exportOutcome *ContentExportOutcomeError
 	if errors.As(err, &exportOutcome) {
 		return OperationGuidance{
@@ -244,8 +256,12 @@ func GuidanceForError(command string, err error) OperationGuidance {
 	case code == transport.CodeIMAPLockUnavailable:
 		return guidanceForInput()
 	case code == transport.CodeIMAPAccountBusy:
+		phase := OperationPhaseMutation
+		if command == "sync" {
+			phase = OperationPhaseRead
+		}
 		return OperationGuidance{
-			Phase: OperationPhaseMutation, EffectCertainty: EffectNone,
+			Phase: phase, EffectCertainty: EffectNone,
 			Retryability: RetrySafe, ReplayAllowed: true,
 			Recovery: RecoveryGuidance{Action: RecoveryRetry},
 		}

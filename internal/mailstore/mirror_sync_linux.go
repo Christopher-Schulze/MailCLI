@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	stdmail "net/mail"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
-	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 	"mailcli/internal/transport/imapclient"
@@ -46,7 +44,10 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 	if client == nil || mode > mail.LinuxSyncPreview || !mailref.ValidUUID(profile.ID) || !profile.Enabled {
 		return report, errors.New("invalid Linux synchronization request")
 	}
-	err := privatefile.WithLock(ctx, filepath.Join(paths.State, "sync"), profile.ID, func() error {
+	err := paths.WithAccountOwner(ctx, profile.ID, func() error {
+		if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
+			return err
+		}
 		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
 			return err
 		}

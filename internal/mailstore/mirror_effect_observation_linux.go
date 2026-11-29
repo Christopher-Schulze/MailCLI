@@ -5,15 +5,12 @@ package mailstore
 import (
 	"context"
 	"errors"
-	"path/filepath"
 
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
-	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
-	"mailcli/internal/transport/imapclient"
 )
 
 func (gateway *LinuxReadGateway) MailboxEffect(ctx context.Context, request mail.MailboxEffectRequest) (result mail.MailboxEffect, _ error) {
@@ -96,20 +93,31 @@ func (gateway *LinuxReadGateway) MailboxEffect(ctx context.Context, request mail
 
 func (gateway *LinuxReadGateway) withMirrorEffectStore(ctx context.Context, profile accounts.Account,
 	apply func(*LinuxMirror) error) error {
-	entered := false
-	err := privatefile.WithLock(ctx, filepath.Join(gateway.paths.State, "sync"), profile.ID, func() (resultErr error) {
-		entered = true
+	return gateway.paths.WithAccountOwner(ctx, profile.ID, func() error {
 		if err := verifyMirrorProfile(ctx, gateway.paths, profile); err != nil {
 			return mirrorStaleReference()
 		}
 		if err := gateway.paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 			return err
 		}
-		store, err := OpenLinuxMirror(ctx, gateway.paths, LinuxMirrorOpenExisting)
+		storeID, err := gateway.paths.ReadStoreID(ctx)
+		if err != nil || storeID != gateway.identity.StoreID {
+			return mirrorMutationStoreError(errors.Join(ErrLinuxMirrorStale, err))
+		}
+		restoreEpoch, err := gateway.paths.RestoreEpoch(ctx)
+		if err != nil {
+			return err
+		}
+		if restoreEpoch == "" {
+			restoreEpoch = storeID
+		}
+		if restoreEpoch != gateway.identity.ReferenceEpoch {
+			return mirrorStaleReference()
+		}
+		store, err := gateway.writableEffectStore(ctx)
 		if err != nil {
 			return mirrorMutationStoreError(err)
 		}
-		defer func() { resultErr = errors.Join(resultErr, store.Close()) }()
 		binding, err := store.Identity(ctx)
 		if err != nil || binding.ReferenceEpoch != gateway.identity.ReferenceEpoch || binding.StoreID != gateway.identity.StoreID {
 			return mirrorMutationStoreError(errors.Join(ErrLinuxMirrorStale, err))
@@ -119,14 +127,23 @@ func (gateway *LinuxReadGateway) withMirrorEffectStore(ctx context.Context, prof
 		}
 		return apply(store)
 	})
-	if !entered && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return operationErrorWithCause("imap_account_busy", "the Linux account is busy synchronizing or applying another mailbox change", err)
+}
+
+func (gateway *LinuxReadGateway) writableEffectStore(ctx context.Context) (*LinuxMirror, error) {
+	gateway.effectStoreMu.Lock()
+	defer gateway.effectStoreMu.Unlock()
+	if gateway.effectStore == nil {
+		store, err := OpenLinuxMirror(ctx, gateway.paths, LinuxMirrorOpenExisting)
+		if err != nil {
+			return nil, err
+		}
+		gateway.effectStore = store
 	}
-	return err
+	return gateway.effectStore, nil
 }
 
 func (gateway *LinuxReadGateway) observeRecordedMirrorEffect(ctx context.Context, store *LinuxMirror, profile accounts.Account,
-	operationID string, record mirrorEffectRecord) (_ mirrorEffectRecord, _ string, resultErr error) {
+	operationID string, record mirrorEffectRecord) (mirrorEffectRecord, string, error) {
 	if record.certainty == "none" || record.phase == mirrorEffectSettled && record.certainty == "complete" {
 		return record, "recorded", nil
 	}
@@ -146,12 +163,7 @@ func (gateway *LinuxReadGateway) observeRecordedMirrorEffect(ctx context.Context
 	if err != nil {
 		return record, "unavailable", err
 	}
-	client, err := imapclient.NewWithOptions(imapclient.ClientOptions{MutationLockDir: filepath.Join(gateway.paths.State, "imap-locks")})
-	if err != nil {
-		return record, "unavailable", err
-	}
-	defer func() { resultErr = errors.Join(resultErr, client.Close()) }()
-	return reconcileMirrorEffect(ctx, store, client, config, operationID, record)
+	return reconcileMirrorEffect(ctx, store, gateway.client, config, operationID, record)
 }
 
 func (gateway *LinuxReadGateway) mirrorEffectReport(ctx context.Context, store *LinuxMirror,

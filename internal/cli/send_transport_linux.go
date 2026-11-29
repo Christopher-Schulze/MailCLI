@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	stdmail "net/mail"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -15,7 +14,6 @@ import (
 	"mailcli/internal/mail"
 	"mailcli/internal/mailoauth"
 	"mailcli/internal/mailref"
-	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 	"mailcli/internal/transport/imapclient"
@@ -155,7 +153,7 @@ func resolveLinuxSendProfile(ctx context.Context, paths statepaths.Paths, client
 	imap.SentMailbox, imap.SentUIDValidity = mailbox, status.UIDValidity
 	route := mail.ProfileSendRoute{Sent: imap, Recovery: identity, Verify: verify}
 	route.LockAccount = func(ctx context.Context, effect func() error) error {
-		return privatefile.WithLock(ctx, filepath.Join(paths.State, "sync"), profile.ID, func() error {
+		return paths.WithAccountOwner(ctx, profile.ID, func() error {
 			if err := verify(ctx); err != nil {
 				return err
 			}

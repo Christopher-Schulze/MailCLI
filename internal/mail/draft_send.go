@@ -736,6 +736,13 @@ func (s *Service) completeSentMirror(ctx context.Context, lease *draftLease, roo
 		result, err = s.settleSentMirror(ctx, lease, root, ref, draft, attempt, route.Sent, reconciled)
 		return err
 	})
+	var waiting *statepaths.AccountOwnerWaitError
+	if errors.As(err, &waiting) {
+		// Account contention occurred after SMTP acceptance. Retain the
+		// durable attempt and make only Sent reconciliation replayable.
+		err = &OperationError{Code: "send_mirror_pending", DraftRef: ref,
+			Message: "SMTP submission was accepted and the Sent copy is pending: " + waiting.Error()}
+	}
 	result.Reconciled = reconciled
 	return result, err
 }

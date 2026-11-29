@@ -14,7 +14,12 @@ const lockWait = 2 * time.Second
 // WithLock serializes operations that publish through a backend other than a
 // private file. It does not open or modify a document with the same name.
 func WithLock(ctx context.Context, directory, name string, operation func() error) (resultErr error) {
-	if !validRequest(name, 1) || operation == nil {
+	return WithLockWait(ctx, directory, name, lockWait, operation)
+}
+
+// WithLockWait caps acquisition only. An acquired operation retains its caller's context.
+func WithLockWait(ctx context.Context, directory, name string, wait time.Duration, operation func() error) (resultErr error) {
+	if !validRequest(name, 1) || wait <= 0 || operation == nil {
 		return errors.New("invalid private operation lock")
 	}
 	root, err := OpenDirectory(ctx, directory, true)
@@ -22,7 +27,7 @@ func WithLock(ctx context.Context, directory, name string, operation func() erro
 		return err
 	}
 	defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
-	lock, err := acquireLock(ctx, root, name)
+	lock, err := acquireLock(ctx, root, name, wait)
 	if err != nil {
 		return err
 	}
@@ -39,12 +44,12 @@ func WithLock(ctx context.Context, directory, name string, operation func() erro
 	return operation()
 }
 
-func acquireLock(ctx context.Context, directory *os.File, name string) (*os.File, error) {
+func acquireLock(ctx context.Context, directory *os.File, name string, wait time.Duration) (*os.File, error) {
 	file, err := openPrivate(directory, name+".lock", unix.O_RDWR|unix.O_CREAT)
 	if err != nil {
 		return nil, err
 	}
-	if err := waitLock(ctx, file); err != nil {
+	if err := waitLock(ctx, file, wait); err != nil {
 		return nil, errors.Join(err, file.Close())
 	}
 	if err := sameEntry(int(directory.Fd()), name+".lock", file); err != nil {
@@ -53,8 +58,8 @@ func acquireLock(ctx context.Context, directory *os.File, name string) (*os.File
 	return file, nil
 }
 
-func waitLock(ctx context.Context, file *os.File) error {
-	ctx, cancel := context.WithTimeout(ctx, lockWait)
+func waitLock(ctx context.Context, file *os.File, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for {
 		if err := ctx.Err(); err != nil {

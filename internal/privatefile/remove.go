@@ -18,7 +18,7 @@ func Remove(ctx context.Context, directory, name string, maximum int64, check fu
 	if err != nil {
 		return err
 	}
-	lock, err := acquireLock(ctx, root, name)
+	lock, err := acquireLock(ctx, root, name, lockWait)
 	if err != nil {
 		return errors.Join(err, root.Close())
 	}

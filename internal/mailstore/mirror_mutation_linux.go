@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"slices"
 
 	"mailcli/internal/accounts"
@@ -134,7 +133,7 @@ func (gateway *LinuxReadGateway) mutateMirror(ctx context.Context, ref string, i
 		}
 	}
 	var result mail.MessageSummary
-	err = gateway.withMirrorEffectStore(ctx, source.profile, func(store *LinuxMirror) (resultErr error) {
+	err = gateway.withMirrorEffectStore(ctx, source.profile, func(store *LinuxMirror) error {
 		if err := store.guardHistoricalEffect(ctx, intent); err != nil {
 			return err
 		}
@@ -150,11 +149,7 @@ func (gateway *LinuxReadGateway) mutateMirror(ctx context.Context, ref string, i
 					return err
 				}
 			}
-			client, err = imapclient.NewWithOptions(imapclient.ClientOptions{MutationLockDir: filepath.Join(gateway.paths.State, "imap-locks")})
-			if err != nil {
-				return err
-			}
-			defer func() { resultErr = errors.Join(resultErr, client.Close()) }()
+			client = gateway.client
 		}
 		record, err = gateway.applyMirrorMutation(ctx, store, client, config, source, record, intent, operationID, allowDraft)
 		result = gateway.mirrorMutationSummary(ctx, source, record.effect.Server)

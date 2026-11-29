@@ -574,8 +574,15 @@ func testLinuxMirrorConcurrentObservation(t *testing.T, fixture *linuxMirrorFixt
 	case <-ctx.Done():
 		t.Fatal("refresh never reached the real IMAP publication barrier")
 	}
+	waitCtx, cancelWait := context.WithTimeout(ctx, 40*time.Millisecond)
+	_, waitErr := store.SyncAccount(waitCtx, paths, independent, profile, config, mail.LinuxSyncRefresh)
+	cancelWait()
+	var wait *statepaths.AccountOwnerWaitError
+	if !errors.As(waitErr, &wait) || wait.ErrorCode() != "operation_timeout" || !errors.Is(waitErr, context.DeadlineExceeded) {
+		t.Fatalf("caller deadline did not stop the waiting account operation: %v", waitErr)
+	}
 	competing := invoke(1, "sync")
-	if competing.OK || competing.Error == nil || competing.Error.Code != "operation_canceled" {
+	if competing.OK || competing.Error == nil || competing.Error.Code != "imap_account_busy" {
 		t.Fatalf("second process bypassed the held account synchronization owner: %+v", competing.Error)
 	}
 	fixture.mu.Lock()

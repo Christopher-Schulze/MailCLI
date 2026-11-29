@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -29,16 +30,23 @@ type LinuxReadGateway struct {
 	loadError error
 	client    *imapclient.Client
 	configure func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)
+
+	effectStoreMu sync.Mutex
+	effectStore   *LinuxMirror
 }
 
 // NewLinuxReadGateway opens no account files, SQLite handles or credentials.
 // One invocation owns the gateway and closes it after all its readers exit.
 func NewLinuxReadGateway(configure func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)) *LinuxReadGateway {
-	return &LinuxReadGateway{client: imapclient.New(), configure: configure}
+	return &LinuxReadGateway{configure: configure}
 }
 
 func (gateway *LinuxReadGateway) Close() error {
-	return errors.Join(gateway.client.Close(), gateway.store.Close())
+	var clientErr error
+	if gateway.client != nil {
+		clientErr = gateway.client.Close()
+	}
+	return errors.Join(clientErr, gateway.effectStore.Close(), gateway.store.Close())
 }
 
 func (gateway *LinuxReadGateway) load(ctx context.Context) error {
@@ -56,6 +64,10 @@ func (gateway *LinuxReadGateway) open(ctx context.Context) error {
 		return operationErrorWithCause("account_configuration_failed", "read the Linux account catalog", err)
 	}
 	gateway.paths, gateway.profiles = paths, profiles
+	gateway.client, err = imapclient.NewWithOptions(imapclient.ClientOptions{MutationLockDir: filepath.Join(paths.State, "imap-locks")})
+	if err != nil {
+		return err
+	}
 	gateway.store, err = OpenLinuxMirrorForCommand(ctx, paths, false)
 	if err != nil {
 		if errors.Is(err, statepaths.ErrRestoreMarker) {

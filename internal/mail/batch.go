@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 )
 
@@ -533,6 +534,10 @@ func (run *batchExecution) itemError(err error) *BatchItemError {
 		}
 	}
 	guidance := GuidanceForError(string(run.request.Operation), err)
+	var waiting *statepaths.AccountOwnerWaitError
+	if errors.As(err, &waiting) {
+		retryable = guidance.ReplayAllowed
+	}
 	if run.request.Operation == BatchOperationAttachmentSave {
 		retryable = guidance.ReplayAllowed
 	}
