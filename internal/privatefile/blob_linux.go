@@ -15,8 +15,9 @@ import (
 )
 
 var (
-	ErrBlobLength = errors.New("private blob length differs from its declared length")
-	ErrBlobHash   = errors.New("private blob hash differs from its address")
+	ErrBlobLength     = errors.New("private blob length differs from its declared length")
+	ErrBlobHash       = errors.New("private blob hash differs from its address")
+	ErrBlobFilesystem = errors.New("private blob filesystem lacks durable no-clobber publication")
 )
 
 type BlobPublication struct {
@@ -71,18 +72,14 @@ func PublishBlob(ctx context.Context, root *os.File, namespace string, source io
 	defer func() { resultErr = errors.Join(resultErr, account.Close()) }()
 
 	temporary := ".incoming." + rand.Text()
-	file, err := openPrivate(account, temporary, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL)
+	file, err := openPrivate(account, temporary, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL)
 	if err != nil {
 		return BlobPublication{}, err
 	}
 	pending := true
 	defer func() {
 		if pending {
-			if err := sameEntry(int(account.Fd()), temporary, file); err != nil {
-				resultErr = errors.Join(resultErr, err)
-			} else {
-				resultErr = errors.Join(resultErr, unix.Unlinkat(int(account.Fd()), temporary, 0))
-			}
+			resultErr = errors.Join(resultErr, unlinkIncomingBlob(account, temporary, file))
 		}
 		resultErr = errors.Join(resultErr, file.Close())
 	}()
@@ -112,26 +109,27 @@ func PublishBlob(ctx context.Context, root *os.File, namespace string, source io
 	}
 	var stamp string
 	err = unix.Renameat2(int(account.Fd()), temporary, int(shard.Fd()), digest, unix.RENAME_NOREPLACE)
-	if errors.Is(err, unix.EEXIST) {
+	switch {
+	case errors.Is(err, unix.EEXIST):
 		stamp, err = inspectBlob(ctx, shard, digest, length, "", io.Discard, -1)
-		if err != nil {
-			return BlobPublication{}, err
-		}
-	} else if err != nil {
+	case errors.Is(err, unix.ENOSYS), errors.Is(err, unix.EINVAL), errors.Is(err, unix.EOPNOTSUPP):
+		stamp, err = publishUnnamedBlob(ctx, file, shard, digest, length)
+	case errors.Is(err, unix.EXDEV):
+		return BlobPublication{}, errors.Join(ErrBlobFilesystem, err)
+	case err != nil:
 		return BlobPublication{}, err
-	} else {
+	default:
 		pending = false
-		if err := sameEntry(int(shard.Fd()), digest, file); err != nil {
+		stamp, err = publishedBlobStamp(shard, digest, file, &written)
+	}
+	if err != nil {
+		return BlobPublication{}, err
+	}
+	if pending {
+		if err := unlinkIncomingBlob(account, temporary, file); err != nil {
 			return BlobPublication{}, &PublicationError{Err: err}
 		}
-		var published unix.Stat_t
-		if err := unix.Fstat(int(file.Fd()), &published); err != nil {
-			return BlobPublication{}, &PublicationError{Err: err}
-		}
-		if published.Size != written.Size || published.Mtim != written.Mtim {
-			return BlobPublication{}, &PublicationError{Err: ErrChanged}
-		}
-		stamp = privateBlobStamp(&published)
+		pending = false
 	}
 	if err := verifyBlobDirectories(root, objects, account, shard, namespace, digest[:2]); err != nil {
 		return BlobPublication{}, &PublicationError{Err: err}
@@ -140,6 +138,79 @@ func PublishBlob(ctx context.Context, root *os.File, namespace string, source io
 		return BlobPublication{}, &PublicationError{Err: err}
 	}
 	return BlobPublication{Digest: digest, Stamp: stamp}, nil
+}
+
+func unlinkIncomingBlob(account *os.File, name string, file *os.File) error {
+	if err := sameEntry(int(account.Fd()), name, file); err != nil {
+		return err
+	}
+	return unix.Unlinkat(int(account.Fd()), name, 0)
+}
+
+func publishedBlobStamp(shard *os.File, digest string, file *os.File, written *unix.Stat_t) (string, error) {
+	if err := sameEntry(int(shard.Fd()), digest, file); err != nil {
+		return "", &PublicationError{Err: err}
+	}
+	var published unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &published); err != nil {
+		return "", &PublicationError{Err: err}
+	}
+	if published.Size != written.Size || published.Mtim != written.Mtim || published.Mode != written.Mode ||
+		published.Uid != written.Uid || published.Nlink != 1 {
+		return "", &PublicationError{Err: ErrChanged}
+	}
+	return privateBlobStamp(&published), nil
+}
+
+func publishUnnamedBlob(ctx context.Context, source, shard *os.File, digest string, length int64) (_ string, resultErr error) {
+	fd, err := unix.Openat(int(shard.Fd()), ".", unix.O_TMPFILE|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EISDIR) || errors.Is(err, unix.EOPNOTSUPP) {
+		return "", errors.Join(ErrBlobFilesystem, err)
+	}
+	if err != nil {
+		return "", err
+	}
+	file := os.NewFile(uintptr(fd), "unnamed private blob")
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	hash := sha256.New()
+	read := blobContextReader{ctx: ctx, source: io.NewSectionReader(source, 0, length+1)}
+	count, err := io.Copy(io.MultiWriter(file, hash), read)
+	if err != nil {
+		return "", err
+	}
+	if count != length {
+		return "", ErrBlobLength
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != digest {
+		return "", ErrBlobHash
+	}
+	if err := errors.Join(ctx.Err(), file.Sync()); err != nil {
+		return "", err
+	}
+	var written unix.Stat_t
+	if err := unix.Fstat(fd, &written); err != nil {
+		return "", err
+	}
+	if written.Mode != unix.S_IFREG|0o600 || written.Uid != uint32(os.Geteuid()) || written.Nlink != 0 {
+		return "", ErrUnsafe
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// The proc descriptor allows an unprivileged owner to link the unnamed
+	// inode directly. The final digest is its first and only directory entry.
+	descriptor := fmt.Sprintf("/proc/self/fd/%d", fd)
+	err = unix.Linkat(unix.AT_FDCWD, descriptor, int(shard.Fd()), digest, unix.AT_SYMLINK_FOLLOW)
+	switch {
+	case errors.Is(err, unix.EEXIST):
+		return inspectBlob(ctx, shard, digest, length, "", io.Discard, -1)
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.EOPNOTSUPP), errors.Is(err, unix.ENOSYS), errors.Is(err, unix.EXDEV):
+		return "", errors.Join(ErrBlobFilesystem, err)
+	case err != nil:
+		return "", err
+	default:
+		return publishedBlobStamp(shard, digest, file, &written)
+	}
 }
 
 // ReadBlob verifies the account's immutable source against its exact length and
@@ -156,21 +227,22 @@ func ReadBlob(ctx context.Context, root *os.File, namespace, digest string, leng
 	return payload, nil
 }
 
-// ReadVerifiedBlobPrefix reads bounded bytes from an unchanged, previously
-// verified source. A shorter object is verified by hash during the copy.
-func ReadVerifiedBlobPrefix(ctx context.Context, root *os.File, namespace, digest string, length, maximum int64, stamp string) ([]byte, error) {
+// ReadVerifiedBlobPrefix retains a bounded prefix. A new inode or changed
+// stamp is verified by hashing the entire pinned file before returning bytes.
+func ReadVerifiedBlobPrefix(ctx context.Context, root *os.File, namespace, digest string, length, maximum int64, stamp string) ([]byte, string, error) {
 	if maximum < 1 || length < 0 || length > 1<<30 {
-		return nil, errors.New("invalid private blob prefix bound")
+		return nil, "", errors.New("invalid private blob prefix bound")
 	}
 	if length <= maximum {
-		return ReadBlob(ctx, root, namespace, digest, length, maximum)
+		stamp = ""
 	}
-	prefix := make([]byte, int(maximum))
+	prefix := make([]byte, int(min(length, maximum)))
 	writer := &blobSliceWriter{remaining: prefix}
-	if _, err := inspectAccountBlob(ctx, root, namespace, digest, length, stamp, writer, maximum); err != nil {
-		return nil, err
+	observed, err := inspectAccountBlob(ctx, root, namespace, digest, length, stamp, writer, int64(len(prefix)))
+	if err != nil {
+		return nil, "", err
 	}
-	return prefix, nil
+	return prefix, observed, nil
 }
 
 // VerifyBlob reuses a previously verified stamp while the pinned file's
@@ -220,10 +292,7 @@ type blobSliceWriter struct {
 func (writer *blobSliceWriter) Write(data []byte) (int, error) {
 	count := copy(writer.remaining, data)
 	writer.remaining = writer.remaining[count:]
-	if count != len(data) {
-		return count, ErrBlobLength
-	}
-	return count, nil
+	return len(data), nil
 }
 
 func inspectBlob(ctx context.Context, shard *os.File, digest string, length int64, verifiedStamp string,
@@ -244,10 +313,7 @@ func inspectBlob(ctx context.Context, shard *os.File, digest string, length int6
 		return "", ErrBlobLength
 	}
 	stamp := privateBlobStamp(expected)
-	if prefixLength >= 0 {
-		if stamp != verifiedStamp {
-			return "", ErrChanged
-		}
+	if prefixLength >= 0 && stamp == verifiedStamp {
 		if _, err := io.CopyN(destination, blobContextReader{ctx: ctx, source: file}, prefixLength); err != nil {
 			return "", err
 		}

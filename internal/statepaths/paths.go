@@ -3,6 +3,7 @@ package statepaths
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,23 +28,35 @@ func Resolve(home string, getenv func(string) string) (Paths, error) {
 	if !filepath.IsAbs(home) || strings.ContainsRune(home, 0) || getenv == nil {
 		return Paths{}, errors.New("XDG resolution requires an absolute home and environment reader")
 	}
-	root := func(variable, fallback string) string {
-		base := getenv(variable)
-		if !filepath.IsAbs(base) {
-			base = filepath.Join(home, fallback)
+	var paths Paths
+	var canonicalHome string
+	for _, location := range []struct {
+		variable string
+		fallback string
+		path     *string
+	}{
+		{"XDG_CONFIG_HOME", ".config", &paths.Config},
+		{"XDG_DATA_HOME", ".local/share", &paths.Data},
+		{"XDG_STATE_HOME", ".local/state", &paths.State},
+		{"XDG_CACHE_HOME", ".cache", &paths.Cache},
+	} {
+		base := getenv(location.variable)
+		if filepath.IsAbs(base) {
+			resolved, err := resolveHomeOrXDGBase(base)
+			if err != nil {
+				return Paths{}, fmt.Errorf("resolve %s: %w", location.variable, err)
+			}
+			*location.path = filepath.Join(resolved, "mailcli")
+			continue
 		}
-		return filepath.Join(base, "mailcli")
-	}
-	paths := Paths{
-		Config: root("XDG_CONFIG_HOME", ".config"),
-		Data:   root("XDG_DATA_HOME", ".local/share"),
-		State:  root("XDG_STATE_HOME", ".local/state"),
-		Cache:  root("XDG_CACHE_HOME", ".cache"),
-	}
-	for _, path := range []string{paths.Config, paths.Data, paths.State, paths.Cache} {
-		if strings.ContainsRune(path, 0) {
-			return Paths{}, errors.New("XDG state path contains a NUL byte")
+		if canonicalHome == "" {
+			var err error
+			canonicalHome, err = resolveHomeOrXDGBase(home)
+			if err != nil {
+				return Paths{}, fmt.Errorf("resolve HOME: %w", err)
+			}
 		}
+		*location.path = filepath.Join(canonicalHome, location.fallback, "mailcli")
 	}
 	return paths, nil
 }

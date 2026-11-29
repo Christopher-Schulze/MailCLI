@@ -338,6 +338,8 @@ func (store *LinuxMirror) writeTransaction(ctx context.Context, apply func(conte
 
 func classifyMirrorError(err error) error {
 	switch {
+	case errors.Is(err, privatefile.ErrBlobFilesystem):
+		return errors.Join(ErrLinuxMirrorFilesystem, err)
 	case errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
 		return errors.Join(ErrLinuxMirrorSpace, err)
 	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM):

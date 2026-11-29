@@ -78,13 +78,14 @@ type mirrorSearchDocument struct {
 	bodyStart   int
 	attachments int
 	state       string
+	stamp       string
 }
 
 func readMirrorSearchDocument(ctx context.Context, store *LinuxMirror, source mirrorSearchSource, maximum int64) (mirrorSearchDocument, int64, error) {
 	if err := store.verifyFiles(ctx); err != nil {
 		return mirrorSearchDocument{}, 0, err
 	}
-	raw, err := privatefile.ReadVerifiedBlobPrefix(ctx, store.root, source.account, source.hash, source.octets, maximum, source.stamp)
+	raw, stamp, err := privatefile.ReadVerifiedBlobPrefix(ctx, store.root, source.account, source.hash, source.octets, maximum, source.stamp)
 	if err != nil {
 		return mirrorSearchDocument{}, min(source.octets, maximum), err
 	}
@@ -99,7 +100,7 @@ func readMirrorSearchDocument(ctx context.Context, store *LinuxMirror, source mi
 		item.SenderAddress, item.SenderName = from.Address, from.Name
 	}
 	text, bodyStart := buildSearchTextWithBody(item, parsed)
-	result := mirrorSearchDocument{text: text, bodyStart: bodyStart, attachments: len(parsed.Parts), state: "complete"}
+	result := mirrorSearchDocument{text: text, bodyStart: bodyStart, attachments: len(parsed.Parts), state: "complete", stamp: stamp}
 	if parseErr != nil || headerErr != nil || header.SubjectError != nil || header.FromError != nil || !parsed.Complete || partial {
 		result.state = "partial"
 		if result.text == "" && parseErr != nil {
@@ -245,12 +246,18 @@ WHERE s.account_id = ? AND s.sha256 = ? AND s.file_stamp = ? AND s.octet_length 
 		if !current {
 			return ErrLinuxMirrorStale
 		}
+		if document.stamp != source.stamp {
+			if _, err := tx.ExecContext(ctx, `UPDATE mirror_sources SET file_stamp = ?
+WHERE account_id = ? AND sha256 = ?`, document.stamp, source.account, source.hash); err != nil {
+				return err
+			}
+		}
 		var id int64
 		if err := tx.QueryRowContext(ctx, `INSERT INTO mirror_search_documents
 (account_id, source_hash, file_stamp, generation, original, body_start, attachment_count, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (account_id, source_hash) DO UPDATE SET file_stamp = excluded.file_stamp, generation = excluded.generation,
 original = excluded.original, body_start = excluded.body_start, attachment_count = excluded.attachment_count, state = excluded.state RETURNING id`,
-			source.account, source.hash, source.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state).Scan(&id); err != nil {
+			source.account, source.hash, document.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state).Scan(&id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM mirror_search_fts WHERE rowid = ?`, id); err != nil {

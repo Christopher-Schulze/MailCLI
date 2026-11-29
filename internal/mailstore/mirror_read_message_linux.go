@@ -204,7 +204,7 @@ func (gateway *LinuxReadGateway) readLocalPrefix(ctx context.Context, member Lin
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
-	raw, err := privatefile.ReadVerifiedBlobPrefix(ctx, gateway.store.root, member.Key.AccountID, member.SourceHash, member.SourceLength, limit, stamp)
+	raw, _, err := privatefile.ReadVerifiedBlobPrefix(ctx, gateway.store.root, member.Key.AccountID, member.SourceHash, member.SourceLength, limit, stamp)
 	if err != nil && ctx.Err() == nil {
 		return nil, errors.Join(ErrLinuxMirrorSourceCorrupt, err)
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -39,6 +40,7 @@ func walkDirectory(ctx context.Context, path string, create bool) (directory *os
 			resultErr = errors.Join(resultErr, current.Close())
 		}
 	}()
+	protected := false
 	for _, component := range strings.Split(strings.TrimPrefix(filepath.Clean(path), "/"), "/") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -46,6 +48,16 @@ func walkDirectory(ctx context.Context, path string, create bool) (directory *os
 		next, err := openChildDirectory(int(current.Fd()), component, create)
 		if err != nil {
 			return nil, fmt.Errorf("open private directory component: %w", err)
+		}
+		if runtime.GOOS == "linux" {
+			var status unix.Stat_t
+			if err := unix.Fstat(int(next.Fd()), &status); err != nil {
+				return nil, errors.Join(err, next.Close())
+			}
+			protected, err = checkPrivateAncestor(&status, protected)
+			if err != nil {
+				return nil, errors.Join(err, next.Close())
+			}
 		}
 		if err := current.Close(); err != nil {
 			current = nil
@@ -86,13 +98,32 @@ func validatePrivate(file *os.File, directory bool) error {
 		wantType, wantMode = unix.S_IFDIR, 0o700
 		kind = "directory"
 	}
-	if uint32(status.Mode)&unix.S_IFMT != wantType || uint32(status.Mode)&0o7777 != wantMode || status.Uid != uint32(os.Geteuid()) {
+	mode := uint32(status.Mode) & 0o7777
+	if runtime.GOOS == "linux" && directory {
+		mode &^= unix.S_ISGID
+	}
+	if uint32(status.Mode)&unix.S_IFMT != wantType || mode != wantMode || status.Uid != uint32(os.Geteuid()) {
 		return fmt.Errorf("%w: expected an owner-controlled %04o %s", ErrUnsafe, wantMode, kind)
 	}
 	if !directory && status.Nlink != 1 {
 		return fmt.Errorf("%w: private file must not have hard links", ErrUnsafe)
 	}
 	return nil
+}
+
+func trustedPathOwner(uid uint32) bool {
+	return uid == 0 || uid == uint32(os.Geteuid())
+}
+
+func checkPrivateAncestor(status *unix.Stat_t, protected bool) (bool, error) {
+	mode := uint32(status.Mode)
+	if !trustedPathOwner(status.Uid) ||
+		(!protected && mode&0o022 != 0 && mode&unix.S_ISVTX == 0) {
+		return false, fmt.Errorf("%w: private directory ancestry has an untrusted owner or writer", ErrUnsafe)
+	}
+	// An owner-only ancestor prevents other users from traversing otherwise
+	// permissive intermediate directories beneath it.
+	return protected || status.Uid == uint32(os.Geteuid()) && mode&0o077 == 0, nil
 }
 
 func sameEntry(parent int, name string, file *os.File) error {

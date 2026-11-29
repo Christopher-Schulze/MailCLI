@@ -4,6 +4,7 @@ package mailstore
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -21,7 +22,9 @@ import (
 	"time"
 
 	"github.com/mattn/go-sqlite3"
+	"golang.org/x/sys/unix"
 
+	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
 	"mailcli/internal/privatefile"
@@ -33,6 +36,200 @@ const (
 	mirrorFixtureAccountB = "00000000-0000-4000-8000-000000000002"
 	mirrorFixtureSource   = "Message-ID: <same@example.invalid>\r\n\r\nfixture\r\n"
 )
+
+func TestLinuxMirrorAcceptsTrustedBaseAliasesAndSealsPrivateSubtree(t *testing.T) {
+	for _, name := range []string{"home alias", "XDG alias", "private subtree symlink", "shared writer", "private setgid"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			physical := filepath.Join(root, "physical")
+			alias := filepath.Join(root, "alias")
+			if err := os.Mkdir(physical, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("physical", alias); err != nil {
+				t.Fatal(err)
+			}
+			home := physical
+			environment := make(map[string]string)
+			switch name {
+			case "home alias":
+				home = alias
+			case "XDG alias":
+				environment["XDG_DATA_HOME"] = alias
+			}
+			paths, err := statepaths.Resolve(home, func(variable string) string { return environment[variable] })
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(physical, ".local", "share", "mailcli")
+			if name == "XDG alias" {
+				want = filepath.Join(physical, "mailcli")
+			}
+			if paths.Data != want {
+				t.Fatalf("data root %q, want %q", paths.Data, want)
+			}
+			switch name {
+			case "private subtree symlink":
+				if err := os.MkdirAll(filepath.Dir(paths.Data), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(physical, paths.Data); err != nil {
+					t.Fatal(err)
+				}
+			case "shared writer":
+				mirror := filepath.Join(paths.Data, "mirror")
+				if err := os.MkdirAll(mirror, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(mirror, 0o770); err != nil {
+					t.Fatal(err)
+				}
+			case "private setgid":
+				mirror := filepath.Join(paths.Data, "mirror")
+				if err := os.MkdirAll(mirror, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(mirror, 0o700|os.ModeSetgid); err != nil {
+					t.Fatal(err)
+				}
+				if info, err := os.Stat(mirror); err != nil || info.Mode()&os.ModeSetgid == 0 {
+					t.Fatalf("fixture lacks its setgid directory: %v", err)
+				}
+			}
+			store, err := OpenLinuxMirror(t.Context(), paths, LinuxMirrorCreate)
+			if name == "shared writer" {
+				if store != nil || !errors.Is(err, privatefile.ErrUnsafe) {
+					t.Fatalf("group-writable mirror accepted: %v", err)
+				}
+				if _, err := os.Lstat(filepath.Join(paths.Data, "mirror", mirrorDatabaseName)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("database opened in the group-writable mirror: %v", err)
+				}
+				return
+			}
+			if name == "private subtree symlink" {
+				if store != nil || !errors.Is(err, unix.ENOTDIR) && !errors.Is(err, unix.ELOOP) {
+					t.Fatalf("private subtree substitution was accepted: %v", err)
+				}
+				if _, err := os.Lstat(filepath.Join(physical, "mirror", mirrorDatabaseName)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("database opened through private subtree alias: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Identity(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLinuxMirrorRevalidatesRestoredBlobPrefixAndIndexStamp(t *testing.T) {
+	ctx := t.Context()
+	paths := mirrorProcessFixture(t)
+	store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorOpenExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	mailbox, err := store.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
+		return writeMirrorSyncProgress(ctx, transaction, mailbox, mirrorSyncProgress{coveredUIDNext: 4, historyDone: true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := mirrorFixtureKey(mailbox, 2)
+	source := make([]byte, mirrorSearchReadLimit+(1<<10))
+	header := "From: sender@example.invalid\r\nSubject: Copied original\r\nMessage-ID: <copied@example.invalid>\r\n\r\n"
+	offset := copy(source, header)
+	for offset < len(source) {
+		offset += copy(source[offset:], "bounded source verification fixture body\r\n")
+	}
+	digest, err := store.CommitSource(ctx, key, mailbox.Revision, bytes.NewReader(source), int64(len(source)), 0)
+	if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256(source)) {
+		t.Fatalf("unexpected original digest %s: %v", digest, err)
+	}
+	blob := filepath.Join(store.directory, "objects", key.AccountID, digest[:2], digest)
+	replace := func(payload []byte) {
+		t.Helper()
+		old, err := os.Stat(blob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied := filepath.Join(t.TempDir(), "copied")
+		if err := os.WriteFile(copied, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(copied, blob); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(blob)
+		if err != nil || os.SameFile(info, old) {
+			t.Fatalf("fixture did not replace the blob inode: %v", err)
+		}
+	}
+	identity := func() (stamp, health string) {
+		t.Helper()
+		if err := store.database.QueryRowContext(ctx, `SELECT file_stamp, health FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,
+			key.AccountID, digest).Scan(&stamp, &health); err != nil {
+			t.Fatal(err)
+		}
+		return stamp, health
+	}
+	oldStamp, _ := identity()
+	replace(source)
+	member, err := store.Membership(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := &LinuxReadGateway{store: store}
+	prefix, err := gateway.readLocalPrefix(ctx, member, 4096)
+	if err != nil || !bytes.Equal(prefix, source[:4096]) {
+		t.Fatalf("copied original failed prefix verification: %v", err)
+	}
+	original, err := store.RawSource(ctx, key)
+	if err != nil || !bytes.Equal(original, source) {
+		t.Fatalf("copied original failed exact raw verification: %v", err)
+	}
+	if _, err := store.indexMirrorSearchBatch(ctx, accounts.Account{ID: key.AccountID}, mailbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	newStamp, health := identity()
+	if newStamp == oldStamp || health != "verified" {
+		t.Fatalf("indexing did not persist the independently verified replacement: health=%s", health)
+	}
+	var indexedStamp string
+	if err := store.database.QueryRowContext(ctx, `SELECT file_stamp FROM mirror_search_documents
+WHERE account_id = ? AND source_hash = ?`, key.AccountID, digest).Scan(&indexedStamp); err != nil || indexedStamp != newStamp {
+		t.Fatalf("index and source stamp diverged: %v", err)
+	}
+	source[len(source)-1] ^= 1
+	replace(source)
+	if prefix, err := gateway.readLocalPrefix(ctx, member, 4096); prefix != nil || !errors.Is(err, privatefile.ErrBlobHash) {
+		t.Fatalf("corruption outside the prefix exposed trusted bytes: %v", err)
+	}
+	if raw, err := store.RawSource(ctx, key); raw != nil || !errors.Is(err, privatefile.ErrBlobHash) {
+		t.Fatalf("corruption exposed raw bytes: %v", err)
+	}
+	if _, err := store.auditMirrorBlobs(ctx, mailbox); err != nil {
+		t.Fatal(err)
+	}
+	corruptStamp, health := identity()
+	if health != "corrupt" || corruptStamp != "" {
+		t.Fatalf("corrupt copy received a verified stamp: health=%s", health)
+	}
+}
 
 func TestLinuxMirrorUsesLinkedSQLiteAndStableIdentity(t *testing.T) {
 	ctx := context.Background()
@@ -398,6 +595,22 @@ func TestLinuxMirrorBusyWriterPreservesCheckpoint(t *testing.T) {
 }
 
 func TestLinuxMirrorConcurrentProcessesDeduplicateDurableBytes(t *testing.T) {
+	t.Run("rename", func(t *testing.T) {
+		testConcurrentMirrorPublication(t, "")
+	})
+	if os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") == "1" {
+		tracer, err := exec.LookPath("strace")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run("unnamed inode", func(t *testing.T) {
+			testConcurrentMirrorPublication(t, tracer)
+		})
+	}
+}
+
+func testConcurrentMirrorPublication(t *testing.T, tracer string) {
+	t.Helper()
 	paths := mirrorProcessFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -405,6 +618,7 @@ func TestLinuxMirrorConcurrentProcessesDeduplicateDurableBytes(t *testing.T) {
 		command *exec.Cmd
 		input   io.WriteCloser
 		output  *bufio.Reader
+		trace   string
 		waited  bool
 	}
 	var workers []sourceWorker
@@ -419,7 +633,13 @@ func TestLinuxMirrorConcurrentProcessesDeduplicateDurableBytes(t *testing.T) {
 		}
 	}()
 	for _, uid := range []string{"2", "3"} {
-		command := mirrorChildCommand(t, ctx, paths, "race", uid, nil)
+		var prefix []string
+		var trace string
+		if tracer != "" {
+			trace = filepath.Join(t.TempDir(), "link.trace")
+			prefix = []string{tracer, "-f", "-e", "trace=renameat2,linkat", "-e", "inject=renameat2:error=ENOSYS", "-o", trace, "--"}
+		}
+		command := mirrorChildCommand(t, ctx, paths, "race", uid, prefix)
 		stdin, err := command.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -431,7 +651,7 @@ func TestLinuxMirrorConcurrentProcessesDeduplicateDurableBytes(t *testing.T) {
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
 		}
-		workers = append(workers, sourceWorker{command: command, input: stdin, output: bufio.NewReader(stdout)})
+		workers = append(workers, sourceWorker{command: command, input: stdin, output: bufio.NewReader(stdout), trace: trace})
 	}
 	for _, worker := range workers {
 		if line, err := worker.output.ReadString('\n'); err != nil || line != "source ready\n" {
@@ -444,6 +664,7 @@ func TestLinuxMirrorConcurrentProcessesDeduplicateDurableBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	linked, reused := 0, 0
 	for index := range workers {
 		worker := &workers[index]
 		output, err := io.ReadAll(worker.output)
@@ -452,6 +673,23 @@ func TestLinuxMirrorConcurrentProcessesDeduplicateDurableBytes(t *testing.T) {
 		if err := errors.Join(err, waitErr); err != nil || !strings.Contains(string(output), "MAILCLI_MIRROR_FINISHED race committed") {
 			t.Fatalf("concurrent publication failed: %s, %v", output, err)
 		}
+		if worker.trace != "" {
+			calls, err := os.ReadFile(worker.trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for call := range strings.SplitSeq(string(calls), "\n") {
+				if strings.Contains(call, "linkat(") && strings.HasSuffix(call, " = 0") {
+					linked++
+				}
+				if strings.Contains(call, "linkat(") && strings.Contains(call, " EEXIST ") {
+					reused++
+				}
+			}
+		}
+	}
+	if tracer != "" && (linked != 1 || reused != 1) {
+		t.Fatalf("concurrent fallback published %d times and reused %d times", linked, reused)
 	}
 	for _, uid := range []string{"2", "3"} {
 		if output, err := mirrorChildCommand(t, ctx, paths, "inspect", uid, nil).CombinedOutput(); err != nil ||
@@ -840,12 +1078,71 @@ func TestLinuxMirrorSurvivesSystemCallFailuresAndProcessLoss(t *testing.T) {
 	}
 }
 
-func runMirrorTrace(t *testing.T, ctx context.Context, tracer string, paths statepaths.Paths, action, injection string) (string, string, error) {
+func TestLinuxMirrorNoClobberFallbackAndFilesystemRefusal(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") != "1" {
+		return
+	}
+	tracer, err := exec.LookPath("strace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	const noRename = "renameat2:error=ENOSYS"
+	sample := mirrorProcessFixture(t)
+	trace, output, err := runMirrorTrace(t, ctx, tracer, sample, "source", noRename)
+	if err != nil || !strings.Contains(trace, "O_TMPFILE") || !strings.Contains(trace, "linkat(") ||
+		!strings.Contains(trace, "ENOSYS") || !strings.Contains(output, "source committed") {
+		t.Fatalf("the actual fallback failed: %s, %v\n%s", output, err, trace)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(mirrorFixtureSource)))
+	checkRaw := func(paths statepaths.Paths, state string) {
+		t.Helper()
+		output, err := mirrorChildCommand(t, ctx, paths, "inspect", "2", nil).CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "raw "+state) {
+			t.Fatalf("fresh process found wrong coverage: %s, %v", output, err)
+		}
+	}
+	checkRaw(sample, "complete")
+	target := mirrorTraceTarget(t, mirrorTraceWorker(t, trace), "fsync", "/"+digest[:2]+">", false)
+	paths := mirrorProcessFixture(t)
+	trace, output, err = runMirrorTrace(t, ctx, tracer, paths, "source", noRename,
+		fmt.Sprintf("fsync:error=EIO:signal=SIGKILL:when=%d", target.occurrence))
+	if err == nil || !strings.Contains(trace, "linkat(") || !strings.Contains(trace, "killed by SIGKILL") ||
+		strings.Contains(output, "source committed") {
+		t.Fatalf("crash did not interrupt fallback publication: %s, %v\n%s", output, err, trace)
+	}
+	var stat unix.Stat_t
+	blob := filepath.Join(paths.Data, "mirror", "objects", mirrorFixtureAccountA, digest[:2], digest)
+	if err := unix.Stat(blob, &stat); err != nil || stat.Nlink != 1 {
+		t.Fatalf("interrupted fallback left a blocked digest entry: links=%d, %v", stat.Nlink, err)
+	}
+	checkRaw(paths, "pending")
+	trace, output, err = runMirrorTrace(t, ctx, tracer, paths, "source", noRename)
+	if err != nil || !strings.Contains(trace, "EEXIST") || !strings.Contains(output, "source committed") {
+		t.Fatalf("fresh fallback could not reuse the verified object: %s, %v\n%s", output, err, trace)
+	}
+	checkRaw(paths, "complete")
+
+	network := statepaths.Paths{Data: filepath.Join(t.TempDir(), "data")}
+	trace, output, err = runMirrorTrace(t, ctx, tracer, network, "initialize",
+		"fstatfs:poke_exit=@arg2=6969000000000000:when=1")
+	if err == nil || !strings.Contains(trace, "NFS_SUPER_MAGIC") || !strings.Contains(output, ErrLinuxMirrorFilesystem.Error()) {
+		t.Fatalf("NFS report did not reach the actual filesystem refusal: %s, %v\n%s", output, err, trace)
+	}
+	if _, err := os.Lstat(filepath.Join(network.Data, "mirror", mirrorDatabaseName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("SQLite was created on the refused filesystem: %v", err)
+	}
+}
+
+func runMirrorTrace(t *testing.T, ctx context.Context, tracer string, paths statepaths.Paths, action string, injections ...string) (string, string, error) {
 	t.Helper()
 	tracePath := filepath.Join(t.TempDir(), "mirror.trace")
-	prefix := []string{tracer, "-f", "-yy", "-s", "300", "-e", "trace=openat,write,pwrite64,fsync,fdatasync,renameat2", "-o", tracePath}
-	if injection != "" {
-		prefix = append(prefix, "-e", "inject="+injection)
+	prefix := []string{tracer, "-f", "-yy", "-s", "300", "-e", "trace=openat,write,pwrite64,fsync,fdatasync,renameat2,linkat,fstatfs", "-o", tracePath}
+	for _, injection := range injections {
+		if injection != "" {
+			prefix = append(prefix, "-e", "inject="+injection)
+		}
 	}
 	output, err := mirrorChildCommand(t, ctx, paths, action, "2", append(prefix, "--")).CombinedOutput()
 	trace, readErr := os.ReadFile(tracePath)
