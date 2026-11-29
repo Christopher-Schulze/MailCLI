@@ -212,8 +212,8 @@ func TestSpecializedLiteralFramingAndQuotedBounds(t *testing.T) {
 	}{
 		{name: "source quoted cap", mode: "source", response: "* 1 FETCH (UID 42 BODY[] \"" + strings.Repeat("x", 65) + "\")\r\nT1 OK done\r\n", code: transport.CodeIMAPRawSourceTooLarge},
 		{name: "excerpt quoted cap", mode: "excerpt", response: strings.Replace(excerptTestResponse(42, "BODY[TEXT]<0>", "Body"), "{4}\r\nBody", "\""+strings.Repeat("x", 65)+"\"", 1) + "T1 OK done\r\n", code: transport.CodeIMAPResponseMalformed},
-		{name: "status literal metadata", mode: "status", response: strings.Repeat("* OK {1048576}\r\n"+strings.Repeat("x", 1<<20)+"\r\n", 4) + specializedValidResponse("status"), code: transport.CodeIMAPResourceLimitExceeded},
-		{name: "single logical metadata flood", mode: "source", response: strings.Repeat("* OK "+strings.Repeat("x", (1<<20)-20)+" {0}\r\n", 5) + "end\r\nT1 OK done\r\n", code: transport.CodeIMAPResourceLimitExceeded},
+		{name: "status literal metadata", mode: "status", response: strings.Repeat("* LIST () \"/\" {1048576}\r\n"+strings.Repeat("x", 1<<20)+"\r\n", 4) + specializedValidResponse("status"), code: transport.CodeIMAPResourceLimitExceeded},
+		{name: "single logical metadata flood", mode: "source", response: "* 1 FETCH (UID 42" + strings.Repeat(" BODY[HEADER.FIELDS ("+strings.Repeat("x", (1<<20)-80)+")] {0}\r\n", 5) + ")\r\nT1 OK done\r\n", code: transport.CodeIMAPResourceLimitExceeded},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			peer, conn := net.Pipe()

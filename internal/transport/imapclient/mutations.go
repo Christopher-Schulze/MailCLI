@@ -119,7 +119,8 @@ func (c *Client) doCommandResponse(ctx context.Context, sess *session, cmd strin
 	if err := c.writeLine(sess, cmd); err != nil {
 		return "", "", wrapIOError(ctx, err, transport.CodeIMAPMutationFailed, "IMAP command write")
 	}
-	status, text, err := c.readFinal(ctx, sess, tag)
+	operation, _, _ := strings.Cut(cmd[separator+1:], " ")
+	status, text, err := c.readFinal(ctx, sess, tag, operation, transport.CodeIMAPMutationFailed)
 	if err != nil {
 		return "", "", err
 	}

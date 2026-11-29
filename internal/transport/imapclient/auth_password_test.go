@@ -1,0 +1,222 @@
+package imapclient
+
+import (
+	"bufio"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"mailcli/internal/transport"
+)
+
+func TestAuthenticatedIMAPCapabilitiesReplaceGreeting(t *testing.T) {
+	for _, scenario := range []struct {
+		name, completion string
+		wantQueries      int
+	}{
+		{"no authenticated advertisement", "<tag> OK logged in", 1},
+		{"unstructured mention", "<tag> OK logged in [CAPABILITY IMAP4rev1 UTF8=ACCEPT]", 1},
+		{"authoritative tagged advertisement", "<tag> OK [CAPABILITY IMAP4rev1] logged in", 0},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			server := newFakeServer(t, fakeServerConfig{authOK: true,
+				capabilities: []string{"IMAP4rev1", "UTF8=ACCEPT", "IDLE"}, loginResponse: scenario.completion,
+				capabilityResponse: "* CAPABILITY IMAP4rev1\r\n<tag> OK capabilities confirmed"})
+			client, cfg := newFakeClient(t, server)
+			leaf, err := x509.ParseCertificate(server.cert.Certificate[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(leaf)
+			client.TLSConfig = &tls.Config{RootCAs: roots}
+			session, err := client.connect(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := session.conn.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			server.mu.Lock()
+			queries := server.capabilityCalls
+			server.mu.Unlock()
+			if queries != scenario.wantQueries || session.idle || session.mailboxEncoding != transport.MailboxEncodingModifiedUTF7 {
+				t.Fatalf("authenticated capability queries = %d, want %d; IDLE = %t; mailbox encoding = %s",
+					queries, scenario.wantQueries, session.idle, session.mailboxEncoding)
+			}
+		})
+	}
+}
+
+func TestIMAPUTF8PasswordUsesVerifiedPlainAuthentication(t *testing.T) {
+	for _, scenario := range []struct {
+		name                string
+		startTLS, plainAuth bool
+	}{
+		{"implicit TLS", false, true},
+		{"verified STARTTLS", true, true},
+		{"verified TLS with no compatible SASL mechanism", false, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			certificate := generateTestCert(t)
+			leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(leaf)
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := listener.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			deadline := time.Now().Add(6 * time.Second)
+			if err := listener.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			peer := make(chan error, 1)
+			go func() {
+				peer <- observeUTF8IMAPAuthentication(listener, deadline, certificate, scenario.startTLS, scenario.plainAuth)
+			}()
+			client := New()
+			client.TLSConfig = &tls.Config{RootCAs: roots}
+			err = client.Probe(t.Context(), transport.ImapConfig{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port,
+				RequireStartTLS: scenario.startTLS, Username: "fïxture", Password: "fixture-ä"})
+			if scenario.plainAuth && err != nil || !scenario.plainAuth && transport.ErrorCode(err) != transport.CodeIMAPAuthFailed {
+				t.Fatalf("SASL authentication result = %v", err)
+			}
+			if err := client.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-peer; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func observeUTF8IMAPAuthentication(listener net.Listener, deadline time.Time, certificate tls.Certificate,
+	startTLS, plainAuth bool) (resultErr error) {
+	raw, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, raw.Close()) }()
+	if err := raw.SetDeadline(deadline); err != nil {
+		return err
+	}
+	wire := raw
+	reader := bufio.NewReader(wire)
+	upgrade := func() error {
+		connection := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{certificate}})
+		if err := connection.Handshake(); err != nil {
+			return err
+		}
+		wire, reader = connection, bufio.NewReader(connection)
+		return nil
+	}
+	command := func(want string) (string, error) {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		tag, value, found := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		if !found || value != want {
+			return "", errors.New("the TLS IMAP peer received an unexpected command")
+		}
+		return tag, nil
+	}
+	authenticatedCaps := "IMAP4rev1 AUTH=PLAIN"
+	if !plainAuth {
+		authenticatedCaps = "IMAP4rev1"
+	}
+	if startTLS {
+		if _, err := io.WriteString(wire, "* OK fixture ready\r\n"); err != nil {
+			return err
+		}
+		tag, err := command("CAPABILITY")
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(wire, "* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN\r\n%s OK capabilities\r\n", tag); err != nil {
+			return err
+		}
+		tag, err = command("STARTTLS")
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(wire, "%s OK upgrade\r\n", tag); err != nil {
+			return err
+		}
+		if err := upgrade(); err != nil {
+			return err
+		}
+		tag, err = command("CAPABILITY")
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(wire, "* CAPABILITY %s\r\n%s OK capabilities\r\n", authenticatedCaps, tag); err != nil {
+			return err
+		}
+	} else {
+		if err := upgrade(); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(wire, "* OK [CAPABILITY %s] ready\r\n", authenticatedCaps); err != nil {
+			return err
+		}
+	}
+	if !plainAuth {
+		if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+			return errors.New("client attempted a command without a compatible advertised mechanism")
+		}
+		return nil
+	}
+	tag, err := command("AUTHENTICATE PLAIN")
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(wire, "+ \r\n"); err != nil {
+		return err
+	}
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return err
+	}
+	rawCredentials, err := base64.StdEncoding.DecodeString(strings.TrimRight(line, "\r\n"))
+	if err != nil || string(rawCredentials) != "\x00fïxture\x00fixture-ä" {
+		return errors.New("unexpected UTF-8 SASL credentials")
+	}
+	if _, err := fmt.Fprintf(wire, "%s OK authenticated\r\n", tag); err != nil {
+		return err
+	}
+	tag, err = command("CAPABILITY")
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(wire, "* CAPABILITY IMAP4rev1 UTF8=ACCEPT\r\n%s OK authenticated capabilities\r\n", tag); err != nil {
+		return err
+	}
+	tag, err = command("ENABLE UTF8=ACCEPT")
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(wire, "* ENABLED UTF8=ACCEPT\r\n%s OK enabled\r\n", tag); err != nil {
+		return err
+	}
+	_, err = command("LOGOUT")
+	return err
+}

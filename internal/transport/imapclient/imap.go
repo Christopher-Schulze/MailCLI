@@ -2,7 +2,7 @@
 // direct mailbox reads, mutations and the Sent copy of a sent message.
 //
 // It provides a per-account pooled session (implicit TLS on the configured
-// port or verified STARTTLS, LOGIN or XOAUTH2, optional UTF8=ACCEPT) and these
+// port or verified STARTTLS, password or XOAUTH2, optional UTF8=ACCEPT) and these
 // operations: mailbox LIST and STATUS, SELECT, UID SEARCH and message identity
 // resolution by Message-ID, UID FETCH of flags, headers, excerpt prefixes and
 // complete sources (always BODY.PEEK), UID STORE, COPY, MOVE (with a verified
@@ -119,17 +119,10 @@ func (c *Client) readGreeting(ctx context.Context, sess *session) error {
 		}
 	}
 	sess.mailboxEncoding = transport.MailboxEncodingModifiedUTF7
-	sess.utf8Accept = greetingAdvertisesUTF8(line)
-	sess.utf8Only = capabilityLineRequiresUTF8(line)
-	return nil
+	return sess.readStatusCapabilities(line, "", "greeting")
 }
 
 func (c *Client) enableUTF8(ctx context.Context, sess *session) error {
-	if !sess.utf8Accept && !sess.capabilitiesKnown {
-		if err := c.refreshCapabilities(ctx, sess); err != nil {
-			return err
-		}
-	}
 	if !sess.utf8Accept {
 		return nil
 	}
@@ -248,27 +241,12 @@ func (c *Client) doLogin(ctx context.Context, sess *session, tag string, cfg tra
 	if err := c.writeLineBytes(sess, cmd); err != nil {
 		return wrapIOError(ctx, err, transport.CodeIMAPAuthFailed, "IMAP LOGIN write")
 	}
-	status, responseText, err := c.readFinal(ctx, sess, tag)
+	status, responseText, err := c.readFinal(ctx, sess, tag, "LOGIN", transport.CodeIMAPAuthFailed)
 	if err != nil {
 		return err
 	}
-	statusLine := tag + " " + status
-	if responseText != "" {
-		statusLine += " " + responseText
-	}
-	status, statusErr := parseTaggedCompletionStatus(statusLine, tag)
-	if statusErr != nil {
-		return malformedTaggedCommandResponse(sess, "LOGIN", statusErr)
-	}
 	if status == "OK" {
-		code, codeErr := flagResponseCode(statusLine, tag)
-		if codeErr != nil {
-			return malformedTaggedCommandResponse(sess, "LOGIN", codeErr)
-		}
-		if strings.HasPrefix(strings.ToUpper(code), "CAPABILITY ") && !sess.observeCapabilities(capabilityLineTokens(statusLine)) {
-			return malformedTaggedCommandResponse(sess, "LOGIN", fmt.Errorf("invalid authenticated capability response"))
-		}
-		return nil
+		return sess.readStatusCapabilities(tag+" "+status+" "+responseText, tag, "LOGIN")
 	}
 	return taggedCommandRejection("LOGIN", status, responseText)
 }
@@ -290,6 +268,8 @@ type session struct {
 	qresyncAttempted  bool
 	qresyncEnabled    bool
 	objectID          bool
+	loginDisabled     bool
+	plainAuth         bool
 	xoauth2           bool
 	saslInitial       bool
 	// dirty marks an IO-level failure (read, write, deadline, cancel): the
@@ -298,10 +278,27 @@ type session struct {
 	dirty bool
 }
 
+func (sess *session) readStatusCapabilities(line, tag, command string) error {
+	code, err := flagResponseCode(line, tag)
+	if err != nil {
+		return malformedTaggedCommandResponse(sess, command, err)
+	}
+	name, values, _ := strings.Cut(code, " ")
+	if !strings.EqualFold(name, "CAPABILITY") {
+		sess.capabilitiesKnown = false
+		return nil
+	}
+	if !sess.observeCapabilities(strings.Fields(strings.ToUpper(values))) {
+		return malformedTaggedCommandResponse(sess, command, fmt.Errorf("invalid IMAP capability response code"))
+	}
+	return nil
+}
+
 func (sess *session) observeCapabilities(tokens []string) bool {
 	protocol, move, utf8Accept, utf8Only, startTLS := false, false, false, false, false
 	condstore, qresync, objectID, idle := false, false, false, false
 	xoauth2, saslInitial := false, false
+	loginDisabled, plainAuth := false, false
 	for _, token := range tokens {
 		if !validFlagAtom(token) {
 			return false
@@ -323,6 +320,10 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 			qresync = true
 		case "OBJECTID":
 			objectID = true
+		case "LOGINDISABLED":
+			loginDisabled = true
+		case "AUTH=PLAIN":
+			plainAuth = true
 		case "AUTH=XOAUTH2":
 			xoauth2 = true
 		case "SASL-IR":
@@ -341,6 +342,7 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 	sess.startTLSSupported = startTLS
 	sess.condstore, sess.qresync, sess.objectID = condstore || qresync, qresync, objectID
 	sess.idle = idle
+	sess.loginDisabled, sess.plainAuth = loginDisabled, plainAuth
 	sess.xoauth2, sess.saslInitial = xoauth2, saslInitial
 	return true
 }
@@ -386,13 +388,19 @@ func (c *Client) connect(ctx context.Context, cfg transport.ImapConfig) (*sessio
 	if cfg.AccessToken != "" {
 		authErr = c.authenticateXOAUTH2(ctx, sess, cfg)
 	} else {
-		authErr = c.doLogin(ctx, sess, sess.nextTag(), cfg)
+		authErr = c.authenticatePassword(ctx, sess, cfg)
 	}
 	if authErr != nil {
 		_ = conn.Close()
 		return nil, authErr
 	}
-	if err := c.enableUTF8(ctx, sess); err != nil {
+	if !sess.capabilitiesKnown {
+		err = c.refreshCapabilities(ctx, sess)
+	}
+	if err == nil {
+		err = c.enableUTF8(ctx, sess)
+	}
+	if err != nil {
 		_ = conn.Close()
 		if cfg.AccessToken != "" {
 			return nil, &transport.TransportError{Code: transport.ErrorCode(err), Message: "IMAP capabilities could not be verified after XOAUTH2", Err: ctx.Err()}

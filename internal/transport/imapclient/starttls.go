@@ -34,7 +34,7 @@ func (c *Client) startTLS(ctx context.Context, sess *session, host string) error
 	if err := c.writeLine(sess, tag+" STARTTLS"); err != nil {
 		return wrapDialError(ctx, err)
 	}
-	status, _, err := c.readFinal(ctx, sess, tag)
+	status, _, err := c.readFinal(ctx, sess, tag, "STARTTLS", transport.CodeIMAPConnectFailed)
 	if err != nil {
 		return wrapDialError(ctx, err)
 	}

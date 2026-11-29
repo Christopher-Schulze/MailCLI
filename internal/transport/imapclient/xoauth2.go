@@ -76,13 +76,9 @@ func (c *Client) authenticateXOAUTH2(ctx context.Context, sess *session, cfg tra
 			if err != nil || status != "OK" || !sent || failed {
 				return imapXOAUTH2Error("IMAP XOAUTH2 was rejected")
 			}
-			if capabilities := capabilityLineTokens(line); len(capabilities) > 0 {
-				if !sess.observeCapabilities(capabilities) {
-					return imapXOAUTH2Error("invalid authenticated IMAP capabilities")
-				}
-				return nil
+			if err := sess.readStatusCapabilities(line, tag, "AUTHENTICATE"); err != nil {
+				return imapXOAUTH2Error("invalid authenticated IMAP capabilities")
 			}
-			sess.capabilitiesKnown, sess.utf8Accept = false, false
 			return nil
 		case strings.HasPrefix(strings.ToUpper(line), "* BYE"):
 			return imapXOAUTH2Error("IMAP ended the authentication session")

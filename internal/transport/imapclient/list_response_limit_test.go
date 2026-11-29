@@ -114,8 +114,9 @@ func TestDoListEnforcesParsedMailboxLimit(t *testing.T) {
 
 func TestDoListCountsLiteralPayloadTowardCumulativeWireLimit(t *testing.T) {
 	const literalSize = maxListLiteralBytes
-	literalHeader := "* OK {" + strconv.Itoa(literalSize) + "}\r\n"
-	literalWireBytes := int64(len(literalHeader) + literalSize + len(testIgnoredSuffix))
+	literalHeader := "* STATUS {" + strconv.Itoa(literalSize) + "}\r\n"
+	const literalSuffix = " (MESSAGES 1)\r\n"
+	literalWireBytes := int64(len(literalHeader) + literalSize + len(literalSuffix))
 	ignoredBytes := MaxListOperationResponseBytes - int64(len(testListCompletion)) - literalWireBytes + 1
 	mailboxes, err, dirty := runListResponse(t, func(writer *bufio.Writer) error {
 		if err := writeIgnoredResponseBytes(writer, ignoredBytes); err != nil {
@@ -135,7 +136,7 @@ func TestDoListCountsLiteralPayloadTowardCumulativeWireLimit(t *testing.T) {
 			}
 			remaining -= len(chunk)
 		}
-		if _, err := writer.WriteString(testIgnoredSuffix); err != nil {
+		if _, err := writer.WriteString(literalSuffix); err != nil {
 			return err
 		}
 		_, err := writer.WriteString(testListCompletion)

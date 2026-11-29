@@ -17,28 +17,6 @@ func normalizedMailboxEncoding(encoding transport.MailboxEncoding) transport.Mai
 	return transport.MailboxEncodingModifiedUTF7
 }
 
-func greetingAdvertisesUTF8(line string) bool {
-	return capabilityLineAdvertisesUTF8(line)
-}
-
-func capabilityLineAdvertisesUTF8(line string) bool {
-	for _, token := range capabilityLineTokens(line) {
-		if token == "UTF8=ACCEPT" || token == "UTF8=ONLY" {
-			return true
-		}
-	}
-	return false
-}
-
-func capabilityLineRequiresUTF8(line string) bool {
-	for _, token := range capabilityLineTokens(line) {
-		if token == "UTF8=ONLY" {
-			return true
-		}
-	}
-	return false
-}
-
 func capabilityLineTokens(line string) []string {
 	upper := strings.ToUpper(line)
 	capability := ""

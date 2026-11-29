@@ -14,9 +14,71 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 
+	"mailcli/internal/accounts"
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
+	"mailcli/internal/transport/imapclient"
 )
+
+func TestLinuxMirrorRenameUsesObjectAndGenerationWithoutCombiningMailboxes(t *testing.T) {
+	ctx := t.Context()
+	paths := statepaths.Paths{Data: filepath.Join(t.TempDir(), "data")}
+	store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	old, err := store.ObserveMailbox(ctx, LinuxMirrorMailbox{AccountID: mirrorFixtureAccountA, ServerName: "Old",
+		ObjectID: "object-a", Selectable: true, UIDValidity: 41})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, err := store.ObserveMailbox(ctx, LinuxMirrorMailbox{AccountID: mirrorFixtureAccountA, ServerName: "Taken",
+		ObjectID: "object-b", Selectable: true, UIDValidity: 41})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mailbox := range []LinuxMirrorMailbox{old, taken} {
+		if err := store.CommitInventory(ctx, mailbox, []LinuxMirrorHeader{{UID: 8, MessageID: mailbox.ObjectID}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renamedEntry := mirrorCatalogEntry{ServerName: "Renamed", Selectable: true}
+	takenEntry := mirrorCatalogEntry{ServerName: "Taken", Selectable: true}
+	profile := accounts.Account{ID: mirrorFixtureAccountA, Revision: 1,
+		IMAP: &accounts.Endpoint{Host: "imap.example.org", Port: 993, TLSMode: accounts.TLSImplicit, Username: "fixture"}}
+	if err := store.writeMirrorCatalog(ctx, profile, mirrorCatalog{entries: []mirrorCatalogEntry{renamedEntry, takenEntry}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	selection := imapclient.MirrorSelection{MailboxID: "object-a", UIDValidity: 41}
+	matched, err := store.syncMailboxIdentity(ctx, profile.ID, renamedEntry, selection)
+	if err != nil || matched.ID != old.ID || matched.Revision <= old.Revision || matched.UIDValidity != old.UIDValidity {
+		t.Fatalf("rename did not match the stale catalog entry by object and generation: %+v, %v", matched, err)
+	}
+	matched.ServerName = renamedEntry.ServerName
+	renamed, err := store.ObserveMailbox(ctx, matched)
+	if err != nil || renamed.ID != old.ID || renamed.ObjectID != old.ObjectID || renamed.UIDValidity != old.UIDValidity {
+		t.Fatalf("rename did not keep the original mailbox generation: %+v, %v", renamed, err)
+	}
+	occupied, err := store.syncMailboxIdentity(ctx, profile.ID, takenEntry, selection)
+	if err != nil || occupied.ID != taken.ID {
+		t.Fatalf("catalog did not resolve the occupied name for the collision check: %+v, %v", occupied, err)
+	}
+	occupied.ObjectID = selection.MailboxID
+	if _, err := store.ObserveMailbox(ctx, occupied); !errors.Is(err, ErrLinuxMirrorStale) {
+		t.Fatalf("same-name collision reused a distinct object at the same UIDVALIDITY: %v", err)
+	}
+	for _, mailbox := range []LinuxMirrorMailbox{renamed, taken} {
+		membership, err := store.Membership(ctx, mirrorFixtureKey(mailbox, 8))
+		if err != nil || membership.Header.MessageID != mailbox.ObjectID {
+			t.Fatalf("a rename or collision changed mailbox %q membership: %+v, %v", mailbox.ServerName, membership, err)
+		}
+	}
+}
 
 func TestLinuxMirrorMigratesV1WithOriginalAndPendingEvidence(t *testing.T) {
 	paths, identity := seedLinuxMirrorV1(t)

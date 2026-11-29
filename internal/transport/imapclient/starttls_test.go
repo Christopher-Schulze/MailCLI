@@ -72,11 +72,11 @@ func TestProbeAndSentMirrorRequireVerifiedStartTLSBeforeCredentials(t *testing.T
 		wantCommands []string
 		wantCode     string
 	}{
-		{"verified upgrade", true, "", false, false, []string{"CAPABILITY", "STARTTLS", "CAPABILITY", "LOGIN", "LOGOUT"}, ""},
+		{"verified upgrade", true, "", false, false, []string{"CAPABILITY", "STARTTLS", "CAPABILITY", "LOGIN", "CAPABILITY", "LOGOUT"}, ""},
 		{"upgrade missing", false, "", false, false, []string{"CAPABILITY"}, transport.CodeIMAPConnectFailed},
 		{"wrong certificate identity", true, "wrong.example", false, false, []string{"CAPABILITY", "STARTTLS"}, transport.CodeIMAPConnectFailed},
 		{"expired certificate", true, "", true, false, []string{"CAPABILITY", "STARTTLS"}, transport.CodeIMAPConnectFailed},
-		{"Sent mirror verifies TLS before choosing a mailbox", true, "", false, true, []string{"CAPABILITY", "STARTTLS", "CAPABILITY", "LOGIN", "SELECT"}, transport.CodeIMAPCommandRejected},
+		{"Sent mirror verifies TLS before choosing a mailbox", true, "", false, true, []string{"CAPABILITY", "STARTTLS", "CAPABILITY", "LOGIN", "CAPABILITY", "SELECT"}, transport.CodeIMAPCommandRejected},
 		{"Sent mirror requires an upgrade", false, "", false, true, []string{"CAPABILITY"}, transport.CodeIMAPConnectFailed},
 		{"Sent mirror rejects an untrusted identity", true, "wrong.example", false, true, []string{"CAPABILITY", "STARTTLS"}, transport.CodeIMAPConnectFailed},
 	} {
@@ -163,7 +163,7 @@ func traceStartTLSSession(listener net.Listener, deadline time.Time, certificate
 	reader := bufio.NewReader(wire)
 	var observed []string
 	secure := false
-	for len(observed) < 5 {
+	for len(observed) < 6 {
 		line, err := reader.ReadString('\n')
 		if errors.Is(err, io.EOF) {
 			return observed, nil

@@ -194,10 +194,13 @@ func (c *Client) readLogicalLineWithLiteralReaderCounted(
 		if err := budget.consume(sess, lineWireBytes, false); err != nil {
 			return "", nil, wireBytes, err
 		}
-		prefix, size, hasLiteral, err := parseLiteralSuffix(line)
-		if err != nil {
-			sess.dirty = true
-			return "", nil, wireBytes, &malformedResponseError{err: err}
+		prefix, size, hasLiteral := line, 0, false
+		if strings.HasSuffix(line, "}") && (len(literals) != 0 || !isIMAPStatusText(line)) {
+			prefix, size, hasLiteral, err = parseLiteralSuffix(line)
+			if err != nil {
+				sess.dirty = true
+				return "", nil, wireBytes, &malformedResponseError{err: err}
+			}
 		}
 		if !hasLiteral {
 			if int64(reconstructed.Len()+len(line)) > maxResponseBytes-literalBytes {
@@ -254,6 +257,16 @@ func (c *Client) readLogicalLineWithLiteralReaderCounted(
 	}
 }
 
+func isIMAPStatusText(line string) bool {
+	marker, rest, _ := strings.Cut(line, " ")
+	if marker == "+" {
+		return true
+	}
+	status, _, _ := strings.Cut(strings.TrimLeft(rest, " "), " ")
+	return strings.EqualFold(status, "OK") || strings.EqualFold(status, "NO") ||
+		strings.EqualFold(status, "BAD") || strings.EqualFold(status, "BYE") || strings.EqualFold(status, "PREAUTH")
+}
+
 func parseLiteralSuffix(line string) (prefix string, size int, hasLiteral bool, err error) {
 	if !strings.HasSuffix(line, "}") {
 		return line, 0, false, nil
@@ -293,31 +306,25 @@ func quotedAt(s string, offset int) bool {
 	return quoted
 }
 
-func (c *Client) readFinal(ctx context.Context, sess *session, tag string) (string, string, error) {
+func (c *Client) readFinal(ctx context.Context, sess *session, tag, operation, errorCode string) (string, string, error) {
 	var responseBytes int64
 	for range maxFlagResponseCount {
 		line, wireBytes, err := c.readLineWithWireByteCount(sess)
 		if err != nil {
-			return "", "", wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP read final response")
+			return "", "", wrapIOError(ctx, err, errorCode, "IMAP "+operation+" completion read")
 		}
 		responseBytes += wireBytes
 		if responseBytes > maxFlagResponseBytes {
 			return "", "", completionResponseLimitExceeded(sess, "command completion response bytes", maxFlagResponseBytes)
 		}
-		if !strings.HasPrefix(line, tag+" ") {
+		if line != tag && !strings.HasPrefix(line, tag+" ") {
 			continue
 		}
-		rest := strings.TrimPrefix(line, tag+" ")
-		fields := strings.SplitN(rest, " ", 2)
 		status, statusErr := parseTaggedCompletionStatus(line, tag)
 		if statusErr != nil {
-			return "", "", malformedTaggedCommandResponse(sess, "completion", statusErr)
+			return "", "", malformedTaggedCommandResponse(sess, operation, statusErr)
 		}
-		var text string
-		if len(fields) > 1 {
-			text = fields[1]
-		}
-		return status, text, nil
+		return status, taggedCompletionText(line, tag), nil
 	}
 	return "", "", completionResponseLimitExceeded(sess, "command completion response lines", maxFlagResponseCount)
 }

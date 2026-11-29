@@ -937,7 +937,7 @@ On macOS the direct transport follows these steps.
 4. MailCLI builds the RFC 5322 message with a locally generated Message-ID and atomically retains the composed bytes in a private mode-0600 `<REF>.send-spool`; the send claim records the Message-ID, envelope and versioned MIME fingerprints and the spool's size and SHA-256.
    Before SMTP submission, `send_attempt.recovery_identity` pins the resolved IMAP account ID (when bound), host, port and credential username; it contains no password.
    Each attachment is read once through SHA-256 during composition; a fingerprint mismatch names the attachment and aborts before SMTP.
-5. The bytes are submitted over SMTP with STARTTLS and appended to the Sent mailbox over IMAP, which always uses implicit TLS on the bound port (993 for Gmail and iCloud); an IMAP server that offers only STARTTLS is unsupported; each consumer reads an independent view pinned to the spool's identity, so path replacement cannot redirect bytes or cleanup.
+5. The bytes are submitted to the configured SMTP endpoint over verified TLS. The Sent mirror uses the bound implicit-TLS IMAP endpoint on macOS and the selected implicit-TLS or STARTTLS profile on Linux. Each consumer reads an independent view pinned to the spool's identity, so path replacement cannot redirect bytes or cleanup.
 
 Cancellation stops new hashing, spooling and transport work and releases the draft lease; a send claim is kept whenever SMTP or its final outcome is unknown, so cancellation never causes an automatic resend.
 External attachment discovery, copy and output verification, plus recovery-spool copy and verification, observe cancellation between bounded reads. Canceled verification preserves the cancellation cause and retained evidence; terminal cleanup still completes under its owning draft lease. Native filesystem Sync calls retain their existing semantics.
@@ -1248,6 +1248,8 @@ Run `scripts/tests/run-linux-distribution-tests.sh` on each supported CPU to ver
 ### Linux account setup
 
 Run `mailcli accounts setup` from a terminal for first setup. MailCLI checks built-in presets, IMAP and submission SRV records and the domain's HTTPS autoconfiguration. It shows the host, port, login, TLS and authentication mode before asking you to confirm the candidate. Manual setup accepts custom values and either protocol may be omitted. Port 143 for IMAP and port 587 for SMTP default to STARTTLS. Port 993 for IMAP and port 465 for SMTP default to implicit TLS. You can choose either verified TLS mode explicitly. Server certificates must match the configured host and the Linux host's CA trust. IMAP and SMTP passwords are provisioned separately unless you opt to share them.
+
+IMAP credentials are sent over verified TLS. A UTF-8 IMAP username or password requires the server to advertise `AUTH=PLAIN`. MailCLI negotiates mailbox capabilities using the authenticated session's capabilities.
 
 An unresolved domain can be queried through Thunderbird's ISPDB. Confirm the terminal prompt to send the email domain and, if needed, a domain derived from its MX record to `autoconfig.thunderbird.net`. Pressing Enter at the displayed yes-default prompt confirms the query. A decline or closed terminal does not send it. The lookup sends no full address, username or credential. MX only supplies a lookup hint. Review the candidate before using it to authenticate. For OAuth-only Google and Microsoft endpoints, use `accounts authorize` with a supported registration.
 

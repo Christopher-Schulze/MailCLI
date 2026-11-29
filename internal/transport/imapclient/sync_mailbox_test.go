@@ -3,6 +3,7 @@ package imapclient
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -115,6 +116,93 @@ func TestMirrorIMAPReadsSparseInventoryAndExactSourceChunks(t *testing.T) {
 	}
 }
 
+func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		size     int
+		requests [][2]int
+	}{
+		{"empty literal", 0, [][2]int{{0, 1}}},
+		{"ordinary source", 32, [][2]int{{0, 33}}},
+		{"exact chunk followed by empty quoted string", int(mirrorSourceChunkBytes), [][2]int{{0, int(mirrorSourceChunkBytes)}, {int(mirrorSourceChunkBytes), 1}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			original := bytes.Repeat([]byte{'m'}, test.size)
+			wantDigest := sha256.Sum256(original)
+			requests := make(chan [2]int, 3)
+			client, config := mirrorProtocolServer(t, "IMAP4rev1", func(w *bufio.Writer, tag, verb string, args []string) error {
+				if verb == "EXAMINE" {
+					_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK [READ-ONLY] selected\r\n", tag)
+					return err
+				}
+				if verb != "UID" || len(args) != 3 || args[0] != "FETCH" || args[1] != "8" {
+					return fmt.Errorf("unexpected source command %s %v", verb, args)
+				}
+				var offset, limit int
+				if _, err := fmt.Sscanf(args[2], "(BODY.PEEK[]<%d.%d>)", &offset, &limit); err != nil ||
+					offset < 0 || offset > len(original) || limit < 1 || limit > int(mirrorSourceChunkBytes) {
+					return fmt.Errorf("invalid source boundary %q", args[2])
+				}
+				select {
+				case requests <- [2]int{offset, limit}:
+				default:
+					return errors.New("source reader exceeded its expected request count")
+				}
+				if offset > 0 && offset == len(original) {
+					_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> \"\")\r\n%s OK source complete {17}\r\n", offset, tag)
+					return err
+				}
+				end := min(offset+limit, len(original))
+				_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> {%d}\r\n%s)\r\n%s OK source complete {17}\r\n", offset, end-offset, original[offset:end], tag)
+				return err
+			})
+			err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+				reader, err := mailbox.SourceReader(t.Context(), 8, int64(test.size))
+				if err != nil {
+					return err
+				}
+				digest := sha256.New()
+				copied, err := io.Copy(digest, reader)
+				if err != nil || copied != int64(test.size) || !bytes.Equal(digest.Sum(nil), wantDigest[:]) {
+					return fmt.Errorf("incorrect complete source length or digest, copied %d bytes: %v", copied, err)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(requests) != len(test.requests) {
+				t.Fatalf("source made %d requests, want %d", len(requests), len(test.requests))
+			}
+			for _, want := range test.requests {
+				if got := <-requests; got != want {
+					t.Fatalf("source request = %v, want %v", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestMirrorIMAPEmptyInventorySkipsSequenceFetch(t *testing.T) {
+	client, config := mirrorProtocolServer(t, "IMAP4rev1", func(w *bufio.Writer, tag, verb string, args []string) error {
+		if verb != "EXAMINE" {
+			return fmt.Errorf("empty mailbox received %s %v", verb, args)
+		}
+		_, err := fmt.Fprintf(w, "* 0 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 1]\r\n%s OK [READ-ONLY] selected\r\n", tag)
+		return err
+	})
+	err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+		batch, err := mailbox.Inventory(t.Context(), 0, 0, 1, MirrorUIDsOnly)
+		if err != nil || len(batch.Entries) != 0 || !batch.ReachedBase {
+			return fmt.Errorf("empty mailbox did not establish empty coverage: %+v %v", batch, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMirrorIMAPNegotiatesCondstoreThenQresync(t *testing.T) {
 	client, config := mirrorProtocolServer(t, "IMAP4rev1 QRESYNC", func(w *bufio.Writer, tag, verb string, args []string) error {
 		if verb == "ENABLE" && slices.Equal(args, []string{"QRESYNC"}) {
@@ -174,6 +262,7 @@ func TestMirrorIMAPRejectsUnstableWindowsAndWrongSourceBoundaries(t *testing.T) 
 		{"incorrect UID", "* 1 FETCH (UID 9 BODY[]<0> {4}\r\nmail)\r\n", transport.CodeIMAPMessageUIDMismatch, true},
 		{"source beyond declared end", "* 1 FETCH (UID 8 BODY[]<0> {5}\r\nmails)\r\n", transport.CodeIMAPResponseMalformed, true},
 		{"truncated declared source", "* 1 FETCH (UID 8 BODY[]<0> {2}\r\nma)\r\n", transport.CodeIMAPResponseMalformed, true},
+		{"NIL is absent rather than an empty literal", "* 1 FETCH (UID 8 BODY[]<0> NIL)\r\n", transport.CodeIMAPMessageNotFound, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client, config := mirrorProtocolServer(t, "IMAP4rev1", func(w *bufio.Writer, tag, verb string, args []string) error {

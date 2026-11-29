@@ -38,7 +38,7 @@ func TestGenericCompletionResponseLimits(t *testing.T) {
 				if retainCodes {
 					status, _, _, err = client.readFinalWithCodes(context.Background(), sess, "T1", transport.CodeIMAPMutationFailed, "read final")
 				} else {
-					status, _, err = client.readFinal(context.Background(), sess, "T1")
+					status, _, err = client.readFinal(context.Background(), sess, "T1", "APPEND", transport.CodeIMAPAppendFailed)
 				}
 				if test.limit == "" {
 					if err != nil || status != "OK" || sess.dirty {
@@ -60,6 +60,26 @@ func TestGenericCompletionResponseLimits(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestGenericCompletionReadErrorsNameTheOperation(t *testing.T) {
+	for _, test := range []struct {
+		operation string
+		code      string
+	}{
+		{"LOGIN", transport.CodeIMAPAuthFailed},
+		{"IDLE", transport.CodeIMAPConnectFailed},
+		{"APPEND", transport.CodeIMAPAppendFailed},
+	} {
+		t.Run(test.operation, func(t *testing.T) {
+			sess := &session{br: bufio.NewReader(strings.NewReader("* OK pending\r\n"))}
+			status, _, err := (&Client{}).readFinal(t.Context(), sess, "T1", test.operation, test.code)
+			if status != "" || !errors.Is(err, io.EOF) || transport.ErrorCode(err) != test.code ||
+				!strings.Contains(err.Error(), "IMAP "+test.operation+" completion read") {
+				t.Fatalf("completion returned status %q and error %v", status, err)
+			}
+		})
 	}
 }
 

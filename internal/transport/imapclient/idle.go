@@ -100,9 +100,15 @@ func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapCon
 			if err := c.writeLine(session, "DONE"); err != nil {
 				return true, false, err
 			}
-			_, _, err := c.readFinal(ctx, session, tag)
-			completed = err == nil
-			return true, true, err
+			status, responseText, err := c.readFinal(ctx, session, tag, "IDLE", transport.CodeIMAPConnectFailed)
+			if err != nil {
+				return true, true, err
+			}
+			if status != "OK" {
+				return true, true, taggedCommandRejection("IDLE", status, responseText)
+			}
+			completed = true
+			return true, true, nil
 		}
 	}
 	return true, false, completionResponseLimitExceeded(session, "IDLE response lines", maxFlagResponseCount)

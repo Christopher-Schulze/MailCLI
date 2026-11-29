@@ -165,18 +165,10 @@ func (c *Client) doAppend(ctx context.Context, sess *session, tag, mbox string, 
 		sess.dirty = true
 		return appendOutcomeUnknown(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND final reply deadline"))
 	}
-	status, responseText, err := c.readFinal(ctx, sess, tag)
+	status, responseText, err := c.readFinal(ctx, sess, tag, "APPEND", transport.CodeIMAPAppendFailed)
 	if err != nil {
 		sess.dirty = true
 		return appendOutcomeUnknown(err)
-	}
-	statusLine := tag + " " + status
-	if responseText != "" {
-		statusLine += " " + responseText
-	}
-	status, statusErr := parseTaggedCompletionStatus(statusLine, tag)
-	if statusErr != nil {
-		return malformedTaggedCommandResponse(sess, "APPEND", statusErr)
 	}
 	if status == "OK" {
 		return nil
