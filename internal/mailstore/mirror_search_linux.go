@@ -20,17 +20,17 @@ import (
 )
 
 const mirrorSearchHeadersSQL = "mailcli_mirror_search_headers"
+const mirrorSearchFTSTermLimit = 8
 
 const mirrorSearchQualified = `(d.id IS NOT NULL AND d.state = 'complete' AND d.generation = i.index_generation
 AND m.index_generation = i.index_generation AND d.file_stamp = s.file_stamp AND s.health = 'verified'
 AND EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id))`
 
 type mirrorSearchPlan struct {
-	from       string
-	where      string
-	args       []any
-	headerSQL  string
-	headerArgs []any
+	from      string
+	where     string
+	args      []any
+	headerSQL string
 }
 
 func (gateway *LinuxReadGateway) SearchMessages(ctx context.Context, prepared mail.PreparedQuery) (_ mail.SearchPage, resultErr error) {
@@ -198,7 +198,17 @@ FROM mirror_mailboxes WHERE account_id = ? AND server_name = ? AND catalog_state
 func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string) mirrorSearchPlan {
 	query := prepared.Query
 	plan := mirrorSearchPlan{headerSQL: "1", args: []any{boxes}}
-	where := []string{"m.present = 1", `NOT EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\deleted')`}
+	plan.from = ` FROM json_each(?) j JOIN mirror_mailboxes b ON b.id = j.value
+JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`
+	where := []string{"m.present = 1"}
+	if query.Sender != "" || query.Recipient != "" || query.Subject != "" {
+		// json_each returns one row for a scalar. Use its value in both
+		// predicate and projection without running the Go parser twice.
+		plan.from += " CROSS JOIN json_each(" + mirrorSearchHeadersSQL + "(m.headers, m.header_partial, ?, ?, ?)) header_match"
+		plan.headerSQL = "header_match.value"
+		plan.args = append(plan.args, foldSearchText(query.Sender), foldSearchText(query.Recipient), foldSearchText(query.Subject))
+		where = append(where, plan.headerSQL+" <> 0")
+	}
 	if prepared.AfterUnix != nil {
 		where = append(where, "m.internal_date >= ?")
 		plan.args = append(plan.args, *prepared.AfterUnix)
@@ -207,13 +217,19 @@ func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string) mirrorSearch
 		where = append(where, "m.internal_date < ?")
 		plan.args = append(plan.args, *prepared.BeforeUnix)
 	}
-	if query.Read != nil {
-		where = append(where, `EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\seen') = ?`)
-		plan.args = append(plan.args, *query.Read)
-	}
-	if query.Flagged != nil {
-		where = append(where, `EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\flagged') = ?`)
-		plan.args = append(plan.args, *query.Flagged)
+	if query.Read == nil && query.Flagged == nil {
+		where = append(where, `NOT EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\deleted')`)
+	} else {
+		flags := []string{`COALESCE(max(lower(f.value) = '\deleted'), 0) = 0`}
+		if query.Read != nil {
+			flags = append(flags, `COALESCE(max(lower(f.value) = '\seen'), 0) = ?`)
+			plan.args = append(plan.args, *query.Read)
+		}
+		if query.Flagged != nil {
+			flags = append(flags, `COALESCE(max(lower(f.value) = '\flagged'), 0) = ?`)
+			plan.args = append(plan.args, *query.Flagged)
+		}
+		where = append(where, "(SELECT "+strings.Join(flags, " AND ")+" FROM json_each(m.flags) f)")
 	}
 	if cursor := prepared.Cursor; cursor != nil {
 		operator := "<"
@@ -228,14 +244,6 @@ func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string) mirrorSearch
 			plan.args = append(plan.args, cursor.ReceivedAt, cursor.RowID)
 		}
 	}
-	if query.Sender != "" || query.Recipient != "" || query.Subject != "" {
-		plan.headerSQL = mirrorSearchHeadersSQL + "(m.headers, m.header_partial, ?, ?, ?)"
-		plan.headerArgs = []any{foldSearchText(query.Sender), foldSearchText(query.Recipient), foldSearchText(query.Subject)}
-		where = append(where, plan.headerSQL+" <> 0")
-		plan.args = append(plan.args, plan.headerArgs...)
-	}
-	plan.from = ` FROM json_each(?) j JOIN mirror_mailboxes b ON b.id = j.value
-JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`
 	plan.where = " WHERE " + strings.Join(where, " AND ")
 	return plan
 }
@@ -247,29 +255,24 @@ func filterMirrorSearchHeaders(raw []byte, partial bool, sender, recipient, subj
 	if err != nil {
 		return -1
 	}
-	if sender != "" {
-		if headers.FromError != nil {
-			return -1
-		}
-		address, err := stdmail.ParseAddress(headers.From)
-		if err != nil || (!strings.Contains(foldSearchText(address.Name), sender) && !strings.Contains(foldSearchText(address.Address), sender)) {
-			if partial {
-				return -1
-			}
+	state := 1
+	if sender != "" && (headers.FromError != nil || !mirrorSearchSenderMatches(headers.FromAuthor, sender)) {
+		if !partial && headers.FromError == nil {
 			return 0
 		}
+		state = -1
 	}
 	if subject != "" && !strings.Contains(foldSearchText(headers.Subject), subject) {
-		if partial || headers.SubjectError != nil {
-			return -1
+		if !partial && headers.SubjectError == nil {
+			return 0
 		}
-		return 0
+		state = -1
 	}
 	if recipient != "" {
 		for _, list := range [][]mail.Recipient{headers.To, headers.CC, headers.BCC} {
 			for _, address := range list {
-				if strings.Contains(foldSearchText(address.Name), recipient) || strings.Contains(foldSearchText(address.Address), recipient) {
-					return 1
+				if mirrorSearchAddressMatches(address, recipient) {
+					return state
 				}
 			}
 		}
@@ -278,23 +281,52 @@ func filterMirrorSearchHeaders(raw []byte, partial bool, sender, recipient, subj
 		}
 		return 0
 	}
-	return 1
+	return state
 }
 
-func mirrorSearchFTSTerm(terms []string) string {
+func mirrorSearchAddressMatches(address mail.Recipient, term string) bool {
+	return strings.Contains(foldSearchText(address.Name), term) || strings.Contains(foldSearchText(address.Address), term)
+}
+
+func mirrorSearchSenderMatches(author mail.Recipient, term string) bool {
+	if mirrorSearchAddressMatches(author, term) {
+		return true
+	}
+	if !strings.ContainsAny(author.Address, "\"\\") {
+		return false
+	}
+	// Preserve the decoded identity of an RFC-quoted local part.
+	decoded, err := stdmail.ParseAddress(author.Address)
+	return err == nil && strings.Contains(foldSearchText(decoded.Address), term)
+}
+
+func mirrorSearchFTSExpression(terms []string) string {
 	var longest string
+	var eligible [mirrorSearchFTSTermLimit]string
+	count := 0
 	for _, term := range terms {
-		if len(term) < 3 || len(term) <= len(longest) || strings.ContainsFunc(term, func(r rune) bool {
+		if len(term) < 3 || strings.ContainsFunc(term, func(r rune) bool {
 			return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 		}) {
 			continue
 		}
-		longest = term
+		if len(term) > len(longest) {
+			longest = term
+		}
+		if count < len(eligible) {
+			eligible[count] = term
+			count++
+		}
 	}
-	if longest == "" {
+	if count == 0 {
 		return ""
 	}
-	return `"` + longest + `"`
+	// Keep the most selective length candidate from the previous path even
+	// when a long query contains more terms than the bounded MATCH expression.
+	if !slices.Contains(eligible[:count], longest) {
+		eligible[count-1] = longest
+	}
+	return `"` + strings.Join(eligible[:count], `" AND "`) + `"`
 }
 
 func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.Tx, prepared mail.PreparedQuery,
@@ -314,7 +346,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 	}
 	columns := mirrorReadRowColumns + ", m.rowid, " + plan.headerSQL
 	from, where := plan.from, plan.where
-	args := append(append([]any{}, plan.headerArgs...), plan.args...)
+	args := slices.Clone(plan.args)
 	fts := ""
 	if sourceScan {
 		columns += `, COALESCE(s.sha256, ''), COALESCE(s.file_stamp, ''), COALESCE(s.octet_length, 0), COALESCE(s.health, ''),
@@ -322,7 +354,7 @@ CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END`
 		from += ` CROSS JOIN mirror_identity i
 LEFT JOIN mirror_sources s ON s.account_id = m.account_id AND s.sha256 = m.source_hash
 LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256`
-		if fts = mirrorSearchFTSTerm(terms); fts != "" {
+		if fts = mirrorSearchFTSExpression(terms); fts != "" {
 			where += ` AND (NOT ` + mirrorSearchQualified + ` OR d.id IN (SELECT rowid FROM mirror_search_fts WHERE mirror_search_fts MATCH ?))`
 			args = append(args, fts)
 			page.Coverage.Backend = "linux_fts5"

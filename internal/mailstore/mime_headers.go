@@ -22,6 +22,7 @@ type sourceHeaders struct {
 	Subject      string
 	SubjectError error
 	From         string
+	FromAuthor   mail.Recipient
 	FromError    error
 	ReplyToText  string
 	ReplyTo      []mail.Recipient
@@ -60,7 +61,9 @@ func sourceHeadersFromReader(reader io.Reader) (sourceHeaders, error) {
 	}
 	out.From, _ = firstFormattedAddress(&header, "From")
 	fields, complete := mail.ParseHeaderFields(headers)
-	if _, authorComplete := mail.ParseHeaderAuthor(fields); !complete || !authorComplete {
+	var authorComplete bool
+	out.FromAuthor, authorComplete = mail.ParseHeaderAuthor(fields)
+	if !complete || !authorComplete {
 		out.FromError = fmt.Errorf("source From header is malformed or identifies incompatible authors")
 	}
 	out.ReplyToText, _ = firstDisplayAddress(&header, "Reply-To")

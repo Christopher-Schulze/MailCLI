@@ -112,8 +112,9 @@ func readMirrorSearchDocument(ctx context.Context, store *LinuxMirror, source mi
 
 // RefreshSearchIndex materializes a bounded batch from already retained mail.
 // Rebuild first invalidates old evidence atomically, then uses the same resumable pass.
-func (store *LinuxMirror) RefreshSearchIndex(ctx context.Context, paths statepaths.Paths, profile accounts.Account, rebuild bool) (int, error) {
+func (store *LinuxMirror) RefreshSearchIndex(ctx context.Context, paths statepaths.Paths, profile accounts.Account, rebuild bool) (int, bool, error) {
 	var indexed int
+	var pending bool
 	err := privatefile.WithLock(ctx, filepath.Join(paths.State, "sync"), profile.ID, func() error {
 		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
 			return err
@@ -130,19 +131,20 @@ UPDATE mirror_identity SET index_generation = index_generation + 1, search_revis
 			}
 		}
 		var err error
-		indexed, err = store.indexMirrorSearchBatch(ctx, profile, 0)
+		indexed, pending, err = store.indexMirrorSearchBatch(ctx, profile, 0)
 		return err
 	})
-	return indexed, err
+	return indexed, pending, err
 }
 
-func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile accounts.Account, mailboxID int64) (int, error) {
+func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile accounts.Account, mailboxID int64) (int, bool, error) {
 	jobs, err := store.pendingMirrorSearchDocuments(ctx, profile.ID, mailboxID)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	completed := 0
-	for _, job := range jobs {
+	pending := len(jobs) > mirrorSearchBatch
+	for _, job := range jobs[:min(len(jobs), mirrorSearchBatch)] {
 		// Trigram postings can be larger than their input. Leave space for
 		// the atomic SQLite write in addition to the account's raw reserve.
 		reserve := uint64(linuxSyncFreeSpaceReserve)
@@ -151,16 +153,16 @@ func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile ac
 		}
 		var filesystem unix.Statfs_t
 		if err := unix.Fstatfs(int(store.root.Fd()), &filesystem); err != nil {
-			return completed, classifyMirrorError(err)
+			return completed, true, classifyMirrorError(err)
 		}
 		need := uint64(16 * min(job.octets, mirrorSearchTextLimit))
 		if free := filesystem.Bavail * uint64(filesystem.Bsize); free < reserve || free-reserve < need {
-			return completed, ErrLinuxMirrorSpace
+			return completed, true, ErrLinuxMirrorSpace
 		}
 		document, _, err := readMirrorSearchDocument(ctx, store, job, mirrorSearchReadLimit)
 		if err != nil {
 			if err := store.recordMirrorSearchSourceFailure(ctx, job, err); err != nil {
-				return completed, err
+				return completed, true, err
 			}
 			continue
 		}
@@ -176,15 +178,16 @@ func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile ac
 			document.state = "partial"
 		}
 		if err := store.commitMirrorSearchDocument(ctx, job, document); errors.Is(err, ErrLinuxMirrorStale) {
+			pending = true
 			continue
 		} else if err != nil {
-			return completed, err
+			return completed, true, err
 		}
 		if document.state == "complete" {
 			completed++
 		}
 	}
-	return completed, nil
+	return completed, pending, nil
 }
 
 func (store *LinuxMirror) recordMirrorSearchSourceFailure(ctx context.Context, source mirrorSearchSource, cause error) error {
@@ -219,12 +222,12 @@ AND EXISTS (SELECT 1 FROM mirror_memberships m JOIN mirror_mailboxes b ON b.id =
  AND (d.id IS NULL OR d.generation <> i.index_generation OR d.file_stamp <> s.file_stamp OR m.parse_state <> d.state OR
  (d.state = 'complete' AND (m.index_generation <> i.index_generation OR
  NOT EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id)))))
-ORDER BY s.sha256 LIMIT ?`, account, mailboxID, mirrorSearchBatch)
+ORDER BY s.sha256 LIMIT ?`, account, mailboxID, mirrorSearchBatch+1)
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
 	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
-	jobs := make([]mirrorSearchSource, 0, mirrorSearchBatch)
+	jobs := make([]mirrorSearchSource, 0, mirrorSearchBatch+1)
 	for rows.Next() {
 		var job mirrorSearchSource
 		if err := rows.Scan(&job.account, &job.hash, &job.stamp, &job.octets, &job.generation); err != nil {

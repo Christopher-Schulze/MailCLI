@@ -306,7 +306,11 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	if linuxMirrorAvailable {
 		for _, account := range result.Linux {
 			if account.IndexedDocuments != nil {
-				writeFormat(stdout, "%s\tindexed_documents=%d\n", account.AccountID, *account.IndexedDocuments)
+				if account.Gap != "" {
+					writeFormat(stdout, "%s\tindexed_documents=%d\t%s\n", account.AccountID, *account.IndexedDocuments, account.Gap)
+				} else {
+					writeFormat(stdout, "%s\tindexed_documents=%d\n", account.AccountID, *account.IndexedDocuments)
+				}
 				continue
 			}
 			writeFormat(stdout, "%s\t%d/%d mailboxes observed\n", account.AccountID, account.ObservedMailboxes, account.SelectedMailboxes)

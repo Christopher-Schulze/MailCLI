@@ -202,7 +202,7 @@ func TestLinuxMirrorRevalidatesRestoredBlobPrefixAndIndexStamp(t *testing.T) {
 	if err != nil || !bytes.Equal(original, source) {
 		t.Fatalf("copied original failed exact raw verification: %v", err)
 	}
-	if _, err := store.indexMirrorSearchBatch(ctx, accounts.Account{ID: key.AccountID}, mailbox.ID); err != nil {
+	if _, _, err := store.indexMirrorSearchBatch(ctx, accounts.Account{ID: key.AccountID}, mailbox.ID); err != nil {
 		t.Fatal(err)
 	}
 	newStamp, health := identity()

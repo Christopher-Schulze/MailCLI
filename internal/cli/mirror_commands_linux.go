@@ -30,7 +30,7 @@ const (
 
 type LinuxMirrorBackend interface {
 	SyncAccount(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.LinuxSyncMode) (mail.LinuxSyncAccountReport, error)
-	RefreshSearchIndex(context.Context, statepaths.Paths, accounts.Account, bool) (int, error)
+	RefreshSearchIndex(context.Context, statepaths.Paths, accounts.Account, bool) (int, bool, error)
 	CheckAccount(context.Context, *imapclient.Client, accounts.Account, transport.ImapConfig) (mail.SyncCheckResult, error)
 	NewAccountMessages(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.NewMessagesRequest) (mail.NewMailbox, error)
 	Close() error
@@ -299,8 +299,12 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 	result := mail.SyncResult{AccountRef: ref}
 	if options.indexOnly {
 		for index, profile := range command.profiles {
-			count, err := command.store.RefreshSearchIndex(ctx, command.paths, profile, options.rebuildIndex && index == 0)
-			result.Linux = append(result.Linux, mail.LinuxSyncAccountReport{AccountID: profile.ID, IndexedDocuments: &count, Mailboxes: []mail.LinuxSyncMailboxReport{}})
+			count, pending, err := command.store.RefreshSearchIndex(ctx, command.paths, profile, options.rebuildIndex && index == 0)
+			report := mail.LinuxSyncAccountReport{AccountID: profile.ID, IndexedDocuments: &count, Mailboxes: []mail.LinuxSyncMailboxReport{}}
+			if pending {
+				report.Gap = "index_pending"
+			}
+			result.Linux = append(result.Linux, report)
 			if err != nil {
 				return result, linuxSyncCommandError(err, command.binding.errorCode)
 			}

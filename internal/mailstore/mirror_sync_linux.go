@@ -117,6 +117,7 @@ func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepath
 	var progress mirrorSyncProgress
 	var resultErr error
 	var deferredGap string
+	var indexPending bool
 	for start := 0; start < windows; start += linuxSyncWindowsPerSelect {
 		current, saved, finished, err := store.syncInventoryGroup(ctx, paths, client, profile, config, entry,
 			mode, start, min(windows, start+linuxSyncWindowsPerSelect), &report)
@@ -137,7 +138,9 @@ func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepath
 			deferredGap, resultErr = mirrorSyncGap(deferral, report), nil
 		}
 		if resultErr == nil {
-			if _, err := store.indexMirrorSearchBatch(ctx, profile, mailbox.ID); errors.Is(err, ErrLinuxMirrorSpace) {
+			_, pending, err := store.indexMirrorSearchBatch(ctx, profile, mailbox.ID)
+			indexPending = pending
+			if errors.Is(err, ErrLinuxMirrorSpace) {
 				deferredGap = "disk_space"
 			} else {
 				resultErr = err
@@ -167,6 +170,9 @@ func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepath
 	report.Gap = mirrorSyncGap(resultErr, report)
 	if resultErr == nil && deferredGap != "" {
 		report.Gap = deferredGap
+	}
+	if report.Gap == "" && indexPending {
+		report.Gap = "index_pending"
 	}
 	return report, resultErr
 }
