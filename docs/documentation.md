@@ -118,26 +118,29 @@ All commands share the [Output contract](#output-contract); the selected capabil
   Output: `capabilities`.
 - `version`: inspect installed identity; main flag `--json`.
   Example: `mailcli version --json`. Output: `name`, `version`, `contract_sha256`.
-- `doctor`: inspect platform, Mail store, send bindings, permissions and optional live Mail access; main flags `--live`, `--diagnostics`.
+- `doctor`: inspect local setup and readiness. On macOS it checks the Mail store, permissions and optional Mail.app access. On Linux it checks the mirror, trust bundle, storage and configured credentials. The main flags are `--live` and `--diagnostics`. Linux accepts `--account` and can authenticate the selected endpoints in live mode. See [Linux diagnostics](#linux-foreground-synchronization-and-diagnostics).
   Example: `mailcli doctor --json`. Output: `checks`, `timings`.
 - `update`: verifies the Ed25519 signature and checksum, then installs the binary with rollback. On macOS it also refreshes the canonical skill. The main flags are `--check` and `--json`. A check reports `update_available` and leaves `updated` false.
   Example: `mailcli update --check --json`. Output: `update_result`.
-- `sync`: without `--check` ask Mail.app to synchronize; with `--check` compare local and server mailbox identities and counts over IMAP without Mail.app; main flags `--account`, `--check`, `--require-complete`.
+- `sync`: ask Mail.app to synchronize on macOS or advance the standalone mirror on Linux. The `--check` mode compares local and server observations over IMAP. The main flags are `--account`, `--check` and `--require-complete`. See [Linux synchronization](#linux-synchronization) for inventory evidence and index-only work.
   Example: `mailcli sync --check --account ACCOUNT_REF --json`.
   Output: `sync_check` or `sync_result`.
-- `send.setup`: store or remove the per-account app-specific password and update the account binding. The main flags are `--from`, `--account`, `--credential-account` and `--remove`. Explicit endpoints use `--smtp-host`, `--smtp-port`, `--imap-host` and `--imap-port`. Linux uses the profile's configured backend and additionally returns `account_change`.
+- `send.setup`: store or remove the password for the bound account. The shared main flags are `--from`, `--account` and `--remove`. On macOS, use `--credential-account` and the host and port flags for explicit bindings. On Linux, the command uses the saved profile endpoints and credential backend.
   Example: `mailcli send setup --from me@example.com`.
-  Output: `send_setup`, conditional `partial_effects`.
+  Output: `send_setup`, conditional `partial_effects` and Linux `account_change`.
 
 ### Account and mailbox discovery
 
 - `accounts.list`: list accounts and sender identities with `identity_coverage`, `direct_ops_supported` and `direct_ops_reason`. macOS can derive identities from a bounded Sent-history scan. Linux reports configured identities, enabled state, current revision and the saved per-protocol readiness observation. The main flags are `--limit`, `--cursor` and `--max-bytes`.
   Example: `mailcli accounts list --json`.
   Output: `accounts`, `complete`, `identity_coverage_complete`, `page`.
-- `accounts.setup`: configure a standalone Linux account and verify its configured IMAP and SMTP access independently. The main flags are `--input` and the dedicated credential descriptors. Updates require `--account` and `--expected-revision`.
-  Example: `mailcli accounts setup`.
+- `accounts.setup`: configure a standalone Linux account and verify its configured IMAP and SMTP access independently. The main flags are `--input` and the dedicated credential descriptors. Updates require `--account` and `--expected-revision`. See [Linux account setup](#linux-account-setup) for the nonsecret profile document and credential delivery.
+  Example: `mailcli accounts setup --input /absolute/path/account.json --credential-store vault --vault-mode interactive`.
   Output: `account_change`.
-- `accounts.remove`: disable a standalone Linux account and retire its owned credentials. The main flags are `--account` and `--confirm`.
+- `accounts.authorize`: configure or renew OAuth for a standalone Linux profile when the binary has a qualified Google or Microsoft registration. The main flags are `--provider`, `--address`, `--account`, `--expected-revision` and `--protocol`. JSON mode needs explicit consent through `--show-challenge` to display short-lived instructions on stderr. See [Linux OAuth authorization](#linux-oauth-authorization).
+  Example: `mailcli accounts authorize --provider google --address me@example.com`.
+  Output: `account_change` with separate IMAP and SMTP readiness.
+- `accounts.remove`: disable a standalone Linux account and retire its owned credentials. The main flags are `--account` and `--confirm`. See [Linux account setup](#linux-account-setup) for retained local data and recovery evidence.
   Example: `mailcli accounts remove --account ACCOUNT_REF --confirm --json`.
   Output: `account_change`.
 - `mailboxes.list`: recursively list mailboxes with stable account-relative paths in account-reference then path order; main flags `--account`, `--limit`, `--cursor`, `--max-bytes`.
@@ -1173,8 +1176,11 @@ Production clients reject scripted draft save and outbound attachment insertion 
 
 ## Security
 
-MailCLI reuses Mail.app's configured accounts and local files; complete local reads use no provider credentials.
-Direct SMTP and IMAP use separately provisioned app-specific credentials; MailCLI never extracts Mail.app's passwords, OAuth tokens or cookies.
+Complete local reads use the platform's local mail data without provider credentials. Linux stores its configured secrets in Secret Service or an encrypted age vault. The XDG data directories hold mail, drafts and retained effect evidence. See [Linux backup and recovery](#linux-backup-and-recovery) for the protection and restore boundaries.
+
+### macOS account and filesystem protection
+
+MailCLI uses the accounts and local files configured in Mail.app. Direct SMTP and IMAP use separately provisioned app-specific credentials. MailCLI never extracts Mail.app's passwords, OAuth tokens or cookies.
 The one stored secret is the per-account app-specific password that `mailcli send setup` writes to the macOS Keychain (`mailcli-smtp` service) at a no-echo prompt; it never appears in output, logs, chat, argv or state files and goes only to the provider's SMTP and IMAP endpoints.
 Keychain bridge buffers are zeroed before release and the IMAP LOGIN command is wiped after writing; platform boundaries (a Go string password, CoreFoundation-owned `CFData`, garbage-collected copies) mean wiping bounds exposure time rather than guaranteeing erasure.
 Account identifiers with an embedded NUL byte fail with `keychain_invalid_identifier` before any Keychain call.
@@ -1201,7 +1207,7 @@ MailCLI has a macOS Apple silicon (`darwin/arm64`) backend and a standalone Linu
 The verified development host is macOS 15.6.1 with Mail 16.0 build 3826.700.81 and the exact Go version pinned in `go.mod`.
 The Linux development entry point starts without an account, graphical session or session keyring. Build it on Linux with the pinned Go toolchain and a C compiler using `scripts/build/build.sh`, then run `bin/mailcli help` and `bin/mailcli capabilities --json`. The native build links SQLite and FTS5. A cross-build selected with `GOOS=linux GOARCH=amd64` or `GOOS=linux GOARCH=arm64` provides the Go-only discovery and account setup surface.
 The native Linux development build provides account setup, synchronization, mailbox and message reads, attachment export, and draft source reads and derivation. Run `mailcli capabilities --json` for the commands available in that artifact. Known unavailable commands return `unsupported_platform` before opening the store, contacting a provider or launching an editor or compose process. The two visible Apple compose handoff commands are specific to macOS.
-Run `bash scripts/tests/run-linux-platform-tests.sh` with Go, a C compiler, Bash, jq and a terminal editor on a native Linux development host. Set `MAILCLI_TEST_MIRROR_SYSCALLS=1` with strace for the store's process-loss and syscall-failure tests. The manual `linux-platform` GitHub Actions workflow runs these checks on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64) from a fresh checkout.
+Run `bash scripts/tests/run-linux-platform-tests.sh` with Go, a C compiler, Bash, jq and a terminal editor on a native Linux development host. Set `MAILCLI_TEST_MIRROR_SYSCALLS=1` with strace for the store's process-loss and syscall-failure tests. The manually dispatched [linux-platform workflow](../.github/workflows/linux-platform.yml) tests native Ubuntu amd64 and arm64, enables the Secret Service fixtures and exercises signed packages on Ubuntu and Alpine userspace. Its Go and Zig producers and its desktop test dependencies are development requirements. Run a signed release executable with the CA bundle, DNS, `/proc` and owner-private local storage.
 Linux storage resolves a `mailcli` subdirectory under each absolute XDG root. Defaults are `~/.config`, `~/.local/share`, `~/.local/state` and `~/.cache`. The account catalog is a versioned `accounts.json` under the config root, bound to the data root's persistent `store-id`. Account entries contain endpoint settings and opaque credential references. Catalog updates require the expected account revision, owner-private files and directories, and local filesystem locking. Discovery does not create these roots.
 The Linux Secret Service adapter uses an existing user session bus owned by the invoking OS user. It opens an encrypted Secret Service session and scopes lookup to opaque account and slot IDs. The record binds authentication to the configured mail endpoints. A missing bus, locked keyring and missing slot are distinct results. Batch use cannot open an unlock prompt. Run the optional integration fixture with `MAILCLI_TEST_SECRET_SERVICE=1 bash scripts/tests/run-linux-platform-tests.sh`, using GNOME Keyring, D-Bus and gdbus as test dependencies. The application adapter uses its linked Go client.
 The Linux file vault keeps age-encrypted records in the user-private data root. Interactive unlock reads a passphrase on a protected terminal. A service can receive a distinct X25519 identity through a dedicated inherited descriptor or a named supervisor credential under `CREDENTIALS_DIRECTORY`. The configured public recipient binds that identity to the expected key. Keep the identity or passphrase separately from ciphertext and from backups of the mail data. Recovery without the unlock material requires entering the account credential again or authorizing the provider again. The vault implementation is linked into the binary.
@@ -1210,12 +1216,16 @@ The Linux file vault keeps age-encrypted records in the user-private data root. 
 
 The Linux package names are `mailcli_VERSION_linux_amd64.tar.gz` for x86-64 and `mailcli_VERSION_linux_arm64.tar.gz` for AArch64. Install the archive for your CPU when a signed release provides it. The native binary includes its own SQLite and FTS5, and runs as an unprivileged user with the system CA bundle, DNS, `/proc` and writable private local storage. Its normal runtime needs the executable. A desktop keyring, editor or service manager participates only when you choose a workflow that uses one.
 
+Check for your archive on [GitHub Releases](https://github.com/Christopher-Schulze/MailCLI/releases/latest). A native source build is available independently of published assets. On Linux with the pinned Go toolchain and a C compiler, run `bash scripts/build/build.sh`, then check `bin/mailcli doctor --json` and `bin/mailcli capabilities --json`. A signed distribution build also uses the pinned Zig producer.
+
 Download the matching archive, `SHA256SUMS` and `SHA256SUMS.sig` from the same tagged GitHub release. Verify the manifest using a previously trusted MailCLI checkout or a signing verifier with the independently trusted Ed25519 key in `internal/releaseauth/key.go`. Run the following from a trusted checkout with `downloads` set to the absolute download directory and `archive` set to the exact filename.
 
 ```sh
 go run -mod=readonly ./cmd/mailcli-release-sign verify \
   --input "$downloads/SHA256SUMS" --signature "$downloads/SHA256SUMS.sig"
-(cd "$downloads" && awk -v asset="$archive" '$2 == asset { print }' SHA256SUMS | sha256sum --check)
+(cd "$downloads" && awk -v asset="$archive" '$2 == asset { print }' SHA256SUMS | (
+  if command -v sha256sum >/dev/null; then sha256sum --check; else shasum -a 256 --check; fi
+))
 ```
 
 Extract the verified archive into a new directory. On the Linux target, run its `install.sh` for a binary-only install in `~/.local/bin`, or use `install.sh --prefix /absolute/user/path --with-skill` to also install the optional skill. Use `--skill-only` to add the verified skill later. The installer refuses existing destinations. On a minimal target you can verify and extract the package on a trusted workstation and transfer only `bin/mailcli`. Place it at a new owned executable path and compare the transferred file's SHA-256 with the verified extracted file. Run `~/.local/bin/mailcli version --json` directly when that directory is absent from `PATH`.
@@ -1362,9 +1372,9 @@ A new macOS or Mail release may need an adapter update; unsupported store versio
 
 ### Providers and authentication
 
-Direct SMTP and IMAP support Gmail (`gmail.com`, `googlemail.com`) and iCloud (`icloud.com`, `me.com`, `mac.com`) by default; other domains need an account binding with explicit validated endpoints.
+On macOS, direct SMTP and IMAP support Gmail (`gmail.com`, `googlemail.com`) and iCloud (`icloud.com`, `me.com`, `mac.com`) by default. Other domains need an account binding with explicit validated endpoints.
 The capability manifest reports `supported_providers` and `unsupported_provider_code:"transport_unsupported_provider"`, and a new provider needs one entry in the closed exact-domain table so capabilities, help and validation change together.
-MailCLI implements the app-specific-password path with SMTP `AUTH PLAIN` and IMAP `LOGIN`; it does not implement OAuth/XOAUTH2 or provider account authorization.
+The macOS backend authenticates with separately provisioned app-specific passwords using SMTP `AUTH PLAIN` and IMAP `LOGIN`. The Linux backend supports password credentials and separately configured OAuth for qualified Google and Microsoft registrations. See [Linux OAuth authorization](#linux-oauth-authorization) for registration and protocol requirements.
 
 Provider policy is distinct from that path.
 Google ended username-and-password-only access from third-party apps for Google Workspace accounts beginning in January 2025, not app passwords for every Google Account; app passwords need 2-Step Verification and may be unavailable for organization-managed or Advanced Protection accounts ([Google less-secure app guidance](https://support.google.com/accounts/answer/6010255), [Google app-password guidance](https://support.google.com/mail/answer/185833)).
@@ -1405,7 +1415,9 @@ The repository has no publication script or release workflow.
 
 ### Installer
 
-The first-install bootstrap in the README needs only macOS system tools. It trusts GitHub HTTPS for the script, manifest and archive, and does not independently verify the Ed25519 signature. The `SHA256SUMS` check detects a mismatched download but cannot authenticate the publisher when both files come from the same host. The bootstrap checks the one expected archive entry, safe layout and embedded binary version before running `install.sh`; subsequent `mailcli update` calls verify the signature in Go.
+The documented [Linux bootstrap](#linux-installation-and-updates) verifies the signed manifest with the pinned Ed25519 key, checks the selected archive checksum, and then runs the packaged installer or transfers the verified binary. The following installer and transaction details apply to macOS.
+
+The macOS first-install bootstrap in the README uses system tools and trusts GitHub HTTPS for the script, manifest and archive. It checks the matching `SHA256SUMS` entry, safe layout and embedded binary version before running `install.sh`. Subsequent `mailcli update` calls verify the Ed25519 signature in Go.
 Latest-release resolution uses HEAD, at most 10 HTTPS redirects, a 10-second connection deadline and a 30-second transfer deadline. Checksums are bounded to 1 MiB and 30 seconds, the archive to 64 MiB and 120 seconds; curl configuration files are disabled. Before extraction, a bounded decompression stream and regular-file/directory listing enforce 192 MiB of expanded data and at most 256 entries, with unambiguous package paths. These checks also bound downloads without Content-Length on older system curl.
 
 The packaged installer defaults to `~/.local/bin/mailcli` and `~/.agents/skills/mailcli`; `MAILCLI_BINARY_DESTINATION` and `MAILCLI_SKILL_DESTINATION` select other safe absolute paths.
@@ -1459,17 +1471,19 @@ A shared version string does not establish artifact identity: HEAD, `origin/main
 3. `internal/mail` owns typed use cases, filters, drafts, send claims, outcome semantics, and local filesystem I/O for drafts, claims, attachments, account bindings and advisory locks.
    Mail-store access and SMTP/IMAP operations go through the injected `Gateway` and `SendTransport` dependencies, whose adapters stay in `internal/mailstore` and `internal/transport`.
    It consumes the failure-classification predicates in `internal/transport/classification.go` and the transport-neutral `ServerMutationOutcome` vocabulary on `ServerMutationEvidence` instead of comparing transport codes; `internal/mailstore` maps wire results to that vocabulary.
-4. `internal/mailstore` owns the zero-Apple-Events read path: read-only Envelope Index access, safe mailbox mapping, `.emlx` parsing, attachment extraction, on-demand search, reference revalidation and store-based mutation observation.
+4. `internal/mailstore` owns local message access. The macOS adapter reads the Envelope Index and `.emlx` files. The Linux adapter owns the SQLite mirror, FTS5 search, synchronized source access and scoped IMAP observation.
 5. `internal/mailapp` owns the optional Mail.app integration: `doctor --live` and Mail's local sync; its fallback gateway is read-only.
 6. `internal/compose` owns the visible AppKit handoff without Apple Events or sending.
-7. `internal/transport` owns provider endpoint resolution, SMTP submission with STARTTLS, IMAP Sent mirroring, IMAP mutations (STORE, COPY, MOVE with COPY plus EXPUNGE fallback, delete to Trash), bounded hydration, STATUS checks and LIST discovery.
+7. `internal/transport` owns endpoint resolution, SMTP submission, IMAP Sent mirroring, mailbox mutations, bounded hydration, STATUS checks and LIST discovery. TLS modes come from the platform's endpoint policy.
 8. `internal/mailref` owns opaque store-bound references and cursors; `internal/keychain` stores the per-account password under the `mailcli-smtp` service.
+9. `internal/accounts` owns Linux profiles, endpoint and sender validation, revisions and credential bindings. `internal/credentials` owns the Secret Service and age vault adapters. `internal/mailoauth` owns provider authorization and token exchanges.
+10. `internal/statepaths` resolves Linux XDG roots, store identity and restore evidence. `internal/privatefile` enforces private file ownership, bounded reads and atomic publication. `internal/releaseauth` holds the trusted Ed25519 release key.
 
 Within `internal/mail`, draft use cases own service-level create, read, update, discard and handoff operations.
 Their supporting responsibilities are bounded reference-ordered pagination and directory revision checks; streaming metadata reads and skipped-string validation; pure input, content, address, and resource validation; bounded JSON state files and atomic publication; references, leases, and mutation cleanup; send/save claim encoding, validation, and transitions; attachment fingerprints and snapshot checks; envelope and Sent-message identity fingerprints; replayable MIME spools and transport adapters; direct SMTP/IMAP delivery helpers and recipient normalization; send and reconciliation orchestration; retained historical native-save reconciliation; stale-draft, orphan-lock, and orphan-claim/spool/snapshot cleanup; and shared cancellation and lock-wait classification.
 Service entrypoints depend on these helpers, and those helpers do not call back into CLI, store, or one another through new package cycles; each responsibility has one implementation.
 
-Main libraries are `github.com/emersion/go-message` for streaming MIME, Goldmark for Markdown, `golang.org/x/net/html` for sanitization and text extraction, and `github.com/mattn/go-sqlite3` for one strict read-only connection.
+Main libraries are `github.com/emersion/go-message` for streaming MIME, Goldmark for Markdown, `golang.org/x/net/html` for sanitization and text extraction, and `github.com/mattn/go-sqlite3` for the macOS read-only adapter and Linux mirror.
 No service, daemon, process-global cache, watcher, child process or goroutine survives an invocation; `osascript`, the update installer and an external editor each run in a private process group that is reaped and checked, and a process-start failure never becomes a send claim.
 
 ### IMAP transport

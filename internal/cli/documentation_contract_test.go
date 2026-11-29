@@ -376,6 +376,10 @@ func ciDocumentationParagraph(t *testing.T, documentation string) string {
 
 func assertCapabilitySemantics(t *testing.T, manifest capabilityManifest) {
 	t.Helper()
+	if manifest.Limits.Platform == "linux" {
+		assertLinuxCapabilitySemantics(t, manifest)
+		return
+	}
 	send := findCapability(t, manifest, "drafts.send")
 	if send.EffectClass != "smtp-send" || send.StoreDependency != "draft-store" ||
 		!slices.Equal(send.Dependencies, []commandDependency{
@@ -394,6 +398,41 @@ func assertCapabilitySemantics(t *testing.T, manifest capabilityManifest) {
 		}) ||
 		!containsAll(reconcile.ResultStates, "sent", "sent_mirror_pending", "outcome_unknown") {
 		t.Fatalf("drafts.reconcile capability = %+v", reconcile)
+	}
+}
+
+func assertLinuxCapabilitySemantics(t *testing.T, manifest capabilityManifest) {
+	t.Helper()
+	if !linuxMirrorAvailable {
+		for _, command := range manifest.Commands {
+			if command.ID == "drafts.send" || command.ID == "drafts.reconcile" {
+				t.Errorf("the diagnostic executable advertises %s", command.ID)
+			}
+		}
+		return
+	}
+	for _, path := range []struct {
+		command, effect string
+		condition       dependencyCondition
+	}{
+		{"drafts.send", "smtp-send", dependencyConditionIfSend},
+		{"drafts.reconcile", "local-write+imap-write", dependencyConditionIfTransportClaimNeedsIMAPReconciliation},
+	} {
+		dependencies := []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: path.condition},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: path.condition},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline},
+		}
+		if path.command == "drafts.send" {
+			dependencies = append(dependencies, commandDependency{
+				Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSend,
+			})
+		}
+		got := findCapability(t, manifest, path.command)
+		if got.EffectClass != path.effect || got.StoreDependency != "draft-store+account-config" ||
+			!slices.Equal(got.Dependencies, dependencies) || !containsAll(got.ResultStates, "sent", "sent_mirror_pending", "outcome_unknown") {
+			t.Errorf("Linux %s capability = %+v", path.command, got)
+		}
 	}
 }
 
@@ -863,7 +902,7 @@ func assertQualifiedMailAppClaim(t *testing.T, artifacts map[string]string) {
 	}
 	readme := artifacts["README.md"]
 	for _, qualified := range []string{
-		"add no work to the Mail.app process",
+		"On macOS, direct reads and mutations add no work to the Mail.app process",
 		"bounded integrations",
 	} {
 		if !strings.Contains(readme, qualified) {

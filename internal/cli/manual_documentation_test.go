@@ -48,6 +48,21 @@ func TestManualDocumentationStructure(t *testing.T) {
 	if err := validateManualStructure(content, commands); err != nil {
 		t.Fatal(err)
 	}
+	for _, workflow := range []struct {
+		command string
+		anchor  string
+	}{
+		{"accounts.setup", "linux-account-setup"},
+		{"accounts.authorize", "linux-oauth-authorization"},
+		{"accounts.remove", "linux-account-setup"},
+		{"doctor", "linux-foreground-synchronization-and-diagnostics"},
+		{"sync", "linux-synchronization"},
+	} {
+		guide, _, err := manualCommandExample(content, workflow.command)
+		if err != nil || !strings.Contains(guide, "](#"+workflow.anchor+")") {
+			t.Errorf("%s must link its Linux workflow at #%s: %v", workflow.command, workflow.anchor, err)
+		}
+	}
 	for _, topic := range strings.Split(manualTopics, "|") {
 		if !strings.Contains(content, "["+topic+"](#"+headingAnchor(topic)+")") {
 			t.Errorf("manual TOC omits %s", topic)

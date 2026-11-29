@@ -34,11 +34,13 @@ The source installer uses the same rollback-safe transaction; a first argument o
 
 MailCLI runs on Linux amd64 and arm64 from a verified static executable. It stores profiles, the local mail mirror, drafts and credentials on the Linux machine. A desktop can use its existing Secret Service. An SSH-only host can use the built-in encrypted file vault. Start with `mailcli doctor --json` and `mailcli accounts setup`.
 
-Use the Linux archive for your CPU when it is available in a signed release. Verify `SHA256SUMS.sig` against the trusted MailCLI signing key before checking the archive hash. You can do both on a trusted workstation, then transfer just the verified executable to `~/.local/bin/mailcli`. The package installer also supports a custom prefix and an optional agent skill. An installed Linux binary uses `mailcli update --check --json` to check availability and `mailcli update` to apply a signed binary update. The [Linux installation instructions](docs/documentation.md#linux-installation-and-updates) cover verification, source builds and the exact host requirements.
+Use the archive for your CPU when [GitHub Releases](https://github.com/Christopher-Schulze/MailCLI/releases/latest) lists it. Verify `SHA256SUMS.sig` with the trusted MailCLI signing key before checking the archive hash. You can verify on a trusted workstation and transfer the verified executable to `~/.local/bin/mailcli`. The packaged installer supports a custom prefix and an optional Linux skill. Use `mailcli update --check --json` to check availability and `mailcli update` to apply a signed binary update.
+
+For a native source build, use Linux with the Go version pinned in `go.mod` and a C compiler, then run `bash scripts/build/build.sh`. The [Linux installation instructions](docs/documentation.md#linux-installation-and-updates) cover both paths and the runtime requirements.
 
 ## First commands
 
-MailCLI gives command-line tools and agents a typed interface to the accounts already configured in Apple Mail. It reads mail from Mail's local store, performs mailbox mutations over IMAP, and sends reviewed drafts over SMTP with credentials stored in the macOS Keychain via `mailcli send setup`; it never asks for passwords or tokens in chat.
+MailCLI gives the shell and agents a typed interface to local mail. On macOS it reads the store configured by Apple Mail. On Linux it synchronizes its own local mirror. Both use IMAP for mailbox changes and SMTP for reviewed sends.
 
 ```bash
 mailcli messages search --sender example.com --after 2026-01-01 --json
@@ -48,33 +50,36 @@ mailcli attachments save --ref MESSAGE_REF --attachment ATTACHMENT_ID --output /
 
 ## Why MailCLI
 
-Apple Mail's scripting interface is slow for large reads and unsafe for composition on Mail 16. MailCLI splits those workloads and fails closed where Mail cannot preserve reviewed content.
+On macOS, MailCLI separates local reads, direct IMAP and SMTP operations, and visible Mail.app integration. On Linux, it owns a local mirror and uses the configured provider endpoints directly.
 
-- **Fast local reads.** Lists, filters, searches, message reads, raw source, and downloaded attachments come from Mail's local store without Apple Events. Body search scans the selected `.emlx` sources on demand within explicit message and byte limits; MailCLI builds no second index.
+- **Local reads.** Lists, search, messages and attachments use local sources. The macOS backend scans selected `.emlx` sources within explicit limits. The Linux backend maintains a SQLite and FTS5 mirror.
 - **Direct mailbox changes.** Mark, move, copy, and delete run over IMAP without launching Mail.app and return typed server evidence. Uncertain COPY results return `imap_copy_outcome_unknown` and require destination observation instead of replay.
 - **Reviewed sending.** New drafts, replies, and forwards are local review files. `drafts send` delivers the exact reviewed revision over SMTP and mirrors it into Sent over IMAP; an accepted submission is never sent twice, and `drafts reconcile` finishes an unresolved Sent copy from the retained bytes.
-- **Honest freshness.** IMAP changes apply on the server immediately and reach the local read store after Mail.app's next sync; `sync --check` compares server and local counts, `messages new` lists the newest server messages the local store lacks (readable at once by their `server_ref`), and every search page reports its coverage.
+- **Observable freshness.** `sync --check` compares server and local counts. `messages new` provides server refs for recent messages missing locally. Search pages report coverage, and Linux local lists report the age and coverage of the recorded inventory.
 - **Agent contract.** One versioned JSON envelope with typed errors, opaque references, explicit pagination, a single recommended `next` action, and a machine-readable command and error catalog.
 
-Direct reads and mutations add no work to the Mail.app process. The bounded integrations with Mail.app are fallback listing when the store cannot open, `sync` without `--check`, `doctor --live`, and optional visible compose handoff. The [manual](docs/documentation.md) holds every contract.
+On macOS, direct reads and mutations add no work to the Mail.app process. The bounded integrations with Mail.app are fallback listing, `sync` without `--check`, `doctor --live` and optional visible handoff. See the [manual](docs/documentation.md) for each platform's command boundaries.
 
 ## Capabilities
 
 | Area | Commands | Behavior |
 |---|---|---|
 | Accounts | `accounts list` | Accounts, sender identities, coverage evidence, and direct-transport support |
+| Linux account setup | `accounts setup`, `accounts authorize`, `accounts remove` | Configure credentials, authorize a qualified OAuth provider, and disable a profile |
 | Mailboxes | `mailboxes list`, `mailboxes resolve` | Standard roles, custom folders, and nested labels |
 | Messages | `messages list`, `filter`, `search`, `get`, `raw`, `state`, `thread` | Metadata pages, typed filters, bounded body search, normalized or RFC 5322 content, IMAP flags, and conversations |
 | Attachments | `attachments list`, `attachments save` | Inspects and exports received files without overwriting a destination |
 | Responses | `messages reply`, `messages forward` | Local reply, reply-all, and forward review drafts |
-| Composition | `drafts create`, `list`, `inspect`, `preview`, `edit`, `update`, `handoff`, `handoff-reconcile`, `open`, `adopt`, `discard`, `prune`, `reconcile` | Plain, Markdown, or safe HTML drafts, claim reconciliation, and visible compose handoff; scripted native save is unavailable |
-| Sending | `send setup`, `drafts send` | Stores an app-specific password in the Keychain once, then delivers reviewed drafts over SMTP/IMAP with `--expected-revision REVISION --confirm` |
-| Synchronization | `sync` | `--check` compares server and local counts over IMAP; without `--check` asks Mail.app to synchronize |
+| Composition | `drafts create`, `list`, `inspect`, `preview`, `edit`, `update`, `open`, `adopt`, `discard`, `prune`, `reconcile` | Plain, Markdown, or safe HTML drafts and claim reconciliation. macOS also offers visible handoff. |
+| Sending | `send setup`, `drafts send` | Uses the platform credential backend and delivers the exact reviewed revision with `--expected-revision REVISION --confirm` |
+| Synchronization | `sync` | `--check` compares IMAP observations. The normal command requests Mail.app sync on macOS or advances the local mirror on Linux. |
 | Maintenance | `update` | `--check` reports release availability. Applying an update verifies the Ed25519 signature and checksum, replaces the executable with rollback, and refreshes the canonical skill on macOS. |
 
 Agents request contracts with `mailcli capabilities --for COMMAND_ID --json`, a comma-separated list for a workflow, or `--for 'messages.*'` for a family. The envelope is schema version 1; the nested `data.capabilities.schema_version` is 2 and is authoritative for effects, confirmation, typed `{kind,target,condition}` dependencies, result states, and limits. Scoped output links full parameter schemas through `schema_ref.resolve`; `--schemas` inlines them and `--outputs` adds output schemas and the error catalog with meaning and recovery guidance per code. Cache the contract per `contract_sha256`; `mailcli version --json` reports the same digest for a cheap cache check. Help text is for humans and is never parsed as capability data. See [for agents](docs/documentation.md#for-agents).
 
 ## Architecture
+
+### macOS
 
 ```mermaid
 flowchart LR
@@ -101,9 +106,13 @@ flowchart LR
 - **Mail.app path.** The few Apple Events operations go through one cross-process gate, bind to the exact running Mail process, and never launch, quit, or restart Mail. An interrupted operation latches recovery until that Mail process is replaced.
 - **No background state.** MailCLI runs no daemon, watcher, copied corpus, or index of its own; it keeps only review drafts, send evidence, bounded recovery bytes for unresolved sends, and a local cache of short IMAP excerpts.
 
-See the [architecture chapter](docs/documentation.md#architecture) for package boundaries, the IMAP operation contract, and timeouts.
+### Linux
+
+The native executable maintains one local SQLite mirror and FTS5 search index. It opens IMAP and SMTP sessions against the configured endpoints and stores credentials in the selected Secret Service collection or encrypted vault. `sync --watch` is an optional foreground worker. The [architecture chapter](docs/documentation.md#architecture) covers package boundaries, protocol operations and timeouts.
 
 ## Compatibility
+
+The verified macOS reference host uses the following configuration.
 
 | Requirement | Supported value |
 |---|---|
@@ -120,6 +129,8 @@ The macOS release uses the Keychain for credentials, Apple's Envelope Index and 
 ## After installation
 
 The macOS installers put the binary at `~/.local/bin/mailcli` and the skill at `~/.agents/skills/mailcli` by default, staged, verified, and committed with rollback. Linux uses the same default binary path and installs the skill when requested. Add `~/.local/bin` to your `PATH` if needed. Start a new agent session after installing the skill so it is discovered.
+
+### macOS configuration
 
 Missing destination directories, including `~/.agents/skills`, are created automatically. Installation does not configure Mail accounts, change permissions or install a SQL database: MailCLI uses Apple's existing Mail store. For a new user, run `mailcli doctor --json` first. If it reports `mail_store_not_initialized`, open Mail.app, configure the intended account and let the initial download finish. Grant Full Disk Access to the calling app when requested, rerun `doctor`, then discover accounts with `mailcli accounts list --json`. The bundled skill gives the agent these steps; credentials for direct operations are configured separately with the local `mailcli send setup` prompt. Existing working installations need no setup rerun.
 
@@ -142,6 +153,10 @@ mailcli doctor --live --json # running Mail.app, one read-only probe
 ```
 
 The live probe never launches Mail and never creates, saves, or sends a message; run it only before an operation that needs Apple Events. When a permission is missing, `doctor` names the exact System Settings remediation.
+
+### Linux configuration
+
+Run `mailcli doctor --json` to inspect local setup. Use [Linux account setup](docs/documentation.md#linux-account-setup) for IMAP and SMTP endpoints and [Linux OAuth authorization](docs/documentation.md#linux-oauth-authorization) for binaries with a qualified provider registration. Run `mailcli accounts list --json` to obtain the account reference. The encrypted service vault supports standalone use from SSH and foreground synchronization.
 
 ## Usage
 
@@ -281,17 +296,25 @@ printf '%s' '{"operation":"read","items":[{"id":"a","ref":"MESSAGE_REF"},{"id":"
 
 ## Limitations
 
-- macOS on Apple silicon only; a new macOS or Mail release may need an adapter update.
-- Direct sending and IMAP mutations support Gmail and iCloud by default; other providers need an account binding with explicit SMTP and IMAP hosts. Authentication uses app-specific passwords; OAuth is not implemented.
-- IMAP for direct mutations and Sent copies requires implicit TLS (port 993 by default); IMAP servers that offer only STARTTLS are unsupported, while SMTP submission uses STARTTLS.
+### macOS
+
+- The macOS backend requires Apple silicon. New Mail store layouts can need an adapter update.
+- Direct sending and IMAP mutations default to Gmail and iCloud. Other providers need explicit SMTP and IMAP endpoints. This backend authenticates with app-specific passwords.
+- IMAP for direct mutations and Sent copies uses implicit TLS, typically on port 993. SMTP submission uses STARTTLS.
 - Scripted Mail compose stays disabled because Mail 16 loses reviewed content; visible handoff supports new drafts with To recipients only and needs Mail.app as the default email application.
 - Local lists and searches show new mail after Mail.app updates its store; `messages new` is an opt-in view of the newest 100 server messages, not a full remote inbox search.
 - Body search is bounded work over local sources, not an instant index; narrow account, mailbox, sender, date, or subject for large stores.
-- A successful SMTP submission proves acceptance, not recipient delivery or conversation grouping.
+
+### Linux
+
+- The native mirror release targets Linux amd64 and arm64. OAuth authorization needs a build with a qualified Google or Microsoft registration.
+- IMAP and SMTP use the verified TLS mode configured for each endpoint. Sync and search report the recorded local inventory and source coverage.
+
+SMTP acceptance, recipient delivery and conversation grouping are separate observations on both platforms.
 
 ## Local state and removal
 
-MailCLI keeps state in four places and nowhere else:
+On macOS, MailCLI uses the following paths and Keychain service.
 
 | Location | Content | Removal |
 |---|---|---|
@@ -299,6 +322,8 @@ MailCLI keeps state in four places and nowhere else:
 | `~/Library/Caches/MailCLI/excerpts` | 30-day cache of IMAP excerpt text | Delete the folder; safe at any time |
 | Keychain service `mailcli-smtp` | app-specific passwords | `mailcli send setup --account ACCOUNT_REF --from ADDRESS --remove` for each account, or delete the items in Keychain Access |
 | `~/.local/bin/mailcli` and `~/.agents/skills/mailcli` | binary, skill and any skill link such as `~/.claude/skills/mailcli` | Delete the binary, the skill directory and the link |
+
+Linux stores configuration, data, state and cache under its [XDG roots](docs/documentation.md#linux-mail-storage). The executable and optional skill can be removed independently of those roots. Before removing account data or credentials, follow the [Linux backup and recovery guide](docs/documentation.md#linux-backup-and-recovery).
 
 ## JSON contract
 
@@ -351,9 +376,9 @@ The link follows `mailcli update` automatically. `scripts/tests/report-skill-dri
 
 | Guarantee | Mechanism |
 |---|---|
-| No credentials in chat, argv, or logs | App-specific passwords live only in the Keychain (`mailcli-smtp` service), entered once at a no-echo prompt |
-| No writes to Mail's database | The Envelope Index is opened read-only; unsupported store layouts fail closed |
-| No owned mail index | Searches scan current local sources on demand and persist no corpus |
+| Private credential entry | macOS uses the `mailcli-smtp` Keychain service. Linux uses Secret Service or an encrypted vault. Credential input uses a protected prompt or the documented Linux descriptor. |
+| Read-only access to Apple's database | On macOS, the Envelope Index is opened read-only and unsupported store layouts fail closed. |
+| Platform-owned local data | Apple Mail owns the macOS corpus and index. The Linux executable maintains its own SQLite and FTS5 mirror. |
 | No send of unreviewed content | `drafts send` needs the reviewed `revision` and `--confirm`; any change to recipients, subject, body or attachments invalidates the revision. Authorization by the user is a rule of the agent skill, not enforced by the CLI |
 | Send replay blocked | Durable send claims block replay until the real outcome is observed |
 | COPY destination guard | Exact Message-ID checks under the per-account lock prevent another COPY for an observed matching destination; uncertain effects require observation |
@@ -362,7 +387,7 @@ The link follows `mailcli update` automatically. `scripts/tests/report-skill-dri
 | No overwrite or path substitution | Exports and attachment saves need a new absolute path; store files reject symlinks and replaced identities |
 | No silent truncation or incompleteness | Oversized output fails with exact sizes, and every search page and message read reports completeness |
 
-Local state (review drafts, claims, receipts, recovery spools, locks) lives under `~/Library/Application Support/MailCLI` with modes `0700`/`0600`; each accepted-message recovery spool is bounded to 1 GiB and removed after durable send evidence.
+On macOS, state lives under `~/Library/Application Support/MailCLI` with modes `0700`/`0600`. On Linux it uses owner-private XDG paths. Both preserve recovery evidence through uncertain effects. Each accepted-message recovery spool is bounded to 1 GiB and removed after durable send evidence.
 
 ## Development
 
@@ -377,6 +402,8 @@ MAILCLI_LIVE_TESTS=1 ./scripts/tests/test.sh --full-checks
 ```
 
 `test.sh` checks only the staged change: formatting, lint, the changed packages with their reverse dependencies, and the affected documentation and shell checks. `--full` runs the complete non-live suite with coverage, lint, `govulncheck`, and the isolated release, install, and skill gates; it never touches your Mail store, Keychain, or installed skill. Live Mail, Keychain, and responsiveness checks are opt-in through environment flags, and the race detector runs only manually. `test-release.sh` builds, signs, packages, installs, and rolls back a release in a temporary directory without publishing anything. The benchmark runner uses generated fixtures and loopback servers only. See [development](docs/documentation.md#development).
+
+The [native Linux workflow](.github/workflows/linux-platform.yml) uses Ubuntu AMD64 and ARM64 runners. It exercises standalone account and mail behavior, keyring fixtures, and signed static packages. The test-only producer and integration dependencies are separate from the installed binary's runtime requirements.
 
 Run `./cleanup.sh` after an iteration to remove generated checkout artifacts: `bin/`, `dist/`, `graphify-out/`, `.coverage/`, and root-level `coverage*.out`, `*.test`, `*.prof`, `*.pprof`, `*.trace` files. It lists every removed file and directory, and reports allocated repository size before/after, each removed target's size and net space reclaimed. Cleanup validates every target before deleting anything and refuses tracked content, symlinks and active writer leases. These output locations are disposable: untracked contents are removed, so keep irreplaceable files elsewhere.
 
