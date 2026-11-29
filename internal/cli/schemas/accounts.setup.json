@@ -3,8 +3,12 @@
   "version": 1,
   "flags": [
     {"name": "--input", "value_type": "path_or_stdin", "takes_value": true, "value_required": true, "description": "versioned nonsecret setup JSON file or - for stdin"},
+    {"name": "--discover", "value_type": "email", "takes_value": true, "value_required": true, "description": "preview endpoint and authentication settings without changing or accessing an account"},
+    {"name": "--provider-lookup", "value_type": "enum", "takes_value": true, "value_required": true, "values": ["thunderbird"], "description": "allow Thunderbird ISPDB to receive the unresolved email domain and an optional MX-derived provider domain"},
     {"name": "--account", "value_type": "ref", "takes_value": true, "value_required": true, "description": "existing account reference"},
     {"name": "--expected-revision", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 1, "description": "expected existing account revision"},
+    {"name": "--smtp-only", "value_type": "boolean", "takes_value": false, "description": "configure or replace the selected account's SMTP endpoint and password exclusively"},
+    {"name": "--remove-smtp", "value_type": "boolean", "takes_value": false, "description": "remove the selected account's SMTP endpoint and credential while keeping IMAP"},
     {"name": "--credential-store", "value_type": "enum", "takes_value": true, "value_required": true, "values": ["auto", "secret-service", "vault"], "default": "auto", "description": "Linux credential backend"},
     {"name": "--vault-mode", "value_type": "enum", "takes_value": true, "value_required": true, "values": ["interactive", "service"], "description": "local vault unlock mode"},
     {"name": "--vault-recipient", "value_type": "string", "takes_value": true, "value_required": true, "description": "public age recipient for a service vault"},
@@ -49,6 +53,10 @@
     ]
   },
   "constraints": [
+    {"kind": "requires", "flags": ["--provider-lookup", "--discover"], "description": "third-party lookup is explicit in preview mode"},
+    {"kind": "conditional", "flags": ["--discover", "--input", "--account", "--credential-fd"], "description": "preview is read-only and accepts only the email address, optional provider lookup, and JSON output"},
+    {"kind": "conditional", "flags": ["--smtp-only", "--remove-smtp"], "description": "select one revision-bound SMTP operation"},
+    {"kind": "conditional", "flags": ["--smtp-only", "--remove-smtp", "--account", "--expected-revision", "--input", "--smtp-credential-fd"], "description": "retain the existing backend and IMAP leg. SMTP setup accepts an SMTP-only document or the saved SMTP endpoint and a protocol password. Removal accepts only the existing vault's required unlock input."},
     {"kind": "conditional", "flags": ["--account", "--expected-revision"], "description": "account reconfiguration requires both the account reference and revision; restore resume only requires the account reference and confirmation"},
     {"kind": "conditional", "flags": ["--vault-mode", "--vault-recipient", "--vault-credential", "--unlock-fd"], "description": "service mode requires the public recipient and a distinct protected private identity source"},
     {"kind": "conditional", "flags": ["--credential-fd", "--imap-credential-fd", "--smtp-credential-fd", "--unlock-fd", "--previous-unlock-fd"], "description": "all supplied descriptors must be distinct and a shared provider descriptor cannot be combined with per-protocol descriptors"},

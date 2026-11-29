@@ -388,6 +388,7 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 		dependencyTargetIMAP: {}, dependencyTargetSMTP: {}, dependencyTargetGitHubRelease: {},
 		dependencyTargetKeychain: {}, dependencyTargetMailApp: {}, dependencyTargetEditor: {},
 		dependencyTargetSystemComposeService: {}, dependencyTargetAccountCredentials: {}, dependencyTargetOAuthProvider: {},
+		dependencyTargetProviderDiscovery: {},
 	}
 	validConditions := map[dependencyCondition]struct{}{
 		dependencyConditionAlways: {}, dependencyConditionIfLocalSourceIncomplete: {},
@@ -403,6 +404,8 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 		dependencyConditionIfSyncRemote:                            {},
 		dependencyConditionIfIMAPConfigured:                        {},
 		dependencyConditionIfSMTPConfigured:                        {},
+		dependencyConditionIfProviderDiscovery:                     {},
+		dependencyConditionIfConfiguringAccount:                    {},
 		dependencyConditionIfIMAPCredentialWritten:                 {},
 		dependencyConditionIfSMTPCredentialWritten:                 {},
 	}
@@ -438,7 +441,8 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 			switch dependency.Kind {
 			case dependencyKindNetwork:
 				if dependency.Target != dependencyTargetIMAP && dependency.Target != dependencyTargetSMTP &&
-					dependency.Target != dependencyTargetGitHubRelease && dependency.Target != dependencyTargetOAuthProvider {
+					dependency.Target != dependencyTargetGitHubRelease && dependency.Target != dependencyTargetOAuthProvider &&
+					dependency.Target != dependencyTargetProviderDiscovery {
 					t.Errorf("%s network dependency has incompatible target %q", command.ID, dependency.Target)
 				}
 			case dependencyKindCredential:
@@ -471,7 +475,11 @@ func expectedLinuxCapabilityDependencies(mirror bool) map[string][]commandDepend
 	oauth := commandDependency{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline}
 	imapConfigured := commandDependency{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPConfigured}
 	smtpConfigured := commandDependency{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPConfigured}
-	want["accounts.setup"] = []commandDependency{credentials, imapConfigured, smtpConfigured}
+	want["accounts.setup"] = []commandDependency{
+		{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfConfiguringAccount},
+		{Kind: dependencyKindNetwork, Target: dependencyTargetProviderDiscovery, Condition: dependencyConditionIfProviderDiscovery},
+		imapConfigured, smtpConfigured,
+	}
 	want["accounts.authorize"] = []commandDependency{credentials,
 		{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionAlways},
 		imapConfigured, smtpConfigured}

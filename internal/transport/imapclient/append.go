@@ -1,7 +1,6 @@
 package imapclient
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -50,42 +49,15 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 	}
 	defer releaseConnection()
 
-	conn, err := c.dial(ctx, cfg)
+	sess, err := c.connect(ctx, cfg)
 	if err != nil {
 		return empty, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
 	var closeOnce sync.Once
-	closeConn := func() { closeOnce.Do(func() { _ = conn.Close() }) }
+	closeConn := func() { closeOnce.Do(func() { _ = sess.conn.Close() }) }
 	defer closeConn()
-	go func() {
-		<-ctx.Done()
-		closeConn()
-	}()
-	defer cancel()
-
-	sess := &session{
-		conn: conn,
-		br:   bufio.NewReader(conn),
-		bw:   bufio.NewWriter(conn),
-	}
-	prefix := makeTagPrefix()
-	var cmdNum int
-	sess.nextTag = func() string {
-		cmdNum++
-		return fmt.Sprintf("%s%04d", prefix, cmdNum)
-	}
-
-	if err := c.readGreeting(ctx, sess); err != nil {
-		return empty, err
-	}
-
-	if err := c.doLogin(ctx, sess, sess.nextTag(), cfg); err != nil {
-		return empty, err
-	}
-	if err := c.enableUTF8(ctx, sess); err != nil {
-		return empty, err
-	}
+	stopCancellation := context.AfterFunc(ctx, closeConn)
+	defer stopCancellation()
 
 	sentBox := cfg.SentMailbox
 	if sentBox == "" {

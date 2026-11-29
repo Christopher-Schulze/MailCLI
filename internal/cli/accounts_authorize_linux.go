@@ -126,6 +126,24 @@ func guessLinuxOAuthProvider(profile accounts.Account, address string) mailoauth
 	return ""
 }
 
+func linuxDefaultOAuthSetup(address string, provider mailoauth.ProviderName, protocol string) linuxSetupDocument {
+	smtpHost, imapHost := "smtp.gmail.com", "imap.gmail.com"
+	if provider == mailoauth.Microsoft {
+		smtpHost, imapHost = "smtp.office365.com", "outlook.office365.com"
+		if guessLinuxOAuthProvider(accounts.Account{}, address) == mailoauth.Microsoft {
+			smtpHost = "smtp-mail.outlook.com"
+		}
+	}
+	document := linuxSetupDocument{PrimarySender: address}
+	if protocol != "smtp" {
+		document.IMAP = &linuxSetupEndpoint{Host: imapHost, TLSMode: accounts.TLSImplicit}
+	}
+	if protocol != "imap" {
+		document.SMTP = &linuxSetupEndpoint{Host: smtpHost, TLSMode: accounts.TLSStart}
+	}
+	return document
+}
+
 func prepareLinuxOAuthAccount(ctx context.Context, paths statepaths.Paths, options linuxOAuthOptions, before accounts.Account) (accounts.Account, mailoauth.Provider, bool, bool, error) {
 	name := mailoauth.ProviderName(strings.ToLower(options.provider))
 	if name == "" {
@@ -133,20 +151,7 @@ func prepareLinuxOAuthAccount(ctx context.Context, paths statepaths.Paths, optio
 	}
 	profile := before
 	if before.ID == "" {
-		smtpHost, imapHost := "smtp.gmail.com", "imap.gmail.com"
-		if name == mailoauth.Microsoft {
-			smtpHost, imapHost = "smtp.office365.com", "outlook.office365.com"
-			if guessLinuxOAuthProvider(accounts.Account{}, options.address) == mailoauth.Microsoft {
-				smtpHost = "smtp-mail.outlook.com"
-			}
-		}
-		document := linuxSetupDocument{PrimarySender: options.address}
-		if options.protocol != "smtp" {
-			document.IMAP = &linuxSetupEndpoint{Host: imapHost, TLSMode: accounts.TLSImplicit}
-		}
-		if options.protocol != "imap" {
-			document.SMTP = &linuxSetupEndpoint{Host: smtpHost, TLSMode: accounts.TLSStart}
-		}
+		document := linuxDefaultOAuthSetup(options.address, name, options.protocol)
 		var err error
 		profile, err = linuxSetupProfile(document, before)
 		if err != nil {

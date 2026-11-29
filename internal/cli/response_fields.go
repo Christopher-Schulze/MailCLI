@@ -32,7 +32,7 @@ var commandDataFields = map[string][]string{
 	"doctor":                   {"checks", "timings"},
 	"batch":                    {"batch_result"},
 	"accounts.list":            {"accounts", "complete", "identity_coverage_complete", "page"},
-	"accounts.setup":           {"account_change"},
+	"accounts.setup":           {"account_change", "provider_discovery"},
 	"accounts.authorize":       {"account_change"},
 	"accounts.remove":          {"account_change"},
 	"mailboxes.list":           {"mailboxes", "page"},

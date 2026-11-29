@@ -5,22 +5,15 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 
 	"mailcli/internal/accounts"
-	"mailcli/internal/transport"
 )
 
 const linuxSetupInputLimit = 1 << 20
-
-type linuxSetupEndpoint struct {
-	Host     string           `json:"host"`
-	Port     int              `json:"port,omitempty"`
-	TLSMode  accounts.TLSMode `json:"tls_mode,omitempty"`
-	Username string           `json:"username,omitempty"`
-}
 
 type linuxSetupDocument struct {
 	SchemaVersion    int                     `json:"schema_version"`
@@ -33,7 +26,7 @@ type linuxSetupDocument struct {
 	MailboxPolicy    *accounts.MailboxPolicy `json:"mailbox_policy,omitempty"`
 }
 
-func loadLinuxSetupDocument(ctx context.Context, input string, before accounts.Account, interactive bool) (linuxSetupDocument, error) {
+func loadLinuxSetupDocument(ctx context.Context, input string, before accounts.Account) (linuxSetupDocument, error) {
 	if input != "" {
 		contents, err := readInvocationInput(ctx, input, linuxSetupInputLimit)
 		if err != nil {
@@ -47,16 +40,17 @@ func loadLinuxSetupDocument(ctx context.Context, input string, before accounts.A
 		return document, nil
 	}
 	if before.ID != "" {
-		return linuxSetupDocument{
-			SchemaVersion: 1, PrimarySender: before.PrimarySender, SenderAliases: before.SenderAliases,
-			DisplayName: before.DisplayName, IMAP: linuxEndpointInput(before.IMAP), SMTP: linuxEndpointInput(before.SMTP),
-			SharedCredential: linuxProfileSharesCredential(before), MailboxPolicy: &before.MailboxPolicy,
-		}, nil
+		return linuxSavedSetupDocument(before), nil
 	}
-	if !interactive {
-		return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "noninteractive first setup requires --input FILE or --input -"}
+	return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "noninteractive first setup requires --input FILE or --input -"}
+}
+
+func linuxSavedSetupDocument(before accounts.Account) linuxSetupDocument {
+	return linuxSetupDocument{
+		SchemaVersion: 1, PrimarySender: before.PrimarySender, SenderAliases: before.SenderAliases,
+		DisplayName: before.DisplayName, IMAP: linuxEndpointInput(before.IMAP), SMTP: linuxEndpointInput(before.SMTP),
+		SharedCredential: linuxProfileSharesCredential(before), MailboxPolicy: &before.MailboxPolicy,
 	}
-	return promptLinuxSetup(ctx)
 }
 
 func linuxEndpointInput(endpoint *accounts.Endpoint) *linuxSetupEndpoint {
@@ -80,7 +74,7 @@ func linuxPasswordEndpoint(input *linuxSetupEndpoint, sender string, protocol st
 		endpoint.Username = sender
 	}
 	if endpoint.TLSMode == "" {
-		endpoint.TLSMode = accounts.TLSImplicit
+		endpoint.TLSMode = linuxSetupTLSDefault(protocol, endpoint.Port)
 	}
 	if endpoint.Port == 0 {
 		switch {
@@ -97,77 +91,177 @@ func linuxPasswordEndpoint(input *linuxSetupEndpoint, sender string, protocol st
 	return endpoint
 }
 
-func promptLinuxSetup(ctx context.Context) (document linuxSetupDocument, resultErr error) {
+func promptLinuxSetup(ctx context.Context, stderr io.Writer) (document linuxSetupDocument, resultErr error) {
 	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return document, &commandError{code: "invalid_argument", message: "setup needs a terminal or --input FILE"}
 	}
 	defer func() { resultErr = errors.Join(resultErr, terminal.Close()) }()
+	return readLinuxSetup(ctx, terminal, stderr, newLinuxProviderDiscovery())
+}
+
+func readLinuxSetup(ctx context.Context, terminal io.Reader, stderr io.Writer, discovery linuxProviderDiscovery) (linuxSetupDocument, error) {
 	read := func(label string) (string, error) {
-		if _, err := fmt.Fprint(os.Stderr, label); err != nil {
+		if _, err := fmt.Fprint(stderr, label); err != nil {
 			return "", err
 		}
 		line, err := readProtectedLine(ctx, terminal)
-		return strings.TrimSpace(string(line)), err
+		if err != nil {
+			return "", err
+		}
+		if len(line) == 0 || line[len(line)-1] != '\n' {
+			return "", io.EOF
+		}
+		return strings.TrimSpace(string(line)), nil
 	}
 	sender, err := read("Email address: ")
 	if err != nil {
+		return linuxSetupDocument{}, err
+	}
+	address, err := parseLinuxDiscoveryAddress(sender)
+	if err != nil {
+		return linuxSetupDocument{}, err
+	}
+	document := linuxSetupDocument{SchemaVersion: 1, PrimarySender: sender}
+	candidate := discovery.local(ctx, address)
+	if err := ctx.Err(); err != nil {
 		return document, err
 	}
-	document = linuxSetupDocument{SchemaVersion: 1, PrimarySender: sender}
-	smtpHost, smtpPort, imapHost, imapPort, err := transport.ProviderHosts(sender)
-	if err == nil {
-		answer, err := read(fmt.Sprintf("Use IMAP %s:%d and SMTP %s:%d? [Y/n] ", imapHost, imapPort, smtpHost, smtpPort))
+	if candidate.State == "" && address.domain != "" {
+		answer, err := read(fmt.Sprintf("Look up %s and, if needed, its mail provider's MX domain at autoconfig.thunderbird.net? [Y/n] ", address.domain))
 		if err != nil {
 			return document, err
 		}
-		if answer == "" || strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
-			document.IMAP = &linuxSetupEndpoint{Host: imapHost, Port: imapPort, TLSMode: accounts.TLSImplicit}
-			document.SMTP = &linuxSetupEndpoint{Host: smtpHost, Port: smtpPort, TLSMode: accounts.TLSStart}
-			document.SharedCredential = true
-			return document, nil
-		}
-	} else if transport.ErrorCode(err) != transport.CodeUnsupportedProvider {
-		return document, err
-	}
-	for _, leg := range []struct {
-		name        string
-		destination **linuxSetupEndpoint
-	}{{"IMAP", &document.IMAP}, {"SMTP", &document.SMTP}} {
-		host, err := read(leg.name + " hostname (blank to skip): ")
-		if err != nil {
-			return document, err
-		}
-		if host == "" {
-			continue
-		}
-		mode, err := read(leg.name + " TLS mode (implicit_tls or starttls, default implicit_tls): ")
-		if err != nil {
-			return document, err
-		}
-		port, err := read(leg.name + " port (blank to use the TLS mode default): ")
-		if err != nil {
-			return document, err
-		}
-		endpoint := &linuxSetupEndpoint{Host: host, TLSMode: accounts.TLSMode(mode)}
-		if port != "" {
-			endpoint.Port, err = strconv.Atoi(port)
-			if err != nil || endpoint.Port < 1 || endpoint.Port > 65535 {
-				return document, &commandError{code: "invalid_argument", message: "mail port must be an integer from 1 through 65535"}
+		if linuxSetupYes(answer, true) {
+			candidate, err = discovery.thunderbird(ctx, address, stderr)
+			if err != nil {
+				return document, err
 			}
 		}
-		endpoint.Username, err = read(leg.name + " login name (blank to use the email address): ")
+	}
+	if candidate.State != "" {
+		if err := writeLinuxDiscovery(stderr, candidate); err != nil {
+			return document, err
+		}
+		question := "Use these endpoints? [Y/n] "
+		if candidate.AuthMethod == accounts.AuthOAuth {
+			question = "Use OAuth for these endpoints? [Y/n] "
+		}
+		answer, err := read(question)
 		if err != nil {
 			return document, err
 		}
-		*leg.destination = endpoint
+		if linuxSetupYes(answer, true) {
+			if candidate.AuthMethod == accounts.AuthOAuth {
+				return document, &commandError{code: "invalid_argument", message: "run accounts authorize --provider " + candidate.OAuthProvider + " --address with the selected email address"}
+			}
+			document.IMAP, document.SMTP = candidate.IMAP, candidate.SMTP
+		}
+	}
+	if document.IMAP == nil && document.SMTP == nil {
+		for _, leg := range []struct {
+			name        string
+			destination **linuxSetupEndpoint
+		}{{"IMAP", &document.IMAP}, {"SMTP", &document.SMTP}} {
+			host, err := read(leg.name + " hostname (blank to skip): ")
+			if err != nil {
+				return document, err
+			}
+			if host == "" {
+				continue
+			}
+			port, err := read(leg.name + " port (blank for the default): ")
+			if err != nil {
+				return document, err
+			}
+			endpoint := &linuxSetupEndpoint{Host: host}
+			if port != "" {
+				endpoint.Port, err = strconv.Atoi(port)
+				if err != nil || endpoint.Port < 1 || endpoint.Port > 65535 {
+					return document, &commandError{code: "invalid_argument", message: "mail port must be an integer from 1 through 65535"}
+				}
+			}
+			mode, err := read(fmt.Sprintf("%s TLS mode (implicit_tls or starttls, default %s): ", leg.name, linuxSetupTLSDefault(leg.name, endpoint.Port)))
+			if err != nil {
+				return document, err
+			}
+			endpoint.TLSMode = accounts.TLSMode(mode)
+			endpoint.Username, err = read(leg.name + " login name (blank to use the email address): ")
+			if err != nil {
+				return document, err
+			}
+			resolved := linuxPasswordEndpoint(endpoint, sender, leg.name, "")
+			resolved.Host, err = accounts.NormalizeEndpointHost(resolved.Host)
+			if err != nil {
+				return document, err
+			}
+			if resolved.TLSMode != accounts.TLSStart && resolved.TLSMode != accounts.TLSImplicit {
+				return document, &commandError{code: "invalid_argument", message: "TLS mode must be implicit_tls or starttls"}
+			}
+			*leg.destination = linuxEndpointInput(resolved)
+		}
+		if document.IMAP == nil && document.SMTP == nil {
+			return document, &commandError{code: "invalid_argument", message: "configure an IMAP or SMTP endpoint"}
+		}
+		if err := writeLinuxDiscovery(stderr, providerDiscoveryResult{Source: "manual", AuthMethod: accounts.AuthPassword, IMAP: document.IMAP, SMTP: document.SMTP}); err != nil {
+			return document, err
+		}
+		answer, err := read("Confirm these endpoints? [Y/n] ")
+		if err != nil {
+			return document, err
+		}
+		if !linuxSetupYes(answer, true) {
+			return document, &commandError{code: "invalid_argument", message: "setup cancelled before authentication"}
+		}
 	}
 	if document.IMAP != nil && document.SMTP != nil {
 		answer, err := read("Use the same password for IMAP and SMTP? [y/N] ")
 		if err != nil {
 			return document, err
 		}
-		document.SharedCredential = strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
+		document.SharedCredential = linuxSetupYes(answer, false)
 	}
+	return document, nil
+}
+
+func linuxSetupYes(answer string, defaultYes bool) bool {
+	return (answer == "" && defaultYes) || strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
+}
+
+func linuxSetupTLSDefault(protocol string, port int) accounts.TLSMode {
+	if (protocol == "IMAP" && port == 143) || (protocol == "SMTP" && port == 587) {
+		return accounts.TLSStart
+	}
+	return accounts.TLSImplicit
+}
+
+func scopedLinuxSMTPSetup(ctx context.Context, input string, before accounts.Account, remove bool) (linuxSetupDocument, error) {
+	if !before.Enabled {
+		return linuxSetupDocument{}, accounts.ErrProfileNotFound
+	}
+	document := linuxSavedSetupDocument(before)
+	if remove {
+		if before.IMAP == nil || before.SMTP == nil {
+			return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "--remove-smtp requires an IMAP and SMTP account; use accounts remove to disable an SMTP-only account"}
+		}
+		document.SMTP, document.SharedCredential = nil, false
+		return document, nil
+	}
+	if input != "" {
+		update, err := loadLinuxSetupDocument(ctx, input, accounts.Account{})
+		if err != nil {
+			return linuxSetupDocument{}, err
+		}
+		if !strings.EqualFold(update.PrimarySender, before.PrimarySender) || update.SMTP == nil ||
+			update.IMAP != nil || update.DisplayName != "" || len(update.SenderAliases) != 0 ||
+			update.MailboxPolicy != nil || update.SharedCredential {
+			return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "--smtp-only input requires the saved primary sender and only an SMTP endpoint"}
+		}
+		document.SMTP = update.SMTP
+	}
+	if document.SMTP == nil {
+		return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "--smtp-only needs an SMTP endpoint in --input or the saved profile"}
+	}
+	document.SharedCredential = false
 	return document, nil
 }

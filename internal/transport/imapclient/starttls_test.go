@@ -62,19 +62,23 @@ func TestProbeDoesNotReuseAuthenticationAcrossProfileRevisions(t *testing.T) {
 	}
 }
 
-func TestProbeRequiresVerifiedStartTLSBeforeCredentials(t *testing.T) {
+func TestProbeAndSentMirrorRequireVerifiedStartTLSBeforeCredentials(t *testing.T) {
 	for _, test := range []struct {
-		name          string
-		offerUpgrade  bool
-		serverName    string
-		expired       bool
-		wantCommands  []string
-		wantTLSFailed bool
+		name         string
+		offerUpgrade bool
+		serverName   string
+		expired      bool
+		mirrorSent   bool
+		wantCommands []string
+		wantCode     string
 	}{
-		{"verified upgrade", true, "", false, []string{"CAPABILITY", "STARTTLS", "CAPABILITY", "LOGIN", "LOGOUT"}, false},
-		{"upgrade missing", false, "", false, []string{"CAPABILITY"}, true},
-		{"wrong certificate identity", true, "wrong.example", false, []string{"CAPABILITY", "STARTTLS"}, true},
-		{"expired certificate", true, "", true, []string{"CAPABILITY", "STARTTLS"}, true},
+		{"verified upgrade", true, "", false, false, []string{"CAPABILITY", "STARTTLS", "CAPABILITY", "LOGIN", "LOGOUT"}, ""},
+		{"upgrade missing", false, "", false, false, []string{"CAPABILITY"}, transport.CodeIMAPConnectFailed},
+		{"wrong certificate identity", true, "wrong.example", false, false, []string{"CAPABILITY", "STARTTLS"}, transport.CodeIMAPConnectFailed},
+		{"expired certificate", true, "", true, false, []string{"CAPABILITY", "STARTTLS"}, transport.CodeIMAPConnectFailed},
+		{"Sent mirror verifies TLS before choosing a mailbox", true, "", false, true, []string{"CAPABILITY", "STARTTLS", "CAPABILITY", "LOGIN", "SELECT"}, transport.CodeIMAPCommandRejected},
+		{"Sent mirror requires an upgrade", false, "", false, true, []string{"CAPABILITY"}, transport.CodeIMAPConnectFailed},
+		{"Sent mirror rejects an untrusted identity", true, "wrong.example", false, true, []string{"CAPABILITY", "STARTTLS"}, transport.CodeIMAPConnectFailed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cert := generateTestCert(t)
@@ -113,13 +117,23 @@ func TestProbeRequiresVerifiedStartTLSBeforeCredentials(t *testing.T) {
 			if test.expired {
 				client.TLSConfig.Time = func() time.Time { return time.Now().Add(48 * time.Hour) }
 			}
-			err = client.Probe(ctx, transport.ImapConfig{
+			cfg := transport.ImapConfig{
 				Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, Username: "fixture-user",
 				Password: "fixture-password", RequireStartTLS: true,
-			})
+			}
+			if test.mirrorSent {
+				cfg.SentMailbox = "Sent"
+				var evidence transport.AppendEvidence
+				evidence, err = client.AppendToSent(ctx, cfg, nil, "<fixture@example.org>")
+				if evidence.Appended {
+					t.Fatal("the fixture did not accept a Sent message")
+				}
+			} else {
+				err = client.Probe(ctx, cfg)
+			}
 			closeErr := client.Close()
-			if (err != nil) != test.wantTLSFailed || (err != nil && transport.ErrorCode(err) != transport.CodeIMAPConnectFailed) || closeErr != nil {
-				t.Fatalf("unexpected probe result: %v, close error: %v", err, closeErr)
+			if (err != nil) != (test.wantCode != "") || transport.ErrorCode(err) != test.wantCode || closeErr != nil {
+				t.Fatalf("unexpected IMAP result: %v, close error: %v", err, closeErr)
 			}
 			select {
 			case outcome := <-traced:
@@ -187,6 +201,12 @@ func traceStartTLSSession(listener net.Listener, deadline time.Time, certificate
 			if _, err := fmt.Fprintf(wire, "%s OK authenticated\r\n", tag); err != nil {
 				return observed, err
 			}
+		case "SELECT":
+			if !secure || !slices.Equal(args, []string{"Sent"}) {
+				return observed, errors.New("unexpected Sent mailbox selection")
+			}
+			_, err := fmt.Fprintf(wire, "%s NO fixture mailbox unavailable\r\n", tag)
+			return observed, err
 		case "LOGOUT":
 			_, err := reader.ReadByte()
 			if !errors.Is(err, io.EOF) {

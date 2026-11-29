@@ -106,7 +106,7 @@ func validLinuxSetupEndpointPair(host string, port int) bool {
 
 func linuxSendSetupDocument(ctx context.Context, before accounts.Account, sender string) (linuxSetupDocument, error) {
 	if before.ID != "" {
-		return loadLinuxSetupDocument(ctx, "", before, false)
+		return loadLinuxSetupDocument(ctx, "", before)
 	}
 	smtpHost, smtpPort, imapHost, imapPort, err := transport.ProviderHosts(sender)
 	if err != nil {

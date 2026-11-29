@@ -298,11 +298,12 @@ var commandContracts = []commandContract{
 		ID: "accounts.setup", helpDescription: "Configure an account and verify its IMAP and SMTP access",
 		effectClass: "local-write", confirmation: "none", storeDependency: "account-config",
 		dependencies: []commandDependency{
-			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways},
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfConfiguringAccount},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetProviderDiscovery, Condition: dependencyConditionIfProviderDiscovery},
 			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPConfigured},
 			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPConfigured},
 		},
-		resultStates: []string{"configured", "vault_rekeyed", "credentials_retired", "retirement_pending", "uncommitted", "publication_unknown"},
+		resultStates: []string{"configured", "smtp_removed", "candidate", "unknown_provider", "vault_rekeyed", "credentials_retired", "retirement_pending", "uncommitted", "publication_unknown"},
 		linuxOnly:    true, published: true, requiresSignal: true,
 	},
 	{
@@ -762,6 +763,9 @@ func init() {
 			}
 		case "send.setup":
 			commandContracts[index].familyHandler = runSendCommandFamily
+			if runtime.GOOS == "linux" {
+				commandContracts[index].helpDescription = "Manage SMTP credentials"
+			}
 		}
 	}
 }

@@ -349,6 +349,8 @@ func outputSuccessFields(command string) [][]string {
 		return [][]string{{"page"}}
 	case "accounts.list":
 		return [][]string{{"accounts", "page", "complete", "identity_coverage_complete"}}
+	case "accounts.setup":
+		return [][]string{{"account_change"}, {"provider_discovery"}}
 	case "mailboxes.list":
 		return [][]string{{"mailboxes", "page"}}
 	case "mailboxes.resolve":

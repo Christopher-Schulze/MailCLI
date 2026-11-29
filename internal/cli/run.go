@@ -52,6 +52,22 @@ type linuxVaultResult struct {
 	Recipient    string `json:"recipient,omitempty"`
 }
 
+type linuxSetupEndpoint struct {
+	Host     string           `json:"host"`
+	Port     int              `json:"port,omitempty"`
+	TLSMode  accounts.TLSMode `json:"tls_mode,omitempty"`
+	Username string           `json:"username,omitempty"`
+}
+
+type providerDiscoveryResult struct {
+	State         string              `json:"state"`
+	Source        string              `json:"source,omitempty"`
+	AuthMethod    accounts.AuthMethod `json:"auth_method,omitempty"`
+	OAuthProvider string              `json:"oauth_provider,omitempty"`
+	IMAP          *linuxSetupEndpoint `json:"imap,omitempty"`
+	SMTP          *linuxSetupEndpoint `json:"smtp,omitempty"`
+}
+
 // responseData is the flat per-command payload union. The field set is
 // deliberately one struct: MarshalJSON shadows message/draft/attachments with
 // projected views, and the envelope layer injects cross-cutting fields.
@@ -66,6 +82,7 @@ type responseData struct {
 	Timings                  []mail.DiagnosticTiming      `json:"timings,omitempty"`
 	Accounts                 *[]mail.Account              `json:"accounts,omitempty"`
 	AccountChange            *accountChangeResult         `json:"account_change,omitempty"`
+	ProviderDiscovery        *providerDiscoveryResult     `json:"provider_discovery,omitempty"`
 	Vault                    *linuxVaultResult            `json:"vault,omitempty"`
 	Complete                 *bool                        `json:"complete,omitempty"`
 	IdentityCoverageComplete *bool                        `json:"identity_coverage_complete,omitempty"`

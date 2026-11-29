@@ -227,7 +227,7 @@ func TestLinuxAccountProfileEditRetainsOAuthAndRetriesOnlyRetirement(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			document, err := loadLinuxSetupDocument(t.Context(), "", before, false)
+			document, err := loadLinuxSetupDocument(t.Context(), "", before)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -263,8 +263,12 @@ func TestLinuxAccountProfileEditRetainsOAuthAndRetriesOnlyRetirement(t *testing.
 					t.Fatal(err)
 				}
 			}
-			replaced := invoke(nil, []string{private, replacement}, exit, "accounts", "setup", "--account", ref, "--expected-revision", "2",
-				"--unlock-fd", "3", "--smtp-credential-fd", "4", "--json")
+			replaceArgs := []string{"accounts", "setup", "--account", ref, "--expected-revision", "2",
+				"--unlock-fd", "3", "--smtp-credential-fd", "4", "--json"}
+			if scenario.shared {
+				replaceArgs = append(replaceArgs, "--smtp-only")
+			}
+			replaced := invoke(nil, []string{private, replacement}, exit, replaceArgs...)
 			change := replaced.Data.AccountChange
 			if change == nil || change.Committed == nil || !*change.Committed || change.Revision != 3 || change.Readiness == nil ||
 				change.Readiness.IMAP != before.Readiness.IMAP || change.Readiness.SMTP.State != accounts.LegReady ||
@@ -311,6 +315,24 @@ func TestLinuxAccountProfileEditRetainsOAuthAndRetriesOnlyRetirement(t *testing.
 			smtp, err := credentials.Resolve(t.Context(), backend, stored, credentials.SMTP, false, false)
 			if err != nil || smtp.Value.Password != replacement || stored.Revision != 3 {
 				t.Fatal("retirement changed the current binding or password")
+			}
+			staleRemoval := invoke(nil, nil, 1, "accounts", "setup", "--account", ref, "--expected-revision", "2", "--remove-smtp", "--json")
+			if staleRemoval.Error == nil || staleRemoval.Error.Code != "account_binding_changed" {
+				t.Fatal("SMTP removal accepted an outdated account revision")
+			}
+			removed := invoke(nil, []string{private}, 0, "accounts", "setup", "--account", ref, "--expected-revision", "3",
+				"--remove-smtp", "--unlock-fd", "3", "--json")
+			reloaded := loadLinuxFixtureProfile(t, paths, before.ID)
+			if removed.Data.AccountChange == nil || removed.Data.AccountChange.State != "smtp_removed" || reloaded.Revision != 4 ||
+				reloaded.SMTP != nil || *reloaded.IMAP != *stored.IMAP || reloaded.Readiness.IMAP != stored.Readiness.IMAP {
+				t.Fatal("SMTP removal changed the IMAP binding, readiness or committed revision")
+			}
+			if _, err := credentials.Resolve(t.Context(), backend, stored, credentials.SMTP, false, false); !errors.Is(err, credentials.ErrNotFound) {
+				t.Fatalf("SMTP removal retained the retired credential: %v", err)
+			}
+			imap, err := credentials.Resolve(t.Context(), backend, reloaded, credentials.IMAP, false, false)
+			if err != nil || imap.Value.OAuth == nil || imap.Value.OAuth.RefreshToken != grant.RefreshToken {
+				t.Fatal("SMTP removal lost the independent OAuth grant")
 			}
 		})
 	}
@@ -377,7 +399,7 @@ func TestLinuxAccountVaultRecoveryPublishesFreshCredentialsAndRetainsCleanup(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	document, err := loadLinuxSetupDocument(t.Context(), "", before, false)
+	document, err := loadLinuxSetupDocument(t.Context(), "", before)
 	if err != nil {
 		t.Fatal(err)
 	}

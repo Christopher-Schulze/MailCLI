@@ -63,8 +63,13 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	const command = "accounts.setup"
 	flags := newFlagSet("accounts setup", stderr)
 	input := flags.String("input", "", "versioned nonsecret setup JSON file or - for stdin")
+	var discover trackedStringFlag
+	flags.Var(&discover, "discover", "preview provider settings for an email address without authenticating")
+	providerLookup := flags.String("provider-lookup", "", "optional third-party discovery for --discover (thunderbird)")
 	accountRef := flags.String("account", "", "existing account ref")
 	expected := flags.Uint64("expected-revision", 0, "expected revision for an existing account")
+	smtpOnly := flags.Bool("smtp-only", false, "configure or replace only the selected account's SMTP password and endpoint")
+	removeSMTP := flags.Bool("remove-smtp", false, "remove only the selected account's SMTP endpoint and credential")
 	backend := flags.String("credential-store", "auto", "credential backend (auto, secret-service, vault)")
 	mode := flags.String("vault-mode", "", "vault mode (interactive or service)")
 	recipient := flags.String("vault-recipient", "", "public age recipient for a service vault")
@@ -95,6 +100,21 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "unsupported credential-store selection"}, stdout, stderr)
 	}
 	hasPassword := secretInput.shared != -1 || secretInput.imap != -1 || secretInput.smtp != -1
+	if discover.set || *providerLookup != "" {
+		if !discover.set || *input != "" || *accountRef != "" || *expected != 0 || *backend != "auto" || options.vault != nil ||
+			*smtpOnly || *removeSMTP || *rekey || *recoverVault || retire.set || resume || confirmed || hasPassword ||
+			secretInput.unlock != -1 || secretInput.previousUnlock != -1 {
+			return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "--discover accepts only the email address, optional --provider-lookup thunderbird and --json"}, stdout, stderr)
+		}
+		return reportLinuxDiscovery(ctx, discover.value, *providerLookup, *jsonOutput, stdout, stderr)
+	}
+	if *smtpOnly || *removeSMTP {
+		if (*smtpOnly && *removeSMTP) || *accountRef == "" || *expected == 0 || *backend != "auto" || options.vault != nil ||
+			*rekey || *recoverVault || retire.set || resume || confirmed || secretInput.previousUnlock != -1 ||
+			secretInput.shared != -1 || secretInput.imap != -1 || (*removeSMTP && (*input != "" || hasPassword)) {
+			return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "an SMTP-only operation requires --account and --expected-revision; only --smtp-only accepts endpoint input and --smtp-credential-fd"}, stdout, stderr)
+		}
+	}
 	if resume || confirmed {
 		if !resume || !confirmed || *accountRef == "" || *input != "" || *backend != "auto" || options.vault != nil || *rekey || *recoverVault || retire.set ||
 			secretInput.shared != -1 || secretInput.imap != -1 || secretInput.smtp != -1 || secretInput.previousUnlock != -1 {
@@ -140,14 +160,37 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		}
 		return writeLinuxAccountChange(command, "credentials_retired", *jsonOutput, outcome, nil, stdout, stderr)
 	}
-	document, err := loadLinuxSetupDocument(ctx, *input, before, options.interactive)
+	var document linuxSetupDocument
+	switch {
+	case *smtpOnly || *removeSMTP:
+		document, err = scopedLinuxSMTPSetup(ctx, *input, before, *removeSMTP)
+	case *input == "" && before.ID == "" && options.interactive:
+		document, err = promptLinuxSetup(ctx, stderr)
+	default:
+		document, err = loadLinuxSetupDocument(ctx, *input, before)
+	}
 	if err != nil {
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	options.replaceSMTP = *smtpOnly
+	if *smtpOnly && options.interactive {
+		endpoint := linuxPasswordEndpoint(document.SMTP, document.PrimarySender, "SMTP", "")
+		endpoint.Host, err = accounts.NormalizeEndpointHost(endpoint.Host)
+		if err != nil || (endpoint.TLSMode != accounts.TLSImplicit && endpoint.TLSMode != accounts.TLSStart) {
+			return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "provide a valid SMTP host and verified TLS mode"}, stdout, stderr)
+		}
+		if err := writeLinuxDiscovery(stderr, providerDiscoveryResult{
+			Source: "explicit", AuthMethod: accounts.AuthPassword, SMTP: linuxEndpointInput(endpoint),
+		}); err != nil {
+			return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+		}
 	}
 	outcome, err := configureLinuxAccount(ctx, paths, before, document, options)
 	state := "configured"
 	if options.rekeyVault {
 		state = "vault_rekeyed"
+	} else if *removeSMTP {
+		state = "smtp_removed"
 	}
 	return writeLinuxAccountChange(command, state, *jsonOutput, outcome, err, stdout, stderr)
 }
