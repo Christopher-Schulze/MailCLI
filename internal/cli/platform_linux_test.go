@@ -13,18 +13,6 @@ import (
 	"testing"
 )
 
-func linuxDiscoveryCommandIDs() []string {
-	if linuxMirrorAvailable {
-		return []string{"capabilities", "version", "update", "doctor", "batch", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
-			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
-			"attachments.list", "attachments.save", "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update",
-			"drafts.open", "drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "drafts.prune", "messages.reply", "messages.forward",
-			"messages.mark", "messages.move", "messages.copy", "messages.delete", "sync"}
-	}
-	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
-		"drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "send.setup", "drafts.discard", "drafts.prune"}
-}
-
 func TestLinuxDiscoveryContract(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	discover := func(args ...string) envelope {
@@ -49,7 +37,7 @@ func TestLinuxDiscoveryContract(t *testing.T) {
 	for _, command := range full.Commands {
 		ids = append(ids, command.ID)
 	}
-	if !reflect.DeepEqual(ids, linuxDiscoveryCommandIDs()) {
+	if !reflect.DeepEqual(ids, expectedCapabilityCommandIDs()) {
 		t.Fatalf("unexpected Linux commands %v", ids)
 	}
 	if full.Limits.Platform != "linux" || full.Limits.Architecture != runtime.GOARCH ||
@@ -126,7 +114,7 @@ func TestLinuxOAuthUnregisteredBuildDoesNotStartAuthorization(t *testing.T) {
 
 func TestLinuxRejectsUnavailableCommandsBeforeDispatch(t *testing.T) {
 	for _, contract := range commandContracts {
-		if slices.Contains(linuxDiscoveryCommandIDs(), contract.ID) {
+		if slices.Contains(expectedCapabilityCommandIDs(), contract.ID) {
 			continue
 		}
 		t.Run(contract.ID, func(t *testing.T) {

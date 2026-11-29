@@ -8,7 +8,7 @@
       "takes_value": true,
       "value_required": true,
       "repeatable": true,
-      "description": "Mail.app draft message reference"
+      "description": "source draft message reference in the configured mail store"
     },
     {
       "name": "--json",

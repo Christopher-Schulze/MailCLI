@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -124,8 +125,8 @@ func TestErrorCatalogDeclaresEveryEmittedCode(t *testing.T) {
 
 func TestErrorCatalogEntriesAreComplete(t *testing.T) {
 	published := make(map[string]bool, len(commandContracts))
-	for _, contract := range commandContracts {
-		published[contract.ID] = true
+	for _, commandID := range expectedCapabilityCommandIDs() {
+		published[commandID] = true
 	}
 	codes := make([]string, 0, len(errorCodeDefinitions))
 	for _, entry := range errorCatalog() {
@@ -143,6 +144,12 @@ func TestErrorCatalogEntriesAreComplete(t *testing.T) {
 			covered += len(guidance.Commands)
 			if !slices.Contains([]string{"retry", "fix_input", "check_state", "ask_user", "stop"}, guidance.Next) {
 				t.Errorf("%s has unknown next action %q", entry.Code, guidance.Next)
+			}
+			if guidance.Recovery != nil && !published[guidance.Recovery.Command] {
+				t.Errorf("%s advertises unpublished recovery command %q", entry.Code, guidance.Recovery.Command)
+			}
+			if guidance.EffectCertainty != mail.EffectNone && guidance.ReplayAllowed {
+				t.Errorf("%s allows replay after a possible effect on %v", entry.Code, guidance.Commands)
 			}
 		}
 		if covered != len(entry.Commands) {
@@ -169,7 +176,14 @@ func TestErrorCatalogScopesStoreAndReferenceCodesToTheirCommands(t *testing.T) {
 			t.Error("version has no --max-bytes budget but lists output_too_large")
 		}
 	}
-	for _, entry := range errorCatalogFor([]commandCapability{{ID: "messages.get"}}) {
+	read := errorCatalogFor([]commandCapability{{ID: "messages.get"}})
+	if !slices.Contains(expectedCapabilityCommandIDs(), "messages.get") {
+		if len(read) != 0 {
+			t.Fatalf("unpublished messages.get has error entries: %v", read)
+		}
+		return
+	}
+	for _, entry := range read {
 		if slices.Contains(storeAndRefCodes, entry.Code) && entry.Code != "unknown_command" {
 			return
 		}
@@ -183,19 +197,35 @@ func TestErrorCatalogIsPublishedWithOutputs(t *testing.T) {
 		t.Fatal("ordinary discovery must not include the error catalog")
 	}
 	_, _, full := captureCapabilitiesJSON(t, "--outputs", "--json")
-	if len(full.Data.Capabilities.ErrorCodes) != len(errorCodeDefinitions) {
-		t.Fatalf("full catalog has %d entries, want %d", len(full.Data.Capabilities.ErrorCodes), len(errorCodeDefinitions))
+	want := errorCatalog()
+	if !reflect.DeepEqual(full.Data.Capabilities.ErrorCodes, want) {
+		t.Fatalf("published catalog differs from its resolved platform inventory, got %d codes, want %d", len(full.Data.Capabilities.ErrorCodes), len(want))
 	}
-	_, _, scoped := captureCapabilitiesJSON(t, "--for", "sync", "--outputs", "--json")
+	commandID := "sync"
+	if runtime.GOOS == "linux" && !linuxMirrorAvailable {
+		commandID = "drafts.list"
+	}
+	_, _, scoped := captureCapabilitiesJSON(t, "--for", commandID, "--outputs", "--json")
 	entries := scoped.Data.Capabilities.ErrorCodes
-	if len(entries) == 0 || len(entries) >= len(errorCodeDefinitions) {
+	if len(entries) == 0 || len(entries) >= len(want) {
 		t.Fatalf("scoped catalog has %d entries", len(entries))
 	}
 	for _, entry := range entries {
-		if !slices.Equal(entry.Commands, []string{"sync"}) {
+		if !slices.Equal(entry.Commands, []string{commandID}) {
 			t.Fatalf("scoped entry %s lists %v", entry.Code, entry.Commands)
 		}
 	}
+}
+
+func catalogTestCommandAvailable(t *testing.T, commandID string) bool {
+	t.Helper()
+	if slices.Contains(expectedCapabilityCommandIDs(), commandID) {
+		return true
+	}
+	if got := errorCatalogFor([]commandCapability{{ID: commandID}}); len(got) != 0 {
+		t.Errorf("unpublished %s has %d catalog entries", commandID, len(got))
+	}
+	return false
 }
 
 func catalogGroup(t *testing.T, code, command string) errorCatalogGuidance {
@@ -241,6 +271,9 @@ func TestErrorCatalogNamesRecoveryCommands(t *testing.T) {
 		{"operation_failed", "messages.get", nil},
 	}
 	for _, test := range tests {
+		if !catalogTestCommandAvailable(t, test.command) {
+			continue
+		}
 		got := catalogGroup(t, test.code, test.command)
 		if !reflect.DeepEqual(got.Recovery, test.want) {
 			t.Errorf("%s on %s recovery = %+v, want %+v", test.code, test.command, got.Recovery, test.want)
@@ -273,6 +306,9 @@ func TestErrorCatalogRecoveryMatchesRuntime(t *testing.T) {
 			t.Errorf("%s runtime recovery %s %v differs from the catalog template %s %v", code, runtime.Command, runtime.Args, group.Recovery.Command, fill(group.Recovery))
 		}
 	}
+	if !catalogTestCommandAvailable(t, "update") {
+		return
+	}
 	update := newErrorData("update", responseData{UpdateResult: &updateResult{FailedPhase: updatePhaseInstaller}}, updateFailure("update_install_failed", "install release: failed")).Guidance.Recovery
 	group := catalogGroup(t, "update_install_failed", "update")
 	if update.Command != group.Recovery.Command || !slices.Equal(update.Args, group.Recovery.Args) {
@@ -293,6 +329,9 @@ func TestErrorCatalogReclassifiedCodes(t *testing.T) {
 		{"imap_command_rejected", "messages.get", "stop"},
 	}
 	for _, test := range tests {
+		if !catalogTestCommandAvailable(t, test.command) {
+			continue
+		}
 		group := catalogGroup(t, test.code, test.command)
 		if group.Next != test.next || group.EffectCertainty != mail.EffectNone {
 			t.Errorf("%s on %s next=%s effect=%s, want next=%s with no effect", test.code, test.command, group.Next, group.EffectCertainty, test.next)

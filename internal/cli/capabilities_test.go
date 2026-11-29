@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -105,8 +106,19 @@ func TestCapabilitiesJSONContract(t *testing.T) {
 	}
 }
 
-func TestCapabilityCommandInventory(t *testing.T) {
-	want := []string{
+func expectedCapabilityCommandIDs() []string {
+	if runtime.GOOS == "linux" {
+		if linuxMirrorAvailable {
+			return []string{"capabilities", "version", "update", "doctor", "batch", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
+				"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "messages.new",
+				"attachments.list", "attachments.save", "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update",
+				"drafts.open", "drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "drafts.prune", "messages.reply", "messages.forward",
+				"messages.mark", "messages.move", "messages.copy", "messages.delete", "sync"}
+		}
+		return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
+			"drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "send.setup", "drafts.discard", "drafts.prune"}
+	}
+	return []string{
 		"capabilities", "version", "update", "doctor", "batch", "accounts.list", "mailboxes.list", "mailboxes.resolve",
 		"messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state",
 		"messages.thread", "messages.new",
@@ -116,6 +128,10 @@ func TestCapabilityCommandInventory(t *testing.T) {
 		"messages.reply", "messages.forward", "messages.mark", "messages.move", "messages.copy",
 		"messages.delete", "sync", "drafts.handoff-reconcile",
 	}
+}
+
+func TestCapabilityCommandInventory(t *testing.T) {
+	want := expectedCapabilityCommandIDs()
 	manifest := mustCapabilities(t)
 	got := make([]string, 0, len(manifest.Commands))
 	seen := make(map[string]struct{}, len(manifest.Commands))
@@ -134,6 +150,13 @@ func TestCapabilityCommandInventory(t *testing.T) {
 		t.Fatalf("command IDs = %q, want %q", got, want)
 	}
 	accounts := manifest.Commands[slices.Index(got, "accounts.list")]
+	if runtime.GOOS == "linux" {
+		if !slices.Equal(accounts.ResultStates, []string{"complete"}) || accounts.StoreDependency != "account-config" ||
+			len(accounts.Dependencies) != 0 || len(accounts.LimitRefs) != 0 {
+			t.Fatalf("Linux account inventory capability = %+v", accounts)
+		}
+		return
+	}
 	if !slices.Equal(accounts.ResultStates, []string{"complete", "partial", "bounded_identity_coverage"}) {
 		t.Fatalf("accounts.list result states = %+v", accounts.ResultStates)
 	}

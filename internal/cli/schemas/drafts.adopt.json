@@ -8,7 +8,7 @@
       "takes_value": true,
       "value_required": true,
       "repeatable": true,
-      "description": "Mail.app draft message ref"
+      "description": "source draft message reference to copy into a local review draft"
     },
     {
       "name": "--json",

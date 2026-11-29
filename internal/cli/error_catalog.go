@@ -43,7 +43,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 	allCommands := make([]string, 0, len(commandContracts))
 	var linuxReadCommands []string
 	for _, contract := range commandContracts {
-		if commandAvailable(contract) {
+		if commandIsPublished(contract) {
 			allCommands = append(allCommands, contract.ID)
 			if linuxMirrorAvailable && (linuxReadCommand(contract.ID) || linuxMailboxMutation(contract.ID) || linuxDraftSendCommand(contract.ID)) {
 				linuxReadCommands = append(linuxReadCommands, contract.ID)
@@ -58,12 +58,13 @@ func buildErrorCatalog() []errorCatalogEntry {
 		definitions = append(definitions, linuxMirrorErrorDefinitions...)
 	}
 	entries := make([]errorCatalogEntry, 0, len(definitions))
+	unpublished := func(command string) bool { return !slices.Contains(allCommands, command) }
 	for _, definition := range definitions {
 		commands := definition.Commands
 		if slices.Equal(commands, errorScopeAll) {
 			commands = allCommands
 		} else if runtime.GOOS == "linux" {
-			commands = slices.DeleteFunc(slices.Clone(commands), func(command string) bool { return !slices.Contains(allCommands, command) })
+			commands = slices.Clone(commands)
 			switch definition.Code {
 			case "account_disabled":
 				definition.Meaning = "The target Linux account profile is disabled."
@@ -110,15 +111,17 @@ func buildErrorCatalog() []errorCatalogEntry {
 					}
 				}
 			}
-			if len(commands) == 0 {
-				continue
-			}
 			seen := make(map[string]bool, len(commands))
 			commands = slices.DeleteFunc(commands, func(command string) bool {
 				duplicate := seen[command]
 				seen[command] = true
-				return duplicate
+				return duplicate || unpublished(command)
 			})
+		} else if slices.ContainsFunc(commands, unpublished) {
+			commands = slices.DeleteFunc(slices.Clone(commands), unpublished)
+		}
+		if len(commands) == 0 {
+			continue
 		}
 		entry := errorCatalogEntry{Code: definition.Code, Meaning: definition.Meaning, Commands: commands}
 		for _, command := range commands {

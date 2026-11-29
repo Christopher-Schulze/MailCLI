@@ -32,7 +32,7 @@ func TestHandoffWithDispatchSuppressesLateSuccessAfterCancellation(t *testing.T)
 		err    error
 	}, 1)
 	go func() {
-		result, err := handoffWithDispatch(ctx, Request{Recipients: []string{"a@example.com"}}, func() error {
+		result, err := exerciseNativeHandoff(ctx, Request{Recipients: []string{"a@example.com"}}, func() error {
 			observerCalls++
 			return nil
 		})
@@ -75,7 +75,7 @@ func TestHandoffWithDispatchDoesNotInvokeCanceledRequest(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := handoffWithDispatch(ctx, Request{}, func() error {
+	_, err := exerciseNativeHandoff(ctx, Request{}, func() error {
 		observerCalls++
 		return nil
 	})
@@ -93,7 +93,7 @@ func TestHandoffWithDispatchStopsWhenDispatchObserverFails(t *testing.T) {
 		return `{"ok":true}`, nil
 	}
 	want := errors.New("persist dispatch marker")
-	_, err := handoffWithDispatch(context.Background(), Request{}, func() error { return want })
+	_, err := exerciseNativeHandoff(context.Background(), Request{}, func() error { return want })
 	if !errors.Is(err, want) || invoked {
 		t.Fatalf("HandoffWithDispatch() error = %v, invoked=%t, want observer error before native call", err, invoked)
 	}
@@ -109,7 +109,7 @@ func TestHandoffWithDispatchCancelsAfterObserverBeforeNativeCall(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, err := handoffWithDispatch(ctx, Request{}, func() error {
+	_, err := exerciseNativeHandoff(ctx, Request{}, func() error {
 		cancel()
 		return nil
 	})
@@ -126,7 +126,7 @@ func TestHandoffWithDispatchPreservesNativePreDispatchFailure(t *testing.T) {
 	invokeNativeCompose = func(string, <-chan struct{}) (string, error) {
 		return `{"ok":false,"code":"handoff_canceled_before_dispatch","message":"not dispatched","dispatched":false}`, nil
 	}
-	_, err := handoffWithDispatch(context.Background(), Request{}, nil)
+	_, err := exerciseNativeHandoff(context.Background(), Request{}, nil)
 	var composeErr *Error
 	if !errors.As(err, &composeErr) || composeErr.State != StateCanceledBeforeDispatch || composeErr.DispatchedToNative() {
 		t.Fatalf("HandoffWithDispatch() = %v, compose error=%+v", err, composeErr)
@@ -140,7 +140,7 @@ func TestHandoffWithDispatchKeepsConfirmedResultWithCleanupError(t *testing.T) {
 	invokeNativeCompose = func(string, <-chan struct{}) (string, error) {
 		return `{"ok":true,"opened":true,"mail_application":"com.apple.mail","dispatched":true}`, want
 	}
-	result, err := handoffWithDispatch(context.Background(), Request{}, nil)
+	result, err := exerciseNativeHandoff(context.Background(), Request{}, nil)
 	if !errors.Is(err, want) || result.State != StateConfirmedCompletion || !result.Opened {
 		t.Fatalf("HandoffWithDispatch() = result=%+v err=%v, want confirmed result with cleanup error", result, err)
 	}
@@ -152,7 +152,7 @@ func TestHandoffWithDispatchTreatsMalformedResultAsUnknownAfterDispatch(t *testi
 	invokeNativeCompose = func(string, <-chan struct{}) (string, error) {
 		return "not-json", nil
 	}
-	result, err := handoffWithDispatch(context.Background(), Request{}, func() error { return nil })
+	result, err := exerciseNativeHandoff(context.Background(), Request{}, func() error { return nil })
 	var composeErr *Error
 	if !errors.As(err, &composeErr) || !composeErr.OutcomeUnknown() || !composeErr.DispatchedToNative() || result.State != StateOutcomeUnknown {
 		t.Fatalf("HandoffWithDispatch() = result=%+v err=%v compose error=%+v, want retained uncertainty", result, err, composeErr)

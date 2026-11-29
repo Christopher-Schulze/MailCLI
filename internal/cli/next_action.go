@@ -182,6 +182,38 @@ var linuxRepairInstructions = map[string]string{
 	"attachment_not_downloaded":      "Synchronize the source message or allow verified online hydration before retrying the attachment save.",
 }
 
+func linuxPreflightCorrection(command, code string) string {
+	switch code {
+	case "account_configuration_failed":
+		return "Repair access to the private Linux account catalog and verify its schema and ownership."
+	case "account_credential_missing":
+		return "Provision credentials for the selected protocol through accounts setup or accounts authorize."
+	case "account_credential_store_unavailable":
+		return "Restore access to the configured keyring or vault before repeating the operation."
+	case "account_credential_unlock_required":
+		return "Unlock the configured keyring or supply the service vault identity."
+	case "account_imap_unavailable":
+		return "Use accounts list to select a profile with configured IMAP, or configure IMAP through accounts setup."
+	case "disk_space":
+		return "Free space on the private Linux mail volume and inspect aggregate storage readiness with doctor."
+	case "linux_mail_store_unavailable":
+		return "Inspect mirror storage permissions and database readiness with doctor before continuing."
+	case "linux_trust_store_unavailable":
+		return "Restore the distribution CA bundle, then verify TLS trust locally with doctor."
+	case "mailbox_observation_changed":
+		return "Inspect current mailbox identities with sync --check before taking further action."
+	case "oauth_refresh_deferred":
+		return "Wait for the provider's retry window before starting another authentication operation."
+	case "offline_source_unavailable":
+		return "Synchronize the mailbox or use an authorized online read to obtain the source."
+	case "smtp_timeout":
+		if command == "doctor" {
+			return "Check connectivity to the configured SMTP endpoint before repeating the live diagnostic."
+		}
+	}
+	return ""
+}
+
 func environmentFailure(code string) bool {
 	_, found := environmentRepairWhy[code]
 	return found

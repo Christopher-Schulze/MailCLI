@@ -336,6 +336,10 @@ func TestProjectionSchemaAugmentationPreservesMetadataAndRejectsMissingFields(t 
 
 func TestPublishedCommandFlagsMatchActualParsers(t *testing.T) {
 	strictParsers := strictBooleanParserCalls(t)
+	if runtime.GOOS == "linux" {
+		// Linux Doctor registers its own flags when the mirror is available.
+		delete(strictParsers, "doctor")
+	}
 	for _, contract := range commandContracts {
 		if !commandIsPublished(contract) {
 			continue
@@ -984,6 +988,26 @@ type testCommandFlag struct {
 	Maximum       *int64   `json:"maximum,omitempty"`
 	Values        []string `json:"values,omitempty"`
 	Description   string   `json:"description"`
+}
+
+func (flag *testCommandFlag) UnmarshalJSON(raw []byte) error {
+	type flagFields testCommandFlag
+	var wire struct {
+		flagFields
+		Default json.RawMessage `json:"default"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	*flag = testCommandFlag(wire.flagFields)
+	if len(wire.Default) == 0 {
+		return nil
+	}
+	if wire.Default[0] == '"' {
+		return json.Unmarshal(wire.Default, &flag.Default)
+	}
+	flag.Default = string(wire.Default)
+	return nil
 }
 
 type testJSONInput struct {

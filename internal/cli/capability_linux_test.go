@@ -68,3 +68,33 @@ func TestLinuxCapabilityRecoveryUsesLocalCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestLinuxErrorCatalogDistinguishesCorrectableRefusals(t *testing.T) {
+	for _, scenario := range []struct {
+		command, code string
+	}{
+		{"messages.new", "account_configuration_failed"},
+		{"messages.get", "account_credential_missing"},
+		{"messages.get", "account_credential_store_unavailable"},
+		{"messages.get", "account_credential_unlock_required"},
+		{"messages.new", "account_imap_unavailable"},
+		{"doctor", "disk_space"},
+		{"doctor", "linux_mail_store_unavailable"},
+		{"doctor", "linux_trust_store_unavailable"},
+		{"messages.new", "mailbox_observation_changed"},
+		{"messages.get", "oauth_refresh_deferred"},
+		{"messages.raw", "offline_source_unavailable"},
+		{"doctor", "smtp_timeout"},
+	} {
+		if !catalogTestCommandAvailable(t, scenario.command) {
+			continue
+		}
+		group := catalogGroup(t, scenario.code, scenario.command)
+		failure := newErrorData(scenario.command, responseData{}, &mail.OperationError{Code: scenario.code})
+		if group.EffectCertainty != mail.EffectNone || group.Next != "fix_input" || group.ReplayAllowed ||
+			failure.Guidance == nil || failure.Guidance.Recovery.Instruction == "" ||
+			failureNextAction(failure, nil).Do != group.Next {
+			t.Errorf("%s on %s has incorrect refusal guidance: %+v, runtime %+v", scenario.code, scenario.command, group, failure.Guidance)
+		}
+	}
+}

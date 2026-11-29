@@ -23,6 +23,19 @@ const (
 	linuxCredentialPublicationUnknownCode = "account_credential_publication_unknown"
 )
 
+func platformAccountHandler(commandID string) commandRunner {
+	switch commandID {
+	case "accounts.setup":
+		return runPlatformAccountsSetup
+	case "accounts.authorize":
+		return runPlatformAccountsAuthorize
+	case "accounts.remove":
+		return runPlatformAccountsRemove
+	default:
+		return nil
+	}
+}
+
 func platformAccountCatalog(ctx context.Context, _ *mail.Service) (mail.AccountCatalog, error) {
 	paths, err := statepaths.Default()
 	if err != nil {

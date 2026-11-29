@@ -156,6 +156,12 @@ func newErrorData(command string, data responseData, err error) *errorData {
 		if instruction, found := linuxRepairInstructions[code]; found {
 			guidance.Recovery.Instruction = instruction
 		}
+		if guidance.Retryability == mail.RetryObserveRequired && guidance.Recovery.Command == "" {
+			if instruction := linuxPreflightCorrection(command, code); instruction != "" {
+				guidance.Retryability, guidance.ReplayAllowed = mail.RetryUserInputRequired, false
+				guidance.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryCorrect, Instruction: instruction}
+			}
+		}
 	}
 	if runtime.GOOS == "linux" && code == "restore_quarantine" && guidance.Recovery.Command == "" {
 		guidance.Retryability, guidance.ReplayAllowed = mail.RetryObserveRequired, false
@@ -459,13 +465,7 @@ func Run(
 	stderr = trackedStderr
 
 	if contract, _ := commandContractForArgs(args); contract != nil && !commandAvailable(*contract) {
-		message := "command is unavailable on Linux. Run mailcli capabilities for supported commands."
-		if runtime.GOOS != "linux" {
-			message = "standalone account setup and removal require Linux. Run mailcli capabilities for supported commands."
-		}
-		return failCommand(contract.ID, jsonOutput, &commandError{
-			code: "unsupported_platform", message: message,
-		}, stdout, stderr)
+		return failUnavailableCommand(contract.ID, jsonOutput, stdout, stderr)
 	}
 
 	if profile, known := mailService.StoreProfile(); known {
@@ -838,11 +838,22 @@ func runCommandFamily(
 		writeFormat(stderr, "unknown %s command %q\n", family, args[0])
 		return 2
 	}
+	if !commandAvailable(*contract) {
+		return failUnavailableCommand(contract.ID, JSONOutputRequested(args[1:]), stdout, stderr)
+	}
 	handler := contract.handler
 	if handlerOverride != nil {
 		handler = handlerOverride
 	}
 	return handler(ctx, service, args[1:], stdout, stderr)
+}
+
+func failUnavailableCommand(command string, jsonOutput bool, stdout, stderr io.Writer) int {
+	message := "command is unavailable on Linux. Run mailcli capabilities for supported commands."
+	if runtime.GOOS != "linux" {
+		message = "standalone account setup, authorization and removal require Linux. Run mailcli capabilities for supported commands."
+	}
+	return failCommand(command, jsonOutput, &commandError{code: "unsupported_platform", message: message}, stdout, stderr)
 }
 
 func writeCommandFamilyUsage(writer io.Writer, family string, choices []string) {

@@ -3,9 +3,11 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,8 +71,14 @@ func TestHelpContractTable(t *testing.T) {
 		{name: "doctor", args: []string{"doctor", "--help"}, want: "mailcli doctor"},
 		{name: "version", args: []string{"version", "--help"}, want: "mailcli version"},
 	}
+	available := expectedCapabilityCommandIDs()
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			testID := strings.Join(test.args[:len(test.args)-1], ".")
+			want := test.want
+			if testID == "accounts" && runtime.GOOS == "linux" {
+				want = "mailcli accounts <list|setup|authorize|remove>"
+			}
 			variants := [][]string{test.args}
 			if test.args[len(test.args)-1] == "--help" {
 				wordVariant := append([]string(nil), test.args...)
@@ -81,7 +89,16 @@ func TestHelpContractTable(t *testing.T) {
 				var stdout bytes.Buffer
 				var stderr bytes.Buffer
 				code := Run(context.Background(), newTestService(), args, &stdout, &stderr)
-				if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), test.want) {
+				if testID != "" && !slices.Contains(available, testID) && !slices.ContainsFunc(available, func(id string) bool {
+					return strings.HasPrefix(id, testID+".")
+				}) {
+					if stdout.Len() != 0 || (code != 1 && code != 2) ||
+						!strings.Contains(stderr.String(), "unavailable on Linux") && !strings.Contains(stderr.String(), "unknown command") {
+						t.Fatalf("unavailable help args = %q, code = %d, stdout = %q, stderr = %q", args, code, stdout.String(), stderr.String())
+					}
+					continue
+				}
+				if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), want) {
 					t.Fatalf("args = %q, code = %d, stdout = %q, stderr = %q", args, code, stdout.String(), stderr.String())
 				}
 				for _, unwanted := range test.notWanted {
@@ -101,7 +118,7 @@ func TestCommandContractsAreUniqueAndDispatchable(t *testing.T) {
 			t.Errorf("duplicate command contract %q", contract.ID)
 		}
 		seen[contract.ID] = struct{}{}
-		if contract.handler == nil {
+		if commandAvailable(contract) && contract.handler == nil {
 			t.Errorf("command contract %q has no handler", contract.ID)
 		}
 		if len(commandFamilyChoices(strings.SplitN(contract.ID, ".", 2)[0])) > 0 &&
@@ -221,7 +238,7 @@ func TestHelpOmitsRepositoryPaths(t *testing.T) {
 }
 
 func TestStandaloneAccountHelpRequiresTheLinuxPlatform(t *testing.T) {
-	for _, action := range []string{"setup", "remove"} {
+	for _, action := range []string{"setup", "authorize", "remove"} {
 		var stdout, stderr bytes.Buffer
 		args := []string{"accounts", action, "--help"}
 		exit := Run(context.Background(), nil, args, &stdout, &stderr)
@@ -229,8 +246,19 @@ func TestStandaloneAccountHelpRequiresTheLinuxPlatform(t *testing.T) {
 			if exit != 0 || !strings.Contains(stdout.String(), "mailcli accounts "+action) || stderr.Len() != 0 {
 				t.Fatalf("Linux account help exited %d: %s %s", exit, &stdout, &stderr)
 			}
-		} else if exit != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "require Linux") {
-			t.Fatalf("incompatible account help exited %d: %s %s", exit, &stdout, &stderr)
+		} else {
+			if exit != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "require Linux") ||
+				!strings.Contains(stderr.String(), "authorization") {
+				t.Fatalf("incompatible account help exited %d: %s %s", exit, &stdout, &stderr)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			exit = Run(context.Background(), nil, []string{"accounts", action, "--json"}, &stdout, &stderr)
+			var response envelope
+			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || exit != 1 || stderr.Len() != 0 ||
+				response.OK || response.Command != "accounts."+action || response.Error == nil || response.Error.Code != "unsupported_platform" {
+				t.Fatalf("incompatible account dispatch exited %d: %s %s (%v)", exit, &stdout, &stderr, err)
+			}
 		}
 	}
 }

@@ -929,6 +929,10 @@ func visibleFlagDefault(option *flag.Flag) string {
 		return ""
 	case "-":
 		return "standard input"
+	case "-1":
+		if strings.HasSuffix(option.Name, "-fd") {
+			return ""
+		}
 	}
 	if option.Name == "max-scan-bytes" && option.DefValue == "4294967296" {
 		return "4 GiB"

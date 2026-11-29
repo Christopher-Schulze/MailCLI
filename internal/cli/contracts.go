@@ -722,12 +722,8 @@ func init() {
 			commandContracts[index].handler = runVersionCommand
 		case "accounts.list":
 			commandContracts[index].familyHandler = runAccounts
-		case "accounts.setup":
-			commandContracts[index].handler = runPlatformAccountsSetup
-		case "accounts.authorize":
-			commandContracts[index].handler = runPlatformAccountsAuthorize
-		case "accounts.remove":
-			commandContracts[index].handler = runPlatformAccountsRemove
+		case "accounts.setup", "accounts.authorize", "accounts.remove":
+			commandContracts[index].handler = platformAccountHandler(commandContracts[index].ID)
 		case "mailboxes.list":
 			commandContracts[index].familyHandler = runMailboxes
 		case "messages.list", "messages.new":
