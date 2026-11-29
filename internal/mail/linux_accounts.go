@@ -31,7 +31,8 @@ func LinuxAccountCatalog(profiles accounts.Catalog) (AccountCatalog, error) {
 			IdentityCoverage:   SenderIdentityCoverage{Source: SenderIdentityCoverageSourceConfigured, State: SenderIdentityCoverageStateConfigured},
 			DirectOpsSupported: profile.Enabled && profile.IMAP != nil && profile.SMTP != nil, DirectOpsReason: DirectOpsReasonBindingHosts,
 			State: "ok", Linux: &LinuxAccountState{Revision: profile.Revision, Enabled: profile.Enabled,
-				CredentialBackend: profile.CredentialBackend, Readiness: profile.Readiness, AmbiguousSenderAliases: ambiguous}})
+				CredentialBackend: profile.CredentialBackend, Readiness: profile.Readiness, AmbiguousSenderAliases: ambiguous,
+				RetirementRevisions: profile.RetirementRevisions()}})
 	}
 	return listing, nil
 }

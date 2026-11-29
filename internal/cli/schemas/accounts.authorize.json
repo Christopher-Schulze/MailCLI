@@ -12,6 +12,7 @@
     {"name":"--vault-mode","value_type":"enum","takes_value":true,"value_required":true,"values":["interactive","service"],"description":"vault mode for a new account"},
     {"name":"--vault-recipient","value_type":"string","takes_value":true,"value_required":true,"description":"public age recipient for a new service vault"},
     {"name":"--vault-credential","value_type":"string","takes_value":true,"value_required":true,"description":"supervisor credential name for a new service vault"},
+    {"name":"--recover-vault","value_type":"boolean","takes_value":false,"description":"replace an unavailable vault by reauthorizing every configured protocol"},
     {"name":"--unlock-fd","value_type":"integer","takes_value":true,"value_required":true,"minimum":3,"description":"dedicated service vault identity descriptor"},
     {"name":"--callback-port","value_type":"integer","takes_value":true,"value_required":true,"minimum":0,"maximum":65535,"default":"0","description":"Linux loopback authorization port, with zero choosing an available port"},
     {"name":"--show-challenge","value_type":"boolean","takes_value":false,"description":"permit short-lived authorization instructions on stderr in JSON mode"},
@@ -21,6 +22,7 @@
   "constraints": [
     {"kind":"conditional","flags":["--address","--account"],"description":"select a new address or an existing account ref"},
     {"kind":"requires","flags":["--account","--expected-revision"],"description":"existing accounts require an exact profile revision"},
+    {"kind":"requires","flags":["--recover-vault","--account","--expected-revision"],"description":"replace an existing vault by reauthorizing every configured protocol"},
     {"kind":"conditional","flags":["--provider","--flow","--callback-port"],"description":"device authorization is available for Microsoft; a nonzero callback port requires loopback authorization"},
     {"kind":"requires","flags":["--json","--show-challenge"],"description":"JSON authorization requires explicit consent to display the ephemeral challenge on stderr"}
   ]

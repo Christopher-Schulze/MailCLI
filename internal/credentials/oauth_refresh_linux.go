@@ -131,6 +131,15 @@ func RefreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, pr
 	return refreshOAuth(ctx, paths, backend, profile, slot, interactive, bound, provider.Refresh, scopes...)
 }
 
+// WithOAuthSlotLock also protects a copy of a rotating grant during publication
+// of a new binding. Use the same lock as refresh until the revision commits.
+func WithOAuthSlotLock(ctx context.Context, paths statepaths.Paths, slot Slot, operation func() error) error {
+	if slot.method != accounts.AuthOAuth || len(slot.endpoints) == 0 {
+		return ErrBinding
+	}
+	return privatefile.WithLock(ctx, filepath.Join(paths.State, "oauth-refresh"), slot.accountID+"-"+slot.id, operation)
+}
+
 func refreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, profile accounts.Account, slot Slot, interactive bool,
 	bound func(*OAuthGrant) bool, exchange func(context.Context, string) (*oauth2.Token, error), scopes ...string) (OAuthAccess, error) {
 	if backend == nil {
@@ -146,7 +155,7 @@ func refreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, pr
 	var access OAuthAccess
 	for {
 		entered := false
-		err := privatefile.WithLock(lockCtx, filepath.Join(paths.State, "oauth-refresh"), slot.accountID+"-"+slot.id, func() error {
+		err := WithOAuthSlotLock(lockCtx, paths, slot, func() error {
 			entered = true
 			var err error
 			access, err = exchangeOAuthLocked(lockCtx, paths, backend, profile, slot, bound, exchange, scopes)

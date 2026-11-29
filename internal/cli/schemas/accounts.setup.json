@@ -10,6 +10,8 @@
     {"name": "--vault-recipient", "value_type": "string", "takes_value": true, "value_required": true, "description": "public age recipient for a service vault"},
     {"name": "--vault-credential", "value_type": "string", "takes_value": true, "value_required": true, "description": "named supervisor credential for a service vault"},
     {"name": "--rekey-vault", "value_type": "boolean", "takes_value": false, "description": "stage and verify a different vault unlock before changing the existing profile"},
+    {"name": "--recover-vault", "value_type": "boolean", "takes_value": false, "description": "replace an unavailable vault with freshly authenticated credentials"},
+    {"name": "--retire-credentials", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 1, "description": "retry cleanup for the specified previous profile revision"},
     {"name": "--credential-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "dedicated descriptor containing the shared provider password"},
     {"name": "--imap-credential-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "dedicated descriptor containing the IMAP password"},
     {"name": "--smtp-credential-fd", "value_type": "integer", "takes_value": true, "value_required": true, "minimum": 3, "description": "dedicated descriptor containing the SMTP password"},
@@ -39,7 +41,7 @@
       {"name": "sender_aliases", "value_type": "array", "description": "explicit sender aliases, including the primary sender when supplied"},
       {"name": "imap", "value_type": "object", "description": "IMAP endpoint: host, optional port, tls_mode (implicit_tls or starttls), and username"},
       {"name": "smtp", "value_type": "object", "description": "SMTP endpoint: host, optional port, tls_mode (implicit_tls or starttls), and username"},
-      {"name": "shared_credential", "value_type": "boolean", "description": "explicitly authorize one password for both configured endpoints"},
+      {"name": "shared_credential", "value_type": "boolean", "description": "use one password when provisioning both configured endpoints together"},
       {"name": "mailbox_policy", "value_type": "object", "description": "optional mailbox selections, role overrides and byte budgets"}
     ],
     "constraints": [
@@ -49,6 +51,7 @@
   "constraints": [
     {"kind": "conditional", "flags": ["--account", "--expected-revision"], "description": "account reconfiguration requires both the account reference and revision; restore resume only requires the account reference and confirmation"},
     {"kind": "conditional", "flags": ["--vault-mode", "--vault-recipient", "--vault-credential", "--unlock-fd"], "description": "service mode requires the public recipient and a distinct protected private identity source"},
-    {"kind": "conditional", "flags": ["--credential-fd", "--imap-credential-fd", "--smtp-credential-fd", "--unlock-fd", "--previous-unlock-fd"], "description": "all supplied descriptors must be distinct and a shared provider descriptor cannot be combined with per-protocol descriptors"}
+    {"kind": "conditional", "flags": ["--credential-fd", "--imap-credential-fd", "--smtp-credential-fd", "--unlock-fd", "--previous-unlock-fd"], "description": "all supplied descriptors must be distinct and a shared provider descriptor cannot be combined with per-protocol descriptors"},
+    {"kind": "conditional", "flags": ["--rekey-vault", "--recover-vault", "--retire-credentials", "--account", "--expected-revision"], "description": "select one credential operation for an exact existing account; retirement accepts only the previous vault's unlock descriptor"}
   ]
 }

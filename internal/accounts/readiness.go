@@ -52,8 +52,9 @@ const (
 )
 
 type LegReadiness struct {
-	State LegState `json:"state"`
-	Code  string   `json:"code,omitempty"`
+	State      LegState  `json:"state"`
+	Code       string    `json:"code,omitempty"`
+	ObservedAt time.Time `json:"observed_at,omitzero"`
 }
 
 type Readiness struct {
@@ -77,7 +78,7 @@ func validateReadiness(account Account) error {
 func validLegReadiness(readiness LegReadiness, configured bool) bool {
 	switch readiness.State {
 	case LegUnconfigured:
-		return !configured && readiness.Code == ""
+		return !configured && readiness.Code == "" && readiness.ObservedAt.IsZero()
 	case LegReady:
 		return configured && readiness.Code == ""
 	case LegAuthRequired, LegPolicyDenied, LegUnavailable:

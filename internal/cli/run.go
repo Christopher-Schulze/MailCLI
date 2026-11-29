@@ -32,14 +32,15 @@ type envelope struct {
 }
 
 type accountChangeResult struct {
-	Ref               string                     `json:"ref,omitempty"`
-	Revision          uint64                     `json:"revision,omitempty"`
-	State             string                     `json:"state"`
-	Committed         *bool                      `json:"committed,omitempty"`
-	CredentialBackend accounts.CredentialBackend `json:"credential_backend,omitempty"`
-	Readiness         *accounts.Readiness        `json:"readiness,omitempty"`
-	InitialSync       string                     `json:"initial_sync,omitempty"`
-	RetirementPending bool                       `json:"retirement_pending"`
+	Ref                 string                     `json:"ref,omitempty"`
+	Revision            uint64                     `json:"revision,omitempty"`
+	State               string                     `json:"state"`
+	Committed           *bool                      `json:"committed,omitempty"`
+	CredentialBackend   accounts.CredentialBackend `json:"credential_backend,omitempty"`
+	Readiness           *accounts.Readiness        `json:"readiness,omitempty"`
+	InitialSync         string                     `json:"initial_sync,omitempty"`
+	RetirementPending   bool                       `json:"retirement_pending"`
+	RetirementRevisions []uint64                   `json:"retirement_revisions,omitempty"`
 }
 
 // responseData is the flat per-command payload union. The field set is
@@ -414,6 +415,7 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 			Instruction: "Inspect the saved account and revision before attempting another configuration change."}
 		if code == "account_credential_retirement_pending" {
 			result.Phase, result.EffectCertainty = mail.OperationPhaseCleanup, mail.EffectPartial
+			result.Recovery.Instruction = "Inspect the saved account and pending revisions. Retry only the selected retirement with accounts setup --retire-credentials."
 		}
 	case "account_binding_changed":
 		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryInspect, Command: "accounts.list", Args: []string{"--json"},

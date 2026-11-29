@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 
 	"mailcli/internal/accounts"
@@ -63,6 +65,9 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	recipient := flags.String("vault-recipient", "", "public age recipient for a service vault")
 	credentialName := flags.String("vault-credential", "", "supervisor credential name for a service vault")
 	rekey := flags.Bool("rekey-vault", false, "stage new vault encryption before switching the existing profile")
+	recoverVault := flags.Bool("recover-vault", false, "replace an unavailable vault with newly authenticated credentials")
+	var retire trackedStringFlag
+	flags.Var(&retire, "retire-credentials", "retry cleanup for the specified previous account revision")
 	var resume, confirmed bool
 	if linuxMirrorAvailable {
 		flags.BoolVar(&resume, "resume-restored", false, "revalidate and resume one quarantined restored profile")
@@ -73,7 +78,7 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
 	}
-	options := linuxSetupOptions{requestedBackend: *backend, input: *secretInput, interactive: !*jsonOutput, rekeyVault: *rekey}
+	options := linuxSetupOptions{requestedBackend: *backend, input: *secretInput, interactive: !*jsonOutput, rekeyVault: *rekey, recoverVault: *recoverVault}
 	if *mode != "" || *recipient != "" || *credentialName != "" {
 		options.vault = &accounts.VaultSettings{Mode: accounts.VaultMode(*mode), Recipient: *recipient, CredentialName: *credentialName}
 	}
@@ -84,8 +89,9 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	if *backend != "auto" && selectedBackend != accounts.CredentialSecretService && selectedBackend != accounts.CredentialVault {
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "unsupported credential-store selection"}, stdout, stderr)
 	}
+	hasPassword := secretInput.shared != -1 || secretInput.imap != -1 || secretInput.smtp != -1
 	if resume || confirmed {
-		if !resume || !confirmed || *accountRef == "" || *input != "" || *backend != "auto" || options.vault != nil || *rekey ||
+		if !resume || !confirmed || *accountRef == "" || *input != "" || *backend != "auto" || options.vault != nil || *rekey || *recoverVault || retire.set ||
 			secretInput.shared != -1 || secretInput.imap != -1 || secretInput.smtp != -1 || secretInput.previousUnlock != -1 {
 			return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "--resume-restored requires --confirm and --account; configure replacement credentials separately"}, stdout, stderr)
 		}
@@ -102,12 +108,32 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	if (*accountRef == "") != (*expected == 0) {
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "existing account setup requires both --account and --expected-revision"}, stdout, stderr)
 	}
+	if *rekey && (*input != "" || hasPassword || *recoverVault) {
+		return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "--rekey-vault changes only the vault unlock settings"}, stdout, stderr)
+	}
+	var retireRevision uint64
+	if retire.set {
+		var err error
+		retireRevision, err = strconv.ParseUint(retire.value, 10, 64)
+		if err != nil || retireRevision == 0 || retireRevision >= *expected || *accountRef == "" || *input != "" ||
+			*backend != "auto" || options.vault != nil || *rekey || *recoverVault || hasPassword || secretInput.previousUnlock != -1 {
+			return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "credential retirement requires an earlier revision, --account and --expected-revision, and accepts only the old vault unlock input"}, stdout, stderr)
+		}
+	}
 	if err := secretInput.capture(ctx); err != nil {
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	paths, before, err := loadLinuxSelectedAccount(ctx, *accountRef, *expected)
 	if err != nil {
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
+	if retire.set {
+		outcome := linuxSetupOutcome{profile: before, committed: true}
+		outcome.retirement = retryLinuxCredentialRetirement(ctx, paths, &outcome.profile, retireRevision, secretInput.unlock, options.interactive)
+		if outcome.retirement != nil {
+			return writeLinuxAccountChange(command, "retirement_pending", *jsonOutput, outcome, nil, stdout, stderr)
+		}
+		return writeLinuxAccountChange(command, "credentials_retired", *jsonOutput, outcome, nil, stdout, stderr)
 	}
 	document, err := loadLinuxSetupDocument(ctx, *input, before, options.interactive)
 	if err != nil {
@@ -170,25 +196,55 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	disabled := before
+	var publicationErr error
+	retireRevision := before.Revision - 1
 	if before.Enabled {
 		disabled.Enabled, disabled.Readiness = false, nil
-		disabled, err = publishLinuxAccount(ctx, accounts.NewStore(paths), disabled, before.Revision, nil, nil, false)
-		if err != nil {
-			return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+		disabled, publicationErr = publishLinuxAccount(ctx, paths, before, disabled, nil, nil, nil, false)
+		if disabled.ID == "" {
+			return writeLinuxAccountChange(command, "disabled", *jsonOutput, linuxSetupOutcome{}, publicationErr, stdout, stderr)
 		}
+		retireRevision = before.Revision
 	}
-	var retirement error
-	if before.CredentialBackend != "" {
+	outcome := linuxSetupOutcome{profile: disabled, committed: true}
+	if !before.Enabled && len(before.CredentialRetirements) == 0 && before.CredentialBackend != "" {
+		// Older installations may have declined or lost the cleanup after
+		// disabling the account, before the catalog carried retirement records.
 		backend, err := openLinuxCredentialBackend(ctx, paths, before, *unlock, !*jsonOutput, false)
-		retirement = errors.Join(err, retireLinuxCredentialSlots(ctx, backend, before, disabled, !*jsonOutput))
+		outcome.retirement = err
+		if err == nil {
+			before.Enabled = true
+			outcome.retirement = retireLinuxCredentialSlots(ctx, backend, before, !*jsonOutput)
+		}
+	} else {
+		outcome.retirement = retryLinuxCredentialRetirement(ctx, paths, &outcome.profile, retireRevision, *unlock, !*jsonOutput)
 	}
-	return writeLinuxAccountChange(command, "disabled", *jsonOutput,
-		linuxSetupOutcome{profile: disabled, committed: true, retirement: retirement}, nil, stdout, stderr)
+	return writeLinuxAccountChange(command, "disabled", *jsonOutput, outcome, publicationErr, stdout, stderr)
+}
+
+func retryLinuxCredentialRetirement(ctx context.Context, paths statepaths.Paths, profile *accounts.Account,
+	revision uint64, unlock int, interactive bool) error {
+	index := slices.IndexFunc(profile.CredentialRetirements, func(retirement accounts.CredentialRetirement) bool {
+		return retirement.Revision == revision
+	})
+	if index < 0 {
+		return nil
+	}
+	previous := profile.CredentialRetirements[index].PreviousProfile(*profile)
+	if unlock != -1 && (previous.Vault == nil || previous.Vault.Mode != accounts.VaultService) {
+		return credentials.ErrUnsafeUnlockSource
+	}
+	backend, err := openLinuxCredentialBackend(ctx, paths, previous, unlock, interactive, false)
+	if err != nil {
+		return err
+	}
+	return completeLinuxRetirement(ctx, paths, profile, revision, backend, interactive)
 }
 
 func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome linuxSetupOutcome, err error, stdout, stderr io.Writer) int {
 	result := accountChangeResult{State: state, Committed: &outcome.committed, Readiness: outcome.profile.Readiness,
-		CredentialBackend: outcome.profile.CredentialBackend, RetirementPending: outcome.retirement != nil}
+		CredentialBackend: outcome.profile.CredentialBackend, RetirementRevisions: outcome.profile.RetirementRevisions()}
+	result.RetirementPending = len(result.RetirementRevisions) != 0 || outcome.retirement != nil
 	if !outcome.committed {
 		result.State = "uncommitted"
 	}
@@ -201,12 +257,7 @@ func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome lin
 			return failCommand(command, jsonOutput, linuxAccountFailure(encodeErr), stdout, stderr)
 		}
 		result.Ref, result.Revision = ref, outcome.profile.Revision
-		if result.Readiness != nil && result.Readiness.IMAP.State == accounts.LegReady {
-			result.InitialSync = "pending"
-			if outcome.initialSync != "" {
-				result.InitialSync = outcome.initialSync
-			}
-		}
+		result.InitialSync = outcome.initialSync
 	}
 	data := responseData{AccountChange: &result}
 	if command == "send.setup" && outcome.committed {
@@ -219,12 +270,22 @@ func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome lin
 			data.SendSetup.CredentialAccount = outcome.profile.SMTP.Username
 		}
 	}
+	if !jsonOutput && outcome.committed && (err != nil || outcome.retirement != nil) {
+		writeFormat(stderr, "Account %s committed at revision %d.\n", result.Ref, result.Revision)
+		if len(result.RetirementRevisions) != 0 {
+			writeFormat(stderr, "Credential retirement pending for revisions %v.\n", result.RetirementRevisions)
+		}
+	}
 	if err != nil {
 		return failCommandWithData(command, jsonOutput, data, linuxAccountFailure(err), stdout, stderr)
 	}
 	if outcome.retirement != nil {
+		message := "account change committed. Retry only credential retirement using accounts setup --retire-credentials and the saved revisions"
+		if len(result.RetirementRevisions) == 0 {
+			message = "account is disabled and cleanup is pending. Retry accounts remove with the saved credential store unlocked"
+		}
 		return failCommandWithData(command, jsonOutput, data, &commandError{code: "account_credential_retirement_pending",
-			message: "account change committed; inspect the saved account before retrying credential retirement"}, stdout, stderr)
+			message: message}, stdout, stderr)
 	}
 	if jsonOutput {
 		return writeSuccess(stdout, command, data)

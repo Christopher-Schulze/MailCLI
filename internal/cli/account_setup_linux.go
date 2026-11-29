@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/textproto"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ type linuxSetupOptions struct {
 	interactive      bool
 	replaceSMTP      bool
 	rekeyVault       bool
+	recoverVault     bool
 }
 
 type linuxSetupOutcome struct {
@@ -36,13 +38,10 @@ type linuxSetupOutcome struct {
 
 func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before accounts.Account,
 	document linuxSetupDocument, options linuxSetupOptions) (linuxSetupOutcome, error) {
-	profile, err := linuxSetupProfile(document, before, options.input.shared != -1)
+	shared := document.SharedCredential || options.input.shared != -1
+	profile, err := linuxSetupProfile(document, before)
 	if err != nil {
 		return linuxSetupOutcome{}, err
-	}
-	if (options.input.imap != -1 && profile.IMAP == nil) || (options.input.smtp != -1 && profile.SMTP == nil) ||
-		(linuxProfileSharesCredential(profile) && (options.input.imap != -1 || options.input.smtp != -1)) {
-		return linuxSetupOutcome{}, &commandError{code: "invalid_argument", message: "credential descriptor selection must match the configured protocol legs"}
 	}
 	requested := options.requestedBackend
 	if options.vault != nil && (requested == "" || requested == "auto") {
@@ -57,25 +56,34 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 		if profile.Vault == nil {
 			profile.Vault = before.Vault
 		}
-		if profile.Vault == nil {
+		if profile.Vault == nil && before.CredentialBackend != accounts.CredentialVault {
 			profile.Vault = &accounts.VaultSettings{Mode: accounts.VaultInteractive}
 		}
 	} else if options.vault != nil || options.input.unlock != -1 {
 		return linuxSetupOutcome{}, &commandError{code: "invalid_argument", message: "vault settings and unlock descriptors require a vault backend"}
 	}
-	if profile.Vault != nil && profile.Vault.Mode == accounts.VaultInteractive && options.input.unlock != -1 {
+	if profile.CredentialBackend == accounts.CredentialVault && options.input.unlock != -1 &&
+		(profile.Vault == nil || profile.Vault.Mode == accounts.VaultInteractive) {
 		return linuxSetupOutcome{}, &commandError{code: "invalid_argument", message: "an unlock descriptor requires service vault mode"}
 	}
-	if options.rekeyVault && (before.CredentialBackend != accounts.CredentialVault || profile.CredentialBackend != accounts.CredentialVault) {
+	if (options.rekeyVault || options.recoverVault) &&
+		(!before.Enabled || before.CredentialBackend != accounts.CredentialVault || profile.CredentialBackend != accounts.CredentialVault) {
 		return linuxSetupOutcome{}, &commandError{code: "invalid_argument", message: "vault rekey requires an existing vault account and a vault destination"}
+	}
+	if options.recoverVault && (options.rekeyVault || options.input.previousUnlock != -1) {
+		return linuxSetupOutcome{}, &commandError{code: "invalid_argument", message: "vault recovery accepts only the new vault's unlock input"}
 	}
 	profile, err = accounts.Normalize(profile)
 	if err != nil {
 		return linuxSetupOutcome{}, err
 	}
-	sameBackend := sameLinuxCredentialBackend(before, profile) && !options.rekeyVault
+	sameBackend := sameLinuxCredentialBackend(before, profile) && !options.rekeyVault && !options.recoverVault
 	if options.input.previousUnlock != -1 && (sameBackend || before.Vault == nil || before.Vault.Mode != accounts.VaultService) {
 		return linuxSetupOutcome{}, &commandError{code: "invalid_argument", message: "previous unlock input requires a separately opened existing service vault"}
+	}
+	legs, err := planLinuxSetupLegs(&profile, before, options, shared, sameBackend)
+	if err != nil {
+		return linuxSetupOutcome{}, err
 	}
 	if options.interactive && !sameBackend {
 		if _, err := fmt.Fprintf(os.Stderr, "Credential storage: %s\n", profile.CredentialBackend); err != nil {
@@ -83,47 +91,61 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 		}
 	}
 	var priorBackend credentials.Store
-	var priorUnlockErr error
-	if !sameBackend && before.CredentialBackend != "" {
+	if !sameBackend && before.Enabled && before.CredentialBackend != "" && !options.recoverVault {
 		if options.interactive && before.CredentialBackend == accounts.CredentialVault &&
 			(before.Vault == nil || before.Vault.Mode == accounts.VaultInteractive) {
 			if _, err := fmt.Fprintln(os.Stderr, "Unlock the previous vault:"); err != nil {
 				return linuxSetupOutcome{}, err
 			}
 		}
-		priorBackend, priorUnlockErr = openLinuxCredentialBackend(ctx, paths, before, options.input.previousUnlock, options.interactive, false)
+		priorBackend, err = openLinuxCredentialBackend(ctx, paths, before, options.input.previousUnlock, options.interactive, false)
+		if err != nil {
+			return linuxSetupOutcome{}, err
+		}
+		if err := verifyLinuxSetupSource(ctx, priorBackend, before, options.interactive, true); err != nil {
+			return linuxSetupOutcome{}, err
+		}
 	}
-	backend, err := openLinuxCredentialBackend(ctx, paths, profile, options.input.unlock, options.interactive, !sameBackend)
+	var backend credentials.Store
+	needsPassword := slices.ContainsFunc(legs, func(leg linuxSetupLeg) bool { return leg.endpoint != nil && !leg.preserve })
+	if !sameBackend || needsPassword || options.input.unlock != -1 || linuxCredentialRetirement(before, profile) != nil {
+		backend, err = openLinuxCredentialBackend(ctx, paths, profile, options.input.unlock, options.interactive, !sameBackend)
+		if err != nil {
+			return linuxSetupOutcome{}, err
+		}
+		if sameBackend {
+			priorBackend = backend
+			if usesLinuxPassphraseVault(before) {
+				if err := verifyLinuxSetupSource(ctx, backend, before, options.interactive, false); err != nil {
+					return linuxSetupOutcome{}, err
+				}
+			}
+		}
+	}
+	writes, readiness, err := observeLinuxSetupLegs(ctx, profile, before, legs, sameBackend, options)
+	profile.Readiness = readiness
 	if err != nil {
-		return linuxSetupOutcome{}, err
-	}
-	if sameBackend {
-		priorBackend = backend
-	}
-	writes, readiness, err := observeLinuxSetupLegs(ctx, profile, before, priorBackend, options)
-	if err != nil {
-		return linuxSetupOutcome{}, err
-	}
-	profile.Readiness = &readiness
-	if readiness.IMAP.State != accounts.LegReady && readiness.SMTP.State != accounts.LegReady {
-		return linuxSetupOutcome{profile: profile}, &commandError{code: "account_probe_failed", message: "neither configured protocol completed authenticated TLS setup"}
+		return linuxSetupOutcome{profile: profile}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return linuxSetupOutcome{}, err
 	}
-	saved, err := publishLinuxAccount(ctx, accounts.NewStore(paths), profile, before.Revision, backend, writes, options.interactive)
-	if err != nil {
+	saved, err := publishLinuxAccount(ctx, paths, before, profile, priorBackend, backend, writes, options.interactive)
+	if saved.ID == "" {
 		return linuxSetupOutcome{}, err
 	}
-	outcome := linuxSetupOutcome{profile: saved, committed: true,
-		retirement: errors.Join(priorUnlockErr, retireLinuxCredentialSlots(ctx, priorBackend, before, saved, options.interactive))}
-	if outcome.retirement == nil && before.IMAP == nil && saved.IMAP != nil && readiness.IMAP.State == accounts.LegReady {
-		outcome.initialSync = initialLinuxMirrorPreview(ctx, paths, saved, backend, options.interactive)
+	outcome := linuxSetupOutcome{profile: saved, committed: true}
+	outcome.retirement = completeLinuxRetirement(ctx, paths, &outcome.profile, before.Revision, priorBackend, options.interactive)
+	if before.IMAP == nil && saved.IMAP != nil && readiness != nil && readiness.IMAP.State == accounts.LegReady {
+		outcome.initialSync = "pending"
+		if outcome.retirement == nil && err == nil {
+			outcome.initialSync = initialLinuxMirrorPreview(ctx, paths, saved, backend, options.interactive)
+		}
 	}
-	return outcome, nil
+	return outcome, err
 }
 
-func linuxSetupProfile(document linuxSetupDocument, before accounts.Account, shared bool) (accounts.Account, error) {
+func linuxSetupProfile(document linuxSetupDocument, before accounts.Account) (accounts.Account, error) {
 	profile := accounts.Account{ID: before.ID, Revision: before.Revision, Enabled: true,
 		DisplayName: document.DisplayName, PrimarySender: document.PrimarySender, SenderAliases: document.SenderAliases,
 		MailboxPolicy: before.MailboxPolicy}
@@ -148,7 +170,7 @@ func linuxSetupProfile(document linuxSetupDocument, before accounts.Account, sha
 		return accounts.Account{}, err
 	}
 	smtpSlot := imapSlot
-	if document.IMAP != nil && document.SMTP != nil && !document.SharedCredential && !shared {
+	if document.IMAP != nil && document.SMTP != nil {
 		smtpSlot, err = mailref.NewUUID()
 		if err != nil {
 			return accounts.Account{}, err
@@ -157,80 +179,6 @@ func linuxSetupProfile(document linuxSetupDocument, before accounts.Account, sha
 	profile.IMAP = linuxPasswordEndpoint(document.IMAP, profile.PrimarySender, "IMAP", imapSlot)
 	profile.SMTP = linuxPasswordEndpoint(document.SMTP, profile.PrimarySender, "SMTP", smtpSlot)
 	return accounts.Normalize(profile)
-}
-
-func observeLinuxSetupLegs(ctx context.Context, profile, before accounts.Account, old credentials.Store,
-	options linuxSetupOptions) ([]linuxCredentialWrite, accounts.Readiness, error) {
-	readiness := accounts.Readiness{
-		IMAP: accounts.LegReadiness{State: accounts.LegUnconfigured}, SMTP: accounts.LegReadiness{State: accounts.LegUnconfigured},
-	}
-	var writes []linuxCredentialWrite
-	var sharedPassword string
-	for _, leg := range []struct {
-		kind     credentials.Protocol
-		endpoint *accounts.Endpoint
-		previous *accounts.Endpoint
-		result   *accounts.LegReadiness
-		fd       int
-	}{
-		{credentials.IMAP, profile.IMAP, before.IMAP, &readiness.IMAP, options.input.imap},
-		{credentials.SMTP, profile.SMTP, before.SMTP, &readiness.SMTP, options.input.smtp},
-	} {
-		if leg.endpoint == nil {
-			continue
-		}
-		password := sharedPassword
-		if password == "" {
-			fd := leg.fd
-			if options.input.shared != -1 {
-				fd = options.input.shared
-			}
-			var err error
-			replace := options.replaceSMTP && (leg.kind == credentials.SMTP || linuxProfileSharesCredential(profile))
-			password, err = setupLinuxPassword(ctx, profile, before, old, leg.kind, leg.endpoint, leg.previous, fd, options.interactive, replace)
-			if err != nil {
-				return nil, readiness, err
-			}
-			slot, err := credentials.SlotFor(profile, leg.kind)
-			if err != nil {
-				return nil, readiness, err
-			}
-			writes = append(writes, linuxCredentialWrite{slot: slot, value: credentials.Value{Password: password}})
-			if linuxProfileSharesCredential(profile) {
-				sharedPassword = password
-			}
-		}
-		*leg.result = linuxMailReadiness(ctx, profile, leg.kind, leg.endpoint, password)
-	}
-	readiness.ObservedAt = time.Now().UTC()
-	return writes, readiness, nil
-}
-
-func setupLinuxPassword(ctx context.Context, profile, before accounts.Account, old credentials.Store, kind credentials.Protocol,
-	endpoint, previous *accounts.Endpoint, fd int, interactive, replace bool) (string, error) {
-	canReuse := !replace && fd == -1 && old != nil && before.Enabled && linuxSameEndpoint(endpoint, previous)
-	if canReuse && linuxProfileSharesCredential(profile) {
-		canReuse = linuxProfileSharesCredential(before) && linuxSameEndpoint(profile.SMTP, before.SMTP)
-	}
-	if canReuse {
-		value, err := credentials.Resolve(ctx, old, before, kind, false, interactive)
-		if err == nil {
-			return value.Value.Password, nil
-		}
-		if !errors.Is(err, credentials.ErrNotFound) {
-			return "", err
-		}
-	}
-	description := strings.ToUpper(string(kind))
-	if linuxProfileSharesCredential(profile) {
-		description = "Shared IMAP and SMTP"
-	}
-	return readLinuxProviderPassword(ctx, fd, description, interactive)
-}
-
-func linuxSameEndpoint(left, right *accounts.Endpoint) bool {
-	return left != nil && right != nil && left.Host == right.Host && left.Port == right.Port &&
-		left.TLSMode == right.TLSMode && left.Username == right.Username && left.AuthMethod == right.AuthMethod
 }
 
 func linuxMailReadiness(ctx context.Context, profile accounts.Account, kind credentials.Protocol,
@@ -255,19 +203,20 @@ func linuxMailReadiness(ctx context.Context, profile accounts.Account, kind cred
 }
 
 func linuxTransportReadiness(err error) accounts.LegReadiness {
+	observedAt := time.Now().UTC()
 	if err == nil {
-		return accounts.LegReadiness{State: accounts.LegReady}
+		return accounts.LegReadiness{State: accounts.LegReady, ObservedAt: observedAt}
 	}
 	code := transport.ErrorCode(err)
 	switch code {
 	case transport.CodeIMAPAuthFailed, transport.CodeSMTPAuthFailed:
 		var reply *textproto.Error
 		if errors.As(err, &reply) && (reply.Code == 534 || reply.Code == 538 || strings.HasPrefix(reply.Msg, "5.7.139 ")) {
-			return accounts.LegReadiness{State: accounts.LegPolicyDenied, Code: code}
+			return accounts.LegReadiness{State: accounts.LegPolicyDenied, Code: code, ObservedAt: observedAt}
 		}
-		return accounts.LegReadiness{State: accounts.LegAuthRequired, Code: code}
+		return accounts.LegReadiness{State: accounts.LegAuthRequired, Code: code, ObservedAt: observedAt}
 	case "":
 		code = string(accounts.LegUnavailable)
 	}
-	return accounts.LegReadiness{State: accounts.LegUnavailable, Code: code}
+	return accounts.LegReadiness{State: accounts.LegUnavailable, Code: code, ObservedAt: observedAt}
 }

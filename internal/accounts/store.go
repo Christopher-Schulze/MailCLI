@@ -52,6 +52,14 @@ func (s *Store) Load(ctx context.Context) (Catalog, error) {
 // Upsert creates a profile at expected revision zero or replaces the profile
 // at exactly the expected revision. Profile identity is supplied by the caller.
 func (s *Store) Upsert(ctx context.Context, input Account, expectedRevision uint64) (Account, error) {
+	return s.upsert(ctx, input, expectedRevision, nil)
+}
+
+func (s *Store) UpsertWithRetirement(ctx context.Context, input Account, expectedRevision uint64, retirement *CredentialRetirement) (Account, error) {
+	return s.upsert(ctx, input, expectedRevision, retirement)
+}
+
+func (s *Store) upsert(ctx context.Context, input Account, expectedRevision uint64, retirement *CredentialRetirement) (Account, error) {
 	if input.Revision != 0 && input.Revision != expectedRevision {
 		return Account{}, ErrProfileConflict
 	}
@@ -62,10 +70,11 @@ func (s *Store) Upsert(ctx context.Context, input Account, expectedRevision uint
 	err = s.update(ctx, func(catalog *Catalog) error {
 		index := slices.IndexFunc(catalog.Accounts, func(item Account) bool { return item.ID == account.ID })
 		if index < 0 {
-			if expectedRevision != 0 {
+			if expectedRevision != 0 || retirement != nil {
 				return ErrProfileConflict
 			}
 			account.Revision = 1
+			account.CredentialRetirements = nil
 			catalog.Accounts = append(catalog.Accounts, account)
 			return nil
 		}
@@ -73,6 +82,13 @@ func (s *Store) Upsert(ctx context.Context, input Account, expectedRevision uint
 			return ErrProfileConflict
 		}
 		account.Revision = expectedRevision + 1
+		account.CredentialRetirements = catalog.Accounts[index].CredentialRetirements
+		if retirement != nil {
+			if retirement.Revision != expectedRevision {
+				return ErrProfileConflict
+			}
+			account.CredentialRetirements = append(account.CredentialRetirements, *retirement)
+		}
 		catalog.Accounts[index] = account
 		return nil
 	})
@@ -80,6 +96,27 @@ func (s *Store) Upsert(ctx context.Context, input Account, expectedRevision uint
 		return Account{}, err
 	}
 	return account, nil
+}
+
+// CompleteRetirement removes only the specified cleanup record. There is no
+// binding change, so the saved account revision remains stable.
+func (s *Store) CompleteRetirement(ctx context.Context, id string, expectedRevision, retiredRevision uint64) error {
+	return s.update(ctx, func(catalog *Catalog) error {
+		for index, account := range catalog.Accounts {
+			if account.ID != id {
+				continue
+			}
+			if account.Revision != expectedRevision {
+				return ErrProfileConflict
+			}
+			account.CredentialRetirements = slices.DeleteFunc(account.CredentialRetirements, func(retirement CredentialRetirement) bool {
+				return retirement.Revision == retiredRevision
+			})
+			catalog.Accounts[index] = account
+			return nil
+		}
+		return ErrProfileNotFound
+	})
 }
 
 // Remove updates configuration only. The caller owns any later credential or
@@ -168,6 +205,9 @@ func validateCatalog(catalog *Catalog) error {
 		}
 		account, err := Normalize(input)
 		if err != nil {
+			return err
+		}
+		if err := validateCredentialRetirements(account); err != nil {
 			return err
 		}
 		for _, leg := range []*Endpoint{account.IMAP, account.SMTP} {

@@ -74,6 +74,8 @@ type Account struct {
 	IMAP              *Endpoint         `json:"imap,omitempty"`
 	SMTP              *Endpoint         `json:"smtp,omitempty"`
 	MailboxPolicy     MailboxPolicy     `json:"mailbox_policy"`
+
+	CredentialRetirements []CredentialRetirement `json:"credential_retirements,omitempty"`
 }
 
 var (

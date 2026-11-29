@@ -127,6 +127,7 @@ type LinuxAccountState struct {
 	CredentialBackend      accounts.CredentialBackend `json:"credential_backend,omitempty"`
 	Readiness              *accounts.Readiness        `json:"readiness,omitempty"`
 	AmbiguousSenderAliases []string                   `json:"ambiguous_sender_aliases"`
+	RetirementRevisions    []uint64                   `json:"retirement_revisions,omitempty"`
 }
 
 type Mailbox struct {

@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,7 +140,7 @@ func TestLinuxAccountNativeBackendSwitch(t *testing.T) {
 	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	port, peer := linuxSetupMailPeer(t, cert.TLS.Certificates, 3, func(conn net.Conn) error { return observeLinuxSetupIMAP(conn, password) })
+	port, peer := linuxSetupMailPeer(t, cert.TLS.Certificates, 1, func(conn net.Conn) error { return observeLinuxSetupIMAP(conn, password) })
 	public, private, err := credentials.GenerateServiceKey()
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +205,388 @@ func TestLinuxAccountNativeBackendSwitch(t *testing.T) {
 	if err != nil || latest.Value.Password != password {
 		t.Fatal("final Secret Service slot did not retain the authorized credential")
 	}
+}
+
+func TestLinuxAccountProfileEditRetainsOAuthAndRetriesOnlyRetirement(t *testing.T) {
+	for _, scenario := range []struct {
+		name           string
+		shared, legacy bool
+	}{
+		{name: "distinct credentials with an interrupted retirement", legacy: true},
+		{name: "shared credential narrowed to the retained protocol", shared: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			const replacement = "fixture explicitly replaced SMTP password"
+			root := t.TempDir()
+			caPath, certificate := linuxSetupTestCA(t, root)
+			port, peer := linuxSetupMailPeer(t, certificate, 1, func(conn net.Conn) error {
+				return observeLinuxSetupSMTP(conn, replacement, false)
+			})
+			paths, before, grant, private, backend := linuxSetupOAuthVault(t, root, port, scenario.shared, scenario.legacy)
+			ref, err := mailref.EncodeAccount(before.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			document, err := loadLinuxSetupDocument(t.Context(), "", before, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			document.DisplayName = "Edited local account name"
+			input, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest, outputs := fixtureOutputContracts(t)
+			invoke := func(input []byte, secrets []string, exit int, args ...string) envelope {
+				t.Helper()
+				decoded, output := captureLinuxFixtureProcess(t, "TestLinuxAccountCLIProcess", root, caPath, input,
+					secrets, exit, 12*time.Second, nil, args...)
+				validateCommandFixture(t, output, manifest, outputs)
+				if bytes.Contains(output, []byte(grant.RefreshToken)) {
+					t.Fatal("profile result exposed a saved OAuth grant")
+				}
+				return decoded
+			}
+			edited := invoke(input, nil, 0, "accounts", "setup", "--account", ref, "--expected-revision", "1", "--input", "-", "--json")
+			after := loadLinuxFixtureProfile(t, paths, before.ID)
+			if edited.Data.AccountChange == nil || edited.Data.AccountChange.Revision != 2 || edited.Data.AccountChange.InitialSync != "" ||
+				after.DisplayName != document.DisplayName || *after.IMAP != *before.IMAP || *after.SMTP != *before.SMTP ||
+				*after.Readiness != *before.Readiness {
+				t.Fatal("metadata edit changed credential bindings, readiness, or initial sync state")
+			}
+
+			oldSMTP := filepath.Join(paths.Data, "credentials", before.ID+"-"+before.SMTP.CredentialID+".age")
+			exit := 0
+			if !scenario.shared {
+				exit = 1
+				if err := os.Chmod(oldSMTP, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replaced := invoke(nil, []string{private, replacement}, exit, "accounts", "setup", "--account", ref, "--expected-revision", "2",
+				"--unlock-fd", "3", "--smtp-credential-fd", "4", "--json")
+			change := replaced.Data.AccountChange
+			if change == nil || change.Committed == nil || !*change.Committed || change.Revision != 3 || change.Readiness == nil ||
+				change.Readiness.IMAP != before.Readiness.IMAP || change.Readiness.SMTP.State != accounts.LegReady ||
+				!change.Readiness.SMTP.ObservedAt.After(before.Readiness.ObservedAt) {
+				t.Fatal("SMTP replacement failed to preserve the IMAP observation or report the committed revision")
+			}
+			if err := <-peer; err != nil {
+				t.Fatal(err)
+			}
+			after = loadLinuxFixtureProfile(t, paths, before.ID)
+			if after.IMAP.AuthMethod != accounts.AuthOAuth || after.SMTP.AuthMethod != accounts.AuthPassword ||
+				(after.IMAP.CredentialID == before.IMAP.CredentialID) == scenario.shared {
+				t.Fatal("SMTP replacement changed or retained the wrong credential binding")
+			}
+			preserved, err := credentials.Resolve(t.Context(), backend, after, credentials.IMAP, false, false)
+			if err != nil || preserved.Value.OAuth == nil || preserved.Value.OAuth.RefreshToken != grant.RefreshToken {
+				t.Fatal("remaining IMAP grant was not readable from the authenticated vault")
+			}
+			if !scenario.shared {
+				if replaced.Error == nil || replaced.Error.Code != "account_credential_retirement_pending" ||
+					replaced.Error.Guidance.ReplayAllowed || !change.RetirementPending ||
+					!slices.Equal(change.RetirementRevisions, []uint64{2}) || !slices.Equal(after.RetirementRevisions(), []uint64{2}) {
+					t.Fatal("cleanup failure lost the committed effect or durable retirement record")
+				}
+				stale := invoke(nil, nil, 1, "accounts", "setup", "--account", ref, "--expected-revision", "2", "--json")
+				if stale.Error == nil || stale.Error.Code != "account_binding_changed" {
+					t.Fatal("stale mutation replay was accepted")
+				}
+				if err := os.Chmod(oldSMTP, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					retired := invoke(nil, []string{private}, 0, "accounts", "setup", "--account", ref, "--expected-revision", "3",
+						"--retire-credentials", "2", "--unlock-fd", "3", "--json")
+					if retired.Data.AccountChange == nil || retired.Data.AccountChange.Revision != 3 || retired.Data.AccountChange.RetirementPending {
+						t.Fatal("retrying retirement republished the account or retained the cleanup marker")
+					}
+				}
+			}
+			if _, err := os.Stat(oldSMTP); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("obsolete credential was not removed: %v", err)
+			}
+			stored := loadLinuxFixtureProfile(t, paths, before.ID)
+			smtp, err := credentials.Resolve(t.Context(), backend, stored, credentials.SMTP, false, false)
+			if err != nil || smtp.Value.Password != replacement || stored.Revision != 3 {
+				t.Fatal("retirement changed the current binding or password")
+			}
+		})
+	}
+}
+
+func TestLinuxAccountVaultRekeyVerifiesPreviousUnlockAndCopiesOAuth(t *testing.T) {
+	root := t.TempDir()
+	paths, before, grant, private, oldBackend := linuxSetupOAuthVault(t, root, 465, true, false)
+	ref, err := mailref.EncodeAccount(before.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPublic, newPrivate, err := credentials.GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"accounts", "setup", "--account", ref, "--expected-revision", "1", "--rekey-vault",
+		"--vault-mode", "service", "--vault-recipient", newPublic, "--unlock-fd", "3", "--previous-unlock-fd", "4", "--json"}
+	rejected := runLinuxAccountFixtureCLI(t, root, "", nil, []string{newPrivate, newPrivate}, 1, args...)
+	if rejected.Error == nil || rejected.Error.Code != linuxCredentialUnlockRequiredCode ||
+		loadLinuxFixtureProfile(t, paths, before.ID).Revision != 1 {
+		t.Fatal("wrong previous unlock changed the current profile")
+	}
+	previous, err := credentials.Resolve(t.Context(), oldBackend, before, credentials.IMAP, false, false)
+	if err != nil || previous.Revision != 1 || previous.Value.OAuth == nil || previous.Value.OAuth.RefreshToken != grant.RefreshToken {
+		t.Fatal("wrong previous unlock changed the original encrypted record")
+	}
+	result := runLinuxAccountFixtureCLI(t, root, "", nil, []string{newPrivate, private}, 0, args...)
+	after := loadLinuxFixtureProfile(t, paths, before.ID)
+	if result.Data.AccountChange == nil || result.Data.AccountChange.Revision != 2 || result.Data.AccountChange.RetirementPending ||
+		!linuxProfileSharesCredential(after) || *after.Readiness != *before.Readiness || after.IMAP.CredentialID == before.IMAP.CredentialID {
+		t.Fatal("vault rekey did not preserve readiness and replace the encrypted binding")
+	}
+	keys, err := credentials.RecipientKeys(newPrivate, newPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBackend := credentials.NewVault(paths, keys)
+	record, err := credentials.Resolve(t.Context(), newBackend, after, credentials.IMAP, false, false)
+	if err != nil || record.Value.OAuth == nil || record.Value.OAuth.RefreshToken != grant.RefreshToken {
+		t.Fatal("new vault did not contain the old verified grant")
+	}
+	if _, err := credentials.Resolve(t.Context(), oldBackend, before, credentials.IMAP, false, false); !errors.Is(err, credentials.ErrNotFound) {
+		t.Fatalf("old verified grant was not retired: %v", err)
+	}
+}
+
+func TestLinuxAccountVaultRecoveryPublishesFreshCredentialsAndRetainsCleanup(t *testing.T) {
+	const password = "fixture vault recovery password"
+	root := t.TempDir()
+	caPath, certificate := linuxSetupTestCA(t, root)
+	imapPort, imapPeer := linuxSetupMailPeer(t, certificate, 1, func(conn net.Conn) error {
+		return observeLinuxSetupIMAP(conn, password)
+	})
+	smtpPort, smtpPeer := linuxSetupMailPeer(t, certificate, 1, func(conn net.Conn) error {
+		return observeLinuxSetupSMTP(conn, password, false)
+	})
+	paths, before, _, oldPrivate, oldBackend := linuxSetupOAuthVault(t, root, smtpPort, false, false)
+	ref, err := mailref.EncodeAccount(before.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private, err := credentials.GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := loadLinuxSetupDocument(t.Context(), "", before, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document.IMAP.Port = imapPort
+	input, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered := runLinuxAccountFixtureCLI(t, root, caPath, input, []string{private, password}, 1,
+		"accounts", "setup", "--account", ref, "--expected-revision", "1", "--input", "-", "--recover-vault",
+		"--vault-mode", "service", "--vault-recipient", public, "--unlock-fd", "3", "--credential-fd", "4", "--json")
+	change := recovered.Data.AccountChange
+	if recovered.Error == nil || recovered.Error.Code != "account_credential_retirement_pending" ||
+		change == nil || change.Committed == nil || !*change.Committed || change.Revision != 2 || !slices.Equal(change.RetirementRevisions, []uint64{1}) {
+		t.Fatal("explicit recovery failed to report its committed credentials and retained cleanup")
+	}
+	for _, peer := range []<-chan error{imapPeer, smtpPeer} {
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := loadLinuxFixtureProfile(t, paths, before.ID)
+	keys, err := credentials.RecipientKeys(private, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []credentials.Protocol{credentials.IMAP, credentials.SMTP} {
+		if _, err := credentials.Resolve(t.Context(), oldBackend, before, protocol, false, false); err != nil {
+			t.Fatal("recovery removed an old record without authenticating the old vault")
+		}
+		record, err := credentials.Resolve(t.Context(), credentials.NewVault(paths, keys), after, protocol, false, false)
+		if err != nil || record.Value.Password != password {
+			t.Fatal("recovery did not publish verified replacement credentials")
+		}
+	}
+	retired := runLinuxAccountFixtureCLI(t, root, caPath, nil, []string{oldPrivate}, 0, "accounts", "setup",
+		"--account", ref, "--expected-revision", "2", "--retire-credentials", "1", "--unlock-fd", "3", "--json")
+	if retired.Data.AccountChange == nil || retired.Data.AccountChange.RetirementPending || retired.Data.AccountChange.Revision != 2 {
+		t.Fatal("retirement with the recovered old unlock changed the new profile")
+	}
+}
+
+func TestLinuxAccountVaultWrongPassphraseStopsBeforeCredentialInput(t *testing.T) {
+	root := t.TempDir()
+	paths := statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli"), State: filepath.Join(root, "state", "mailcli")}
+	const passphrase = "fixture correct passphrase"
+	const wrong = "fixture wrong passphrase"
+	const password = "fixture existing password"
+	keys, err := credentials.PassphraseKeys(passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+		ID: "11111111-1111-4111-8111-111111111111", Enabled: true, DisplayName: "Interactive vault",
+		PrimarySender: "owner@example.org", SenderAliases: []string{"owner@example.org"}, CredentialBackend: accounts.CredentialVault,
+		SMTP: &accounts.Endpoint{Host: "127.0.0.1", Port: 1, Username: "sender", TLSMode: accounts.TLSImplicit,
+			AuthMethod: accounts.AuthPassword, CredentialID: "original-smtp"},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot, err := credentials.SlotFor(profile, credentials.SMTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := credentials.NewVault(paths, keys)
+	if _, err := backend.Replace(t.Context(), slot, 0, credentials.Value{Password: password}, false); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := errors.Join(reader.Close(), writer.Close()); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	master, terminal := openEditorTestTerminal(t)
+	child := exec.CommandContext(ctx, executable, "-test.run=^TestLinuxAccountCLIProcess$", "--", "accounts", "setup",
+		"--account", ref, "--expected-revision", "1", "--smtp-credential-fd", "3")
+	child.Env = append(os.Environ(), "MAILCLI_TEST_ACCOUNT_CHILD=1", "XDG_CONFIG_HOME="+filepath.Join(root, "config"),
+		"XDG_DATA_HOME="+filepath.Join(root, "data"), "XDG_STATE_HOME="+filepath.Join(root, "state"))
+	child.Stdin, child.ExtraFiles = terminal, []*os.File{reader}
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	var output bytes.Buffer
+	child.Stdout = &output
+	stderr, err := child.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if child.ProcessState == nil {
+			cancel()
+			if err := child.Wait(); err != nil && ctx.Err() == nil {
+				t.Error(err)
+			}
+		}
+	})
+	prompt := make([]byte, len("Vault passphrase: "))
+	if _, err := io.ReadFull(stderr, prompt); err != nil || string(prompt) != "Vault passphrase: " {
+		t.Fatalf("expected only the old vault prompt: %v", err)
+	}
+	if _, err := io.WriteString(master, wrong+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	diagnostics, readErr := io.ReadAll(stderr)
+	waitErr := child.Wait()
+	if readErr != nil || ctx.Err() != nil || child.ProcessState == nil || child.ProcessState.ExitCode() != 1 ||
+		!bytes.Contains(diagnostics, []byte("unlock the configured account credential store")) || output.Len() != 0 {
+		t.Fatalf("wrong passphrase did not stop before reading the replacement credential: %v", waitErr)
+	}
+	for _, secret := range []string{passphrase, wrong, password} {
+		if bytes.Contains(diagnostics, []byte(secret)) {
+			t.Fatal("wrong unlock exposed a protected input")
+		}
+	}
+	record, err := backend.Read(t.Context(), slot, false)
+	if err != nil || record.Revision != 1 || record.Value.Password != password || loadLinuxFixtureProfile(t, paths, profile.ID).Revision != 1 {
+		t.Fatal("wrong vault passphrase changed the old credential or profile")
+	}
+}
+
+func linuxSetupTestCA(t *testing.T, root string) (string, []tls.Certificate) {
+	t.Helper()
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	filename := filepath.Join(root, "test-ca.pem")
+	if err := os.WriteFile(filename, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return filename, server.TLS.Certificates
+}
+
+func linuxSetupOAuthVault(t *testing.T, root string, smtpPort int, shared, legacy bool) (statepaths.Paths, accounts.Account, credentials.OAuthGrant, string, *credentials.Vault) {
+	t.Helper()
+	paths := statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli"), State: filepath.Join(root, "state", "mailcli")}
+	public, private, err := credentials.GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := credentials.RecipientKeys(private, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := mailref.NewUUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	smtpSlot := "original-smtp"
+	if shared {
+		smtpSlot = "original-imap"
+	}
+	observed := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	readiness := &accounts.Readiness{ObservedAt: observed, IMAP: accounts.LegReadiness{State: accounts.LegReady}, SMTP: accounts.LegReadiness{State: accounts.LegReady}}
+	if !legacy {
+		readiness.IMAP.ObservedAt, readiness.SMTP.ObservedAt = observed.Add(-time.Hour), observed
+	}
+	profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+		ID: id, Enabled: true, DisplayName: "Local OAuth fixture", PrimarySender: "owner@example.org", SenderAliases: []string{"owner@example.org"},
+		CredentialBackend: accounts.CredentialVault, Vault: &accounts.VaultSettings{Mode: accounts.VaultService, Recipient: public}, Readiness: readiness,
+		IMAP: &accounts.Endpoint{Host: "127.0.0.1", Port: 1, Username: "reader", TLSMode: accounts.TLSImplicit, AuthMethod: accounts.AuthOAuth, CredentialID: "original-imap"},
+		SMTP: &accounts.Endpoint{Host: "127.0.0.1", Port: smtpPort, Username: "sender", TLSMode: accounts.TLSImplicit, AuthMethod: accounts.AuthOAuth, CredentialID: smtpSlot},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := credentials.NewVault(paths, keys)
+	grant := credentials.OAuthGrant{Provider: "google", ClientID: "fixture.apps.googleusercontent.com", Issuer: "https://accounts.google.com",
+		RefreshToken: "fixture stored rotating grant", Scopes: []string{"https://mail.google.com/"}}
+	for _, protocol := range []credentials.Protocol{credentials.IMAP, credentials.SMTP} {
+		if protocol == credentials.SMTP && shared {
+			continue
+		}
+		slot, err := credentials.SlotFor(profile, protocol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := backend.Replace(t.Context(), slot, 0, credentials.Value{OAuth: &grant}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return paths, profile, grant, private, backend
+}
+
+func loadLinuxFixtureProfile(t *testing.T, paths statepaths.Paths, id string) accounts.Account {
+	t.Helper()
+	catalog, err := accounts.NewStore(paths).Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return profile
 }
 
 func runLinuxAccountFixtureCLI(t *testing.T, root, caPath string, input []byte, secrets []string, exit int, args ...string) envelope {

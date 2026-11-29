@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"mailcli/internal/accounts"
 	"mailcli/internal/credentials"
@@ -86,11 +87,11 @@ func runPlatformSendSetup(ctx context.Context, _ *mail.Service, args []string, s
 	}
 	if username != "" {
 		document.SMTP.Username = username
-		if document.IMAP != nil && document.SharedCredential {
+		if before.ID == "" && document.IMAP != nil && document.SharedCredential {
 			document.IMAP.Username = username
 		}
 	}
-	if !document.SharedCredential && document.IMAP != nil {
+	if before.ID != "" && document.IMAP != nil {
 		secretInput.smtp, secretInput.shared = secretInput.shared, -1
 	}
 	outcome, err := configureLinuxAccount(ctx, paths, before, document, linuxSetupOptions{
@@ -125,6 +126,11 @@ func forgetLinuxSMTPCredential(ctx context.Context, paths statepaths.Paths, befo
 	if err != nil {
 		return linuxSetupOutcome{}, err
 	}
+	if usesLinuxPassphraseVault(before) {
+		if err := verifyLinuxSetupSource(ctx, backend, before, interactive, false); err != nil {
+			return linuxSetupOutcome{}, err
+		}
+	}
 	candidate := before
 	newSMTP, err := mailref.NewUUID()
 	if err != nil {
@@ -133,19 +139,17 @@ func forgetLinuxSMTPCredential(ctx context.Context, paths statepaths.Paths, befo
 	smtp := *before.SMTP
 	smtp.CredentialID = newSMTP
 	candidate.SMTP = &smtp
-	if candidate.Readiness != nil {
-		readiness := *candidate.Readiness
-		readiness.SMTP = accounts.LegReadiness{State: accounts.LegAuthRequired, Code: "account_credential_missing"}
-		candidate.Readiness = &readiness
+	observed := time.Now().UTC()
+	readiness := accounts.Readiness{ObservedAt: observed, IMAP: unobservedLinuxLeg(candidate.IMAP)}
+	if before.Readiness != nil {
+		readiness.IMAP = before.Readiness.IMAP
 	}
+	readiness.SMTP = accounts.LegReadiness{State: accounts.LegAuthRequired, Code: "account_credential_missing", ObservedAt: observed}
+	candidate.Readiness = &readiness
 	var writes []linuxCredentialWrite
 	if linuxProfileSharesCredential(before) {
 		// The old payload authorizes both legs. Move the retained value to an
 		// IMAP-only slot before removing SMTP's reference to that payload.
-		record, err := credentials.Resolve(ctx, backend, before, credentials.IMAP, false, interactive)
-		if err != nil {
-			return linuxSetupOutcome{}, err
-		}
 		imap := *before.IMAP
 		imap.CredentialID, err = mailref.NewUUID()
 		if err != nil {
@@ -156,12 +160,13 @@ func forgetLinuxSMTPCredential(ctx context.Context, paths statepaths.Paths, befo
 		if err != nil {
 			return linuxSetupOutcome{}, err
 		}
-		writes = []linuxCredentialWrite{{slot: slot, value: record.Value}}
+		writes = []linuxCredentialWrite{{slot: slot, copyFrom: credentials.IMAP}}
 	}
-	saved, err := publishLinuxAccount(ctx, accounts.NewStore(paths), candidate, before.Revision, backend, writes, interactive)
-	if err != nil {
+	saved, err := publishLinuxAccount(ctx, paths, before, candidate, backend, backend, writes, interactive)
+	if saved.ID == "" {
 		return linuxSetupOutcome{}, err
 	}
-	return linuxSetupOutcome{profile: saved, committed: true,
-		retirement: retireLinuxCredentialSlots(ctx, backend, before, saved, interactive)}, nil
+	outcome := linuxSetupOutcome{profile: saved, committed: true}
+	outcome.retirement = completeLinuxRetirement(ctx, paths, &outcome.profile, before.Revision, backend, interactive)
+	return outcome, err
 }

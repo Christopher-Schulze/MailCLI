@@ -262,7 +262,8 @@ func (builder *outputSchemaBuilder) structFields(value reflect.Type) ([]outputNo
 			continue
 		}
 		fieldType := outputFieldType(value, name, field.Type)
-		node, err := builder.node(fieldType, name, !strings.Contains(options, "omitempty"))
+		optional := strings.Contains(options, "omitempty") || strings.Contains(options, "omitzero")
+		node, err := builder.node(fieldType, name, !optional)
 		if err != nil {
 			return nil, err
 		}

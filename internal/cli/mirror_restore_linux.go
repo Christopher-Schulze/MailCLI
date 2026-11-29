@@ -49,7 +49,7 @@ func platformResumeRestoredAccount(ctx context.Context, paths statepaths.Paths, 
 		if err != nil {
 			return linuxAccountFailure(err)
 		}
-		readiness := accounts.Readiness{IMAP: existingOAuthLeg(profile.IMAP), SMTP: existingOAuthLeg(profile.SMTP)}
+		readiness := accounts.Readiness{IMAP: unobservedLinuxLeg(profile.IMAP), SMTP: unobservedLinuxLeg(profile.SMTP)}
 		var imapErr, smtpErr error
 		if profile.IMAP != nil {
 			config, err := linuxMirrorIMAPConfig(probe, paths, profile, backend, interactive)
@@ -61,6 +61,7 @@ func platformResumeRestoredAccount(ctx context.Context, paths statepaths.Paths, 
 				}
 			}
 			readiness.IMAP, imapErr = linuxTransportReadiness(err), err
+			readiness.ObservedAt = readiness.IMAP.ObservedAt
 		}
 		if profile.SMTP != nil {
 			config, err := linuxSubmissionConfig(probe, paths, profile, backend, interactive)
@@ -68,8 +69,8 @@ func platformResumeRestoredAccount(ctx context.Context, paths statepaths.Paths, 
 				err = smtpclient.New().Probe(probe, config)
 			}
 			readiness.SMTP, smtpErr = linuxTransportReadiness(err), err
+			readiness.ObservedAt = readiness.SMTP.ObservedAt
 		}
-		readiness.ObservedAt = time.Now().UTC()
 		outcome.profile = profile
 		outcome.profile.Readiness = &readiness
 		if err := errors.Join(imapErr, smtpErr); err != nil {
