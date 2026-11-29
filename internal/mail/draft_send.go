@@ -749,7 +749,8 @@ func (s *Service) completeSentMirror(ctx context.Context, lease *draftLease, roo
 
 func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root, ref string, draft Draft,
 	attempt SendAttempt, sentConfig transport.ImapConfig, reconciled bool) (result SendResult, resultErr error) {
-	result = resultForReconcile(ref, attempt)
+	defer func() { result.Reconciled = reconciled }()
+	result = resultForAttempt(ref, attempt, true)
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
@@ -837,7 +838,10 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 		}
 		return result, mirrorPendingError(err)
 	}
-	if imap != nil {
+	owned := appendEvidence.Appended && appendEvidence.AppendUID && appendEvidence.UID != 0 &&
+		sentConfig.SentMailbox != "" && appendEvidence.Mailbox == sentConfig.SentMailbox &&
+		appendEvidence.UIDValidity != 0 && appendEvidence.UIDValidity == sentConfig.SentUIDValidity
+	if imap != nil && !owned {
 		uid, uidValidity, matchCount, searchErr := imap.SearchUID(
 			ctx,
 			sentConfig,

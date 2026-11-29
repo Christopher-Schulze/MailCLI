@@ -12,6 +12,10 @@ import (
 const ownedProcessPollInterval = 10 * time.Millisecond
 
 func runOwnedProcess(command *exec.Cmd, cancellationGrace time.Duration) error {
+	return runOwnedProcessWithWait(command, cancellationGrace, command.Wait)
+}
+
+func runOwnedProcessWithWait(command *exec.Cmd, cancellationGrace time.Duration, wait func() error) error {
 	if cancellationGrace <= 0 {
 		return errors.New("owned process cancellation grace must be positive")
 	}
@@ -33,7 +37,7 @@ func runOwnedProcess(command *exec.Cmd, cancellationGrace time.Duration) error {
 		return err
 	}
 	groupID := command.Process.Pid
-	waitErr := command.Wait()
+	waitErr := wait()
 	cleanupErr := stopOwnedProcessGroup(groupID, cancellationGrace)
 	return errors.Join(waitErr, cleanupErr)
 }

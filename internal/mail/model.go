@@ -286,6 +286,7 @@ type Draft struct {
 	ExpectedAttachmentCount       *int                     `json:"-"`
 	ExpectedBody                  *string                  `json:"-"`
 	restoreEpoch                  string
+	adoptedPlainAlternative       bool
 }
 
 type SavedDraft struct {
@@ -956,6 +957,8 @@ type Message struct {
 	BCC             []Recipient          `json:"bcc"`
 	Headers         string               `json:"headers"`
 	Content         string               `json:"content"`
+	DraftHTML       string               `json:"-"`
+	DraftPlain      *string              `json:"-"`
 	ContentSource   string               `json:"content_source"`
 	ContentComplete bool                 `json:"content_complete"`
 	MissingParts    []string             `json:"missing_parts"`

@@ -23,6 +23,7 @@ static int mailcli_restore_editor_terminal(int fd, int group, void *attributes) 
 import "C"
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -32,6 +33,10 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func waitDraftEditor(_ context.Context, process *exec.Cmd, _ func() error) error {
+	return process.Wait()
+}
 
 func prepareDraftEditorTerminal(process *exec.Cmd) (func() error, error) {
 	input, ok := process.Stdin.(*os.File)

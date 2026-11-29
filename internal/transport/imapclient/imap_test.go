@@ -376,7 +376,7 @@ func TestDoAppendSetsSizeAwareTransferDeadline(t *testing.T) {
 	}()
 
 	started := time.Now()
-	if err := (&Client{}).doAppend(
+	if _, err := (&Client{}).doAppend(
 		context.Background(), sess, "A001", "Sent", bytes.NewReader(message), int64(len(message)),
 	); err != nil {
 		t.Fatalf("doAppend() error = %v", err)

@@ -550,7 +550,10 @@ func writeComposerHeaders(buffer *bytes.Buffer, draft Draft, messageID, contentT
 			return &ComposerError{Message: "validate thread headers", Err: err}
 		}
 	}
-	headers := []struct{ name, value string }{{"From", from}, {"To", to}}
+	headers := []struct{ name, value string }{{"From", from}}
+	if len(draft.To) > 0 {
+		headers = append(headers, struct{ name, value string }{"To", to})
+	}
 	if len(draft.CC) > 0 {
 		headers = append(headers, struct{ name, value string }{"Cc", cc})
 	}

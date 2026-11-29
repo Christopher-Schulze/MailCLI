@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
@@ -25,13 +26,15 @@ var markdownLegacy = goldmark.New()
 // A draft that matches none keeps the current result or rendering error.
 func matchStoredDraftRendering(draft *Draft, observer draftContentObserver) (preparedDraftContent, error) {
 	prepared, err := prepareDraftContentWithObserver(context.Background(), draft.BodyFormat, draft.BodySource, observer)
-	if err == nil && prepared.Plain == draft.Body && prepared.HTML == draft.BodyHTML {
+	if err == nil && prepared.HTML == draft.BodyHTML && (prepared.Plain == draft.Body || draft.adoptedPlainAlternative) {
+		prepared.Plain = draft.Body
 		return prepared, nil
 	}
 	for _, generation := range []draftRenderingGeneration{caseFoldedLinkDraftRendering, singleBreakDraftRendering} {
 		ctx := withDraftRendering(context.Background(), generation)
 		legacy, legacyErr := prepareDraftContentWithObserver(ctx, draft.BodyFormat, draft.BodySource, nil)
-		if legacyErr == nil && legacy.Plain == draft.Body && legacy.HTML == draft.BodyHTML {
+		if legacyErr == nil && legacy.HTML == draft.BodyHTML && (legacy.Plain == draft.Body || draft.adoptedPlainAlternative) {
+			legacy.Plain = draft.Body
 			return legacy, nil
 		}
 	}
@@ -95,6 +98,9 @@ func validateStoredDraftContentWithObserver(draft *Draft, observer draftContentO
 	if draft == nil {
 		return validationError("stored draft is missing")
 	}
+	if draft.adoptedPlainAlternative && (draft.BodyFormat != DraftBodyHTML || !utf8.ValidString(draft.Body)) {
+		return validationError("stored draft has an invalid adopted plain alternative")
+	}
 	switch draft.BodyFormat {
 	case DraftBodyPlain:
 		if draft.BodySource != "" || draft.BodyHTML != "" || len(draft.ContentDiagnostics) > 0 {
@@ -133,6 +139,9 @@ func validateStoredDraftContentWithObserver(draft *Draft, observer draftContentO
 func validateStoredDraftContentStructuralWithObserver(draft *Draft, observer draftContentObserver) error {
 	if draft == nil {
 		return validationError("stored draft is missing")
+	}
+	if draft.adoptedPlainAlternative && (draft.BodyFormat != DraftBodyHTML || !utf8.ValidString(draft.Body)) {
+		return validationError("stored draft has an invalid adopted plain alternative")
 	}
 	switch draft.BodyFormat {
 	case DraftBodyPlain:

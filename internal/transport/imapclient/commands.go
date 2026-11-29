@@ -103,35 +103,35 @@ func (c *Client) doSearch(ctx context.Context, sess *session, tag, messageID str
 	return len(identities), err
 }
 
-func (c *Client) doAppend(ctx context.Context, sess *session, tag, mbox string, msg io.Reader, size int64) error {
+func (c *Client) doAppend(ctx context.Context, sess *session, tag, mbox string, msg io.Reader, size int64) (string, error) {
 	if err := c.setDeadline(ctx, sess); err != nil {
-		return wrapIOError(ctx, err, transport.CodeIMAPTimeout, "IMAP APPEND deadline")
+		return "", wrapIOError(ctx, err, transport.CodeIMAPTimeout, "IMAP APPEND deadline")
 	}
 	quotedMailbox, err := safeQuoteIMAP(mbox)
 	if err != nil {
-		return err
+		return "", err
 	}
 	cmd := tag + " APPEND " + quotedMailbox + " (" + flagSeen + ") {" + strconv.FormatInt(size, 10) + "}"
 	if err := c.writeLine(sess, cmd); err != nil {
-		return wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND write")
+		return "", wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND write")
 	}
 
 	if err := c.readAppendContinuation(ctx, sess, tag); err != nil {
-		return err
+		return "", err
 	}
 
 	if err := c.setTransferDeadline(ctx, sess, size); err != nil {
 		sess.dirty = true
-		return appendOutcomeIncomplete(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND transfer deadline"))
+		return "", appendOutcomeIncomplete(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND transfer deadline"))
 	}
 	written, err := io.Copy(sess.bw, &io.LimitedReader{R: msg, N: size})
 	if err != nil {
 		sess.dirty = true
-		return appendOutcomeIncomplete(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND literal write"))
+		return "", appendOutcomeIncomplete(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND literal write"))
 	}
 	if size >= 0 && written != size {
 		sess.dirty = true
-		return appendOutcomeIncomplete(&transport.TransportError{
+		return "", appendOutcomeIncomplete(&transport.TransportError{
 			Code:    transport.CodeIMAPAppendFailed,
 			Message: fmt.Sprintf("message source ended after %d of %d bytes", written, size),
 		})
@@ -139,7 +139,7 @@ func (c *Client) doAppend(ctx context.Context, sess *session, tag, mbox string, 
 	extraRead, extraErr := io.CopyN(io.Discard, msg, 1)
 	if extraRead > 0 {
 		sess.dirty = true
-		return appendOutcomeIncomplete(&transport.TransportError{
+		return "", appendOutcomeIncomplete(&transport.TransportError{
 			Code:    transport.CodeIMAPAppendFailed,
 			Message: "message source exceeds declared APPEND literal size",
 			Err:     extraErr,
@@ -150,30 +150,30 @@ func (c *Client) doAppend(ctx context.Context, sess *session, tag, mbox string, 
 		if extraErr == nil {
 			extraErr = io.ErrNoProgress
 		}
-		return appendOutcomeIncomplete(wrapIOError(ctx, extraErr, transport.CodeIMAPAppendFailed, "IMAP APPEND source length check"))
+		return "", appendOutcomeIncomplete(wrapIOError(ctx, extraErr, transport.CodeIMAPAppendFailed, "IMAP APPEND source length check"))
 	}
 	if err := sess.bw.Flush(); err != nil {
 		sess.dirty = true
-		return appendOutcomeIncomplete(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND literal flush"))
+		return "", appendOutcomeIncomplete(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND literal flush"))
 	}
 	if err := c.writeLine(sess, ""); err != nil {
 		sess.dirty = true
-		return appendOutcomeUnknown(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND literal CRLF"))
+		return "", appendOutcomeUnknown(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND literal CRLF"))
 	}
 
 	if err := c.setDeadline(ctx, sess); err != nil {
 		sess.dirty = true
-		return appendOutcomeUnknown(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND final reply deadline"))
+		return "", appendOutcomeUnknown(wrapIOError(ctx, err, transport.CodeIMAPAppendFailed, "IMAP APPEND final reply deadline"))
 	}
 	status, responseText, err := c.readFinal(ctx, sess, tag, "APPEND", transport.CodeIMAPAppendFailed)
 	if err != nil {
 		sess.dirty = true
-		return appendOutcomeUnknown(err)
+		return "", appendOutcomeUnknown(err)
 	}
 	if status == "OK" {
-		return nil
+		return responseText, nil
 	}
-	return taggedCommandRejection("APPEND", status, responseText)
+	return "", taggedCommandRejection("APPEND", status, responseText)
 }
 
 const maxAppendContinuationLines = 100

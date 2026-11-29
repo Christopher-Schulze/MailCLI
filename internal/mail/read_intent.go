@@ -35,6 +35,7 @@ const (
 	MessageReadIntentIndex       MessageReadIntent = "index"
 	MessageReadIntentHeaders     MessageReadIntent = "headers"
 	MessageReadIntentAttachments MessageReadIntent = "attachments"
+	MessageReadIntentAdoption    MessageReadIntent = "draft_adoption"
 )
 
 // MessageReadGateway is an optional Gateway extension for callers that can
@@ -76,7 +77,7 @@ func (s *Service) OpenDraftWithIntent(ctx context.Context, ref string, intent Me
 	switch intent {
 	case MessageReadIntentFull:
 		return s.reads.OpenDraft(ctx, ref)
-	case MessageReadIntentIndex, MessageReadIntentHeaders, MessageReadIntentAttachments:
+	case MessageReadIntentIndex, MessageReadIntentHeaders, MessageReadIntentAttachments, MessageReadIntentAdoption:
 		if reader, ok := s.reads.(interface {
 			OpenDraftWithIntent(context.Context, string, MessageReadIntent) (Message, error)
 		}); ok {

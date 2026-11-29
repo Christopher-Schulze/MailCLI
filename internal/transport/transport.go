@@ -50,6 +50,7 @@ type AppendEvidence struct {
 	MatchCount  int    // Message-ID matches proven by the mirror search; zero means not checked
 	UIDValidity uint32 // SELECT-time UIDVALIDITY of the verified Sent message
 	UID         uint32 // UID of the verified Sent message
+	AppendUID   bool   // the tagged APPENDUID directly binds the submitted literal to this live UID and generation
 }
 
 // MailboxEncoding identifies the character encoding negotiated for mailbox

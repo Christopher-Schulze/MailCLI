@@ -764,6 +764,8 @@ type linuxMirrorFixture struct {
 
 type mirrorFixtureSending struct {
 	appends         int
+	searches        int
+	appendUID       string
 	failAppend      bool
 	loseAppend      bool
 	beforeAppendAck func() error
@@ -973,6 +975,7 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			trash := fixture.mutations != nil
 			duplicateTrash := trash && fixture.mutations.duplicate
 			drafts := fixture.boxes["Drafts"] != nil
+			alternateDrafts := fixture.boxes["AlternateDrafts"] != nil
 			sent := "Sent"
 			if trash && fixture.mutations.sentName != "" {
 				sent = fixture.mutations.sentName
@@ -1006,6 +1009,9 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			}
 			if err == nil && drafts {
 				_, err = fmt.Fprint(writer, "* LIST (\\Drafts) \"/\" \"Drafts\"\r\n")
+			}
+			if err == nil && alternateDrafts {
+				_, err = fmt.Fprint(writer, "* LIST (\\Drafts) \"/\" \"AlternateDrafts\"\r\n")
 			}
 		case "ENABLE":
 			if args != "QRESYNC" || !fixture.qresync {
@@ -1045,10 +1051,10 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 		case "SEARCH":
 			err = fixture.writeSentSearch(writer, selected, args, false)
 		case "APPEND":
-			err = fixture.acceptSentAppend(reader, writer, tag, args)
-			if errors.Is(err, errFixtureAppendRefused) {
-				continue
+			if err := fixture.acceptSentAppend(reader, writer, tag, args); err != nil {
+				return err
 			}
+			continue
 		case "UID":
 			if query, found := strings.CutPrefix(args, "SEARCH HEADER "); found {
 				err = fixture.writeSentSearch(writer, selected, "HEADER "+query, true)
@@ -1418,6 +1424,9 @@ func fixtureMirrorFlags(item mirrorFixtureMessage) string {
 func (fixture *linuxMirrorFixture) writeSentSearch(writer *bufio.Writer, mailbox, query string, uidMode bool) error {
 	fixture.mu.Lock()
 	supportsSending := fixture.sending != nil
+	if supportsSending {
+		fixture.sending.searches++
+	}
 	fixture.mu.Unlock()
 	argument, ok := strings.CutPrefix(query, "HEADER Message-ID ")
 	id, err := strconv.Unquote(argument)
@@ -1445,15 +1454,15 @@ func (fixture *linuxMirrorFixture) writeSentSearch(writer *bufio.Writer, mailbox
 	return err
 }
 
-var errFixtureAppendRefused = errors.New("fixture refused APPEND before continuation")
-
 func (fixture *linuxMirrorFixture) acceptSentAppend(reader *bufio.Reader, writer *bufio.Writer, tag, args string) error {
 	fixture.mu.Lock()
 	sending := fixture.sending
 	var refuse, lose bool
+	var appendUID string
 	var afterAppend func() error
 	if sending != nil {
 		refuse, lose = sending.failAppend, sending.loseAppend
+		appendUID = sending.appendUID
 		sending.failAppend, sending.loseAppend = false, false
 		afterAppend, sending.beforeAppendAck = sending.beforeAppendAck, nil
 	}
@@ -1465,14 +1474,10 @@ func (fixture *linuxMirrorFixture) acceptSentAppend(reader *bufio.Reader, writer
 		return errors.New("unexpected Sent APPEND arguments")
 	}
 	if refuse {
-		_, err := fmt.Fprintf(writer, "%s NO [TRYCREATE] fixture refused before the literal\r\n", tag)
-		if err == nil {
-			err = writer.Flush()
-		}
-		if err != nil {
+		if _, err := fmt.Fprintf(writer, "%s NO [TRYCREATE] fixture refused before the literal\r\n", tag); err != nil {
 			return err
 		}
-		return errFixtureAppendRefused
+		return writer.Flush()
 	}
 	if _, err := fmt.Fprint(writer, "+ send literal\r\n"); err != nil {
 		return err
@@ -1498,7 +1503,14 @@ func (fixture *linuxMirrorFixture) acceptSentAppend(reader *bufio.Reader, writer
 	if lose {
 		return io.EOF
 	}
-	return nil
+	code := ""
+	if appendUID != "" {
+		code = "[APPENDUID " + appendUID + "] "
+	}
+	if _, err := fmt.Fprintf(writer, "%s OK %sdone\r\n", tag, code); err != nil {
+		return err
+	}
+	return writer.Flush()
 }
 
 func (fixture *linuxMirrorFixture) fileSentMessage(raw string, appended bool) error {

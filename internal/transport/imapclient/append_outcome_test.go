@@ -128,7 +128,7 @@ func TestDoAppendSurfacesFinalTaggedRejection(t *testing.T) {
 	}()
 	defer func() { _ = clientConn.Close() }()
 
-	err := (&Client{}).doAppend(context.Background(), sess, "A001", "Sent", strings.NewReader("x"), 1)
+	_, err := (&Client{}).doAppend(context.Background(), sess, "A001", "Sent", strings.NewReader("x"), 1)
 	if err == nil || transport.ErrorCode(err) != transport.CodeIMAPQuotaExceeded {
 		t.Fatalf("final APPEND rejection = %v, want %s", err, transport.CodeIMAPQuotaExceeded)
 	}
@@ -262,7 +262,7 @@ func TestDoAppendDistinguishesPreTerminatorFailures(t *testing.T) {
 				},
 			}
 			peerResult := startAppendOutcomePeer(serverConn, test.peerReadBytes)
-			gotErr := (&Client{}).doAppend(context.Background(), sess, "A001", "Sent", test.reader, test.size)
+			_, gotErr := (&Client{}).doAppend(context.Background(), sess, "A001", "Sent", test.reader, test.size)
 			_ = clientWire.Close()
 			peer := <-peerResult
 			if peer.err != nil {

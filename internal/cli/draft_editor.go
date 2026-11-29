@@ -50,7 +50,9 @@ func runDraftEditor(ctx context.Context, process *exec.Cmd, streams draftEditorS
 	if err != nil {
 		return &commandError{code: "editor_terminal_unavailable", message: err.Error()}
 	}
-	runErr := runOwnedProcess(process, 2*time.Second)
+	runErr := runOwnedProcessWithWait(process, 2*time.Second, func() error {
+		return waitDraftEditor(ctx, process, restore)
+	})
 	if restore != nil {
 		runErr = errors.Join(runErr, restore())
 	}

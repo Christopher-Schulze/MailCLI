@@ -186,6 +186,64 @@ func TestLinuxMirrorSendDefersAcceptedCopyWhileSyncOwnsAccount(t *testing.T) {
 	}
 }
 
+func TestLinuxMirrorUsesOwnedAppendUIDAndKeepsBccPrivate(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		appendUID string
+		exit      int
+	}{
+		{name: "current generation", appendUID: "26 1"},
+		{name: "wrong generation", appendUID: "27 1", exit: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, imap, smtp, account, run := newLinuxReviewedSendFixture(t)
+			imap.mu.Lock()
+			imap.sending.appendUID = test.appendUID
+			imap.mu.Unlock()
+			draft := createLinuxReviewedFixtureDraft(t, run, mail.DraftInput{AccountRef: account, From: "reader@example.invalid",
+				Subject: "Blind envelope only", Body: "Reviewed text.", BCC: []mail.Recipient{{Address: "private@example.invalid"}}})
+			sent := run(test.exit, nil, "drafts", "send", draft.Ref, "--expected-revision", draft.Revision, "--confirm")
+			result := sent.Data.SendResult
+			if result == nil || !result.SubmissionAccepted || result.Reconciled {
+				t.Fatalf("direct send lost its own phase or SMTP acceptance: %+v", result)
+			}
+			imap.mu.Lock()
+			searches, appends, reads := imap.sending.searches, imap.sending.appends, imap.bodies
+			imap.mu.Unlock()
+			if searches != 2 || appends != 1 || reads != 0 {
+				t.Fatalf("the tagged APPENDUID did not bound mailbox I/O: searches=%d appends=%d raw_reads=%d", searches, appends, reads)
+			}
+			if test.exit == 0 {
+				assertFixtureSentResult(t, result, draft.Revision, true, true)
+			} else {
+				assertFixtureSendCode(t, sent, transport.CodeIMAPAppendOutcomeUnknown)
+				if result.SentCopyObserved || !result.DraftRetained {
+					t.Fatalf("wrong-generation evidence incorrectly settled the copy: %+v", result)
+				}
+			}
+			data, deliveries := smtp.snapshot()
+			if data != 1 || len(deliveries) != 1 || !slices.Equal(deliveries[0].recipients, []string{"private@example.invalid"}) {
+				t.Fatalf("incorrect Bcc-only SMTP envelope: %d messages", data)
+			}
+			raw := deliveries[0].rfc822
+			header, _, _ := parseLinuxFixtureMIME(t, raw)
+			if _, found := header["To"]; found || header.Get("Bcc") != "" || strings.Contains(raw, "private@example.invalid") {
+				t.Fatal("blind recipient or an empty To header escaped into the message")
+			}
+			resolved := run(0, nil, "drafts", "reconcile", draft.Ref).Data.SendResult
+			if resolved == nil || !resolved.Reconciled || !resolved.SentCopyObserved || resolved.AttemptID != result.AttemptID {
+				t.Fatalf("reconcile did not report the retained attempt: %+v", resolved)
+			}
+			if data, _ := smtp.snapshot(); data != 1 || len(imap.snapshot("Sent").messages) != 1 {
+				t.Fatal("reconciliation duplicated the Sent copy or the SMTP submission")
+			}
+			if test.exit != 0 && imap.rawReadCount() != 1 {
+				t.Fatal("ambiguous APPEND recovery did not verify the full MIME identity")
+			}
+		})
+	}
+}
+
 func TestLinuxMirrorSendRecoveryDoesNotReplaySMTPOrAppend(t *testing.T) {
 	root, imap, smtp, account, run := newLinuxReviewedSendFixture(t)
 	input := mail.DraftInput{AccountRef: account, From: "reader@example.invalid", Subject: "recovery",
@@ -381,13 +439,17 @@ func TestLinuxMirrorReceiptFailureRetainsCompletedEffects(t *testing.T) {
 }
 
 func TestLinuxMirrorAdoptsDraftsAndSendsThreadedReplies(t *testing.T) {
-	_, imap, smtp, account, run := newLinuxReviewedSendFixture(t)
+	root, imap, smtp, account, run := newLinuxReviewedSendFixture(t)
 	parentHeader := "From: source@example.invalid\r\nTo: reader@example.invalid\r\nCc: other@example.invalid\r\n" +
 		"Subject: Existing thread\r\nMessage-ID: <fixture-parent@example.invalid>\r\nReferences: <fixture-root@example.invalid>\r\n\r\n"
 	draftHeader := "From: reader@example.invalid\r\nTo: to@example.invalid\r\nSubject: Remote draft\r\n" +
 		"Message-ID: <fixture-draft@example.invalid>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=draft\r\n\r\n"
 	attachment := []byte{0x10, 0, 0x42, 0x88, 0xff}
-	draftRaw := draftHeader + "--draft\r\nContent-Type: text/plain\r\n\r\nRemote draft body.\r\n--draft\r\n" +
+	const originalPlain = "Alternative wording reserved for plain text."
+	const originalHTML = "<p>Remote <strong>rich draft</strong>.</p>"
+	draftRaw := draftHeader + "--draft\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n" +
+		"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + originalPlain +
+		"\r\n--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + originalHTML + "\r\n--alt--\r\n--draft\r\n" +
 		"Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=keep.bin\r\n" +
 		"Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(attachment) + "\r\n--draft--\r\n"
 	incomplete := strings.Replace(draftHeader, "fixture-draft@", "fixture-incomplete@", 1)
@@ -431,11 +493,44 @@ func TestLinuxMirrorAdoptsDraftsAndSendsThreadedReplies(t *testing.T) {
 	if opened == nil || !opened.ContentComplete || len(opened.Attachments) != 1 {
 		t.Fatalf("offline draft open lost its real source: %+v", opened)
 	}
+	imap.mu.Lock()
+	imap.boxes["AlternateDrafts"] = &mirrorFixtureBox{validity: 103, next: 1, modseq: 51}
+	imap.mu.Unlock()
+	run(0, nil, "sync", "--account", account)
+	ambiguous := run(2, nil, "drafts", "adopt", drafts[1], "--offline", "--view", "full")
+	assertFixtureSendCode(t, ambiguous, "invalid_reference")
+	if ambiguous.Data.Draft != nil || !strings.Contains(ambiguous.Error.Message, "multiple mailboxes") {
+		t.Fatal("an ambiguous Drafts role produced a local draft")
+	}
+	if got := run(0, nil, "drafts", "list").Data.Drafts; got == nil || len(*got) != 0 {
+		t.Fatal("ambiguous adoption changed local drafts")
+	}
+	profiles := accounts.NewStore(statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli")})
+	catalog, err := profiles.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(identity.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.MailboxPolicy.Roles.Drafts = "Drafts"
+	if _, err := profiles.Upsert(t.Context(), profile, profile.Revision); err != nil {
+		t.Fatal(err)
+	}
 	adopted := run(0, nil, "drafts", "adopt", drafts[1], "--offline", "--view", "full").Data.Draft
 	if adopted == nil || adopted.AccountRef != account || len(adopted.Attachments) != 1 ||
+		adopted.Body != originalPlain || adopted.BodyFormat != mail.DraftBodyHTML ||
+		adopted.BodySource != originalHTML || !strings.Contains(adopted.BodyHTML, "<strong>rich draft</strong>") ||
 		adopted.Attachments[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256(attachment)) ||
 		imap.snapshot("Drafts").messages[0].source != draftRaw {
 		t.Fatalf("draft adoption lost its account, attachment hash or remote original: %+v", adopted)
+	}
+	updated := run(0, []byte(`{"subject":"Updated adopted draft"}`), "drafts", "update", adopted.Ref,
+		"--expected-revision", adopted.Revision, "--input", "-", "--view", "full").Data.Draft
+	if updated == nil || updated.Revision == adopted.Revision || updated.Body != originalPlain ||
+		updated.BodyHTML != adopted.BodyHTML || len(updated.Attachments) != 1 || updated.Attachments[0].SHA256 != adopted.Attachments[0].SHA256 {
+		t.Fatalf("a subject-only edit changed independent MIME alternatives or attachment evidence: %+v", updated)
 	}
 	refused := run(1, nil, "drafts", "adopt", drafts[2], "--offline", "--view", "full")
 	if refused.OK || refused.Data.Draft != nil {

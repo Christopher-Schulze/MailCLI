@@ -173,10 +173,15 @@ func parseMIMEEntity(
 	}
 	rank := mimeTextPlain
 	var text string
+	var draftHTML string
+	var draftPlain *string
 	if !utf8.Valid(body) {
 		markMissingPart(document, "mime-decoding")
 	}
 	if mediaType == "text/html" {
+		if document.retainDraftHTML && !truncated && err == nil && partErr == nil && utf8.Valid(body) {
+			draftHTML = string(body)
+		}
 		maximumOutput := int64(len(body)) + document.budget.remainingTextBytes()
 		var conversionErr error
 		text, conversionErr = mail.HTMLToPlainTextContext(document.ctx, body, int(maximumOutput))
@@ -201,8 +206,15 @@ func parseMIMEEntity(
 		} else {
 			text = string(bytes.TrimSpace(body))
 		}
+		if document.retainDraftHTML && !truncated && err == nil && partErr == nil && utf8.Valid(body) {
+			plain := text
+			if !strings.EqualFold(parameters["format"], "flowed") {
+				plain = string(body)
+			}
+			draftPlain = &plain
+		}
 	}
-	if text == "" {
+	if text == "" && draftHTML == "" && draftPlain == nil {
 		return mimeTextRepresentation{}, err
 	}
 	if budgetErr := mimeBudgetError(document, err); budgetErr != nil {
@@ -221,7 +233,7 @@ func parseMIMEEntity(
 	if !document.retainBodyText {
 		return mimeTextRepresentation{}, err
 	}
-	return mimeTextRepresentation{Text: text, Rank: rank}, err
+	return mimeTextRepresentation{Text: text, Rank: rank, DraftHTML: draftHTML, DraftPlain: draftPlain}, err
 }
 
 func parseMIMEMultipart(
@@ -280,23 +292,55 @@ func parseMIMEMultipart(
 			return combineMIMEText(mediaType, children), childErr
 		}
 	}
+	if document.retainDraftHTML && mediaType != "multipart/alternative" {
+		bodyParts, htmlParts := 0, 0
+		for _, child := range children {
+			if child.Text != "" || child.DraftHTML != "" || child.DraftPlain != nil {
+				bodyParts++
+			}
+			if child.DraftHTML != "" {
+				htmlParts++
+			}
+		}
+		if bodyParts > 1 && htmlParts > 0 {
+			markMissingPart(document, "ambiguous-draft-alternatives")
+		}
+	}
 	return combineMIMEText(mediaType, children), nil
 }
 
 func combineMIMEText(mediaType string, children []mimeTextRepresentation) mimeTextRepresentation {
 	if mediaType == "multipart/alternative" {
 		var selected mimeTextRepresentation
+		var draftHTML string
+		var draftPlain *string
 		for _, child := range children {
 			if child.Text != "" && child.Rank >= selected.Rank {
 				selected = child
 			}
+			if child.DraftHTML != "" {
+				draftHTML = child.DraftHTML
+			}
+			if child.DraftPlain != nil {
+				draftPlain = child.DraftPlain
+			}
 		}
+		selected.DraftHTML = draftHTML
+		selected.DraftPlain = draftPlain
 		return selected
 	}
 	var builder strings.Builder
+	var draftHTML string
+	var draftPlain *string
 	rank := mimeTextNone
 	first := true
 	for _, child := range children {
+		if child.DraftHTML != "" {
+			draftHTML = child.DraftHTML
+		}
+		if child.DraftPlain != nil {
+			draftPlain = child.DraftPlain
+		}
 		if child.Text != "" {
 			if !first {
 				builder.WriteString("\n\n")
@@ -308,7 +352,7 @@ func combineMIMEText(mediaType string, children []mimeTextRepresentation) mimeTe
 			rank = child.Rank
 		}
 	}
-	return mimeTextRepresentation{Text: builder.String(), Rank: rank}
+	return mimeTextRepresentation{Text: builder.String(), Rank: rank, DraftHTML: draftHTML, DraftPlain: draftPlain}
 }
 
 func consumeMIMEAttachmentContext(ctx context.Context, reader io.Reader, withHash bool) (int64, string, error) {

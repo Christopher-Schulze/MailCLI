@@ -303,7 +303,7 @@ func messageFromRawReaderWithIntent(
 	intent mail.MessageReadIntent,
 ) (mail.Message, error) {
 	if intent != mail.MessageReadIntentAttachments {
-		return messageFromRawReader(ctx, base, summary, source)
+		return messageFromRawReaderForDraft(ctx, base, summary, source, intent == mail.MessageReadIntentAdoption)
 	}
 	document, err := parseMIMEDocumentWithContextAndRetention(
 		ctx, mimeContextReader{ctx: ctx, reader: source}, false, false, false, false,

@@ -378,9 +378,15 @@ func messageFromRawFallback(ctx context.Context, base mail.Message, summary mail
 }
 
 func messageFromRawReader(ctx context.Context, base mail.Message, summary mail.MessageSummary, raw io.ReadSeeker) (mail.Message, error) {
+	return messageFromRawReaderForDraft(ctx, base, summary, raw, false)
+}
+
+func messageFromRawReaderForDraft(ctx context.Context, base mail.Message, summary mail.MessageSummary, raw io.ReadSeeker,
+	retainDraftHTML bool) (mail.Message, error) {
 	// A completed source is replayable local data. Keep its Close ownership
 	// with the caller; context-aware reads need no separate close watcher.
-	document, err := parseMIMEDocumentWithContext(ctx, mimeContextReader{ctx: ctx, reader: raw}, false, false, false)
+	document, err := parseMIMEDocumentWithLimitsAndRetention(ctx, mimeContextReader{ctx: ctx, reader: raw}, false, false, false,
+		defaultMIMEParseBudgetLimits(), true, retainDraftHTML)
 	if err != nil {
 		return mail.Message{}, err
 	}
@@ -418,6 +424,8 @@ func messageFromRawReader(ctx context.Context, base mail.Message, summary mail.M
 	base.BCC = document.BCC
 	base.Headers = headers
 	base.Content = document.Content
+	base.DraftHTML = document.DraftHTML
+	base.DraftPlain = document.DraftPlain
 	base.ContentSource = "imap_raw"
 	base.ContentComplete = document.Complete
 	base.MissingParts = append([]string(nil), document.MissingParts...)

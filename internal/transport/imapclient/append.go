@@ -101,8 +101,34 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 		}, nil
 	}
 
-	if err := c.doAppend(ctx, sess, sess.nextTag(), sentBox, msg, size); err != nil {
+	completion, err := c.doAppend(ctx, sess, sess.nextTag(), sentBox, msg, size)
+	if err != nil {
 		return empty, err
+	}
+	if cfg.SentMailbox != "" {
+		validity, uid, err := taggedAppendUID(completion)
+		if err != nil {
+			return empty, appendOutcomeUnknown(err)
+		}
+		if uid != 0 {
+			if err := checkUIDValidity(cfg.SentUIDValidity, validity); err != nil {
+				return empty, appendOutcomeUnknown(err)
+			}
+			live, err := c.doSelectInfo(ctx, sess, sess.nextTag(), sentBox)
+			if err != nil {
+				return empty, appendOutcomeUnknown(err)
+			}
+			if err := checkUIDValidity(validity, live.uidvalidity); err != nil {
+				return empty, appendOutcomeUnknown(err)
+			}
+			if err := c.verifyMessageID(ctx, sess, uid, messageID); err != nil {
+				return empty, appendOutcomeUnknown(err)
+			}
+			_ = c.doLogout(ctx, sess, sess.nextTag())
+			return transport.AppendEvidence{
+				Mailbox: sentBox, Appended: true, UIDValidity: validity, UID: uid, AppendUID: true,
+			}, nil
+		}
 	}
 	matchCount, err = c.doSearch(ctx, sess, sess.nextTag(), messageID)
 	if err != nil {
@@ -129,6 +155,27 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 		Mailbox: sentBox, Appended: true, MatchCount: 1,
 		UIDValidity: selected.uidvalidity, UID: uid,
 	}, nil
+}
+
+func taggedAppendUID(completion string) (uint32, uint32, error) {
+	code := leadingTaggedResponseCode(completion)
+	if code == nil || *code != "APPENDUID" {
+		return 0, 0, nil
+	}
+	text, _ := bracketedResponseCode(completion)
+	fields := strings.Fields(text)
+	if len(fields) != 3 {
+		return 0, 0, fmt.Errorf("invalid tagged APPENDUID response")
+	}
+	validity, err := parsePositiveUIDValue(fields[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid APPENDUID generation: %w", err)
+	}
+	uid, err := parsePositiveUIDValue(fields[2])
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid APPENDUID message UID: %w", err)
+	}
+	return validity, uid, nil
 }
 
 func (c *Client) verifySingleSentMatch(ctx context.Context, sess *session, mailbox, messageID string) (uint32, error) {

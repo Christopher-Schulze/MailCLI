@@ -78,6 +78,7 @@ func TestLinuxMirrorRestoreFencesHistoricalMutationAndKeepsOfflineMail(t *testin
 	assertFixtureSendCode(t, probe(1, "sync", "--watch", "--account", account), "restore_quarantine")
 	assertFixtureSendCode(t, probe(1, "messages", "copy", ref, "--mailbox", sent), "restore_quarantine")
 	assertFixtureSendCode(t, probe(1, "drafts", "discard", "--ref", oldDraft.Ref, "--confirm"), "restore_quarantine")
+	assertFixtureSendCode(t, probe(1, "drafts", "edit", "--ref", oldDraft.Ref), "restore_quarantine")
 	if got := probe(0, "drafts", "inspect", oldDraft.Ref, "--view", "full").Data.Draft; got == nil || got.Revision != oldDraft.Revision {
 		t.Fatal("restore did not retain the existing unsent draft revision")
 	}

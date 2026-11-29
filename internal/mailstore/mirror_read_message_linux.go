@@ -44,14 +44,33 @@ func (gateway *LinuxReadGateway) OpenDraftWithIntent(ctx context.Context, ref st
 	if err != nil {
 		return mail.Message{}, err
 	}
-	entry := mirrorCatalogEntry{ServerName: target.wire, DisplayPath: target.path, Delimiter: target.mailbox.Delimiter, Roles: target.mailbox.Roles}
-	role, override := mirrorRecentRole(target.profile.MailboxPolicy.Roles, "drafts")
-	isDraft := hasServerFlag(entry.Roles, role)
-	if override != "" {
-		isDraft = matchesMirrorMailbox(entry, override)
+	catalog, err := gateway.store.cachedMirrorCatalog(ctx, target.profile.ID)
+	if err != nil {
+		return mail.Message{}, err
 	}
-	if !isDraft {
+	role, override := mirrorRecentRole(target.profile.MailboxPolicy.Roles, "drafts")
+	var selected string
+	for _, entry := range catalog {
+		if !entry.Selectable || !entry.Selected {
+			continue
+		}
+		matches := hasServerFlag(entry.Roles, role)
+		if override != "" {
+			matches = matchesMirrorMailbox(entry, override)
+		}
+		if !matches {
+			continue
+		}
+		if selected != "" {
+			return mail.Message{}, mirrorInvalidReference("the Linux Drafts role matches multiple mailboxes; configure one exact path")
+		}
+		selected = entry.ServerName
+	}
+	if selected == "" || selected != target.wire {
 		return mail.Message{}, mirrorInvalidReference("the local message does not belong to the account's Drafts mailbox")
+	}
+	if err := verifyMirrorProfile(ctx, gateway.paths, target.profile); err != nil {
+		return mail.Message{}, mirrorStaleReference()
 	}
 	return gateway.readMessage(ctx, target, intent)
 }
@@ -86,7 +105,7 @@ func (gateway *LinuxReadGateway) readMessage(ctx context.Context, target mirrorR
 		}
 		return message, nil
 	}
-	if intent != mail.MessageReadIntentFull && intent != mail.MessageReadIntentAttachments {
+	if intent != mail.MessageReadIntentFull && intent != mail.MessageReadIntentAttachments && intent != mail.MessageReadIntentAdoption {
 		return mail.Message{}, &mail.ValidationError{Message: "invalid message read intent"}
 	}
 	return gateway.readMIME(ctx, target, summary, intent)

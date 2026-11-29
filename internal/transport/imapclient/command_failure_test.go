@@ -54,7 +54,8 @@ func taggedRejectionCommandCases() []wireCommandFailureCase {
 			return client.doLogin(ctx, sess, "A001", transport.ImapConfig{Username: "user", Password: "pass"})
 		}},
 		wireCommandFailureCase{name: "APPEND continuation", command: "APPEND", rejectionCode: transport.CodeIMAPCommandRejected, call: func(ctx context.Context, client *Client, sess *session) error {
-			return client.doAppend(ctx, sess, "A001", "Sent", strings.NewReader(""), 0)
+			_, err := client.doAppend(ctx, sess, "A001", "Sent", strings.NewReader(""), 0)
+			return err
 		}},
 	)
 }

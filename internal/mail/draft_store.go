@@ -51,6 +51,27 @@ func (s *Service) GetDraft(ref string) (Draft, error) {
 	return readDraftFileForInspection(root, ref, s.contentObserver)
 }
 
+// GetDraftForEdit verifies that the current revision may leave the draft store
+// for an editor. UpdateDraftContext still checks revision and epoch at save.
+func (s *Service) GetDraftForEdit(ctx context.Context, ref string) (Draft, error) {
+	root, err := s.resolveDraftRoot()
+	if err != nil {
+		return Draft{}, err
+	}
+	draft, err := readDraftFileForInspection(root, ref, s.contentObserver)
+	if err != nil {
+		return Draft{}, err
+	}
+	epoch, err := s.draftRestoreEpoch(ctx, root)
+	if err != nil {
+		return Draft{}, err
+	}
+	if epoch != "" && draft.restoreEpoch != epoch {
+		return Draft{}, statepaths.ErrRestoreDraft
+	}
+	return draft, nil
+}
+
 // GetSendReceipt returns the compact terminal proof for a consumed draft.
 // Expired receipts are treated as absent; unresolved send claims are never
 // represented by this method.
@@ -235,6 +256,9 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 	replacement.Ref = current.Ref
 	replacement.CreatedAt = current.CreatedAt
 	replacement.restoreEpoch = current.restoreEpoch
+	if current.adoptedPlainAlternative && replacement.BodyFormat == current.BodyFormat && replacement.BodySource == current.BodySource {
+		replacement.Body, replacement.adoptedPlainAlternative = current.Body, true
+	}
 	if err := refreshDraftRevision(&replacement); err != nil {
 		return Draft{}, err
 	}

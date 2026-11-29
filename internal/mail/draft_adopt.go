@@ -33,18 +33,20 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 	if err := draftContextError(ctx, "adopt"); err != nil {
 		return Draft{}, err
 	}
-	message, err := s.OpenDraft(ctx, ref)
-	if err != nil {
-		return Draft{}, err
-	}
 	var accountRef string
 	source, err := mailref.DecodeMessage(ref)
 	linuxSource := err == nil && strings.HasPrefix(source.LibraryID, mailref.LinuxReferenceLibraryPrefix)
+	intent := MessageReadIntentFull
 	if linuxSource {
+		intent = MessageReadIntentAdoption
 		accountRef, err = mailref.EncodeAccount(source.AccountID)
 		if err != nil {
 			return Draft{}, validationError("the stored Linux draft has no usable account identity")
 		}
+	}
+	message, err := s.OpenDraftWithIntent(ctx, ref, intent)
+	if err != nil {
+		return Draft{}, err
 	}
 	if !message.ContentComplete {
 		instruction := "the store draft is not fully materialized locally; open it in Mail.app first"
@@ -117,6 +119,13 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 	}
 	ctx, cancel := context.WithTimeout(ctx, draftOperationBudget(draftAttachmentPathBytes(paths)))
 	defer cancel()
+	format, body := DraftBodyPlain, message.Content
+	if message.DraftPlain != nil {
+		body = *message.DraftPlain
+	}
+	if message.DraftHTML != "" {
+		format, body = DraftBodyHTML, message.DraftHTML
+	}
 	draft, err := prepareDraftWithAttachmentsObserverContext(ctx, CreateDraftRequest{
 		Kind:                 DraftKindNew,
 		preassignedRef:       draftRef,
@@ -128,13 +137,19 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 			CC:          message.CC,
 			BCC:         message.BCC,
 			Subject:     message.Summary.Subject,
-			Body:        message.Content,
-			BodyFormat:  DraftBodyPlain,
+			Body:        body,
+			BodyFormat:  format,
 			Attachments: paths,
 		},
 	}, nil, s.contentObserver)
 	if err != nil {
 		return Draft{}, classifyDraftContextError(ctx, err, "adopt")
+	}
+	if format == DraftBodyHTML && message.DraftPlain != nil {
+		draft.Body, draft.adoptedPlainAlternative = *message.DraftPlain, true
+		if err := validateStoredDraftLimits(draft); err != nil {
+			return Draft{}, err
+		}
 	}
 	if err := draftContextError(ctx, "adopt"); err != nil {
 		return Draft{}, err

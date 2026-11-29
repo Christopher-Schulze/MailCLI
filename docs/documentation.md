@@ -861,6 +861,7 @@ Nonterminal stdin returns `interactive_required` with `drafts.update` recovery c
 It writes a mode-0600 temporary JSON file in a mode-0700 private directory, runs the editor directly without a shell in its own foreground process group, validates the complete result, and replaces the draft only if the revision captured before launch still matches under the draft lock.
 `drafts edit --json` reserves stdout for one envelope; editor output goes to stderr.
 Terminal settings and the prior foreground group are restored after exit, failure or cancellation.
+On Linux, a stopped editor returns the terminal to the launching shell. Resume the job in the foreground to continue with the editor's terminal settings. Cancellation cleans up the editor's owned process group. A known restore quarantine is reported before creating an edit candidate.
 Editor failure returns `editor_failed`; cancellation or SIGINT/SIGTERM returns `editor_canceled`.
 Unsuccessful candidates stay in their private directory, and errors carry `error.draft_editor` with `ref`, `expected_revision`, `candidate_path` and, when available, `exit_code` and terminating `signal`.
 A concurrent change keeps the newer stored draft and reports `candidate_path` with the conflict; merge explicitly and save with `drafts update --ref REF --expected-revision REVIEWED_REVISION --input CANDIDATE_PATH --json`.
@@ -884,6 +885,7 @@ Mail 16 exposes no reliable headless editor for a persisted draft.
 
 `drafts adopt --ref MSG_REF` copies a Mail.app store draft into a new local draft; the original store draft is never modified.
 Sender, recipients, subject and plain body map onto draft fields, and attachment bytes are saved into a draft-owned `<REF>.attachments` directory so the draft pins them by path and fingerprint.
+On Linux, opening or adopting a server draft requires a unique observed Drafts mailbox or a matching explicit Drafts override. Adoption preserves supported plain and sanitized HTML alternatives and verified attachment bytes. A metadata-only edit keeps the adopted alternatives.
 Limits match `drafts create`; a draft without recipients is adopted as-is, but sending still requires a recipient.
 Attachments download into an owned mode-0700 sibling staging directory `.mailcli-adopt-<REF>` on the same filesystem without holding a draft lease during network I/O, then publish under the preassigned ref lease.
 An incompletely materialized source fails with `adopt_source_incomplete`; per-attachment failures keep codes such as `attachment_not_downloaded`.
@@ -956,6 +958,7 @@ Linux resolves the reviewed From address against the enabled account profiles. S
 Linux checks Sent for the claimed Message-ID after SMTP acceptance. It verifies the complete MIME identity before publishing a receipt, including an auto-filed copy. When a confirmed search finds no copy, the durable APPEND marker precedes the literal. The IMAP command checks the pinned generation again. The stored spool supplies exactly the approved bytes even if the original attachment files change. A partial, mismatched or uncertain result keeps the draft and the operation evidence.
 
 `drafts reconcile --ref REF` uses the recorded receiving target and performs no SMTP submission. It can observe an exact Sent copy after an unknown SMTP reply, while the receipt still distinguishes that observation from a definitive SMTP acknowledgement. An ambiguous APPEND is observation-only. A definitive pre-dispatch refusal permits a new reconciliation attempt under the retained claim. A terminal receipt can be reread locally. Run `sync --account ACCOUNT` to include the observed Sent message in the offline mailbox projection.
+For a bound Linux Sent mailbox, a tagged `APPENDUID` can settle the exact submitted literal after a fresh UID generation and Message-ID check. Search-based recovery verifies the complete reviewed MIME identity. A Bcc-only message carries its blind recipients in the SMTP envelope and omits both the `To` and `Bcc` MIME fields.
 
 ### SMTP rules
 

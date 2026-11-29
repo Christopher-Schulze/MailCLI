@@ -145,6 +145,26 @@ func normalizeComposerGolden(message []byte) string {
 	return strings.ReplaceAll(normalized, composerCRLF, "\n")
 }
 
+func TestBuildMessageBccOnlyKeepsBlindAddressInEnvelope(t *testing.T) {
+	draft := Draft{Kind: DraftKindNew, From: "sender@example.invalid", Subject: "Blind envelope only",
+		Body: "Reviewed body.", BCC: []Recipient{{Address: "private@example.invalid"}}}
+	recipients, err := draftEnvelopeRecipients(draft)
+	if err != nil || len(recipients) != 1 || recipients[0] != draft.BCC[0].Address {
+		t.Fatalf("blind envelope recipients = %v, error = %v", recipients, err)
+	}
+	source, err := BuildMessage(draft, composerGoldenMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := stdmail.ReadMessage(strings.NewReader(string(source)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(message.Header["To"]) != 0 || len(message.Header["Bcc"]) != 0 || strings.Contains(string(source), recipients[0]) {
+		t.Fatal("Bcc-only MIME disclosed the envelope recipient or emitted an empty To field")
+	}
+}
+
 func TestComposeMessageSpoolContextStopsCanceledWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

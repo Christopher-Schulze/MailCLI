@@ -133,7 +133,7 @@ func TestMalformedAppendCompletionKeepsUnknownOutcome(t *testing.T) {
 		_, err = io.WriteString(peer, "T1 WHAT invalid completion\r\n")
 	}()
 	sess := &session{conn: conn, br: bufio.NewReader(conn), bw: bufio.NewWriter(conn)}
-	err := (&Client{}).doAppend(ctx, sess, "T1", "Sent", strings.NewReader("x"), 1)
+	_, err := (&Client{}).doAppend(ctx, sess, "T1", "Sent", strings.NewReader("x"), 1)
 	if peerErr := <-done; peerErr != nil {
 		t.Fatal(peerErr)
 	}

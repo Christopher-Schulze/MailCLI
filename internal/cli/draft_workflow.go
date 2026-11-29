@@ -321,7 +321,7 @@ func runDraftEdit(
 		return failCommand("drafts.edit", *jsonOutput, err, stdout, stderr)
 	}
 	output.stderr = stderr
-	draft, err := service.GetDraft(*ref)
+	draft, err := service.GetDraftForEdit(ctx, *ref)
 	if err != nil {
 		return failProjectedEmpty("drafts.edit", *jsonOutput, output, err, stdout, stderr)
 	}

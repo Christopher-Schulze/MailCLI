@@ -17,7 +17,8 @@ const maximumDraftStateBytes = int64(20 * 1024 * 1024)
 
 type storedDraftDocument struct {
 	Draft
-	RestoreEpoch string `json:"restore_epoch,omitempty"`
+	RestoreEpoch            string `json:"restore_epoch,omitempty"`
+	AdoptedPlainAlternative bool   `json:"adopted_plain_alternative,omitempty"`
 }
 
 func writeDraftFile(root string, draft Draft, storage ...*draftStorage) error {
@@ -46,7 +47,9 @@ func writeDraftFileContext(ctx context.Context, root string, draft Draft, storag
 	draft.SendAttempt = nil
 	draft.SaveAttempt = nil
 	draft.HandoffAttempt = nil
-	payload, err := json.Marshal(storedDraftDocument{Draft: draft, RestoreEpoch: draft.restoreEpoch})
+	payload, err := json.Marshal(storedDraftDocument{
+		Draft: draft, RestoreEpoch: draft.restoreEpoch, AdoptedPlainAlternative: draft.adoptedPlainAlternative,
+	})
 	if err != nil {
 		return fmt.Errorf("encode draft: %w", err)
 	}
@@ -152,6 +155,7 @@ func loadDraftDocument(root string, ref string, storage ...*draftStorage) (Draft
 		return Draft{}, errors.New("invalid restore epoch in draft document")
 	}
 	draft.restoreEpoch = document.RestoreEpoch
+	draft.adoptedPlainAlternative = document.AdoptedPlainAlternative
 	if draft.Ref != ref {
 		return Draft{}, errors.New("draft reference does not match its file")
 	}

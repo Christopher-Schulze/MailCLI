@@ -27,6 +27,8 @@ type mimeDocument struct {
 	CC           []mail.Recipient
 	BCC          []mail.Recipient
 	Content      string
+	DraftHTML    string
+	DraftPlain   *string
 	Complete     bool
 	MissingParts []string
 	Parts        map[string]mimePart
@@ -36,13 +38,16 @@ type mimeDocument struct {
 	// and counts stay exact, sizes stay unknown.
 	skipNonTextBodies bool
 	retainBodyText    bool
+	retainDraftHTML   bool
 	ctx               context.Context
 	budget            *mimeParseBudget
 }
 
 type mimeTextRepresentation struct {
-	Text string
-	Rank int
+	Text       string
+	Rank       int
+	DraftHTML  string
+	DraftPlain *string
 }
 
 const (
@@ -79,7 +84,7 @@ func parseMIMEDocumentWithContextAndRetention(
 ) (mimeDocument, error) {
 	return parseMIMEDocumentWithLimitsAndRetention(
 		ctx, reader, partial, hashAttachments, skipNonTextBodies,
-		defaultMIMEParseBudgetLimits(), retainBodyText,
+		defaultMIMEParseBudgetLimits(), retainBodyText, false,
 	)
 }
 
@@ -92,7 +97,7 @@ func parseMIMEDocumentWithLimits(
 	limits mimeParseBudgetLimits,
 ) (mimeDocument, error) {
 	return parseMIMEDocumentWithLimitsAndRetention(
-		ctx, reader, partial, hashAttachments, skipNonTextBodies, limits, true,
+		ctx, reader, partial, hashAttachments, skipNonTextBodies, limits, true, false,
 	)
 }
 
@@ -104,6 +109,7 @@ func parseMIMEDocumentWithLimitsAndRetention(
 	skipNonTextBodies bool,
 	limits mimeParseBudgetLimits,
 	retainBodyText bool,
+	retainDraftHTML bool,
 ) (mimeDocument, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -113,6 +119,7 @@ func parseMIMEDocumentWithLimitsAndRetention(
 		Complete:          false,
 		skipNonTextBodies: skipNonTextBodies,
 		retainBodyText:    retainBodyText,
+		retainDraftHTML:   retainDraftHTML,
 		ctx:               ctx,
 		budget:            budget,
 	}
@@ -166,6 +173,8 @@ func parseMIMEDocumentWithLimitsAndRetention(
 		entity, nil, readErr, partial, hashAttachments, &document,
 	)
 	document.Content = representation.Text
+	document.DraftHTML = representation.DraftHTML
+	document.DraftPlain = representation.DraftPlain
 	if walkErr != nil {
 		if err := ctx.Err(); err != nil {
 			markMIMECanceled(&document)
