@@ -211,7 +211,7 @@ func linuxSubmissionConfig(ctx context.Context, paths statepaths.Paths, profile 
 			if !mailoauth.MailEndpoint(name, endpoint, true) {
 				continue
 			}
-			provider, err := newLinuxOAuthProvider(name, false, true)
+			provider, err := newLinuxOAuthProvider(ctx, paths, name, false, true)
 			if err != nil {
 				return transport.SubmitConfig{}, linuxAccountFailure(err)
 			}

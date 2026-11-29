@@ -31,6 +31,7 @@ type linuxOAuthOptions struct {
 	address, account, provider, protocol, backend string
 	expected                                      uint64
 	unlock, callbackPort                          int
+	flow                                          mailoauth.AuthorizationFlow
 	vault                                         accounts.VaultSettings
 	jsonOutput, showChallenge                     bool
 }
@@ -44,12 +45,13 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 	flags.Uint64Var(&options.expected, "expected-revision", 0, "current revision of an existing account")
 	flags.StringVar(&options.provider, "provider", "", "Google or Microsoft provider (inferred where possible)")
 	flags.StringVar(&options.protocol, "protocol", "both", "authorize imap, smtp, or both protocol legs")
+	flags.StringVar((*string)(&options.flow), "flow", "", "OAuth flow (loopback or device); use the provider default if omitted")
 	flags.StringVar(&options.backend, "credential-store", "auto", "credential backend for a new account")
 	flags.StringVar((*string)(&options.vault.Mode), "vault-mode", "", "interactive or service vault mode for a new account")
 	flags.StringVar(&options.vault.Recipient, "vault-recipient", "", "public age recipient for a new service vault")
 	flags.StringVar(&options.vault.CredentialName, "vault-credential", "", "supervisor credential for a new service vault")
 	flags.IntVar(&options.unlock, "unlock-fd", -1, "dedicated descriptor containing a service vault identity")
-	flags.IntVar(&options.callbackPort, "callback-port", 0, "Google loopback port to forward via SSH (0 chooses a free port)")
+	flags.IntVar(&options.callbackPort, "callback-port", 0, "OAuth loopback port to forward via SSH (0 chooses a free port)")
 	flags.BoolVar(&options.showChallenge, "show-challenge", false, "write short-lived authorization instructions to stderr with JSON output")
 	flags.BoolVar(&options.jsonOutput, "json", false, "emit the final nonsecret result as JSON")
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
@@ -58,7 +60,8 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 	interactive := !options.jsonOutput
 	if (options.account == "") == (options.address == "") || (options.account == "") != (options.expected == 0) ||
 		(options.unlock != -1 && options.unlock < 3) || options.callbackPort < 0 || options.callbackPort > 65535 ||
-		(options.protocol != "both" && options.protocol != "imap" && options.protocol != "smtp") || (!interactive && !options.showChallenge) {
+		(options.protocol != "both" && options.protocol != "imap" && options.protocol != "smtp") ||
+		(options.flow != "" && options.flow != mailoauth.FlowLoopback && options.flow != mailoauth.FlowDevice) || (!interactive && !options.showChallenge) {
 		return failCommand(command, options.jsonOutput, &commandError{code: "invalid_argument",
 			message: "select --address or --account with --expected-revision, valid protocol and descriptors, and --show-challenge for JSON"}, stdout, stderr)
 	}
@@ -69,7 +72,7 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 	if err != nil {
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
-	profile, provider, imap, smtp, err := prepareLinuxOAuthAccount(options, before)
+	profile, provider, imap, smtp, err := prepareLinuxOAuthAccount(ctx, paths, options, before)
 	if err != nil {
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
@@ -86,7 +89,7 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 	} else if smtp {
 		login = profile.SMTP.Username
 	}
-	token, err := provider.Authorize(ctx, mailoauth.AuthorizationRequest{LoginHint: login, CallbackPort: options.callbackPort},
+	token, err := provider.Authorize(ctx, mailoauth.AuthorizationRequest{LoginHint: login, CallbackPort: options.callbackPort, Flow: options.flow},
 		func(challenge mailoauth.Challenge) error {
 			return presentLinuxOAuthChallenge(ctx, challenge, interactive, stderr)
 		})
@@ -97,14 +100,6 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 		RefreshToken: token.RefreshToken, Scopes: provider.Scopes()}
 	outcome, err := publishLinuxOAuthAccount(ctx, paths, backend, before, profile, grant, token.AccessToken, imap, smtp, interactive)
 	return writeLinuxAccountChange(command, "authorized", options.jsonOutput, outcome, err, stdout, stderr)
-}
-
-func newLinuxOAuthProvider(name mailoauth.ProviderName, imap, smtp bool) (mailoauth.Provider, error) {
-	registration := mailoauth.Registration{ClientID: linuxGoogleOAuthClientID}
-	if name == mailoauth.Microsoft {
-		registration = mailoauth.Registration{ClientID: linuxMicrosoftOAuthClientID, Directory: linuxMicrosoftOAuthDirectory}
-	}
-	return mailoauth.New(name, registration, imap, smtp)
 }
 
 func guessLinuxOAuthProvider(profile accounts.Account, address string) mailoauth.ProviderName {
@@ -123,7 +118,7 @@ func guessLinuxOAuthProvider(profile accounts.Account, address string) mailoauth
 	return ""
 }
 
-func prepareLinuxOAuthAccount(options linuxOAuthOptions, before accounts.Account) (accounts.Account, mailoauth.Provider, bool, bool, error) {
+func prepareLinuxOAuthAccount(ctx context.Context, paths statepaths.Paths, options linuxOAuthOptions, before accounts.Account) (accounts.Account, mailoauth.Provider, bool, bool, error) {
 	name := mailoauth.ProviderName(strings.ToLower(options.provider))
 	if name == "" {
 		name = guessLinuxOAuthProvider(before, options.address)
@@ -153,12 +148,15 @@ func prepareLinuxOAuthAccount(options linuxOAuthOptions, before accounts.Account
 	imap, smtp := profile.IMAP != nil && options.protocol != "smtp", profile.SMTP != nil && options.protocol != "imap"
 	if (options.protocol == "imap" && !imap) || (options.protocol == "smtp" && !smtp) ||
 		(imap && !mailoauth.MailEndpoint(name, profile.IMAP, false)) || (smtp && !mailoauth.MailEndpoint(name, profile.SMTP, true)) ||
-		(linuxProfileSharesCredential(before) && imap != smtp) || (name != mailoauth.Google && options.callbackPort != 0) {
+		(linuxProfileSharesCredential(before) && imap != smtp) {
 		return accounts.Account{}, mailoauth.Provider{}, false, false, &mailoauth.Error{Code: mailoauth.CodeInvalidBinding,
 			Message: "select a supported provider and its verified TLS endpoints. Authorize both legs of a shared credential together."}
 	}
-	provider, err := newLinuxOAuthProvider(name, imap, smtp)
+	provider, err := newLinuxOAuthProvider(ctx, paths, name, imap, smtp)
 	if err != nil {
+		return accounts.Account{}, mailoauth.Provider{}, false, false, err
+	}
+	if err := provider.ValidateAuthorizationRequest(mailoauth.AuthorizationRequest{CallbackPort: options.callbackPort, Flow: options.flow}); err != nil {
 		return accounts.Account{}, mailoauth.Provider{}, false, false, err
 	}
 	if imap && smtp && !strings.EqualFold(profile.IMAP.Username, profile.SMTP.Username) {
@@ -214,6 +212,9 @@ func configureLinuxOAuthBackend(ctx context.Context, paths statepaths.Paths, pro
 }
 
 func presentLinuxOAuthChallenge(ctx context.Context, challenge mailoauth.Challenge, interactive bool, output io.Writer) error {
+	if diagnostics, ok := output.(*commandDiagnosticBuffer); ok {
+		output = diagnostics.processOutput
+	}
 	if _, err := fmt.Fprintf(output, "Open %s\n", challenge.URL); err != nil {
 		return err
 	}

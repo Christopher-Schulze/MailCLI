@@ -382,8 +382,7 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 		Retryability: mail.RetryUserInputRequired, Recovery: mail.RecoveryGuidance{Action: mail.RecoveryCorrect}}
 	switch code {
 	case "oauth_registration_unavailable":
-		result.Retryability = mail.RetryTerminal
-		result.Recovery.Instruction = "Use a build with the provider's qualified MailCLI registration."
+		result.Recovery.Instruction = "Configure the provider's qualified public client in oauth-registrations.json or use a build with that registration."
 		return result, true
 	case "oauth_reauthorization_required", "oauth_refresh_uncertain":
 		result.Phase = mail.OperationPhaseRead

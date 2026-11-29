@@ -38,7 +38,10 @@ func TestGoogleOAuthLoopbackBindsStateIssuerAndPKCE(t *testing.T) {
 	t.Cleanup(server.Close)
 	provider := fixtureGoogleOAuth(t, server)
 	var callback string
-	token, err := provider.Authorize(t.Context(), AuthorizationRequest{LoginHint: "reader@example.invalid"}, func(action Challenge) error {
+	var browserResult chan error
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	token, err := provider.Authorize(ctx, AuthorizationRequest{LoginHint: "reader@example.invalid"}, func(action Challenge) error {
 		authorization, err := url.Parse(action.URL)
 		if err != nil {
 			return err
@@ -65,8 +68,17 @@ func TestGoogleOAuthLoopbackBindsStateIssuerAndPKCE(t *testing.T) {
 		if requests.Load() != 0 {
 			return errors.New("an unverified callback sent the authorization code to the provider")
 		}
-		return fixtureOAuthCallback(callback, url.Values{"state": {state}, "iss": {provider.Issuer()}, "code": {"valid-one-time-code"}}, http.StatusOK)
+		browserResult = make(chan error, 1)
+		go func() {
+			browserResult <- fixtureOAuthCallback(callback, url.Values{"state": {state}, "iss": {provider.Issuer()}, "code": {"valid-one-time-code"}}, http.StatusOK)
+		}()
+		return nil
 	})
+	if browserResult != nil {
+		if err := <-browserResult; err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err != nil || token == nil || token.AccessToken != "fixture-access-token" || token.RefreshToken != "fixture-refresh-token" || requests.Load() != 1 {
 		t.Fatalf("expected one qualified token exchange: %v, requests=%d", err, requests.Load())
 	}
@@ -135,6 +147,95 @@ func TestGoogleOAuthDenialCancellationAndRedirect(t *testing.T) {
 			}
 			if redirected.Load() != 0 || (test.callback == "denied" && requests.Load() != 0) || strings.Contains(err.Error(), "secret-visible-only-to-provider") {
 				t.Fatalf("authorization crossed an untrusted boundary, leaked a provider response, or exchanged a denied code: %v", err)
+			}
+		})
+	}
+}
+
+func TestMicrosoftOAuthLoopbackBindsPublicTenantAndCallback(t *testing.T) {
+	const clientID = "11111111-1111-4111-8111-111111111111"
+	const tenant = "22222222-2222-4222-8222-222222222222"
+	const otherTenant = "33333333-3333-4333-8333-333333333333"
+	for _, test := range []struct {
+		name, granted, code string
+	}{
+		{name: "authorized Outlook IMAP", granted: microsoftIMAPScope},
+		{name: "wrong granted scope", granted: microsoftSMTPScope, code: CodeDenied},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			var challenge atomic.Pointer[string]
+			server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				requests.Add(1)
+				if err := request.ParseForm(); err != nil {
+					t.Error(err)
+					return
+				}
+				verifier := sha256.Sum256([]byte(request.Form.Get("code_verifier")))
+				if request.Method != http.MethodPost || request.Form.Get("client_id") != clientID || request.Form.Has("client_secret") ||
+					request.Form.Get("grant_type") != "authorization_code" || request.Form.Get("code") != "fixture-entra-code" ||
+					!strings.HasPrefix(request.Form.Get("redirect_uri"), "http://localhost:") ||
+					!strings.HasSuffix(request.Form.Get("redirect_uri"), callbackPath) ||
+					challenge.Load() == nil || base64.RawURLEncoding.EncodeToString(verifier[:]) != *challenge.Load() {
+					t.Error("the public Entra code exchange was not bound to the callback and verifier")
+				}
+				writer.Header().Set("Content-Type", "application/json")
+				err := json.NewEncoder(writer).Encode(map[string]any{"access_token": "fixture-access-token", "refresh_token": "fixture-refresh-token",
+					"token_type": "Bearer", "expires_in": 3600, "scope": test.granted})
+				if err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			provider, err := New(Microsoft, Registration{ClientID: clientID, Directory: tenant}, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider.config.Endpoint.TokenURL = server.URL
+			provider.httpClient = server.Client()
+			var callback string
+			token, err := provider.Authorize(t.Context(), AuthorizationRequest{Flow: FlowLoopback}, func(action Challenge) error {
+				address, err := url.Parse(action.URL)
+				if err != nil {
+					return err
+				}
+				values := address.Query()
+				callback = values.Get("redirect_uri")
+				pkce := values.Get("code_challenge")
+				challenge.Store(&pkce)
+				if address.Scheme != "https" || address.Host != "login.microsoftonline.com" || address.Path != "/"+tenant+"/oauth2/v2.0/authorize" ||
+					values.Get("scope") != "offline_access "+microsoftIMAPScope || values.Get("response_mode") != "query" ||
+					values.Get("code_challenge_method") != "S256" || values.Has("access_type") || pkce == "" || action.UserCode != "" {
+					return errors.New("the Entra loopback challenge did not use its fixed public-client policy")
+				}
+				valid := url.Values{"state": {values.Get("state")}, "code": {"fixture-entra-code"}, "iss": {microsoftAuthority + tenant + "/v2.0"}}
+				if err := fixtureOAuthCallback(strings.Replace(callback, "localhost", "127.0.0.1", 1), valid, http.StatusBadRequest); err != nil {
+					return err
+				}
+				wrongTenant := url.Values{"state": {values.Get("state")}, "code": {"wrong-bound-tenant"}, "iss": {microsoftAuthority + otherTenant + "/v2.0"}}
+				if err := fixtureOAuthCallback(callback, wrongTenant, http.StatusBadRequest); err != nil {
+					return err
+				}
+				if requests.Load() != 0 {
+					return errors.New("an invalid Entra callback reached the token endpoint")
+				}
+				return fixtureOAuthCallback(callback, valid, http.StatusOK)
+			})
+			if requests.Load() != 1 {
+				t.Fatalf("expected one Entra token request, got %d: %v", requests.Load(), err)
+			}
+			if test.code == "" {
+				if err != nil || token == nil || token.RefreshToken != "fixture-refresh-token" {
+					t.Fatalf("Entra loopback did not return a qualified grant: %v", err)
+				}
+			} else {
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Code != test.code || token != nil {
+					t.Fatalf("wrongly scoped Entra grant was accepted: %v", err)
+				}
+			}
+			if err := fixtureOAuthCallback(callback, url.Values{}, 0); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -287,5 +388,12 @@ func fixtureOAuthCallback(address string, values url.Values, expected int) error
 	if response.StatusCode != expected {
 		return errors.Join(fmt.Errorf("callback status %d, want %d", response.StatusCode, expected), response.Body.Close())
 	}
-	return response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err := errors.Join(err, response.Body.Close()); err != nil {
+		return err
+	}
+	if expected == http.StatusOK && string(body) != "Authorization response received. Return to MailCLI.\n" {
+		return errors.New("the callback returned an incomplete browser confirmation")
+	}
+	return nil
 }

@@ -168,7 +168,7 @@ func linuxMirrorIMAPConfig(ctx context.Context, paths statepaths.Paths, profile 
 			if !mailoauth.MailEndpoint(name, profile.IMAP, false) {
 				continue
 			}
-			provider, err := newLinuxOAuthProvider(name, true, false)
+			provider, err := newLinuxOAuthProvider(ctx, paths, name, true, false)
 			if err != nil {
 				return transport.ImapConfig{}, linuxAccountFailure(err)
 			}

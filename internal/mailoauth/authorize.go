@@ -16,13 +16,23 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"mailcli/internal/mailref"
 )
 
 const callbackPath = "/oauth/callback"
 
+type AuthorizationFlow string
+
+const (
+	FlowDevice   AuthorizationFlow = "device"
+	FlowLoopback AuthorizationFlow = "loopback"
+)
+
 type AuthorizationRequest struct {
 	LoginHint    string
 	CallbackPort int
+	Flow         AuthorizationFlow
 }
 
 // Challenge contains the short-lived, user-facing authorization instructions.
@@ -34,22 +44,35 @@ type Challenge struct {
 	ExpiresAt    time.Time
 }
 
+func (provider Provider) ValidateAuthorizationRequest(request AuthorizationRequest) error {
+	if provider.name != Google && provider.name != Microsoft {
+		return &Error{Code: CodeInvalidBinding, Message: "unsupported OAuth mail provider"}
+	}
+	if request.Flow != "" && request.Flow != FlowLoopback && (request.Flow != FlowDevice || provider.name != Microsoft) {
+		return &Error{Code: CodeInvalidBinding, Message: "select a supported OAuth authorization flow for the provider"}
+	}
+	if request.CallbackPort < 0 || request.CallbackPort > 65535 ||
+		(request.CallbackPort != 0 && provider.name == Microsoft && request.Flow != FlowLoopback) {
+		return &Error{Code: CodeInvalidBinding, Message: "the callback port requires loopback authorization and must be between 0 and 65535"}
+	}
+	return nil
+}
+
 func (provider Provider) Authorize(ctx context.Context, request AuthorizationRequest, show func(Challenge) error) (*oauth2.Token, error) {
-	if show == nil || request.CallbackPort < 0 || request.CallbackPort > 65535 ||
-		(provider.name != Google && request.CallbackPort != 0) {
-		return nil, &Error{Code: CodeInvalidBinding, Message: "OAuth authorizations require a user-facing channel and a supported callback port"}
+	if show == nil {
+		return nil, &Error{Code: CodeInvalidBinding, Message: "OAuth authorization requires a user-facing channel"}
+	}
+	if err := provider.ValidateAuthorizationRequest(request); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	var token *oauth2.Token
 	var err error
-	switch provider.name {
-	case Google:
+	if provider.name == Google || request.Flow == FlowLoopback {
 		token, err = provider.authorizeLoopback(ctx, request, show)
-	case Microsoft:
+	} else {
 		token, err = provider.authorizeDevice(ctx, show)
-	default:
-		return nil, &Error{Code: CodeInvalidBinding, Message: "unsupported OAuth mail provider"}
 	}
 	if err != nil {
 		return nil, err
@@ -81,6 +104,9 @@ func (provider Provider) authorizeLoopback(ctx context.Context, request Authoriz
 	}
 	endpoint := listener.Addr().String()
 	port := listener.Addr().(*net.TCPAddr).Port
+	if provider.name == Microsoft {
+		endpoint = net.JoinHostPort("localhost", strconv.Itoa(port))
+	}
 	configuration := provider.config
 	configuration.RedirectURL = "http://" + endpoint + callbackPath
 	state, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
@@ -93,7 +119,7 @@ func (provider Provider) authorizeLoopback(ctx context.Context, request Authoriz
 			query, err := url.ParseQuery(incoming.URL.RawQuery)
 			if incoming.Method != http.MethodGet || incoming.Host != endpoint || incoming.URL.EscapedPath() != callbackPath ||
 				err != nil || len(query["state"]) != 1 || subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(state)) != 1 ||
-				(len(query["iss"]) != 0 && (len(query["iss"]) != 1 || query.Get("iss") != provider.issuer)) {
+				(len(query["iss"]) != 0 && (len(query["iss"]) != 1 || !provider.acceptsCallbackIssuer(query.Get("iss")))) {
 				http.Error(writer, "Unverified authorization response.", http.StatusBadRequest)
 				return
 			}
@@ -111,20 +137,26 @@ func (provider Provider) authorizeLoopback(ctx context.Context, request Authoriz
 			writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			writer.Header().Set("Cache-Control", "no-store")
 			writer.Header().Set("Referrer-Policy", "no-referrer")
-			if _, err := io.WriteString(writer, "Authorization response received. Return to MailCLI.\n"); err == nil {
-				// Flush before signaling so closing the listener does not lose
-				// the browser status page. The callback code stays in memory.
-				_ = http.NewResponseController(writer).Flush()
+			callback := oauthCallback{code: code, denied: denied != ""}
+			if _, err := io.WriteString(writer, "Authorization response received. Return to MailCLI.\n"); err != nil {
+				// Preserve the verified response if the browser disconnects.
+				results <- callback
+				return
 			}
-			results <- oauthCallback{code: code, denied: denied != ""}
+			results <- callback
 		}),
 	}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	defer func() { _ = server.Close() }()
 	deadline, _ := ctx.Deadline()
-	link := configuration.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.ApprovalForce,
-		oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("login_hint", request.LoginHint))
+	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("login_hint", request.LoginHint)}
+	if provider.name == Google {
+		options = append(options, oauth2.AccessTypeOffline, oauth2.ApprovalForce)
+	} else {
+		options = append(options, oauth2.SetAuthURLParam("response_mode", "query"))
+	}
+	link := configuration.AuthCodeURL(state, options...)
 	if err := show(Challenge{URL: link, CallbackPort: port, ExpiresAt: deadline}); err != nil {
 		return nil, err
 	}
@@ -137,7 +169,9 @@ func (provider Provider) authorizeLoopback(ctx context.Context, request Authoriz
 		}
 		return nil, &Error{Code: CodeUnavailable, Message: "the Linux OAuth callback stopped before authorization"}
 	case result := <-results:
-		if err := server.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		closeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer stop()
+		if err := server.Shutdown(closeCtx); err != nil {
 			return nil, &Error{Code: CodeUnavailable, Message: "could not close the local OAuth callback"}
 		}
 		if result.denied {
@@ -148,6 +182,28 @@ func (provider Provider) authorizeLoopback(ctx context.Context, request Authoriz
 			return nil, classifyProviderError(err, false)
 		}
 		return token, nil
+	}
+}
+
+func (provider Provider) acceptsCallbackIssuer(issuer string) bool {
+	if provider.name == Google {
+		return issuer == provider.issuer
+	}
+	const personalDirectory = "9188040d-6c67-4c5b-b112-36a304b66dad"
+	path, valid := strings.CutPrefix(issuer, microsoftAuthority)
+	directory, versioned := strings.CutSuffix(path, "/v2.0")
+	if !valid || !versioned || !mailref.ValidUUID(directory) {
+		return false
+	}
+	switch strings.TrimPrefix(provider.issuer, microsoftAuthority) {
+	case "common":
+		return true
+	case "consumers":
+		return strings.EqualFold(directory, personalDirectory)
+	case "organizations":
+		return !strings.EqualFold(directory, personalDirectory)
+	default:
+		return strings.EqualFold(issuer, provider.issuer+"/v2.0")
 	}
 }
 

@@ -298,7 +298,7 @@ var linuxAccountErrorDefinitions = []errorCodeDefinition{
 	{"account_publication_unknown", "The last durable Linux account profile revision must be observed before retrying.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_probe_failed", "Required mail endpoints did not pass authenticated TLS verification.", []string{"accounts.setup", "send.setup"}},
 	{"account_probe_not_observed", "The configured protocol had no readiness observation in this authorization.", []string{"accounts.authorize"}},
-	{"oauth_registration_unavailable", "This build lacks the selected registered public OAuth client.", []string{"accounts.authorize", "sync", "messages.new"}},
+	{"oauth_registration_unavailable", "The selected public OAuth client registration is missing or invalid.", []string{"accounts.authorize", "sync", "messages.new"}},
 	{"oauth_invalid_binding", "The selected account, protocol or endpoint does not match the OAuth provider binding.", []string{"accounts.authorize", "sync", "messages.new"}},
 	{"oauth_denied", "The provider or its policy denied the requested mail authorization.", []string{"accounts.authorize", "sync", "messages.new"}},
 	{"oauth_authorization_expired", "The one-time authorization expired.", []string{"accounts.authorize"}},

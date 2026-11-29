@@ -22,6 +22,7 @@ const (
 	Google             ProviderName = "google"
 	Microsoft          ProviderName = "microsoft"
 	googleMailScope                 = "https://mail.google.com/"
+	microsoftAuthority              = "https://login.microsoftonline.com/"
 	microsoftIMAPScope              = "https://outlook.office.com/IMAP.AccessAsUser.All"
 	microsoftSMTPScope              = "https://outlook.office.com/SMTP.Send"
 )
@@ -70,8 +71,10 @@ func New(name ProviderName, registration Registration, imap, smtp bool) (Provide
 	}
 	switch name {
 	case Google:
-		if registration.ClientID == "" || !strings.HasSuffix(registration.ClientID, ".apps.googleusercontent.com") ||
-			strings.ContainsFunc(registration.ClientID, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		prefix, registered := strings.CutSuffix(registration.ClientID, ".apps.googleusercontent.com")
+		if !registered || prefix == "" || len(registration.ClientID) > 253 || strings.ContainsFunc(prefix, func(r rune) bool {
+			return r != '-' && r != '_' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9')
+		}) {
 			return Provider{}, unregistered(name)
 		}
 		provider.issuer = "https://accounts.google.com"
@@ -89,7 +92,7 @@ func New(name ProviderName, registration Registration, imap, smtp bool) (Provide
 		if directory != "common" && directory != "consumers" && directory != "organizations" && !mailref.ValidUUID(directory) {
 			return Provider{}, unregistered(name)
 		}
-		provider.issuer = "https://login.microsoftonline.com/" + directory
+		provider.issuer = microsoftAuthority + directory
 		provider.config.Endpoint.AuthURL = provider.issuer + "/oauth2/v2.0/authorize"
 		provider.config.Endpoint.DeviceAuthURL = provider.issuer + "/oauth2/v2.0/devicecode"
 		provider.config.Endpoint.TokenURL = provider.issuer + "/oauth2/v2.0/token"
@@ -107,7 +110,7 @@ func New(name ProviderName, registration Registration, imap, smtp bool) (Provide
 }
 
 func unregistered(provider ProviderName) error {
-	return &Error{Code: CodeRegistrationUnavailable, Message: "this build has no qualified " + string(provider) + " OAuth registration"}
+	return &Error{Code: CodeRegistrationUnavailable, Message: "the selected " + string(provider) + " public OAuth registration is missing or invalid"}
 }
 
 func (provider Provider) Name() ProviderName { return provider.name }
