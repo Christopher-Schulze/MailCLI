@@ -257,6 +257,7 @@ type session struct {
 	bw                *bufio.Writer
 	nextTag           func() string
 	mailboxEncoding   transport.MailboxEncoding
+	selectedMailbox   string
 	utf8Accept        bool
 	utf8Only          bool
 	capabilitiesKnown bool
@@ -430,6 +431,7 @@ func (c *Client) selectFlagInfo(ctx context.Context, sess *session, tag, mbox st
 	if err != nil {
 		return info, err
 	}
+	selectedMailbox := quotedMailbox
 	if conditional {
 		quotedMailbox += " (CONDSTORE)"
 	}
@@ -475,6 +477,7 @@ func (c *Client) selectFlagInfo(ctx context.Context, sess *session, tag, mbox st
 				sess.dirty = true
 				return info, &transport.TransportError{Code: transport.CodeIMAPResponseMalformed, Message: "conditional IMAP SELECT omitted modification sequence state"}
 			}
+			sess.selectedMailbox = selectedMailbox
 			return info, nil
 		}
 		if strings.HasPrefix(line, "* ") {

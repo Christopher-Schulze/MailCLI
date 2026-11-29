@@ -8,6 +8,7 @@ import (
 	"errors"
 	stdmail "net/mail"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -177,6 +178,9 @@ func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepath
 		return mailbox, progress, false, err
 	}
 	checkpoint := imapclient.MirrorCheckpoint{UIDValidity: start.UIDValidity, HighestModSeq: saved.modSequence}
+	if saved.verifyTarget != 0 {
+		checkpoint.HighestModSeq = 0
+	}
 	err = client.WithMirrorMailbox(ctx, config, entry.ServerName, imapclient.MirrorObserveForPublication, checkpoint,
 		func(remote *imapclient.MirrorMailbox) error {
 			selection := remote.Selection()
@@ -189,7 +193,6 @@ func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepath
 			if start.ID != 0 && (start.ID != current.ID || start.Revision != current.Revision) {
 				return ErrLinuxMirrorStale
 			}
-			previousComplete := current.Inventory.Complete
 			now := time.Now().Unix()
 			current.AccountID, current.ServerName, current.DisplayPath = profile.ID, entry.ServerName, entry.DisplayPath
 			current.Delimiter, current.Roles, current.Selectable = entry.Delimiter, entry.Roles, true
@@ -208,22 +211,31 @@ func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepath
 			}
 			if progress.coveredUIDNext == 0 {
 				progress.coveredUIDNext = selection.UIDNext
+				progress.verifyTarget, progress.verifyModSeq = selection.UIDNext, selection.HighestModSeq
+			} else if !progress.historyDone && progress.verifyTarget == 0 {
+				progress.verifyTarget = progress.coveredUIDNext
 			}
 			if selection.UIDNext < progress.coveredUIDNext || selection.UIDNext < progress.prefixTarget {
 				return ErrLinuxMirrorStale
 			}
-			if first && mode == mail.LinuxSyncRefresh && previousComplete && mailbox.Inventory.Complete {
+			if first && mode == mail.LinuxSyncRefresh && progress.historyDone && progress.verifyTarget == 0 {
 				stillQualified := progress.modSequence != 0 && selection.HighestModSeq == progress.modSequence &&
 					selection.UIDNext == progress.coveredUIDNext
 				if !stillQualified && selection.DeltaComplete {
-					deltaErr := store.applyMirrorQResync(ctx, mailbox, selection, progress)
+					pending := progress
+					pending.verifyTarget, pending.verifyModSeq = progress.coveredUIDNext, selection.HighestModSeq
+					deltaErr := store.applyMirrorQResync(ctx, mailbox, selection, pending)
 					if deltaErr != nil && !errors.Is(deltaErr, ErrLinuxMirrorStale) {
 						return deltaErr
 					}
 					stillQualified = deltaErr == nil
+					if stillQualified {
+						progress = pending
+					}
 				}
 				if !stillQualified {
-					progress.historyBefore, progress.historyDone, progress.modSequence = 0, false, 0
+					progress.verifyBefore, progress.verifyTarget = progress.coveredUIDNext, progress.coveredUIDNext
+					progress.verifyModSeq = selection.HighestModSeq
 				}
 			}
 			if progress.prefixTarget == 0 && selection.UIDNext > progress.coveredUIDNext {
@@ -235,7 +247,7 @@ func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepath
 			if err := store.fetchMirrorInventoryWindow(ctx, remote, &mailbox, &progress, mode, preferHistory); err != nil {
 				return err
 			}
-			if progress.historyDone && progress.prefixTarget == 0 {
+			if progress.historyDone && progress.prefixTarget == 0 && progress.verifyBefore == 0 && progress.coveredUIDNext == selection.UIDNext {
 				if err := remote.VerifyInventory(ctx); err != nil {
 					return err
 				}
@@ -250,8 +262,9 @@ func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepath
 
 func (store *LinuxMirror) fetchMirrorInventoryWindow(ctx context.Context, remote *imapclient.MirrorMailbox,
 	mailbox *LinuxMirrorMailbox, progress *mirrorSyncProgress, mode mail.LinuxSyncMode, preferHistory bool) error {
-	prefix := progress.prefixTarget != 0 && (!preferHistory || progress.historyDone)
-	if !prefix && progress.historyDone {
+	prefix := progress.prefixTarget != 0 && (!preferHistory || (progress.historyDone && progress.verifyBefore == 0))
+	verification := progress.historyDone && !prefix && progress.verifyBefore != 0
+	if !prefix && progress.historyDone && !verification {
 		return nil
 	}
 	before, after := progress.historyBefore, uint32(0)
@@ -261,25 +274,25 @@ func (store *LinuxMirror) fetchMirrorInventoryWindow(ctx context.Context, remote
 	if prefix {
 		before, after = progress.prefixBefore, progress.coveredUIDNext-1
 	}
+	inventoryMode := imapclient.MirrorHeaders
+	if verification {
+		before, inventoryMode = progress.verifyBefore, imapclient.MirrorFlags
+	}
 	bound := LinuxMirrorInventoryBatch
 	if mode == mail.LinuxSyncPreview {
 		bound = linuxSyncPreviewLimit
 	}
-	batch, err := remote.Inventory(ctx, before, after, bound, imapclient.MirrorHeaders)
+	batch, err := remote.Inventory(ctx, before, after, bound, inventoryMode)
 	if err != nil {
 		return err
-	}
-	headers := make([]LinuxMirrorHeader, 0, len(batch.Entries))
-	for _, entry := range batch.Entries {
-		headers = append(headers, mirrorInventoryHeader(entry))
 	}
 	first := after + 1
 	cursor := uint32(0)
 	if !batch.ReachedBase {
-		if len(headers) == 0 {
+		if len(batch.Entries) == 0 {
 			return errors.New("IMAP synchronization returned an unbounded empty interval")
 		}
-		cursor = headers[0].UID
+		cursor = batch.Entries[0].UID
 		first = cursor
 	}
 	if prefix {
@@ -287,8 +300,30 @@ func (store *LinuxMirror) fetchMirrorInventoryWindow(ctx context.Context, remote
 		if batch.ReachedBase {
 			progress.coveredUIDNext, progress.prefixTarget = progress.prefixTarget, 0
 		}
+	} else if verification {
+		progress.verifyBefore = cursor
+		err := store.commitVerificationWindow(ctx, *mailbox, batch.Entries, first, before, *progress)
+		if !errors.Is(err, errMissingMirrorVerificationHeader) {
+			if err == nil {
+				mailbox.Inventory.Complete = false
+			}
+			return err
+		}
+		headers, err := remote.Inventory(ctx, before, after, bound, imapclient.MirrorHeaders)
+		if err != nil {
+			return err
+		}
+		if headers.ReachedBase != batch.ReachedBase || !slices.EqualFunc(headers.Entries, batch.Entries,
+			func(left, right imapclient.MirrorInventoryEntry) bool { return left.UID == right.UID }) {
+			return ErrLinuxMirrorStale
+		}
+		batch = headers
 	} else {
 		progress.historyBefore, progress.historyDone = cursor, batch.ReachedBase
+	}
+	headers := make([]LinuxMirrorHeader, 0, len(batch.Entries))
+	for _, entry := range batch.Entries {
+		headers = append(headers, mirrorInventoryHeader(entry))
 	}
 	if err := store.commitSyncWindow(ctx, *mailbox, headers, first, before, *progress); err != nil {
 		return err

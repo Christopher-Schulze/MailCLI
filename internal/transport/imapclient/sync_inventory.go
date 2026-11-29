@@ -22,6 +22,7 @@ type MirrorInventoryMode uint8
 const (
 	MirrorUIDsOnly MirrorInventoryMode = iota
 	MirrorHeaders
+	MirrorFlags
 )
 
 type MirrorInventoryEntry struct {
@@ -86,7 +87,7 @@ func (metadata *mirrorFetchMetadata) observe(key string, value fetchValue, raw s
 // Sequence positions only locate the window based on the UID returned by FETCH.
 func (mailbox *MirrorMailbox) Inventory(ctx context.Context, before, after uint32, count int,
 	mode MirrorInventoryMode) (MirrorInventoryBatch, error) {
-	if mailbox.session == nil || count < 1 || count > MirrorInventoryLimit || mode > MirrorHeaders ||
+	if mailbox.session == nil || count < 1 || count > MirrorInventoryLimit || mode > MirrorFlags ||
 		(before != 0 && after != 0 && before <= after) {
 		return MirrorInventoryBatch{}, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirror inventory range"}
 	}
@@ -145,7 +146,10 @@ func (mailbox *MirrorMailbox) fetchWindow(ctx context.Context, first, last uint3
 	tag := sess.nextTag()
 	attributes := "UID"
 	var maximumLiteral int64
-	if mode == MirrorHeaders {
+	switch mode {
+	case MirrorFlags:
+		attributes = "UID FLAGS"
+	case MirrorHeaders:
 		maximumLiteral = MirrorHeaderLimit
 		attributes = fmt.Sprintf("UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER]<0.%d>", MirrorHeaderLimit)
 		if sess.objectID {
@@ -213,14 +217,18 @@ func (mailbox *MirrorMailbox) readWindow(ctx context.Context, tag string, first,
 			return nil, mirrorResponseMalformed(sess, err)
 		}
 		if !fetched.uidPresent || (mode == MirrorHeaders && !fetched.bodyPresent) ||
-			(mode == MirrorUIDsOnly && fetched.flagsPresent) {
+			(mode == MirrorUIDsOnly && fetched.flagsPresent) ||
+			(mode == MirrorFlags && (!fetched.flagsPresent || fetched.bodyPresent)) {
 			continue
 		}
 		if fetched.sequence < first || fetched.sequence > last || entries[fetched.sequence-first].UID != 0 {
 			return nil, mirrorResponseMalformed(sess, errors.New("IMAP inventory returned an unexpected or duplicate sequence"))
 		}
 		entry := MirrorInventoryEntry{UID: fetched.uid}
-		if mode == MirrorHeaders {
+		switch mode {
+		case MirrorFlags:
+			entry.Flags = fetched.flags
+		case MirrorHeaders:
 			if err := entry.setHeader(fetched, sess.objectID); err != nil {
 				return nil, mirrorResponseMalformed(sess, err)
 			}

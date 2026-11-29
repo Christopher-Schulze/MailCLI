@@ -363,13 +363,13 @@ func TestPoolExhaustionHonorsCancellation(t *testing.T) {
 	client.mu.Lock()
 	pool := client.poolLocked(key)
 	client.mu.Unlock()
-	pooled, err := client.borrowSession(context.Background(), cfg, pool)
+	pooled, err := client.borrowSession(context.Background(), cfg, pool, false)
 	if err != nil {
 		t.Fatalf("initial borrowSession() error = %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, err = client.borrowSession(ctx, cfg, pool)
+	_, err = client.borrowSession(ctx, cfg, pool, false)
 	if code := transport.ErrorCode(err); code != transport.CodeIMAPTimeout {
 		t.Fatalf("contended borrowSession() error = %v, want %s", err, transport.CodeIMAPTimeout)
 	}

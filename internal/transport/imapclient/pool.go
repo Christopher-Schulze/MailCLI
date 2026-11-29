@@ -338,27 +338,28 @@ func (c *Client) acquireOperation(
 
 // acquire keeps the historical helper for selected-state tests and callers.
 func (c *Client) acquire(ctx context.Context, cfg transport.ImapConfig) (*pooledSession, func(), error) {
-	return c.acquirePooled(ctx, cfg, selectedStateRead)
+	return c.acquirePooled(ctx, cfg, selectedStateRead, false)
 }
 
 func (c *Client) acquireIndependent(ctx context.Context, cfg transport.ImapConfig) (*pooledSession, func(), error) {
-	return c.acquirePooled(ctx, cfg, independentRead)
+	return c.acquirePooled(ctx, cfg, independentRead, false)
 }
 
 func (c *Client) acquireMutation(ctx context.Context, cfg transport.ImapConfig) (*pooledSession, func(), error) {
-	return c.acquirePooled(ctx, cfg, mutation)
+	return c.acquirePooled(ctx, cfg, mutation, false)
 }
 
 func (c *Client) acquirePooled(
 	ctx context.Context,
 	cfg transport.ImapConfig,
 	class operationClass,
+	requireUnselected bool,
 ) (*pooledSession, func(), error) {
 	pool, releaseOperation, err := c.acquireOperation(ctx, cfg, class)
 	if err != nil {
 		return nil, nil, err
 	}
-	pooled, err := c.borrowSession(ctx, cfg, pool)
+	pooled, err := c.borrowSession(ctx, cfg, pool, requireUnselected)
 	if err != nil {
 		releaseOperation()
 		return nil, nil, err
@@ -401,6 +402,7 @@ func (c *Client) borrowSession(
 	ctx context.Context,
 	cfg transport.ImapConfig,
 	pool *accountSessionPool,
+	requireUnselected bool,
 ) (*pooledSession, error) {
 	key := sessionKey(cfg)
 	for {
@@ -424,8 +426,13 @@ func (c *Client) borrowSession(
 			closePooledConnections(stale)
 			continue
 		}
+		var selected *pooledSession
 		for _, pooled := range pool.sessions {
 			if !pooled.inUse && !pooled.invalidated && pooled.credentialGeneration == generation {
+				if requireUnselected && pooled.sess.selectedMailbox != "" {
+					selected = pooled
+					continue
+				}
 				pooled.inUse = true
 				c.mu.Unlock()
 				return pooled, nil
@@ -449,6 +456,13 @@ func (c *Client) borrowSession(
 			signalPoolLocked(pool)
 			c.mu.Unlock()
 			return nil, err
+		}
+		if selected != nil {
+			removePooledSessionLocked(pool, selected)
+			signalPoolLocked(pool)
+			c.mu.Unlock()
+			_ = selected.sess.conn.Close()
+			continue
 		}
 		changed := pool.changed
 		c.mu.Unlock()

@@ -140,6 +140,60 @@ func TestLinuxMirrorMigratesV1WithOriginalAndPendingEvidence(t *testing.T) {
 	}
 }
 
+func TestLinuxMirrorV4MigrationKeepsInventoryAndRequalifiesModificationSequence(t *testing.T) {
+	ctx := t.Context()
+	paths, identity := seedLinuxMirrorV1(t)
+	database := sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{}, dsn: filepath.Join(paths.Data, "mirror", mirrorDatabaseName)})
+	defer func() {
+		if err := database.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	transaction, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := transaction.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			t.Error(err)
+		}
+	}()
+	for _, statement := range []string{mirrorSyncSchemaSQL, mirrorReadSchemaSQL} {
+		if _, err := transaction.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := initializeMirrorSearch(ctx, transaction); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_sync_progress
+(account_id, mailbox_id, uid_validity, covered_uid_next, history_complete, highest_mod_sequence)
+VALUES (?, 1, 41, 3, 1, '18446744073709551615')`, mirrorFixtureAccountA); err != nil {
+		t.Fatal(err)
+	}
+	if err := transaction.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	verifyLinuxMirrorMigration(t, paths, identity)
+	store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	mailbox, err := store.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress, err := store.syncProgress(ctx, mailbox)
+	if err != nil || progress != (mirrorSyncProgress{coveredUIDNext: 3, historyDone: true}) {
+		t.Fatalf("migration lost covered history or accepted an old modification sequence: %+v, %v", progress, err)
+	}
+}
+
 func seedLinuxMirrorV1(t *testing.T) (statepaths.Paths, LinuxMirrorIdentity) {
 	t.Helper()
 	ctx := t.Context()

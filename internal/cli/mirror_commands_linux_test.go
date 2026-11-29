@@ -128,9 +128,18 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 			resumed := invoke(0, "sync")
 			verifyLinuxFixtureSync(t, resumed, 1024)
 			before := fixture.rawReadCount()
+			fixture.mu.Lock()
+			headersBefore := fixture.headers
+			fixture.mu.Unlock()
 			verifyLinuxFixtureSync(t, invoke(0, "sync"), 1024)
 			if fixture.rawReadCount() != before {
 				t.Fatal("repeat sync fetched an unchanged raw source")
+			}
+			fixture.mu.Lock()
+			headersAfter := fixture.headers
+			fixture.mu.Unlock()
+			if headersAfter != headersBefore {
+				t.Fatalf("repeat sync fetched %d historical header windows", headersAfter-headersBefore)
 			}
 			readMirror(func(store *mailstore.LinuxMirror) {
 				fixture.mu.Lock()
@@ -148,6 +157,9 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 					}
 				}
 			})
+			if extension == "qresync" {
+				testLinuxMirrorVerificationRestart(t, fixture, accountID.AccountID, invoke, readMirror)
+			}
 			fixture.replaceAndFlag()
 			checked := invoke(0, "sync", "--check", "--require-complete").Data.SyncCheck
 			if checked == nil || !checked.Complete || !checked.CountsMatch || len(checked.Mailboxes) != 2 {
@@ -228,6 +240,62 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testLinuxMirrorVerificationRestart(t *testing.T, fixture *linuxMirrorFixture, account string,
+	invoke func(int, ...string) envelope, readMirror func(func(*mailstore.LinuxMirror))) {
+	t.Helper()
+	verification := &mirrorFixtureVerification{refuseDelta: true}
+	fixture.mu.Lock()
+	fixture.boxes["INBOX"].modseq = 51
+	fixture.verification = verification
+	headersBefore := fixture.headers
+	fixture.mu.Unlock()
+
+	failed := invoke(1, "sync")
+	if failed.OK || failed.Data.SyncResult == nil || len(failed.Data.SyncResult.Linux) != 1 ||
+		len(failed.Data.SyncResult.Linux[0].Mailboxes) != 2 || failed.Data.SyncResult.Linux[0].Mailboxes[0].Gap == "" {
+		t.Fatalf("interrupted verification lost its synchronization evidence: %+v", failed.Data.SyncResult)
+	}
+	readMirror(func(store *mailstore.LinuxMirror) {
+		inbox, err := store.Mailbox(t.Context(), account, "INBOX")
+		if err != nil || inbox.Inventory.Complete || inbox.UIDValidity != 71 {
+			t.Fatalf("an interrupted historical window claimed complete inventory: %+v, %v", inbox, err)
+		}
+	})
+	verifyLinuxFixtureSync(t, invoke(0, "sync"), 1024)
+	readMirror(func(store *mailstore.LinuxMirror) {
+		inbox, err := store.Mailbox(t.Context(), account, "INBOX")
+		if err != nil {
+			t.Fatal(err)
+		}
+		newest, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, 1022))
+		if err != nil || slices.Contains(newest.Header.Flags, `\Seen`) {
+			t.Fatalf("resume repeated the already committed verification window: %+v, %v", newest, err)
+		}
+	})
+	verifyLinuxFixtureSync(t, invoke(0, "sync"), 1024)
+	fixture.mu.Lock()
+	requested := slices.Clone(verification.checkpoints)
+	windows := slices.Clone(verification.windows)
+	headersAfter := fixture.headers
+	fixture.verification = nil
+	fixture.mu.Unlock()
+	if !slices.Equal(requested, []int{50, 51}) || !slices.Equal(windows, []int{1022, 766, 766, 510, 254}) || headersAfter != headersBefore {
+		t.Fatalf("unexpected durable verification evidence: QRESYNC anchors %v, window ends %v, header requests %d", requested, windows, headersAfter-headersBefore)
+	}
+	readMirror(func(store *mailstore.LinuxMirror) {
+		inbox, err := store.Mailbox(t.Context(), account, "INBOX")
+		if err != nil || !inbox.Inventory.Complete || inbox.UIDValidity != 71 {
+			t.Fatalf("restarted inventory did not complete: %+v, %v", inbox, err)
+		}
+		for _, expected := range fixture.snapshot("INBOX").messages {
+			item, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, uint32(expected.uid)))
+			if err != nil || !slices.Equal(item.Header.Flags, strings.Fields(fixtureMirrorFlags(expected))) {
+				t.Fatalf("restarted inventory disagrees with the fixture at UID %d: %+v, %v", expected.uid, item, err)
+			}
+		}
+	})
 }
 
 func TestMirrorCLIProcess(t *testing.T) {
@@ -525,10 +593,12 @@ type linuxMirrorFixture struct {
 	boxes        map[string]*mirrorFixtureBox
 	qresync      bool
 	bodies       int
+	headers      int
 	connections  int
 	truncateNext bool
 	partialList  bool
 	pause        *mirrorFixturePause
+	verification *mirrorFixtureVerification
 	mutations    *mirrorFixtureMutations
 	sending      *mirrorFixtureSending
 	watching     *mirrorFixtureWatch
@@ -570,6 +640,12 @@ type mirrorFixtureMutations struct {
 type mirrorFixturePause struct {
 	ready   chan struct{}
 	release chan struct{}
+}
+
+type mirrorFixtureVerification struct {
+	refuseDelta bool
+	checkpoints []int
+	windows     []int
 }
 
 func newLinuxMirrorFixture(t *testing.T, root string, qresync bool) (*linuxMirrorFixture, int, string) {
@@ -644,13 +720,13 @@ func (fixture *linuxMirrorFixture) replaceAndFlag() {
 	fixture.mu.Lock()
 	defer fixture.mu.Unlock()
 	inbox := fixture.boxes["INBOX"]
-	inbox.modseq = 51
+	inbox.modseq++
 	gone := inbox.messages[0]
-	gone.modseq = 51
+	gone.modseq = inbox.modseq
 	inbox.vanished = append(inbox.vanished, gone)
 	inbox.messages = inbox.messages[1:]
-	inbox.messages[0].seen, inbox.messages[0].modseq = true, 51
-	inbox.messages = append(inbox.messages, mirrorFixtureMail("INBOX", inbox.next, 51))
+	inbox.messages[0].seen, inbox.messages[0].modseq = true, inbox.modseq
+	inbox.messages = append(inbox.messages, mirrorFixtureMail("INBOX", inbox.next, inbox.modseq))
 	inbox.next++
 }
 
@@ -791,7 +867,13 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 				name, len(box.messages), unseen, box.next, box.validity)
 		case "EXAMINE", "SELECT":
 			name, modifier, _ := strings.Cut(args, " ")
-			selected = strings.Trim(name, "\"")
+			next := strings.Trim(name, "\"")
+			if selected != "" && selected != next && (strings.Contains(capabilities, " QRESYNC") || strings.Contains(capabilities, " CONDSTORE")) {
+				if _, err := fmt.Fprint(writer, "* OK [CLOSED] previous mailbox closed\r\n"); err != nil {
+					return err
+				}
+			}
+			selected = next
 			err = fixture.writeSelection(writer, selected, modifier)
 		case "FETCH":
 			err = fixture.writeInventory(writer, selected, args)
@@ -922,6 +1004,17 @@ func (fixture *linuxMirrorFixture) writeSelection(writer *bufio.Writer, name, mo
 	if _, err := fmt.Sscanf(modifier, "(QRESYNC (%d %d))", &validity, &modulus); err != nil {
 		return err
 	}
+	fixture.mu.Lock()
+	refuseDelta := false
+	if verification := fixture.verification; verification != nil && name == "INBOX" {
+		verification.checkpoints = append(verification.checkpoints, modulus)
+		refuseDelta, verification.refuseDelta = verification.refuseDelta, false
+	}
+	fixture.mu.Unlock()
+	if refuseDelta {
+		_, err := fmt.Fprint(writer, "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n")
+		return err
+	}
 	if validity == box.validity {
 		for _, entry := range box.vanished {
 			if entry.modseq > modulus {
@@ -944,10 +1037,13 @@ func (fixture *linuxMirrorFixture) writeSelection(writer *bufio.Writer, name, mo
 func (fixture *linuxMirrorFixture) writeInventory(writer *bufio.Writer, name, args string) error {
 	box := fixture.snapshot(name)
 	rangeText, attributes, _ := strings.Cut(args, " ")
-	if strings.Contains(attributes, "BODY.PEEK") {
+	if attributes == "(UID FLAGS)" || strings.Contains(attributes, "BODY.PEEK") {
 		fixture.mu.Lock()
 		pause := fixture.pause
 		fixture.pause = nil
+		if strings.Contains(attributes, "BODY.PEEK") {
+			fixture.headers++
+		}
 		fixture.mu.Unlock()
 		if pause != nil {
 			close(pause.ready)
@@ -959,10 +1055,34 @@ func (fixture *linuxMirrorFixture) writeInventory(writer *bufio.Writer, name, ar
 		last > len(box.messages) || last-first+1 > mailstore.LinuxMirrorInventoryBatch {
 		return fmt.Errorf("fixture received invalid inventory range %q", rangeText)
 	}
+	if attributes == "(UID FLAGS)" && name == "INBOX" {
+		fixture.mu.Lock()
+		var interrupted bool
+		if verification := fixture.verification; verification != nil {
+			verification.windows = append(verification.windows, last)
+			if len(verification.windows) == 1 {
+				live := fixture.boxes[name]
+				newest := &live.messages[len(live.messages)-1]
+				live.modseq++
+				newest.seen, newest.modseq = true, live.modseq
+			}
+			interrupted = len(verification.windows) == 2
+		}
+		fixture.mu.Unlock()
+		if interrupted {
+			return io.EOF
+		}
+	}
 	for sequence := first; sequence <= last; sequence++ {
 		item := box.messages[sequence-1]
 		if attributes == "(UID)" {
 			if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d)\r\n", sequence, item.uid); err != nil {
+				return err
+			}
+			continue
+		}
+		if attributes == "(UID FLAGS)" {
+			if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d FLAGS (%s))\r\n", sequence, item.uid, fixtureMirrorFlags(item)); err != nil {
 				return err
 			}
 			continue

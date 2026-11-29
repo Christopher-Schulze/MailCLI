@@ -73,47 +73,64 @@ func (c *Client) WithMirrorMailbox(ctx context.Context, cfg transport.ImapConfig
 		(checkpoint.UIDValidity == 0 && checkpoint.HighestModSeq != 0) {
 		return &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirror observation"}
 	}
-	borrow := c.acquire
-	if mode == MirrorObserveForPublication {
-		borrow = c.acquireMutation
-	}
-	pooled, release, err := borrow(ctx, cfg)
-	if err != nil {
+	retry, err := c.observeMirrorMailbox(ctx, cfg, name, mode, checkpoint, true, observe)
+	if !retry || ctx.Err() != nil {
 		return err
+	}
+	_, err = c.observeMirrorMailbox(ctx, cfg, name, mode, MirrorCheckpoint{}, false, observe)
+	return err
+}
+
+func (c *Client) observeMirrorMailbox(ctx context.Context, cfg transport.ImapConfig, name string, mode MirrorObservationMode,
+	checkpoint MirrorCheckpoint, extensions bool, observe func(*MirrorMailbox) error) (bool, error) {
+	class := selectedStateRead
+	if mode == MirrorObserveForPublication {
+		class = mutation
+	}
+	pooled, release, err := c.acquirePooled(ctx, cfg, class, !extensions)
+	if err != nil {
+		return false, err
 	}
 	defer release()
 	quoted, err := safeQuoteIMAP(name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	pooled.selected, pooled.uidvalidity = "", 0
 	sess := pooled.sess
-	if sess.qresync && !sess.qresyncAttempted {
+	if extensions && sess.qresync && !sess.qresyncAttempted {
 		if err := c.enableQResync(ctx, sess); err != nil {
-			return err
+			return false, err
 		}
 	}
 	protocol := MirrorBaseline
 	modifier := ""
-	if sess.condstore {
+	if extensions && sess.condstore {
 		protocol, modifier = MirrorCondstore, " (CONDSTORE)"
 	}
-	if sess.qresyncEnabled && checkpoint.HighestModSeq != 0 {
+	if extensions && sess.qresyncEnabled && checkpoint.HighestModSeq != 0 {
 		protocol = MirrorQresync
 		modifier = fmt.Sprintf(" (QRESYNC (%d %d))", checkpoint.UIDValidity, checkpoint.HighestModSeq)
 	}
 	selection, err := c.examineMirror(ctx, sess, quoted, modifier, protocol, checkpoint)
-	var rejection *transport.TransportError
-	if err != nil && protocol != MirrorBaseline && errors.As(err, &rejection) &&
-		rejection.IMAPRejection != nil && rejection.IMAPRejection.Status == "BAD" {
-		selection, err = c.examineMirror(ctx, sess, quoted, "", MirrorBaseline, MirrorCheckpoint{})
+	if err == nil && protocol == MirrorQresync && !selection.DeltaComplete {
+		protocol = MirrorCondstore
+		selection, err = c.examineMirror(ctx, sess, quoted, " (CONDSTORE)", protocol, MirrorCheckpoint{})
 	}
 	if err != nil {
-		return err
+		var rejection *transport.TransportError
+		retry := extensions && (errors.Is(err, errIMAPMirrorSwitchBoundary) ||
+			protocol != MirrorBaseline && (transport.ErrorCode(err) == transport.CodeIMAPResourceLimitExceeded ||
+				protocol == MirrorQresync && transport.ErrorCode(err) == transport.CodeIMAPResponseMalformed ||
+				errors.As(err, &rejection) && rejection.IMAPRejection != nil && rejection.IMAPRejection.Status == "BAD"))
+		if retry {
+			sess.dirty = true
+		}
+		return retry, err
 	}
 	mailbox := &MirrorMailbox{client: c, session: sess, quoted: quoted, selection: selection}
 	defer func() { mailbox.session = nil }()
-	return observe(mailbox)
+	return false, observe(mailbox)
 }
 
 // VerifyInventory reconfirms the mailbox identity and population at the end of
@@ -176,6 +193,8 @@ func (c *Client) enableQResync(ctx context.Context, sess *session) error {
 	return completionResponseLimitExceeded(sess, "command response lines", maxFlagResponseCount)
 }
 
+var errIMAPMirrorSwitchBoundary = errors.New("IMAP mailbox switch lacks its CLOSED boundary")
+
 func (c *Client) examineMirror(ctx context.Context, sess *session, mailbox, modifier string, protocol MirrorProtocol,
 	checkpoint MirrorCheckpoint) (MirrorSelection, error) {
 	tag := sess.nextTag()
@@ -185,7 +204,11 @@ func (c *Client) examineMirror(ctx context.Context, sess *session, mailbox, modi
 	if err := c.writeLine(sess, tag+" EXAMINE "+mailbox+modifier); err != nil {
 		return MirrorSelection{}, wrapCommandIOError(ctx, err, "IMAP EXAMINE write")
 	}
-	state := mirrorSelectionReader{MirrorSelection: MirrorSelection{Protocol: protocol, DeltaComplete: protocol == MirrorQresync}}
+	sameMailbox := sess.selectedMailbox == mailbox ||
+		strings.EqualFold(sess.selectedMailbox, `"INBOX"`) && strings.EqualFold(mailbox, `"INBOX"`)
+	waitForClose := (sess.condstore || sess.qresyncEnabled) && sess.selectedMailbox != "" && !sameMailbox
+	state := mirrorSelectionReader{MirrorSelection: MirrorSelection{Protocol: protocol, DeltaComplete: protocol == MirrorQresync},
+		waitForClose: waitForClose}
 	remaining := int64(maxFlagResponseBytes)
 	for range maxFlagResponseCount {
 		line, literals, wireBytes, err := c.readLogicalLineWithLiteralReaderCounted(
@@ -211,7 +234,11 @@ func (c *Client) examineMirror(ctx context.Context, sess *session, mailbox, modi
 			return MirrorSelection{}, mirrorResponseMalformed(sess, err)
 		}
 		if tagged {
-			return state.finish(sess, checkpoint)
+			selection, err := state.finish(sess, checkpoint)
+			if err == nil {
+				sess.selectedMailbox = mailbox
+			}
+			return selection, err
 		}
 	}
 	return MirrorSelection{}, completionResponseLimitExceeded(sess, "IMAP EXAMINE response", maxFlagResponseCount)
@@ -219,15 +246,20 @@ func (c *Client) examineMirror(ctx context.Context, sess *session, mailbox, modi
 
 type mirrorSelectionReader struct {
 	MirrorSelection
-	selectInfo selectInfo
-	existsSeen bool
-	noModSeq   bool
+	selectInfo   selectInfo
+	waitForClose bool
+	existsSeen   bool
+	noModSeq     bool
 }
 
 func (state *mirrorSelectionReader) observe(line, tag string, literals [][]byte, objectID bool) error {
 	code, err := flagResponseCode(line, tag)
 	if err != nil {
 		return err
+	}
+	if state.waitForClose {
+		state.waitForClose = !strings.HasPrefix(line, "* ") || !strings.EqualFold(code, "CLOSED")
+		return nil
 	}
 	if err := state.selectInfo.observeFlagCode(code); err != nil {
 		return err
@@ -304,6 +336,9 @@ func (state *mirrorSelectionReader) observe(line, tag string, literals [][]byte,
 }
 
 func (state mirrorSelectionReader) finish(sess *session, checkpoint MirrorCheckpoint) (MirrorSelection, error) {
+	if state.waitForClose {
+		return MirrorSelection{}, mirrorResponseMalformed(sess, errIMAPMirrorSwitchBoundary)
+	}
 	state.UIDValidity = state.selectInfo.uidvalidity
 	if !state.existsSeen || state.UIDValidity == 0 || state.UIDNext == 0 || (state.noModSeq && state.HighestModSeq != 0) {
 		return MirrorSelection{}, mirrorResponseMalformed(sess, errors.New("EXAMINE lacks consistent mailbox identity or count evidence"))

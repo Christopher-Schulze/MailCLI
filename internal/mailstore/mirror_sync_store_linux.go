@@ -22,6 +22,9 @@ type mirrorSyncProgress struct {
 	historyBefore  uint32
 	historyDone    bool
 	modSequence    uint64
+	verifyBefore   uint32
+	verifyTarget   uint32
+	verifyModSeq   uint64
 }
 
 type mirrorSourceJob struct {
@@ -49,12 +52,13 @@ func (store *LinuxMirror) syncProgress(ctx context.Context, mailbox LinuxMirrorM
 	if mailbox.ID == 0 || mailbox.UIDValidity == 0 {
 		return progress, nil
 	}
-	var modSequence string
+	var modSequence, verifyModSeq string
 	err := store.database.QueryRowContext(ctx, `SELECT covered_uid_next, prefix_target, prefix_before,
-history_before, history_complete, highest_mod_sequence
+history_before, history_complete, highest_mod_sequence, verify_before, verify_target, verify_mod_sequence
 FROM mirror_sync_progress WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ?`,
 		mailbox.AccountID, mailbox.ID, mailbox.UIDValidity).Scan(&progress.coveredUIDNext, &progress.prefixTarget,
-		&progress.prefixBefore, &progress.historyBefore, &progress.historyDone, &modSequence)
+		&progress.prefixBefore, &progress.historyBefore, &progress.historyDone, &modSequence,
+		&progress.verifyBefore, &progress.verifyTarget, &verifyModSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return mirrorSyncProgress{}, nil
 	}
@@ -62,22 +66,29 @@ FROM mirror_sync_progress WHERE account_id = ? AND mailbox_id = ? AND uid_validi
 		return mirrorSyncProgress{}, classifyMirrorError(err)
 	}
 	progress.modSequence, err = strconv.ParseUint(modSequence, 10, 64)
-	if err != nil || (progress.prefixTarget == 0) != (progress.prefixBefore == 0) ||
-		(progress.prefixTarget != 0 && (progress.prefixBefore > progress.prefixTarget || progress.prefixBefore < progress.coveredUIDNext)) {
-		return mirrorSyncProgress{}, errors.Join(ErrLinuxMirrorSchema, err)
+	var verifyErr error
+	progress.verifyModSeq, verifyErr = strconv.ParseUint(verifyModSeq, 10, 64)
+	if err != nil || verifyErr != nil || (progress.prefixTarget == 0) != (progress.prefixBefore == 0) ||
+		(progress.prefixTarget != 0 && (progress.prefixBefore > progress.prefixTarget || progress.prefixBefore < progress.coveredUIDNext)) ||
+		progress.verifyBefore > progress.verifyTarget || progress.verifyTarget > progress.coveredUIDNext ||
+		(progress.verifyTarget == 0 && progress.verifyModSeq != 0) || (progress.verifyBefore != 0 && !progress.historyDone) {
+		return mirrorSyncProgress{}, errors.Join(ErrLinuxMirrorSchema, err, verifyErr)
 	}
 	return progress, nil
 }
 
 func writeMirrorSyncProgress(ctx context.Context, transaction *sql.Tx, mailbox LinuxMirrorMailbox, progress mirrorSyncProgress) error {
 	_, err := transaction.ExecContext(ctx, `INSERT INTO mirror_sync_progress
-(account_id, mailbox_id, uid_validity, covered_uid_next, prefix_target, prefix_before, history_before, history_complete, highest_mod_sequence)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+(account_id, mailbox_id, uid_validity, covered_uid_next, prefix_target, prefix_before, history_before, history_complete, highest_mod_sequence,
+verify_before, verify_target, verify_mod_sequence)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (account_id, mailbox_id, uid_validity) DO UPDATE SET
 covered_uid_next = excluded.covered_uid_next, prefix_target = excluded.prefix_target, prefix_before = excluded.prefix_before,
-history_before = excluded.history_before, history_complete = excluded.history_complete, highest_mod_sequence = excluded.highest_mod_sequence`,
+history_before = excluded.history_before, history_complete = excluded.history_complete, highest_mod_sequence = excluded.highest_mod_sequence,
+verify_before = excluded.verify_before, verify_target = excluded.verify_target, verify_mod_sequence = excluded.verify_mod_sequence`,
 		mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, progress.coveredUIDNext, progress.prefixTarget, progress.prefixBefore,
-		progress.historyBefore, progress.historyDone, strconv.FormatUint(progress.modSequence, 10))
+		progress.historyBefore, progress.historyDone, strconv.FormatUint(progress.modSequence, 10),
+		progress.verifyBefore, progress.verifyTarget, strconv.FormatUint(progress.verifyModSeq, 10))
 	return err
 }
 
@@ -104,14 +115,73 @@ func (store *LinuxMirror) commitSyncWindow(ctx context.Context, mailbox LinuxMir
 		checkpoint.CheckpointUID = &progress.historyBefore
 	}
 	return store.commitInventory(ctx, mailbox, headers, &checkpoint, func(ctx context.Context, transaction *sql.Tx) error {
-		if _, err := transaction.ExecContext(ctx, `UPDATE mirror_memberships SET present = 0, observed_revision = ?
-WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1 AND uid >= ? AND uid < ?
-AND uid NOT IN (SELECT value FROM json_each(?))`, mailbox.Revision, mailbox.AccountID, mailbox.ID,
-			mailbox.UIDValidity, lower, upper, string(encoded)); err != nil {
+		if err := removeAbsentMirrorUIDs(ctx, transaction, mailbox, lower, upper, encoded); err != nil {
 			return err
 		}
 		return writeMirrorSyncProgress(ctx, transaction, mailbox, progress)
 	})
+}
+
+var errMissingMirrorVerificationHeader = errors.New("no local header for an observed historical UID")
+
+func (store *LinuxMirror) commitVerificationWindow(ctx context.Context, mailbox LinuxMirrorMailbox,
+	entries []imapclient.MirrorInventoryEntry, lower, upper uint32, progress mirrorSyncProgress) error {
+	if lower == 0 || upper == 0 || lower > upper || len(entries) > LinuxMirrorInventoryBatch {
+		return ErrLinuxMirrorStale
+	}
+	uids := make([]uint32, len(entries))
+	for index, entry := range entries {
+		if entry.UID < lower || entry.UID >= upper {
+			return ErrLinuxMirrorStale
+		}
+		uids[index] = entry.UID
+	}
+	encoded, err := json.Marshal(uids)
+	if err != nil {
+		return err
+	}
+	return store.commitInventory(ctx, mailbox, nil, &LinuxMirrorInventory{}, func(ctx context.Context, transaction *sql.Tx) error {
+		for _, entry := range entries {
+			current, err := updateMirrorMembershipFlags(ctx, transaction, mailbox, entry.UID, entry.Flags)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return errMissingMirrorVerificationHeader
+			}
+		}
+		if err := removeAbsentMirrorUIDs(ctx, transaction, mailbox, lower, upper, encoded); err != nil {
+			return err
+		}
+		return writeMirrorSyncProgress(ctx, transaction, mailbox, progress)
+	})
+}
+
+func removeAbsentMirrorUIDs(ctx context.Context, transaction *sql.Tx, mailbox LinuxMirrorMailbox,
+	lower, upper uint32, encoded []byte) error {
+	_, err := transaction.ExecContext(ctx, `UPDATE mirror_memberships SET present = 0, observed_revision = ?
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1 AND uid >= ? AND uid < ?
+AND uid NOT IN (SELECT value FROM json_each(?))`, mailbox.Revision, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity,
+		lower, upper, string(encoded))
+	return err
+}
+
+func updateMirrorMembershipFlags(ctx context.Context, transaction *sql.Tx, mailbox LinuxMirrorMailbox, uid uint32, flags []string) (bool, error) {
+	if err := validateMirrorTokens(flags); err != nil {
+		return false, err
+	}
+	encoded, err := json.Marshal(flags)
+	if err != nil {
+		return false, err
+	}
+	result, err := transaction.ExecContext(ctx, `UPDATE mirror_memberships SET flags = ?, observed_revision = ?
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1 AND uid = ?`,
+		string(encoded), mailbox.Revision, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, uid)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows == 1, err
 }
 
 func (store *LinuxMirror) applyMirrorQResync(ctx context.Context, mailbox LinuxMirrorMailbox, selection imapclient.MirrorSelection,
@@ -120,7 +190,7 @@ func (store *LinuxMirror) applyMirrorQResync(ctx context.Context, mailbox LinuxM
 		len(selection.Vanished)+len(selection.Changed) > LinuxMirrorInventoryBatch {
 		return ErrLinuxMirrorStale
 	}
-	return store.commitInventory(ctx, mailbox, nil, nil, func(ctx context.Context, transaction *sql.Tx) error {
+	return store.commitInventory(ctx, mailbox, nil, &LinuxMirrorInventory{}, func(ctx context.Context, transaction *sql.Tx) error {
 		for _, vanished := range selection.Vanished {
 			if vanished.Last >= selection.UIDNext {
 				return ErrLinuxMirrorStale
@@ -141,24 +211,15 @@ WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1 AND
 				return ErrLinuxMirrorStale
 			}
 			seen[changed.UID] = struct{}{}
-			if err := validateMirrorTokens(changed.Flags); err != nil {
-				return err
-			}
-			flags, err := json.Marshal(changed.Flags)
+			current, err := updateMirrorMembershipFlags(ctx, transaction, mailbox, changed.UID, changed.Flags)
 			if err != nil {
 				return err
 			}
-			result, err := transaction.ExecContext(ctx, `UPDATE mirror_memberships SET flags = ?, observed_revision = ?
-WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1 AND uid = ?`,
-				string(flags), mailbox.Revision, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, changed.UID)
-			if err != nil {
-				return err
-			}
-			if rows, err := result.RowsAffected(); err != nil || (rows == 0 && changed.UID < progress.coveredUIDNext) {
-				return errors.Join(ErrLinuxMirrorStale, err)
+			if !current && changed.UID < progress.coveredUIDNext {
+				return ErrLinuxMirrorStale
 			}
 		}
-		return nil
+		return writeMirrorSyncProgress(ctx, transaction, mailbox, progress)
 	})
 }
 
@@ -172,13 +233,18 @@ WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1`,
 			mailbox.AccountID, mailbox.ID, mailbox.UIDValidity).Scan(&local); err != nil {
 			return err
 		}
-		complete = progress.historyDone && progress.prefixTarget == 0 && progress.coveredUIDNext == selection.UIDNext &&
+		complete = progress.historyDone && progress.prefixTarget == 0 && progress.verifyBefore == 0 && progress.coveredUIDNext == selection.UIDNext &&
 			selection.UIDValidity == mailbox.UIDValidity && local == selection.Exists
-		progress.modSequence = 0
 		if complete {
-			progress.modSequence = selection.HighestModSeq
-		} else if progress.historyDone && progress.prefixTarget == 0 {
-			progress.historyBefore, progress.historyDone = 0, false
+			progress.modSequence = min(progress.modSequence, selection.HighestModSeq)
+			if progress.verifyTarget != 0 {
+				progress.modSequence = min(progress.verifyModSeq, selection.HighestModSeq)
+			}
+			progress.verifyTarget, progress.verifyModSeq = 0, 0
+		} else if progress.historyDone && progress.prefixTarget == 0 && progress.verifyBefore == 0 {
+			progress.modSequence = 0
+			progress.verifyBefore, progress.verifyTarget = progress.coveredUIDNext, progress.coveredUIDNext
+			progress.verifyModSeq = selection.HighestModSeq
 		}
 		if _, err := transaction.ExecContext(ctx, `UPDATE mirror_mailboxes SET inventory_complete = ?
 WHERE account_id = ? AND id = ?`, complete, mailbox.AccountID, mailbox.ID); err != nil {

@@ -25,7 +25,7 @@ func TestMirrorIMAPReadsSparseInventoryAndExactSourceChunks(t *testing.T) {
 	raw := header + strings.Repeat("a", int(mirrorSourceChunkBytes))
 	uids := []int{4, 8, 19, 25, 300}
 	requests := make(chan [2]int, 3)
-	client, config := mirrorProtocolServer(t, "IMAP4rev1 OBJECTID", func(w *bufio.Writer, tag, verb string, args []string) error {
+	client, config := mirrorProtocolServer(t, "IMAP4rev1 OBJECTID", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
 		switch verb {
 		case "EXAMINE":
 			if !slices.Equal(args, []string{"INBOX"}) {
@@ -130,7 +130,7 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 			original := bytes.Repeat([]byte{'m'}, test.size)
 			wantDigest := sha256.Sum256(original)
 			requests := make(chan [2]int, 3)
-			client, config := mirrorProtocolServer(t, "IMAP4rev1", func(w *bufio.Writer, tag, verb string, args []string) error {
+			client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
 				if verb == "EXAMINE" {
 					_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK [READ-ONLY] selected\r\n", tag)
 					return err
@@ -184,7 +184,7 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 }
 
 func TestMirrorIMAPEmptyInventorySkipsSequenceFetch(t *testing.T) {
-	client, config := mirrorProtocolServer(t, "IMAP4rev1", func(w *bufio.Writer, tag, verb string, args []string) error {
+	client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
 		if verb != "EXAMINE" {
 			return fmt.Errorf("empty mailbox received %s %v", verb, args)
 		}
@@ -204,7 +204,7 @@ func TestMirrorIMAPEmptyInventorySkipsSequenceFetch(t *testing.T) {
 }
 
 func TestMirrorIMAPNegotiatesCondstoreThenQresync(t *testing.T) {
-	client, config := mirrorProtocolServer(t, "IMAP4rev1 QRESYNC", func(w *bufio.Writer, tag, verb string, args []string) error {
+	client, config := mirrorProtocolServer(t, "IMAP4rev1 QRESYNC", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
 		if verb == "ENABLE" && slices.Equal(args, []string{"QRESYNC"}) {
 			_, err := fmt.Fprintf(w, "* ENABLED QRESYNC\r\n%s OK enabled\r\n", tag)
 			return err
@@ -250,6 +250,101 @@ func TestMirrorIMAPNegotiatesCondstoreThenQresync(t *testing.T) {
 	}
 }
 
+func TestMirrorIMAPSelectsOnlyAfterMailboxBoundaryAndFallsBack(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		protocol    MirrorProtocol
+		connections int
+	}{
+		{"closed", MirrorQresync, 1},
+		{"missing boundary", MirrorBaseline, 2},
+		{"delta budget", MirrorCondstore, 1},
+		{"response budget", MirrorBaseline, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			uidNext := uint32(31)
+			if test.name == "delta budget" {
+				uidNext = 400
+			}
+			archive := fmt.Sprintf("* 2 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT %d]\r\n", uidNext)
+			const modSeq = "* OK [HIGHESTMODSEQ 73]\r\n"
+			const delta = "* VANISHED (EARLIER) 7,10:12\r\n* 2 FETCH (UID 19 MODSEQ (72) FLAGS (\\Seen))\r\n"
+			selectedArchive := false
+			client, config := mirrorProtocolServer(t, "IMAP4rev1 QRESYNC", test.connections, func(w *bufio.Writer, tag, verb string, args []string) error {
+				if verb == "ENABLE" && slices.Equal(args, []string{"QRESYNC"}) {
+					_, err := fmt.Fprintf(w, "* ENABLED QRESYNC\r\n%s OK enabled\r\n", tag)
+					return err
+				}
+				if verb != "EXAMINE" {
+					return fmt.Errorf("unexpected command %s %v", verb, args)
+				}
+				if slices.Equal(args, []string{"INBOX", "(CONDSTORE)"}) {
+					_, err := fmt.Fprintf(w, "* 9 EXISTS\r\n* OK [UIDVALIDITY 202]\r\n* OK [UIDNEXT 24]\r\n* OK [HIGHESTMODSEQ 54]\r\n%s OK selected\r\n", tag)
+					return err
+				}
+				if slices.Equal(args, []string{"Archive", "(QRESYNC (303 50))"}) {
+					selectedArchive = true
+					old := "* 9 EXISTS\r\n* OK [UIDVALIDITY 202]\r\n* OK [UIDNEXT 24]\r\n* OK [HIGHESTMODSEQ 54]\r\n" +
+						"* VANISHED (EARLIER) 19\r\n* 4 FETCH (UID 5 MODSEQ (54) FLAGS (\\Flagged))\r\n"
+					body := old + "* OK [CLOSED] previous mailbox\r\n" + archive + modSeq
+					switch test.name {
+					case "closed":
+						body += delta
+					case "missing boundary":
+						_, err := fmt.Fprintf(w, "%s%s%s OK [CLOSED] tagged boundary is insufficient\r\n", old, archive, tag)
+						return err
+					case "delta budget":
+						var vanished []string
+						for uid := 1; uid <= MirrorInventoryLimit+1; uid++ {
+							vanished = append(vanished, strconv.Itoa(uid))
+						}
+						body += "* VANISHED (EARLIER) " + strings.Join(vanished, ",") + "\r\n"
+					case "response budget":
+						body += strings.Repeat("* OK waiting\r\n", maxFlagResponseCount)
+					}
+					_, err := fmt.Fprintf(w, "%s%s OK selected\r\n", body, tag)
+					return err
+				}
+				if selectedArchive && test.protocol == MirrorBaseline && slices.Equal(args, []string{"Archive"}) {
+					_, err := fmt.Fprintf(w, "%s%s OK baseline\r\n", archive, tag)
+					return err
+				}
+				if selectedArchive && test.protocol == MirrorCondstore && slices.Equal(args, []string{"Archive", "(CONDSTORE)"}) {
+					_, err := fmt.Fprintf(w, "%s%s%s OK conditional baseline\r\n", archive, modSeq, tag)
+					return err
+				}
+				return fmt.Errorf("unexpected selection %v", args)
+			})
+			if err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+				if mailbox.Selection().UIDValidity != 202 {
+					t.Fatalf("INBOX identity: %+v", mailbox.Selection())
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := MirrorCheckpoint{UIDValidity: 303, HighestModSeq: 50}
+			if err := client.WithMirrorMailbox(t.Context(), config, "Archive", MirrorObserveForPublication, checkpoint, func(mailbox *MirrorMailbox) error {
+				selection := mailbox.Selection()
+				if selection.Protocol != test.protocol || selection.UIDValidity != 303 || selection.UIDNext != uidNext || selection.Exists != 2 {
+					t.Fatalf("wrong selected mailbox or fallback: %+v", selection)
+				}
+				if test.protocol == MirrorQresync {
+					if !selection.DeltaComplete || len(selection.Changed) != 1 || selection.Changed[0].UID != 19 ||
+						!slices.Equal(selection.Vanished, []MirrorUIDRange{{First: 7, Last: 7}, {First: 10, Last: 12}}) {
+						t.Fatalf("previous mailbox crossed the CLOSED boundary: %+v", selection)
+					}
+				} else if selection.DeltaComplete || len(selection.Changed) != 0 || len(selection.Vanished) != 0 {
+					t.Fatalf("unverified delta reached the fallback callback: %+v", selection)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestMirrorIMAPRejectsUnstableWindowsAndWrongSourceBoundaries(t *testing.T) {
 	for _, test := range []struct {
 		name     string
@@ -265,7 +360,7 @@ func TestMirrorIMAPRejectsUnstableWindowsAndWrongSourceBoundaries(t *testing.T) 
 		{"NIL is absent rather than an empty literal", "* 1 FETCH (UID 8 BODY[]<0> NIL)\r\n", transport.CodeIMAPMessageNotFound, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			client, config := mirrorProtocolServer(t, "IMAP4rev1", func(w *bufio.Writer, tag, verb string, args []string) error {
+			client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
 				if verb == "EXAMINE" {
 					_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK [READ-ONLY] selected\r\n", tag)
 					return err
@@ -298,7 +393,7 @@ func TestMirrorIMAPRejectsUnstableWindowsAndWrongSourceBoundaries(t *testing.T) 
 	}
 }
 
-func mirrorProtocolServer(t *testing.T, capabilities string, handle func(*bufio.Writer, string, string, []string) error) (*Client, transport.ImapConfig) {
+func mirrorProtocolServer(t *testing.T, capabilities string, connections int, handle func(*bufio.Writer, string, string, []string) error) (*Client, transport.ImapConfig) {
 	t.Helper()
 	cert := generateTestCert(t)
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])
@@ -315,7 +410,14 @@ func mirrorProtocolServer(t *testing.T, capabilities string, handle func(*bufio.
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- serveMirrorProtocol(listener, capabilities, handle)
+		for index := range connections {
+			err := serveMirrorProtocol(listener, capabilities, handle)
+			if index+1 < connections && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)) {
+				continue
+			}
+			done <- err
+			return
+		}
 	}()
 	t.Cleanup(func() {
 		if err := errors.Join(client.Close(), listener.Close()); err != nil {
