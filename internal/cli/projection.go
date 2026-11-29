@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/privatefile"
 )
 
 const (
@@ -1379,6 +1380,12 @@ func writeProjectedFailure(stdout io.Writer, command string, data responseData, 
 func errorCode(err error) string {
 	var typed codedError
 	if errors.As(err, &typed) && typed.ErrorCode() != "" {
+		if typed.ErrorCode() == "account_configuration_failed" {
+			var unsafe *privatefile.UnsafeDirectoryAncestor
+			if errors.As(err, &unsafe) {
+				return linuxPrivatePathUnsafeCode
+			}
+		}
 		return typed.ErrorCode()
 	}
 	if code := mail.ContextErrorCode(err); code != "" {

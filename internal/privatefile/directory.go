@@ -41,7 +41,8 @@ func walkDirectory(ctx context.Context, path string, create bool) (directory *os
 		}
 	}()
 	protected := false
-	for _, component := range strings.Split(strings.TrimPrefix(filepath.Clean(path), "/"), "/") {
+	components := strings.Split(strings.TrimPrefix(filepath.Clean(path), "/"), "/")
+	for index, component := range components {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -54,9 +55,11 @@ func walkDirectory(ctx context.Context, path string, create bool) (directory *os
 			if err := unix.Fstat(int(next.Fd()), &status); err != nil {
 				return nil, errors.Join(err, next.Close())
 			}
-			protected, err = checkPrivateAncestor(&status, protected)
-			if err != nil {
-				return nil, errors.Join(err, next.Close())
+			var unsafe *UnsafeDirectoryAncestor
+			protected, unsafe = checkPrivateAncestor(&status, protected)
+			if unsafe != nil {
+				unsafe.Path = "/" + strings.Join(components[:index+1], "/")
+				return nil, errors.Join(unsafe, next.Close())
 			}
 		}
 		if err := current.Close(); err != nil {
@@ -115,11 +118,28 @@ func trustedPathOwner(uid uint32) bool {
 	return uid == 0 || uid == uint32(os.Geteuid())
 }
 
-func checkPrivateAncestor(status *unix.Stat_t, protected bool) (bool, error) {
+// UnsafeDirectoryAncestor identifies the exact directory rejected by the pinned walk.
+type UnsafeDirectoryAncestor struct {
+	Path           string
+	Mode           uint32
+	UntrustedOwner bool
+}
+
+func (e *UnsafeDirectoryAncestor) Error() string {
+	reason := "the group or other users can write to it"
+	if e.UntrustedOwner {
+		reason = "its owner is neither root nor the invoking user"
+	}
+	return fmt.Sprintf("private directory ancestor %q (mode %04o) is unsafe because %s", e.Path, e.Mode, reason)
+}
+
+func (e *UnsafeDirectoryAncestor) Unwrap() error { return ErrUnsafe }
+
+func checkPrivateAncestor(status *unix.Stat_t, protected bool) (bool, *UnsafeDirectoryAncestor) {
 	mode := uint32(status.Mode)
-	if !trustedPathOwner(status.Uid) ||
-		(!protected && mode&0o022 != 0 && mode&unix.S_ISVTX == 0) {
-		return false, fmt.Errorf("%w: private directory ancestry has an untrusted owner or writer", ErrUnsafe)
+	untrustedOwner := !trustedPathOwner(status.Uid)
+	if untrustedOwner || (!protected && mode&0o022 != 0 && mode&unix.S_ISVTX == 0) {
+		return false, &UnsafeDirectoryAncestor{Mode: mode & 0o7777, UntrustedOwner: untrustedOwner}
 	}
 	// An owner-only ancestor prevents other users from traversing otherwise
 	// permissive intermediate directories beneath it.

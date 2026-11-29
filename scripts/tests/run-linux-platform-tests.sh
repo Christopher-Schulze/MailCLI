@@ -68,7 +68,7 @@ run_go_tests -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|Draft
 run_go_tests -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
 run_go_tests -mod=readonly -count=1 ./internal/transport/imapclient -run '^TestMirrorIMAP'
 run_contract_checks
-MAILCLI_BUILD_OUTPUT="${TEST_ROOT}/mailcli" scripts/build/build.sh
+CGO_ENABLED=1 MAILCLI_BUILD_OUTPUT="${TEST_ROOT}/mailcli" scripts/build/build.sh
 CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \
   run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./internal/mailstore -run '^TestLinuxMirror' -v
 CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \

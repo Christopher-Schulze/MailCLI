@@ -50,9 +50,10 @@ func ResolveTrustedBase(path string) (_ string, resultErr error) {
 			if name == ".." && resolved == privateAncestor {
 				privateAncestor = ""
 			}
-			protected, err := checkPrivateAncestor(&status, privateAncestor != "")
-			if err != nil {
-				return "", errors.Join(err, unix.Close(next))
+			protected, unsafe := checkPrivateAncestor(&status, privateAncestor != "")
+			if unsafe != nil {
+				unsafe.Path = filepath.Join(resolved, name)
+				return "", errors.Join(unsafe, unix.Close(next))
 			}
 			closeErr := unix.Close(current)
 			current = next

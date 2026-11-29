@@ -456,6 +456,9 @@ func linuxAccountOperationGuidance(command, code string) (mail.OperationGuidance
 	case "account_probe_failed":
 		result.Phase = mail.OperationPhaseRead
 		result.Recovery.Instruction = "Use the separate IMAP and SMTP readiness results to correct the endpoints or credentials."
+	case linuxPrivatePathUnsafeCode:
+		result.Recovery.Instruction = "Correct the reported directory's ownership or unintended write access, or configure a private XDG base outside that directory tree."
+		return result, true
 	case "account_configuration_failed":
 		result.Recovery.Instruction = "Check the account configuration directory and its ownership before retrying."
 	default:

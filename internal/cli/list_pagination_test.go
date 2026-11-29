@@ -324,6 +324,9 @@ func TestListCommandsSharePageBoundsAndDefaults(t *testing.T) {
 				maxBytesFlag.Maximum == nil || *maxBytesFlag.Maximum != maximumJSONOutputBytes {
 				t.Fatalf("%s --max-bytes schema = %+v", test.commandID, maxBytesFlag)
 			}
+			if runtime.GOOS == "linux" && test.name == "accounts" {
+				seedLinuxPagingAccounts(t, 3)
+			}
 			for _, limit := range []struct {
 				value string
 				want  int
@@ -382,6 +385,9 @@ func TestListOutputOverflowReturnsNoRowsOrContinuation(t *testing.T) {
 	}
 	for _, test := range commands {
 		t.Run(test.name, func(t *testing.T) {
+			if runtime.GOOS == "linux" && test.name == "accounts" {
+				seedLinuxPagingAccounts(t, 3)
+			}
 			service := mail.NewService(newCatalogPagingGateway(3))
 			args := append(append([]string(nil), test.args...), "--max-bytes", "1", "--json")
 			response, code := runListJSON(t, service, args)

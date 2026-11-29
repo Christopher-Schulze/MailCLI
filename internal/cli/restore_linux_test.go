@@ -285,7 +285,7 @@ func TestLinuxMirrorRestoreMarkerPublicationSurvivesProcessLoss(t *testing.T) {
 		published bool
 	}{
 		{"before marker rename", "renameat:error=EIO:signal=SIGKILL:when=1", false},
-		{"after marker rename", "fsync:error=EIO:signal=SIGKILL:when=2", true},
+		{"after marker rename", "fsync:error=EIO:signal=SIGKILL:when=1", true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -296,7 +296,9 @@ func TestLinuxMirrorRestoreMarkerPublicationSurvivesProcessLoss(t *testing.T) {
 			}
 			before := restoreFixtureDigest(t, filepath.Join(paths.Data, "store-id"))
 			tracePath := filepath.Join(root, "restore.trace")
-			fault := []string{tracer, "-f", "-yy", "-s", "256", "-e", "trace=fsync,renameat", "-e", "inject=" + fixture.injection,
+			// Match the store directory descriptor. The temporary file sync
+			// and directory sync may run on different Go threads.
+			fault := []string{tracer, "-f", "-yy", "-s", "256", "-P", paths.Data, "-e", "trace=fsync,renameat", "-e", "inject=" + fixture.injection,
 				"-o", tracePath, "--"}
 			args := []string{"restore", "begin", "--data-root", paths.Data, "--expected-store-id", id, "--confirm", "--json"}
 			runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, "", nil, nil, -1, time.Minute, fault, args...)

@@ -390,6 +390,58 @@ func testLinuxMirrorVerificationRestart(t *testing.T, fixture *linuxMirrorFixtur
 	})
 }
 
+func TestLinuxMirrorReportsUnsafeConfigAncestor(t *testing.T) {
+	root, err := os.MkdirTemp("/tmp", "mailcli-path-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(root, "config")
+	if err := os.Mkdir(config, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(config, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"accounts", "list", "--json"},
+		{"messages", "list", "--offline", "--json"},
+		{"doctor", "--json"},
+	} {
+		response := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, "", nil, nil, 1, 10*time.Second, nil, args...)
+		if response.OK || response.Error == nil || response.Error.Code != linuxPrivatePathUnsafeCode {
+			t.Fatalf("%v: expected a classified unsafe path, got %+v", args, response.Error)
+		}
+		detail := response.Error.Message
+		if args[0] == "doctor" {
+			index := slices.IndexFunc(response.Data.Checks, func(check mail.Check) bool { return check.Name == "paths" })
+			if index < 0 || response.Data.Checks[index].Code != linuxPrivatePathUnsafeCode {
+				t.Fatalf("doctor did not classify its path check: %+v", response.Data.Checks)
+			}
+			detail = response.Data.Checks[index].Detail
+		}
+		for _, expected := range []string{config, "0775", "can write", "chmod g-w", "XDG_CONFIG_HOME", "outside this tree"} {
+			if !strings.Contains(detail, expected) {
+				t.Fatalf("%v: missing %q in %q", args, expected, detail)
+			}
+		}
+	}
+	if err := os.Chmod(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	response := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, "", nil, nil, 0, 10*time.Second, nil, "accounts", "list", "--json")
+	if !response.OK {
+		t.Fatalf("correcting the fixture directory did not restore account listing: %+v", response.Error)
+	}
+}
+
 func TestMirrorCLIProcess(t *testing.T) {
 	if os.Getenv("MAILCLI_TEST_ACCOUNT_CHILD") != "1" {
 		return

@@ -26,16 +26,21 @@ func configurePlatformUpdateEnvironment(environment *updateEnvironment) {
 		}
 		return verifyBinaryVersion(ctx, binaryPath, expectedVersion)
 	}
-	environment.installPackage = runPortableBinaryInstaller
+	environment.installLinuxPackage = installPortablePackage
+	environment.recoverLinuxSkill = recoverPortableSkill
 	environment.acquireInstallLock = acquirePortableUpdateLock
 	environment.validateInstallPath = validatePortableUpdatePath
 }
 
 func verifyLinuxReleaseManifest(checksums []byte, releaseVersion, archiveName string) error {
+	if len(checksums) == 0 || len(checksums) > maximumChecksumFile {
+		return updateFailure("update_checksum_invalid", "signed release manifest exceeds its bounds")
+	}
 	prefix := "mailcli_" + releaseVersion + "_"
-	seen := make(map[string]bool, 3)
+	seen := make(map[string]struct{})
 	for line := range strings.Lines(string(checksums)) {
-		fields := strings.Fields(line)
+		line = strings.TrimSuffix(line, "\n")
+		fields := strings.FieldsFunc(line, func(value rune) bool { return value == ' ' || value == '\t' })
 		if len(fields) != 2 || len(fields[0]) != sha256.Size*2 {
 			return updateFailure("update_checksum_invalid", "invalid entry in signed release manifest")
 		}
@@ -43,26 +48,34 @@ func verifyLinuxReleaseManifest(checksums []byte, releaseVersion, archiveName st
 			return updateFailure("update_checksum_invalid", "invalid digest in signed release manifest")
 		}
 		asset := strings.TrimPrefix(fields[1], "*")
-		switch asset {
-		case prefix + "linux_amd64.tar.gz", prefix + "linux_arm64.tar.gz", prefix + "darwin_arm64.tar.gz":
-		default:
+		suffix, valid := strings.CutPrefix(asset, prefix)
+		if !valid || len(asset) > 255 || suffix == "" || strings.ContainsAny(suffix[:1], "._-") ||
+			strings.IndexFunc(suffix, func(value rune) bool {
+				return !(value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' ||
+					value >= '0' && value <= '9' || value == '-' || value == '_' || value == '.')
+			}) >= 0 || len(seen) >= 256 {
 			return updateFailure("update_checksum_invalid", "unexpected artifact in signed release manifest")
 		}
-		if seen[asset] {
+		if _, duplicate := seen[asset]; duplicate {
 			return updateFailure("update_checksum_invalid", "duplicate artifact in signed release manifest")
 		}
-		seen[asset] = true
+		seen[asset] = struct{}{}
 	}
-	if _, err := checksumForArchive(archiveName, string(checksums)); err != nil {
-		return contextualUpdateFailure("update_checksum_invalid", "verify Linux release manifest", err)
+	if _, found := seen[archiveName]; !found {
+		return updateFailure("update_checksum_invalid", "signed release manifest is missing the selected Linux archive")
 	}
 	return nil
 }
 
 func verifyStaticLinuxELF(binaryPath, architecture string) (resultErr error) {
-	expected := elf.EM_X86_64
-	if architecture == "arm64" {
+	var expected elf.Machine
+	switch architecture {
+	case "amd64":
+		expected = elf.EM_X86_64
+	case "arm64":
 		expected = elf.EM_AARCH64
+	default:
+		return fmt.Errorf("unsupported Linux release architecture %q", architecture)
 	}
 	file, err := elf.Open(binaryPath)
 	if err != nil {
@@ -81,6 +94,12 @@ func verifyStaticLinuxELF(binaryPath, architecture string) (resultErr error) {
 }
 
 func validatePortableUpdatePath(binaryPath string) error {
+	parent := filepath.Dir(binaryPath)
+	resolved, pathErr := privatefile.ResolveTrustedBase(parent)
+	parentInfo, parentErr := os.Lstat(parent)
+	if pathErr != nil || parentErr != nil || resolved != parent || !ownedUpdatePath(parentInfo, false) {
+		return updateFailure("update_install_failed", "the Linux installation directory must be a stable, owner-controlled path")
+	}
 	info, err := os.Lstat(binaryPath)
 	if err != nil || !ownedUpdatePath(info, true) {
 		return updateFailure("update_install_failed", "the existing Linux binary is not an owned executable regular file")
@@ -103,7 +122,7 @@ func acquirePortableUpdateLock(ctx context.Context, home string) (*os.File, erro
 	return acquireUpdateLockAt(ctx, paths.State)
 }
 
-func runPortableBinaryInstaller(ctx context.Context, source, target, _ string, lock *os.File) (resultErr error) {
+func runPortableBinaryInstaller(ctx context.Context, source, target, expectedVersion string, lock *os.File) (resultErr error) {
 	if err := validateUpdateLock(lock); err != nil {
 		return err
 	}
@@ -148,11 +167,7 @@ func runPortableBinaryInstaller(ctx context.Context, source, target, _ string, l
 	if err := stagePortableBinary(root, source, stagedBinary, original.Mode().Perm()); err != nil {
 		return err
 	}
-	expected, err := readInstalledBinaryVersion(ctx, source)
-	if err != nil {
-		return err
-	}
-	if err := verifyBinaryVersion(ctx, filepath.Join(parent, stagedBinary), expected); err != nil {
+	if err := verifyBinaryVersion(ctx, filepath.Join(parent, stagedBinary), expectedVersion); err != nil {
 		return err
 	}
 	backup := filepath.Join(stage, "previous")
@@ -177,13 +192,17 @@ func runPortableBinaryInstaller(ctx context.Context, source, target, _ string, l
 	if err := root.Rename(stagedBinary, targetName); err != nil {
 		return err
 	}
-	if err := errors.Join(directory.Sync(), verifyBinaryVersion(ctx, target, expected)); err != nil {
+	activationErr := directory.Sync()
+	if activationErr == nil {
+		activationErr = verifyBinaryVersion(ctx, target, expectedVersion)
+	}
+	if activationErr != nil {
 		if rollbackErr := root.Rename(backup, targetName); rollbackErr != nil {
 			retain = true
-			return errors.Join(err, fmt.Errorf("rollback could not replace the binary; previous bytes retained at %s: %w",
+			return errors.Join(activationErr, fmt.Errorf("rollback could not replace the binary; previous bytes retained at %s: %w",
 				filepath.Join(parent, backup), rollbackErr))
 		}
-		return errors.Join(err, directory.Sync())
+		return errors.Join(activationErr, directory.Sync())
 	}
 	return nil
 }

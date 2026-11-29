@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/privatefile"
 )
 
 func TestLinuxDistributionSignedUpdatePreservesMail(t *testing.T) {
@@ -35,7 +36,8 @@ func TestLinuxDistributionSignedUpdatePreservesMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	artifact := filepath.Base(archivePath)
-	checksums := []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), artifact))
+	checksums := []byte(fmt.Sprintf("%x  %s\n%064x  mailcli_%s_linux_riscv64.tar.gz\n",
+		sha256.Sum256(archive), artifact, 1, version))
 	server := newLinuxDistributionServer(t, artifact, archive, checksums, false)
 	environment := linuxDistributionEnvironment(t, server)
 	createInstalledUpdateFixture(t, environment, environment.currentVersion, "user-edited skill")
@@ -131,6 +133,8 @@ func TestLinuxDistributionRejectsWrongTargetOrUnverifiedPackage(t *testing.T) {
 		{"signature mismatch", root + ".tar.gz", manifest, "update_signature_invalid", true},
 		{"malformed signed manifest", root + ".tar.gz", manifest + "trailing garbage entries\n", "update_checksum_invalid", false},
 		{"duplicate artifact", root + ".tar.gz", manifest + manifest, "update_checksum_invalid", false},
+		{"unsafe sibling asset", root + ".tar.gz", manifest + fmt.Sprintf("%064x  %s/../asset\n", 1, root), "update_checksum_invalid", false},
+		{"foreign version sibling", root + ".tar.gz", manifest + fmt.Sprintf("%064x  mailcli_0.0.1_linux_arm64.tar.gz\n", 1), "update_checksum_invalid", false},
 		{"checksum mismatch", root + ".tar.gz", strings.Repeat("0", 64) + "  " + root + ".tar.gz\n", "update_checksum_mismatch", false},
 		{"not a Linux ELF", root + ".tar.gz", manifest, "update_package_invalid", false},
 	} {
@@ -163,6 +167,206 @@ func TestLinuxDistributionRejectsWrongTargetOrUnverifiedPackage(t *testing.T) {
 	})
 }
 
+func TestLinuxDistributionManagedSkillSharesBinaryOutcome(t *testing.T) {
+	archivePath := os.Getenv("MAILCLI_TEST_LINUX_ARTIFACT")
+	if archivePath == "" {
+		t.Skip("requires the native signed package fixture")
+	}
+	data, err := privatefile.Read(t.Context(), os.Getenv("MAILCLI_TEST_MANAGED_SKILL_STATE"), managedSkillReceipt, managedSkillBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedSkill, expectedDigest, err := parseManagedSkillReceipt(data)
+	if err != nil || expectedSkill != os.Getenv("MAILCLI_TEST_SKILL_DIRECTORY") {
+		t.Fatalf("first install registered the wrong Skill identity: %v", err)
+	}
+	if actual, err := managedSkillDigest(expectedSkill, ""); err != nil || actual != expectedDigest {
+		t.Fatalf("shell installer and updater disagree on the Skill fingerprint: %v", err)
+	}
+	archive, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Base(archivePath)
+	checksums := fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(archive), artifact)
+	server := newLinuxDistributionServer(t, artifact, archive, checksums, false)
+	for _, test := range []struct {
+		name, status string
+		installSkill bool
+		editSkill    bool
+	}{
+		{"identified package", "updated", true, false},
+		{"user edit", "preserved_modified", true, true},
+		{"binary only", "not_installed", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			environment := linuxDistributionEnvironment(t, server)
+			stateBase := filepath.Join(environment.homeDirectory, "state")
+			t.Setenv("XDG_STATE_HOME", stateBase)
+			if test.installSkill {
+				createInstalledUpdateFixture(t, environment, environment.currentVersion, "prior Linux Skill")
+			} else {
+				if err := os.MkdirAll(filepath.Dir(environment.executablePath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(environment.executablePath, []byte(testUpdateBinary(environment.currentVersion)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			target := filepath.Join(environment.homeDirectory, ".agents", "skills", "mailcli")
+			state := filepath.Join(stateBase, "mailcli")
+			if test.installSkill {
+				recordLinuxSkillFixture(t, state, target)
+			}
+			if test.editSkill {
+				if err := os.WriteFile(filepath.Join(target, "SKILL.md"), []byte("operator edit\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var previous string
+			if test.installSkill {
+				var err error
+				previous, err = managedSkillDigest(target, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := performUpdate(t.Context(), environment, newUpdateReporter(io.Discard, false, false))
+			if err != nil || !result.Updated || result.SkillStatus != test.status {
+				t.Fatalf("managed Linux Skill update: %+v, %v", result, err)
+			}
+			if !test.installSkill {
+				if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("binary-only update created a Skill")
+				}
+				return
+			}
+			current, err := managedSkillDigest(target, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.editSkill {
+				if current != previous {
+					t.Fatal("an edited Skill was overwritten")
+				}
+				return
+			}
+			if current != expectedDigest || current == previous {
+				t.Fatalf("installed Skill does not match the verified Linux package: %s, want %s", current, expectedDigest)
+			}
+			payload, err := privatefile.Read(t.Context(), state, managedSkillReceipt, managedSkillBound)
+			if err != nil || string(payload) != "1\n"+target+"\n"+current+"\n" {
+				t.Fatal("managed Skill fingerprint was not advanced")
+			}
+		})
+	}
+}
+
+func TestLinuxDistributionManagedSkillRecoversInterruptedPair(t *testing.T) {
+	for _, test := range []struct {
+		name, interruptedCleanup        string
+		candidateInstalled, nonUTF8Path bool
+	}{
+		{"binary not activated", "", false, false},
+		{"binary activated", "", true, false},
+		{"binary activated and backup removed", "removed", true, false},
+		{"binary activated and backup partly removed", "retiring", true, false},
+		{"binary activated at a non-UTF-8 path", "", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			if test.nonUTF8Path {
+				root = filepath.Join(root, "owned-\xff")
+				if err := os.Mkdir(root, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			environment := updateEnvironment{homeDirectory: root, executablePath: filepath.Join(root, "bin", "mailcli")}
+			createInstalledUpdateFixture(t, environment, "0.0.1", "previous Skill")
+			stateBase := filepath.Join(root, "state")
+			t.Setenv("XDG_STATE_HOME", stateBase)
+			target := filepath.Join(root, ".agents", "skills", "mailcli")
+			state := filepath.Join(stateBase, "mailcli")
+			recordLinuxSkillFixture(t, state, target)
+			pkg := filepath.Join(root, "package")
+			source := filepath.Join(pkg, "bin", "mailcli")
+			pkgSkill := filepath.Join(pkg, "skills", "mailcli")
+			for _, path := range []string{filepath.Dir(source), pkgSkill} {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			newBin, newSkill := []byte(testUpdateBinary("0.0.2")), []byte("candidate Skill\n")
+			if err := os.WriteFile(source, newBin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(pkgSkill, "SKILL.md"), newSkill, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, pending, err := prepareManagedSkill(t.Context(), state, source, environment.executablePath, root)
+			if err != nil || pending == nil {
+				t.Fatalf("managed preparation failed: %+v, %v", pending, err)
+			}
+			if err := exchangeManagedSkill(*pending); err != nil {
+				t.Fatal(err)
+			}
+			expected, expectedBinary := "previous Skill\n", "0.0.1"
+			if test.candidateInstalled {
+				if err := os.Rename(source, environment.executablePath); err != nil {
+					t.Fatal(err)
+				}
+				expected, expectedBinary = string(newSkill), "0.0.2"
+			}
+			stage := filepath.Join(filepath.Dir(target), pending.Stage)
+			switch test.interruptedCleanup {
+			case "removed":
+				recordLinuxSkillFixture(t, state, target)
+				if err := os.RemoveAll(stage); err != nil {
+					t.Fatal(err)
+				}
+			case "retiring":
+				recordLinuxSkillFixture(t, state, target)
+				retired := filepath.Join(stage, "retired")
+				if err := os.Rename(filepath.Join(stage, "skill"), retired); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(retired, "SKILL.md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := recoverPortableSkill(t.Context(), root, environment.executablePath); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(target, "SKILL.md"))
+			if err != nil || string(got) != expected {
+				t.Fatalf("recovery did not pair the Skill with the retained binary: %q, %v", got, err)
+			}
+			if installed, err := readInstalledBinaryVersion(t.Context(), environment.executablePath); err != nil || installed != expectedBinary {
+				t.Fatalf("recovery changed the executable: %q, %v", installed, err)
+			}
+			if _, err := os.Lstat(filepath.Join(state, managedSkillPending)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("settled Skill transaction retained pending state")
+			}
+			if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("settled Skill transaction retained its private stage")
+			}
+		})
+	}
+}
+
+func recordLinuxSkillFixture(t *testing.T, state, target string) {
+	t.Helper()
+	digest, err := managedSkillDigest(target, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Update(t.Context(), state, managedSkillReceipt, managedSkillBound, func([]byte) ([]byte, error) {
+		return []byte("1\n" + target + "\n" + digest + "\n"), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLinuxDistributionInterruptedActivation(t *testing.T) {
 	packaged := os.Getenv("MAILCLI_TEST_MIRROR_BINARY")
 	if packaged == "" || os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") != "1" {
@@ -189,7 +393,7 @@ func TestLinuxDistributionInterruptedActivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := restoreFixtureDigest(t, installed)
-			child := exec.CommandContext(t.Context(), "strace", "-f", "-qq", "-e", "trace=fsync", "-e", "inject="+test.fault,
+			child := exec.CommandContext(t.Context(), "strace", "-f", "-qq", "-e", "trace=fsync,execve", "-e", "inject="+test.fault,
 				executable, "-test.run=^TestLinuxDistributionInstallerFaultProcess$")
 			child.Env = append(os.Environ(), "GOMAXPROCS=1", "MAILCLI_TEST_ACTIVATION_PATH="+installed)
 			output, err := child.CombinedOutput()
@@ -199,6 +403,9 @@ func TestLinuxDistributionInterruptedActivation(t *testing.T) {
 			got := restoreFixtureDigest(t, installed)
 			if !test.killed && got != before {
 				t.Fatal("a reported activation durability failure did not roll back")
+			}
+			if !test.killed && strings.Contains(string(output), fmt.Sprintf("execve(%q,", installed)) {
+				t.Fatal("a failed directory sync launched the installed candidate")
 			}
 			if test.killed {
 				if got != restoreFixtureDigest(t, packaged) {
@@ -227,7 +434,7 @@ func TestLinuxDistributionInstallerFaultProcess(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
-	err = runPortableBinaryInstaller(t.Context(), os.Getenv("MAILCLI_TEST_MIRROR_BINARY"), installed, "", lock)
+	err = runPortableBinaryInstaller(t.Context(), os.Getenv("MAILCLI_TEST_MIRROR_BINARY"), installed, version, lock)
 	if !errors.Is(err, syscall.EIO) {
 		t.Errorf("expected a genuine fsync failure after activation: %v", err)
 	}

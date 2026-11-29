@@ -73,7 +73,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 			case "account_not_found", "account_binding_changed":
 				commands = append(commands, "accounts.setup", "accounts.authorize", "accounts.remove")
 				commands = append(commands, "vault.unlock", "vault.lock")
-			case "account_configuration_failed", "account_credential_missing", "account_credential_unlock_required",
+			case "account_configuration_failed", linuxPrivatePathUnsafeCode, "account_credential_missing", "account_credential_unlock_required",
 				"account_credential_store_unavailable", "account_credential_publication_unknown", "account_credential_retirement_pending",
 				"account_publication_unknown", "account_probe_failed":
 				commands = append(commands, "accounts.authorize")
@@ -82,7 +82,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, "vault.unlock")
 				case "account_credential_publication_unknown":
 					commands = append(commands, "vault.generate-service-key")
-				case "account_configuration_failed":
+				case "account_configuration_failed", linuxPrivatePathUnsafeCode:
 					commands = append(commands, "vault.unlock", "vault.lock", "vault.generate-service-key")
 				}
 			}
@@ -106,7 +106,7 @@ func buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, "doctor")
 				case "adopt_source_incomplete":
 					definition.Meaning = "The synchronized draft requires complete local or online MIME evidence before adoption."
-				case "account_configuration_failed", "account_credential_missing",
+				case "account_configuration_failed", linuxPrivatePathUnsafeCode, "account_credential_missing",
 					"account_credential_unlock_required", "account_credential_store_unavailable":
 					commands = append(commands, "sync", "messages.new", "doctor")
 					commands = append(commands, linuxReadCommands...)

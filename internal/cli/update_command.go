@@ -42,6 +42,7 @@ type updateResult struct {
 	ReleaseURL       string `json:"release_url"`
 	BinaryPath       string `json:"binary_path"`
 	FailedPhase      string `json:"failed_phase,omitempty"`
+	SkillStatus      string `json:"skill_status,omitempty"`
 	failureCertainty string `json:"-"`
 }
 
@@ -110,6 +111,8 @@ type updateEnvironment struct {
 	verifyManifest       func([]byte, string, string) error
 	verifyPackage        func(context.Context, string, string) error
 	installPackage       func(context.Context, string, string, string, *os.File) error
+	installLinuxPackage  func(context.Context, string, string, string, string, *os.File) (string, error)
+	recoverLinuxSkill    func(context.Context, string, string) error
 	acquireInstallLock   func(context.Context, string) (*os.File, error)
 	validateInstallPath  func(string) error
 	verifyInstallation   func(context.Context, string, string) error
@@ -268,9 +271,14 @@ func performUpdate(
 			"update_unsupported_platform", "self-update requires macOS arm64 or Linux amd64/arm64",
 		)
 	}
-	if linuxNative && (environment.verifyManifest == nil || environment.verifyPackage == nil || environment.installPackage == nil ||
+	if linuxNative && (environment.verifyManifest == nil || environment.verifyPackage == nil || environment.installLinuxPackage == nil ||
 		environment.acquireInstallLock == nil || environment.validateInstallPath == nil) {
 		return updateResult{}, updateFailure("update_install_failed", "Linux update handlers are unavailable")
+	}
+	if linuxNative && !environment.checkOnly && environment.recoverLinuxSkill != nil {
+		if err := environment.recoverLinuxSkill(ctx, environment.homeDirectory, environment.executablePath); err != nil {
+			return updateResult{}, contextualUpdateFailure("update_install_failed", "recover the prior Linux Skill update", err)
+		}
 	}
 	result, archive, err := prepareUpdate(ctx, environment, reporter)
 	if err != nil {
@@ -385,6 +393,7 @@ func installUpdateArchive(
 		ctx, environment, reporter, archive, result.LatestVersion, installationLock,
 	)
 	result.FailedPhase = outcome.failedPhase
+	result.SkillStatus = outcome.skillStatus
 	if outcome.verified {
 		result.Updated = true
 		result.failureCertainty = "complete"

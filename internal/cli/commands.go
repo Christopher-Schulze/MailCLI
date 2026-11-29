@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/privatefile"
 	"mailcli/internal/transport"
 )
 
@@ -597,6 +598,11 @@ func hydrationCommandError(diagnostic *mail.HydrationDiagnostic, fallback error)
 }
 
 func publicFailureMessage(err error) string {
+	if errorCode(err) == linuxPrivatePathUnsafeCode {
+		if detail, ok := unsafeLinuxPathDetail(err); ok {
+			return detail
+		}
+	}
 	var update *updateError
 	if errors.As(err, &update) {
 		return update.Error()
@@ -609,6 +615,25 @@ func publicFailureMessage(err error) string {
 		return "operation failed with an IMAP TLS verification cause; inspect retained outcome evidence and correct TLS configuration before retrying"
 	}
 	return err.Error()
+}
+
+func unsafeLinuxPathDetail(err error) (string, bool) {
+	var unsafe *privatefile.UnsafeDirectoryAncestor
+	if !errors.As(err, &unsafe) {
+		return "", false
+	}
+	instruction := "Verify ownership"
+	if !unsafe.UntrustedOwner {
+		switch unsafe.Mode & 0o022 {
+		case 0o020:
+			instruction = "Remove unintended group write access with chmod g-w"
+		case 0o002:
+			instruction = "Remove unintended other-user write access with chmod o-w"
+		default:
+			instruction = "Remove unintended group and other-user write access with chmod go-w"
+		}
+	}
+	return unsafe.Error() + ". " + instruction + " on that directory, or set the corresponding XDG base (such as XDG_CONFIG_HOME) to an owner-private directory outside this tree.", true
 }
 
 func runMessagesRaw(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {

@@ -44,6 +44,14 @@ func (r *updateReporter) result(result updateResult) {
 		message = fmt.Sprintf("Update available: mailcli %s -> %s; run `mailcli update` to install it.", result.CurrentVersion, result.LatestVersion)
 		mark, color = "→", "\x1b[36m"
 	}
+	switch result.SkillStatus {
+	case "updated":
+		message += " Managed Linux Skill updated."
+	case "preserved_modified":
+		message += " Modified Linux Skill preserved."
+	case "preserved_unmanaged":
+		message += " Independently installed Linux Skill preserved."
+	}
 	if r.animated {
 		writeFormat(r.writer, "\n  %s %s\n\n", r.paint(color, mark), message)
 		return

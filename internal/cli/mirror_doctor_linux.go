@@ -90,8 +90,7 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	}
 	paths, err := statepaths.Default()
 	if err != nil {
-		checks = append(checks, mail.Check{Name: "paths", Status: "fail", Code: "account_configuration_failed",
-			Detail: "Set absolute, separate and owner-private XDG paths for MailCLI."})
+		checks = append(checks, linuxDoctorAccountCheck("paths", "Set absolute, separate and owner-private XDG paths for MailCLI.", err))
 		return checks, paths, nil
 	}
 	epoch, err := paths.RestoreEpoch(ctx)
@@ -105,8 +104,7 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	}
 	catalog, err := accounts.NewStore(paths).Load(ctx)
 	if err != nil {
-		checks = append(checks, mail.Check{Name: "accounts", Status: "fail", Code: "account_configuration_failed",
-			Detail: "Inspect the private account catalog and verify its permissions and schema."})
+		checks = append(checks, linuxDoctorAccountCheck("accounts", "Inspect the private account catalog and verify its permissions and schema.", err))
 		return checks, paths, nil
 	}
 	profiles := catalog.Accounts
@@ -179,6 +177,13 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 			Detail: "Verify the database schema and owner permissions. Place the intact mirror on a local filesystem with SQLite locking if it is on a network mount."})
 	}
 	return checks, paths, profiles
+}
+
+func linuxDoctorAccountCheck(name, fallback string, err error) mail.Check {
+	if detail, ok := unsafeLinuxPathDetail(err); ok {
+		return mail.Check{Name: "paths", Status: "fail", Code: linuxPrivatePathUnsafeCode, Detail: detail}
+	}
+	return mail.Check{Name: name, Status: "fail", Code: "account_configuration_failed", Detail: fallback}
 }
 
 func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, profile accounts.Account, name string) []mail.Check {

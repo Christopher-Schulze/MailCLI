@@ -250,6 +250,9 @@ func (builder *outputSchemaBuilder) structFields(value reflect.Type) ([]outputNo
 		if runtime.GOOS != "linux" && value == reflect.TypeFor[mail.Account]() && name == "linux" {
 			continue
 		}
+		if runtime.GOOS != "linux" && value == reflect.TypeFor[updateResult]() && name == "skill_status" {
+			continue
+		}
 		if runtime.GOOS != "linux" && value == reflect.TypeFor[mail.SendRecoveryIdentity]() {
 			switch name {
 			case "store_uuid", "tls_mode", "auth_method", "sent_mailbox", "sent_uidvalidity":

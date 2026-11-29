@@ -113,6 +113,7 @@ type updateInstallOutcome struct {
 	attempted   bool
 	verified    bool
 	failedPhase string
+	skillStatus string
 }
 
 func readInstalledBinaryVersion(ctx context.Context, binaryPath string) (string, error) {
@@ -164,11 +165,13 @@ func installVerifiedArchive(
 		return updateInstallOutcome{}, contextualUpdateFailure("update_package_invalid", "verify release binary", errors.Join(ctx.Err(), err))
 	}
 	installerPath := filepath.Join(packageRoot, "install.sh")
-	if environment.operatingSystem == "linux" {
-		installerPath = packageBinary
-	}
 	if err := reporter.step("Installing mailcli "+latestVersion, func() error {
 		outcome.attempted = true
+		if environment.operatingSystem == "linux" {
+			status, err := environment.installLinuxPackage(ctx, packageBinary, environment.executablePath, environment.homeDirectory, latestVersion, installationLock)
+			outcome.skillStatus = status
+			return err
+		}
 		return environment.installPackage(ctx, installerPath, environment.executablePath, environment.homeDirectory, installationLock)
 	}); err != nil {
 		if !outcome.attempted {
@@ -178,8 +181,12 @@ func installVerifiedArchive(
 		return outcome, contextualUpdateFailure("update_install_failed", "install release", errors.Join(ctx.Err(), err))
 	}
 	outcome.failedPhase = updatePhaseVerification
-	if err := environment.verifyInstallation(ctx, environment.executablePath, latestVersion); err != nil {
-		return outcome, contextualUpdateFailure("update_install_failed", "verify installed release", errors.Join(ctx.Err(), err))
+	// The portable transaction verifies the installed binary before discarding
+	// its rollback copy. The macOS installer keeps its existing outer check.
+	if environment.operatingSystem != "linux" {
+		if err := environment.verifyInstallation(ctx, environment.executablePath, latestVersion); err != nil {
+			return outcome, contextualUpdateFailure("update_install_failed", "verify installed release", errors.Join(ctx.Err(), err))
+		}
 	}
 	outcome.failedPhase = ""
 	outcome.verified = true

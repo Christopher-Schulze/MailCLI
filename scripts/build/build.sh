@@ -9,14 +9,38 @@ MAILCLI_BUILD_OS="${GOOS:-$(go env GOHOSTOS)}"
 
 case "${MAILCLI_BUILD_OS}" in
   linux)
-    LINUX_CGO=0
-    LINUX_TAGS=()
-    if [[ "$(go env GOHOSTOS)" == linux && "$(go env GOARCH)" == "$(go env GOHOSTARCH)" ]]; then
-      LINUX_CGO=1
-      LINUX_TAGS=(-tags sqlite_fts5)
+    LINUX_ARCH="$(go env GOARCH)"
+    case "${LINUX_ARCH}" in
+      amd64|arm64) ;;
+      *) printf 'Unsupported Linux MailCLI CPU: %s\n' "${LINUX_ARCH}" >&2; exit 2 ;;
+    esac
+    if [[ "$(go env GOHOSTOS)" != linux || "${LINUX_ARCH}" != "$(go env GOHOSTARCH)" ]]; then
+      printf 'A Linux product build requires a native Linux compiler. Use scripts/release/build-linux-release.sh for the pinned Linux cross-build.\n' >&2
+      exit 2
     fi
-    CGO_ENABLED="${LINUX_CGO}" GOOS=linux go -C "${MAILCLI_ROOT}" build -mod=readonly "${LINUX_TAGS[@]}" \
-      -buildvcs=false -trimpath -ldflags='-s -w' -o "${MAILCLI_BINARY_OUTPUT}" ./cmd/mailcli
+    if [[ "$(go env CGO_ENABLED)" != 1 ]]; then
+      printf 'A Linux product build requires cgo and a C compiler for its linked SQLite and FTS5.\n' >&2
+      exit 2
+    fi
+    if [[ -L "${MAILCLI_BINARY_OUTPUT}" || -e "${MAILCLI_BINARY_OUTPUT}" && ! -f "${MAILCLI_BINARY_OUTPUT}" ]]; then
+      printf 'Build output must be a regular file destination: %s\n' "${MAILCLI_BINARY_OUTPUT}" >&2
+      exit 2
+    fi
+    mkdir -p "$(dirname "${MAILCLI_BINARY_OUTPUT}")"
+    LINUX_STAGE="$(mktemp -d "$(dirname "${MAILCLI_BINARY_OUTPUT}")/.mailcli-build.XXXXXXXX")"
+    trap 'rm -rf -- "${LINUX_STAGE}"' EXIT
+    CGO_ENABLED=1 GOOS=linux go -C "${MAILCLI_ROOT}" build -mod=readonly -tags sqlite_fts5 \
+      -buildvcs=false -trimpath -ldflags='-s -w' -o "${LINUX_STAGE}/mailcli" ./cmd/mailcli
+    PROBE_STATUS=0
+    PROBE="$(XDG_CONFIG_HOME="${LINUX_STAGE}/config" XDG_DATA_HOME="${LINUX_STAGE}/data" \
+      XDG_STATE_HOME="${LINUX_STAGE}/state" XDG_CACHE_HOME="${LINUX_STAGE}/cache" \
+      "${LINUX_STAGE}/mailcli" doctor --json)" || PROBE_STATUS=$?
+    if [[ "${PROBE_STATUS}" -gt 1 || "${PROBE}" != *'"name":"platform","status":"pass"'* ||
+      "${PROBE}" != *'"name":"sqlite_runtime","status":"pass"'* ]]; then
+      printf 'The candidate did not pass the native Linux SQLite FTS5 probe.\n' >&2
+      exit 1
+    fi
+    mv -fT -- "${LINUX_STAGE}/mailcli" "${MAILCLI_BINARY_OUTPUT}"
     file "${MAILCLI_BINARY_OUTPUT}"
     exit 0
     ;;

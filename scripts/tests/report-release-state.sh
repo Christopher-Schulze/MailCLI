@@ -50,7 +50,14 @@ require_command() {
   fi
 }
 
-for command_name in git shasum diff wc awk grep cmp; do
+PLATFORM="$(uname -s):$(uname -m)"
+case "${PLATFORM}" in
+  Darwin:arm64) ARTIFACT_TARGET=darwin_arm64; REPOSITORY_SKILL=mailcli; CHECKSUM=shasum ;;
+  Linux:x86_64) ARTIFACT_TARGET=linux_amd64; REPOSITORY_SKILL=mailcli-linux; CHECKSUM=sha256sum ;;
+  Linux:aarch64) ARTIFACT_TARGET=linux_arm64; REPOSITORY_SKILL=mailcli-linux; CHECKSUM=sha256sum ;;
+  *) printf 'Unsupported release platform: %s\n' "${PLATFORM}" >&2; exit 2 ;;
+esac
+for command_name in git "${CHECKSUM}" diff wc awk grep cmp; do
   require_command "${command_name}"
 done
 if ((REMOTE_REQUIRED)); then
@@ -75,7 +82,11 @@ unavailable() {
 file_sha256() {
   local path="$1"
   local digest_line
-  digest_line="$(shasum -a 256 "${path}")"
+  if [[ "${CHECKSUM}" == shasum ]]; then
+    digest_line="$(shasum -a 256 "${path}")"
+  else
+    digest_line="$(sha256sum "${path}")"
+  fi
   printf '%s\n' "${digest_line%% *}"
 }
 
@@ -125,7 +136,7 @@ else
   mismatch local_tag "${SOURCE_TAG} -> ${LOCAL_TAG_COMMIT}; HEAD -> ${HEAD_COMMIT}"
 fi
 
-ARCHIVE_NAME="mailcli_${SOURCE_VERSION}_darwin_arm64.tar.gz"
+ARCHIVE_NAME="mailcli_${SOURCE_VERSION}_${ARTIFACT_TARGET}.tar.gz"
 CHECKSUMS_NAME="SHA256SUMS"
 SIGNATURE_NAME="SHA256SUMS.sig"
 ARCHIVE_PATH="${DIST_DIRECTORY}/${ARCHIVE_NAME}"
@@ -137,7 +148,13 @@ inspect_file dist_signature "${SIGNATURE_PATH}"
 
 if [[ -f "${CHECKSUMS_PATH}" ]]; then
   CHECKSUM_OUTPUT=""
-  if CHECKSUM_OUTPUT="$(cd "${DIST_DIRECTORY}" && shasum -a 256 -c "${CHECKSUMS_NAME}" 2>&1)"; then
+  CHECKSUM_STATUS=0
+  if [[ "${CHECKSUM}" == shasum ]]; then
+    CHECKSUM_OUTPUT="$(cd "${DIST_DIRECTORY}" && shasum -a 256 -c "${CHECKSUMS_NAME}" 2>&1)" || CHECKSUM_STATUS=$?
+  else
+    CHECKSUM_OUTPUT="$(cd "${DIST_DIRECTORY}" && sha256sum -c "${CHECKSUMS_NAME}" 2>&1)" || CHECKSUM_STATUS=$?
+  fi
+  if [[ "${CHECKSUM_STATUS}" == 0 ]]; then
     report dist_checksum_check pass "${CHECKSUM_OUTPUT//$'\n'/; }"
   else
     mismatch dist_checksum_check "${CHECKSUM_OUTPUT//$'\n'/; }"
@@ -201,14 +218,14 @@ if [[ -f "${CHECKOUT_BINARY}" && -f "${BINARY_DESTINATION}" ]]; then
   fi
 fi
 
-if [[ ! -d "${MAILCLI_ROOT}/skills/mailcli" ]]; then
+if [[ ! -d "${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}" ]]; then
   mismatch repository_skill "missing repository skill"
 elif [[ ! -d "${SKILL_DESTINATION}" ]]; then
   mismatch installed_skill "missing: ${SKILL_DESTINATION}"
-elif diff -qr "${MAILCLI_ROOT}/skills/mailcli" "${SKILL_DESTINATION}" >/dev/null; then
+elif diff -qr "${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}" "${SKILL_DESTINATION}" >/dev/null; then
   report installed_skill match "byte-tree identical to repository skill"
 else
-  mismatch installed_skill "drifted from ${MAILCLI_ROOT}/skills/mailcli"
+  mismatch installed_skill "drifted from ${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}"
 fi
 
 REMOTE_REPO=""

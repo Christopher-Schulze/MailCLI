@@ -8,10 +8,9 @@ check_go_toolchain "${MAILCLI_ROOT}"
 VERSION="${1:-}"
 TARGET="${2:-all}"
 OUTPUT="${MAILCLI_RELEASE_DIRECTORY:-}"
-SIGNING_KEY="${MAILCLI_RELEASE_SIGNING_KEY:-}"
 ZIG="${MAILCLI_ZIG:-zig}"
 ZIG_VERSION=0.17.1
-export LC_ALL=C
+export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0
 
 if [[ $# -lt 1 || $# -gt 2 || "${VERSION}" != "$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' "${MAILCLI_ROOT}/internal/cli/run.go")" ]]; then
   printf 'Usage: build-linux-release.sh CURRENT_PRODUCT_VERSION [all|amd64|arm64]\n' >&2
@@ -22,14 +21,30 @@ case "${TARGET}" in
   amd64|arm64) ARCHITECTURES=("${TARGET}") ;;
   *) printf 'Unknown Linux architecture: %s\n' "${TARGET}" >&2; exit 2 ;;
 esac
-if [[ "$(uname -s)" != Linux || "$("${ZIG}" version)" != "${ZIG_VERSION}" ]]; then
+if [[ "$(uname -s)" != Linux ]] || ! ZIG_BINARY="$(command -v "${ZIG}")" || [[ "$("${ZIG_BINARY}" version)" != "${ZIG_VERSION}" ]]; then
   printf 'Linux release production requires Linux with Zig %s and the pinned Go toolchain\n' "${ZIG_VERSION}" >&2
   exit 2
 fi
-if [[ "${OUTPUT}" != /* || "${OUTPUT}" == / || -e "${OUTPUT}" || -L "${OUTPUT}" || "${SIGNING_KEY}" != /* || ! -f "${SIGNING_KEY}" || -L "${SIGNING_KEY}" ]]; then
-  printf 'Set MAILCLI_RELEASE_DIRECTORY to a new absolute directory and MAILCLI_RELEASE_SIGNING_KEY to an owned private key file\n' >&2
+if [[ "${ZIG_BINARY}" != /* ]]; then
+  ZIG_BINARY="$(cd "$(dirname "${ZIG_BINARY}")" && pwd -P)/$(basename "${ZIG_BINARY}")"
+fi
+if [[ "${OUTPUT}" != /* || "${OUTPUT}" == / || -e "${OUTPUT}" || -L "${OUTPUT}" ]]; then
+  printf 'Set MAILCLI_RELEASE_DIRECTORY to a new absolute directory\n' >&2
   exit 2
 fi
+if [[ -n "${MAILCLI_RELEASE_SIGNING_KEY:-}" ]]; then
+  printf 'The Linux producer writes unsigned release inputs. Sign the verified manifest on the owner signer.\n' >&2
+  exit 2
+fi
+SOURCE_STATUS="$(git -C "${MAILCLI_ROOT}" status --porcelain=v1 --untracked-files=all)"
+if [[ -n "${SOURCE_STATUS}" ]]; then
+  printf 'Use a clean MailCLI checkout to produce release inputs.\n' >&2
+  exit 2
+fi
+SOURCE_COMMIT="$(git -C "${MAILCLI_ROOT}" rev-parse --verify HEAD)"
+SOURCE_TREE="$(git -C "${MAILCLI_ROOT}" rev-parse "${SOURCE_COMMIT}^{tree}")"
+GO_BINARY="$(go env GOROOT)/bin/go"
+GO_EXPERIMENT="$(go env GOEXPERIMENT)"
 
 LINK_FLAGS="-s -w -linkmode external -extldflags '-static -s'"
 for SETTING in linuxGoogleOAuthClientID linuxMicrosoftOAuthClientID linuxMicrosoftOAuthDirectory; do
@@ -54,6 +69,22 @@ fi
 STAGING="$(mktemp -d "${PARENT}/.mailcli-linux-release.XXXXXXXX")"
 trap 'rm -rf -- "${STAGING}"' EXIT
 mkdir "${STAGING}/assets"
+mkdir "${STAGING}/source"
+git -C "${MAILCLI_ROOT}" archive --format=tar "${SOURCE_COMMIT}" | tar -xf - -C "${STAGING}/source"
+PRODUCT_ROOT="${STAGING}/source"
+CC_WRAPPER="${STAGING}/linux-release-cc"
+printf '%s\n' '#!/bin/sh' \
+  'exec "$MAILCLI_PRODUCER_ZIG" cc -target "$MAILCLI_PRODUCER_TARGET" -mcpu=baseline "-ffile-prefix-map=$MAILCLI_PRODUCER_SOURCE=mailcli" "$@"' >"${CC_WRAPPER}"
+chmod 0755 "${CC_WRAPPER}"
+{
+  printf 'source_commit=%s\nsource_tree=%s\ngo_version=%s\nzig_version=%s\n' \
+    "${SOURCE_COMMIT}" "${SOURCE_TREE}" "$(go env GOVERSION)" "${ZIG_VERSION}"
+  printf 'go_binary_sha256=%s\ngo_experiment=%s\n' "$(sha256sum "${GO_BINARY}" | cut -d ' ' -f 1)" "${GO_EXPERIMENT}"
+  printf 'zig_binary_sha256=%s\n' "$(sha256sum "${ZIG_BINARY}" | cut -d ' ' -f 1)"
+  printf 'compiler_wrapper_sha256=%s\n' "$(sha256sum "${CC_WRAPPER}" | cut -d ' ' -f 1)"
+  printf 'producer_platform=%s\ncgo=1\ntags=sqlite_fts5\narchive=sorted-ustar-gzip-n\nsource_date_epoch=0\n' "$(uname -sm)"
+  printf 'go_link_flags=%s\ncgo_cflags=-O2 -g\ncgo_ldflags=-O2 -g\n' "${LINK_FLAGS}"
+} >"${STAGING}/assets/BUILD-INPUTS"
 ASSETS=()
 for ARCH in "${ARCHITECTURES[@]}"; do
   case "${ARCH}" in
@@ -63,8 +94,10 @@ for ARCH in "${ARCHITECTURES[@]}"; do
   ARCHIVE_ROOT="mailcli_${VERSION}_linux_${ARCH}"
   PACKAGE="${STAGING}/${ARCHIVE_ROOT}"
   mkdir -p "${PACKAGE}/bin" "${PACKAGE}/docs" "${PACKAGE}/skills/mailcli"
-  CGO_ENABLED=1 GOOS=linux GOARCH="${ARCH}" GOAMD64=v1 GOARM64=v8.0 CC="\"${ZIG}\" cc -target ${MACHINE}-linux-musl -mcpu=baseline" \
-    go -C "${MAILCLI_ROOT}" build -mod=readonly -tags sqlite_fts5 -buildvcs=false -trimpath -ldflags="${LINK_FLAGS}" -o "${PACKAGE}/bin/mailcli" ./cmd/mailcli
+  MAILCLI_PRODUCER_ZIG="${ZIG_BINARY}" MAILCLI_PRODUCER_TARGET="${MACHINE}-linux-musl" MAILCLI_PRODUCER_SOURCE="${PRODUCT_ROOT}" \
+    GOWORK=off GOFLAGS=' ' GOEXPERIMENT="${GO_EXPERIMENT}" CGO_ENABLED=1 GOOS=linux GOARCH="${ARCH}" GOAMD64=v1 GOARM64=v8.0 CC="\"${CC_WRAPPER}\"" \
+    CGO_CPPFLAGS=' ' CGO_CFLAGS='-O2 -g' CGO_LDFLAGS='-O2 -g' CGO_CXXFLAGS='-O2 -g' CGO_FFLAGS='-O2 -g' \
+    go -C "${PRODUCT_ROOT}" build -mod=readonly -tags sqlite_fts5 -buildvcs=false -trimpath -ldflags="${LINK_FLAGS}" -o "${PACKAGE}/bin/mailcli" ./cmd/mailcli
   ELF_HEADERS="$(readelf -hW "${PACKAGE}/bin/mailcli")"
   ELF_SEGMENTS="$(readelf -lW "${PACKAGE}/bin/mailcli")"
   if [[ "${ELF_HEADERS}" != *"ELF64"* || "${ELF_HEADERS}" != *"${ELF_MACHINE}"* ]] ||
@@ -76,10 +109,10 @@ for ARCH in "${ARCHITECTURES[@]}"; do
     printf 'Native release binary version differs from %s\n' "${VERSION}" >&2
     exit 1
   fi
-  cp "${MAILCLI_ROOT}/README.md" "${MAILCLI_ROOT}/LICENSE" "${PACKAGE}/"
-  cp "${MAILCLI_ROOT}/docs/documentation.md" "${PACKAGE}/docs/"
-  cp "${MAILCLI_ROOT}/scripts/release/install-linux.sh" "${PACKAGE}/install.sh"
-  SKILL_SOURCE="${MAILCLI_ROOT}/skills/mailcli-linux"
+  cp "${PRODUCT_ROOT}/README.md" "${PRODUCT_ROOT}/LICENSE" "${PACKAGE}/"
+  cp "${PRODUCT_ROOT}/docs/documentation.md" "${PACKAGE}/docs/"
+  cp "${PRODUCT_ROOT}/scripts/release/install-linux.sh" "${PACKAGE}/install.sh"
+  SKILL_SOURCE="${PRODUCT_ROOT}/skills/mailcli-linux"
   SKILL_DESTINATION="${PACKAGE}/skills/mailcli"
   for SKILL_FILE in SKILL.md agents/openai.yaml \
     references/{drafts,mutations,output-and-recovery,reading,sending,setup}.md; do
@@ -95,6 +128,8 @@ for ARCH in "${ARCHITECTURES[@]}"; do
   tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --format=ustar \
     -C "${STAGING}" -cf - "${ARCHIVE_ROOT}" | gzip -n >"${STAGING}/assets/${ARCHIVE_ROOT}.tar.gz"
   sha256sum "${PACKAGE}/bin/mailcli"
+  printf 'target=%s-linux-musl goarch=%s goamd64=v1 goarm64=v8.0 cpu=baseline executable_sha256=%s\n' \
+    "${MACHINE}" "${ARCH}" "$(sha256sum "${PACKAGE}/bin/mailcli" | cut -d ' ' -f 1)" >>"${STAGING}/assets/BUILD-INPUTS"
 done
 
 if [[ -n "${MAILCLI_DARWIN_RELEASE_ARCHIVE:-}" ]]; then
@@ -112,19 +147,9 @@ fi
   sha256sum "${ASSETS[@]}" >SHA256SUMS
   sha256sum --check SHA256SUMS
 )
-SIGN_OPTIONS=()
-VERIFY_OPTIONS=()
-if [[ -n "${MAILCLI_RELEASE_EXPECTED_PUBLIC_KEY:-}" ]]; then
-  SIGN_OPTIONS=(--expected-public "${MAILCLI_RELEASE_EXPECTED_PUBLIC_KEY}")
-  VERIFY_OPTIONS=(--public "${MAILCLI_RELEASE_EXPECTED_PUBLIC_KEY}")
-fi
-go -C "${MAILCLI_ROOT}" run -mod=readonly ./cmd/mailcli-release-sign sign "${SIGN_OPTIONS[@]}" \
-  --private "${SIGNING_KEY}" --input "${STAGING}/assets/SHA256SUMS" --output "${STAGING}/assets/SHA256SUMS.sig"
-go -C "${MAILCLI_ROOT}" run -mod=readonly ./cmd/mailcli-release-sign verify "${VERIFY_OPTIONS[@]}" \
-  --input "${STAGING}/assets/SHA256SUMS" --signature "${STAGING}/assets/SHA256SUMS.sig"
 mv -T --no-clobber -- "${STAGING}/assets" "${OUTPUT}"
 if [[ -d "${STAGING}/assets" ]]; then
   printf 'Release destination already exists: %s\n' "${OUTPUT}" >&2
   exit 1
 fi
-printf 'Verified Linux release inputs written to %s\n' "${OUTPUT}"
+printf 'Unsigned Linux release inputs written to %s\n' "${OUTPUT}"

@@ -287,9 +287,12 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"update_url_invalid_port", "A release URL uses a non-default port.", errorScopeUpdate},
 }
 
+const linuxPrivatePathUnsafeCode = "linux_private_path_unsafe"
+
 var linuxAccountErrorDefinitions = []errorCodeDefinition{
 	{"restore_quarantine", "A historical account, draft or operation needs restore verification before it can change mail or retained evidence.", []string{"accounts.setup", "drafts.create", "drafts.edit", "drafts.update", "drafts.discard", "drafts.prune"}},
 	{"account_configuration_failed", "Linux account configuration could not be read or saved.", []string{"accounts.list", "accounts.setup", "accounts.remove", "send.setup"}},
+	{linuxPrivatePathUnsafeCode, "A Linux account path includes a directory with an untrusted owner or writer.", []string{"accounts.list", "accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_credential_missing", "A configured credential is missing or requires protected provider input.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_credential_unlock_required", "The pinned Linux credential backend requires a valid unlock input.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_credential_store_unavailable", "The pinned Linux credential backend is unavailable in this session.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
