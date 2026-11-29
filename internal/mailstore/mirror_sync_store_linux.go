@@ -281,11 +281,21 @@ WHERE m.account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1`,
 	return counts, classifyMirrorError(err)
 }
 
-func (store *LinuxMirror) pendingMirrorSources(ctx context.Context, mailbox LinuxMirrorMailbox, before uint32, limit int) (_ []mirrorSourceJob, resultErr error) {
-	rows, err := store.database.QueryContext(ctx, `SELECT uid, declared_octets FROM mirror_memberships
-WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid < COALESCE(NULLIF(?, 0), 4294967296)
-AND present = 1 AND raw_state IN ('missing', 'deferred', 'unavailable') AND declared_octets IS NOT NULL
-ORDER BY uid DESC LIMIT ?`, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, before, limit)
+func (store *LinuxMirror) pendingMirrorSources(ctx context.Context, mailbox LinuxMirrorMailbox, cursor mirrorSourceJob,
+	limit int, deferred bool) (_ []mirrorSourceJob, resultErr error) {
+	const prefix = `SELECT uid, declared_octets FROM mirror_memberships
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1 AND declared_octets IS NOT NULL
+`
+	query := prefix + `AND raw_state IN ('missing', 'unavailable') AND uid < COALESCE(NULLIF(?, 0), 4294967296)
+ORDER BY uid DESC LIMIT ?`
+	arguments := []any{mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, cursor.uid, limit}
+	if deferred {
+		query = prefix + `AND raw_state = 'deferred'
+AND (? = 0 OR declared_octets > ? OR (declared_octets = ? AND uid < ?))
+ORDER BY declared_octets, uid DESC LIMIT ?`
+		arguments = []any{mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, cursor.uid, cursor.octets, cursor.octets, cursor.uid, limit}
+	}
+	rows, err := store.database.QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}

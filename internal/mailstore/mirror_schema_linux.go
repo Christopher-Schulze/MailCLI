@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	mirrorSchemaVersion = 5
+	mirrorSchemaVersion = 6
 	mirrorApplicationID = 0x4d434c49
 )
 
@@ -165,6 +165,11 @@ ALTER TABLE mirror_sync_progress ADD COLUMN verify_mod_sequence TEXT NOT NULL DE
 UPDATE mirror_sync_progress SET highest_mod_sequence = '0' WHERE highest_mod_sequence <> '0';
 PRAGMA user_version = 5;`
 
+const mirrorCollectionSchemaSQL = `
+CREATE INDEX mirror_memberships_retired_source ON mirror_memberships(account_id, source_hash)
+    WHERE present = 0 AND source_hash IS NOT NULL;
+PRAGMA user_version = 6;`
+
 type LinuxMirrorIdentity struct {
 	StoreID         string
 	ReferenceEpoch  string
@@ -241,7 +246,13 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 		version = 4
 	}
 	if version == 4 {
-		_, err := transaction.ExecContext(ctx, mirrorVerificationSchemaSQL)
+		if _, err := transaction.ExecContext(ctx, mirrorVerificationSchemaSQL); err != nil {
+			return err
+		}
+		version = 5
+	}
+	if version == 5 {
+		_, err := transaction.ExecContext(ctx, mirrorCollectionSchemaSQL)
 		return err
 	}
 	return nil

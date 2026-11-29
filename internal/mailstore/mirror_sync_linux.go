@@ -27,6 +27,7 @@ const (
 	linuxSyncInventoryWindows = 8
 	linuxSyncRawBatch         = 16
 	linuxSyncRawLimit         = 1024
+	linuxSyncDeferredLimit    = 64
 	linuxSyncPreviewLimit     = 20
 	linuxSyncFreeSpaceReserve = 256 << 20
 )
@@ -83,6 +84,9 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 				report.ObservedMailboxes++
 			}
 			failures = errors.Join(failures, err)
+		}
+		if mode == mail.LinuxSyncRefresh && failures == nil && ctx.Err() == nil {
+			failures = store.collectAbsentMirrorSources(ctx, paths, profile.ID)
 		}
 		return errors.Join(failures, ctx.Err())
 	})
@@ -345,11 +349,26 @@ func mirrorInventoryHeader(entry imapclient.MirrorInventoryEntry) LinuxMirrorHea
 
 func (store *LinuxMirror) materializeMirrorSources(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
 	profile accounts.Account, config transport.ImapConfig, mailbox LinuxMirrorMailbox) error {
-	var before uint32
-	for processed := 0; processed < linuxSyncRawLimit; {
-		jobs, err := store.pendingMirrorSources(ctx, mailbox, before, min(linuxSyncRawBatch, linuxSyncRawLimit-processed))
+	processed, retryGap, err := store.materializeMirrorQueue(ctx, paths, client, profile, config, mailbox, linuxSyncDeferredLimit, true)
+	if err != nil {
+		return err
+	}
+	_, freshGap, err := store.materializeMirrorQueue(ctx, paths, client, profile, config, mailbox, linuxSyncRawLimit-processed, false)
+	if err != nil {
+		return err
+	}
+	return errors.Join(retryGap, freshGap)
+}
+
+func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
+	profile accounts.Account, config transport.ImapConfig, mailbox LinuxMirrorMailbox, limit int, deferred bool) (attempted int, deferredGap error, resultErr error) {
+	var cursor mirrorSourceJob
+	var gap error
+	processed := 0
+	for processed < limit {
+		jobs, err := store.pendingMirrorSources(ctx, mailbox, cursor, min(linuxSyncRawBatch, limit-processed), deferred)
 		if err != nil || len(jobs) == 0 {
-			return err
+			return processed, gap, err
 		}
 		err = client.WithMirrorMailbox(ctx, config, mailbox.ServerName, imapclient.MirrorObserveForPublication,
 			imapclient.MirrorCheckpoint{}, func(remote *imapclient.MirrorMailbox) error {
@@ -360,19 +379,33 @@ func (store *LinuxMirror) materializeMirrorSources(ctx context.Context, paths st
 					return err
 				}
 				for _, job := range jobs {
-					if err := store.materializeMirrorSource(ctx, profile, remote, mailbox, job); err != nil {
+					err := store.materializeMirrorSource(ctx, profile, remote, mailbox, job)
+					processed++
+					var deferral *mirrorRawDeferral
+					if errors.As(err, &deferral) {
+						if gap == nil {
+							gap = deferral
+						}
+						// Retries are ordered by size. A larger deferred source
+						// cannot fit under the same admission budget.
+						if deferred {
+							break
+						}
+					} else if err != nil {
 						return err
 					}
 				}
 				return nil
 			})
 		if err != nil {
-			return err
+			return processed, gap, err
 		}
-		before = jobs[len(jobs)-1].uid
-		processed += len(jobs)
+		if deferred && gap != nil {
+			break
+		}
+		cursor = jobs[len(jobs)-1]
 	}
-	return nil
+	return processed, gap, nil
 }
 
 func (store *LinuxMirror) materializeMirrorSource(ctx context.Context, profile accounts.Account, remote *imapclient.MirrorMailbox,

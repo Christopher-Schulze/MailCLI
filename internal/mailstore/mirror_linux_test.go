@@ -231,6 +231,162 @@ WHERE account_id = ? AND source_hash = ?`, key.AccountID, digest).Scan(&indexedS
 	}
 }
 
+func TestLinuxMirrorCollectionPreservesDurableReferences(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		keeps bool
+	}{
+		{"retired unique content", false},
+		{"live duplicate", true},
+		{"draft attachment", true},
+		{"retained effect", true},
+		{"former generation", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			paths := mirrorProcessFixture(t)
+			store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorOpenExisting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := store.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			mailbox, err := store.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := seedMirrorCollectionSource(t, store, mailbox, test.name == "live duplicate")
+			objectPath := filepath.Join(store.directory, "objects", mailbox.AccountID, digest[:2], digest)
+			switch test.name {
+			case "draft attachment":
+				service := mail.NewServiceWithDraftRoot(nil, filepath.Join(paths.Data, "drafts"))
+				if _, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{Kind: mail.DraftKindNew,
+					Input: mail.DraftInput{Attachments: []string{objectPath}, Subject: "Synthetic retained source",
+						To: []mail.Recipient{{Address: "draft-fixture@example.invalid"}}}}); err != nil {
+					t.Fatal(err)
+				}
+			case "retained effect":
+				identity, err := store.Identity(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				intent := mirrorEffectIntent{Epoch: identity.ReferenceEpoch, Source: mirrorFixtureKey(mailbox, 2), Command: "MOVE", Destination: "Archive"}
+				number, err := intent.operationID()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.saveEffect(ctx, number, mirrorEffectRecord{phase: mirrorEffectSettled, certainty: "complete",
+					effect: mirrorEffect{Intent: intent}}, false); err != nil {
+					t.Fatal(err)
+				}
+			case "former generation":
+				mailbox.UIDValidity++
+				if _, err := store.ObserveMailbox(ctx, mailbox); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := store.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID); err != nil {
+					t.Fatal(err)
+				}
+				want := int64(len(mirrorPreviousSource))
+				if test.keeps {
+					want += int64(len(mirrorFixtureSource))
+					payload, err := os.ReadFile(objectPath)
+					if err != nil || string(payload) != mirrorFixtureSource {
+						t.Fatalf("reachable object bytes were lost: %v", err)
+					}
+				} else if _, err := os.Lstat(objectPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unreferenced test object still occupies space: %v", err)
+				}
+				assertMirrorCollectionBytes(t, store, want)
+			}
+		})
+	}
+}
+
+func TestLinuxMirrorCollectionCannotAttachAnUnlinkedOriginal(t *testing.T) {
+	ctx := t.Context()
+	paths := mirrorProcessFixture(t)
+	collector, err := OpenLinuxMirror(ctx, paths, LinuxMirrorOpenExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher, err := OpenLinuxMirror(ctx, paths, LinuxMirrorOpenExisting)
+	if err != nil {
+		t.Fatal(errors.Join(err, collector.Close()))
+	}
+	defer func() {
+		if err := errors.Join(publisher.Close(), collector.Close()); err != nil {
+			t.Error(err)
+		}
+	}()
+	mailbox, err := collector.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := seedMirrorCollectionSource(t, collector, mailbox, false)
+	length := int64(len(mirrorFixtureSource))
+	published, err := privatefile.PublishBlob(ctx, publisher.root, mailbox.AccountID, strings.NewReader(mirrorFixtureSource), length)
+	if err != nil || published.Digest != digest {
+		t.Fatalf("publisher could not reuse the original before attachment: %v", err)
+	}
+	if err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	key := mirrorFixtureKey(mailbox, 3)
+	if err := publisher.attachPublishedMirrorSource(ctx, key, mailbox.Revision, published, length, 0); !errors.Is(err, ErrLinuxMirrorStale) {
+		t.Fatalf("publisher attached an object removed before its transaction: %v", err)
+	}
+	assertMirrorCollectionBytes(t, publisher, int64(len(mirrorPreviousSource)))
+	if _, err := publisher.RawSource(ctx, key); !errors.Is(err, ErrLinuxMirrorSourceMissing) {
+		t.Fatalf("failed attachment changed raw coverage: %v", err)
+	}
+	if got, err := publisher.CommitSource(ctx, key, mailbox.Revision, strings.NewReader(mirrorFixtureSource), length, 0); err != nil || got != digest {
+		t.Fatalf("ordinary source retry did not restore verified bytes: %v", err)
+	}
+	if err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := publisher.RawSource(ctx, key); err != nil || string(got) != mirrorFixtureSource {
+		t.Fatalf("collection released the concurrent publisher's live source: %v", err)
+	}
+	assertMirrorCollectionBytes(t, publisher, int64(len(mirrorPreviousSource))+length)
+}
+
+func seedMirrorCollectionSource(t *testing.T, store *LinuxMirror, mailbox LinuxMirrorMailbox, duplicate bool) string {
+	t.Helper()
+	ctx := t.Context()
+	length := int64(len(mirrorFixtureSource))
+	digest, err := store.CommitSource(ctx, mirrorFixtureKey(mailbox, 2), mailbox.Revision, strings.NewReader(mirrorFixtureSource), length, 0)
+	if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256([]byte(mirrorFixtureSource))) {
+		t.Fatalf("failed to seed candidate source: %v", err)
+	}
+	if duplicate {
+		if other, err := store.CommitSource(ctx, mirrorFixtureKey(mailbox, 3), mailbox.Revision,
+			strings.NewReader(mirrorFixtureSource), length, 0); err != nil || other != digest {
+			t.Fatalf("failed to seed live duplicate: %v", err)
+		}
+	}
+	if err := store.commitSyncWindow(ctx, mailbox, nil, 2, 3, mirrorSyncProgress{coveredUIDNext: 4, historyDone: true}); err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func assertMirrorCollectionBytes(t *testing.T, store *LinuxMirror, want int64) {
+	t.Helper()
+	var accounted, total int64
+	err := store.database.QueryRowContext(t.Context(), `SELECT source_bytes, (SELECT COALESCE(sum(octet_length), 0)
+FROM mirror_sources WHERE account_id = mirror_accounts.id) FROM mirror_accounts WHERE id = ?`, mirrorFixtureAccountA).Scan(&accounted, &total)
+	if err != nil || accounted != want || total != want {
+		t.Fatalf("retained source bytes accounted=%d, represented=%d, want=%d: %v", accounted, total, want, err)
+	}
+}
+
 func TestLinuxMirrorUsesLinkedSQLiteAndStableIdentity(t *testing.T) {
 	ctx := context.Background()
 	paths := statepaths.Paths{Data: filepath.Join(t.TempDir(), "data")}
@@ -925,6 +1081,10 @@ func TestMirrorSQLiteChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		return
+	case "collect":
+		if err := store.collectAbsentMirrorSources(t.Context(), statepaths.Paths{Data: data}, mirrorFixtureAccountA); err != nil {
+			t.Fatal(err)
+		}
 	case "inventory":
 		progress := LinuxMirrorInventory{CheckpointUID: &key.UID, Complete: true}
 		err = store.CommitInventory(t.Context(), mailbox, []LinuxMirrorHeader{{UID: key.UID, MessageID: "<observed@example.invalid>"}}, &progress)
@@ -1078,6 +1238,81 @@ func TestLinuxMirrorSurvivesSystemCallFailuresAndProcessLoss(t *testing.T) {
 	}
 }
 
+func TestLinuxMirrorCollectionResumesAfterUnlinkBeforeCommit(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") != "1" {
+		return
+	}
+	tracer, err := exec.LookPath("strace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	seed := func() (statepaths.Paths, string) {
+		t.Helper()
+		paths := mirrorProcessFixture(t)
+		store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorOpenExisting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mailbox, err := store.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+		if err != nil {
+			t.Fatal(errors.Join(err, store.Close()))
+		}
+		digest := seedMirrorCollectionSource(t, store, mailbox, false)
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return paths, digest
+	}
+	sample, digest := seed()
+	trace, output, err := runMirrorTrace(t, ctx, tracer, sample, "collect")
+	if err != nil || !strings.Contains(trace, "unlinkat(") || !strings.Contains(output, "collect committed") {
+		t.Fatalf("could not trace successful collection: %s, %v\n%s", output, err, trace)
+	}
+	target := mirrorTraceTarget(t, mirrorTraceWorker(t, trace), "fsync", "/"+digest[:2]+">", false)
+	paths, digest := seed()
+	trace, output, err = runMirrorTrace(t, ctx, tracer, paths, "collect",
+		fmt.Sprintf("fsync:error=EIO:signal=SIGKILL:when=%d", target.occurrence))
+	if err == nil || !strings.Contains(trace, "killed by SIGKILL") || strings.Contains(output, "collect committed") {
+		t.Fatalf("collector was not interrupted before its commit: %s, %v\n%s", output, err, trace)
+	}
+	objectPath := filepath.Join(paths.Data, "mirror", "objects", mirrorFixtureAccountA, digest[:2], digest)
+	if _, err := os.Lstat(objectPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("collector was not interrupted after physical unlink: %v", err)
+	}
+	assertDurable := func(want int64) {
+		t.Helper()
+		store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorReadOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := store.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		assertMirrorCollectionBytes(t, store, want)
+		mailbox, err := store.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := store.RawSource(ctx, mirrorFixtureKey(mailbox, 1))
+		if err != nil || string(body) != mirrorPreviousSource {
+			t.Fatalf("collection lost the independently live source: %v", err)
+		}
+	}
+	want := int64(len(mirrorPreviousSource))
+	assertDurable(want + int64(len(mirrorFixtureSource)))
+	for range 2 {
+		result, err := mirrorChildCommand(t, ctx, paths, "collect", "2", nil).CombinedOutput()
+		if err != nil || !strings.Contains(string(result), "collect committed") {
+			t.Fatalf("collector did not resume: %s, %v", result, err)
+		}
+		assertDurable(want)
+	}
+}
+
 func TestLinuxMirrorNoClobberFallbackAndFilesystemRefusal(t *testing.T) {
 	if os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") != "1" {
 		return
@@ -1138,7 +1373,7 @@ func TestLinuxMirrorNoClobberFallbackAndFilesystemRefusal(t *testing.T) {
 func runMirrorTrace(t *testing.T, ctx context.Context, tracer string, paths statepaths.Paths, action string, injections ...string) (string, string, error) {
 	t.Helper()
 	tracePath := filepath.Join(t.TempDir(), "mirror.trace")
-	prefix := []string{tracer, "-f", "-yy", "-s", "300", "-e", "trace=openat,write,pwrite64,fsync,fdatasync,renameat2,linkat,fstatfs", "-o", tracePath}
+	prefix := []string{tracer, "-f", "-yy", "-s", "300", "-e", "trace=openat,write,pwrite64,fsync,fdatasync,renameat2,linkat,unlinkat,fstatfs", "-o", tracePath}
 	for _, injection := range injections {
 		if injection != "" {
 			prefix = append(prefix, "-e", "inject="+injection)

@@ -71,9 +71,23 @@ func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessa
 	if err != nil {
 		return "", classifyMirrorError(err)
 	}
-	err = store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
+	if err := store.attachPublishedMirrorSource(ctx, key, revision, published, length, byteCeiling); err != nil {
+		return "", err
+	}
+	return published.Digest, nil
+}
+
+func (store *LinuxMirror) attachPublishedMirrorSource(ctx context.Context, key LinuxMirrorMessageKey, revision int64,
+	published privatefile.BlobPublication, length, byteCeiling int64) error {
+	return store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
 		current, err := sourceSnapshot(ctx, transaction, key, revision)
 		if err != nil {
+			return err
+		}
+		if err := privatefile.CheckBlobStamp(ctx, store.root, key.AccountID, published.Digest, published.Stamp); err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, privatefile.ErrChanged) {
+				return errors.Join(ErrLinuxMirrorStale, err)
+			}
 			return err
 		}
 		if current.hash != "" {
@@ -112,10 +126,6 @@ WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`,
 			published.Digest, key.AccountID, key.MailboxID, key.UIDValidity, key.UID)
 		return err
 	})
-	if err != nil {
-		return "", err
-	}
-	return published.Digest, nil
 }
 
 // CommitRawGap records independent coverage for a source that has not been

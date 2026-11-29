@@ -1339,7 +1339,9 @@ When a complete delta is unavailable, synchronization verifies existing UIDs, fl
 
 `sync --check --require-complete` compares account, mailbox, UIDVALIDITY, counts and a bounded set of UIDs, using zero raw body reads. Compare `counts_match` and per-mailbox `identity_matches` independently. An incomplete check with `--require-complete` returns exit 3 with its comparison evidence. `messages new --account REF` compares the newest 100 server headers with local membership and returns server references for the missing UIDs in that window.
 
-The Linux sync report exposes inventory completion, raw-source states and indexed counts separately. It tracks local missing, inaccessible and corrupt objects when checked, and reports the bounded number of source objects inspected during the invocation. A disk-space reserve defaults to 256 MiB and can be set through `mailbox_policy.free_space_reserve_bytes`. The optional `maximum_stored_bytes` account budget defers additional sources. Budget exhaustion pauses new source downloads and retains existing mail and drafts.
+The Linux sync report exposes inventory completion, raw-source states and indexed counts separately. It tracks local missing, inaccessible and corrupt objects when checked, and reports the bounded number of source objects inspected during the invocation. A disk-space reserve defaults to 256 MiB and can be set through `mailbox_policy.free_space_reserve_bytes`. The optional `maximum_stored_bytes` account budget counts unique retained bytes. A source that exceeds the current budget is deferred before reading its body. The same pass can still fetch eligible smaller messages. Later passes give deferred sources a bounded retry budget.
+
+A refresh can reclaim verified raw content after all its memberships are confirmed absent in their current listed mailbox generations. Collection preserves historical and active memberships, unresolved effects, sources referenced by retained effects or drafts, attachment digests and unverified objects. An interrupted collection can reconcile the physical absence and account byte count on the next refresh.
 
 ### Linux foreground synchronization and diagnostics
 

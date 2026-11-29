@@ -252,9 +252,68 @@ func VerifyBlob(ctx context.Context, root *os.File, namespace, digest string, le
 }
 
 func inspectAccountBlob(ctx context.Context, root *os.File, namespace, digest string, length int64,
-	verifiedStamp string, destination io.Writer, prefixLength int64) (_ string, resultErr error) {
-	if !validBlobNamespace(namespace) || len(digest) != sha256.Size*2 || strings.ToLower(digest) != digest ||
-		length < 0 || length > 1<<30 {
+	verifiedStamp string, destination io.Writer, prefixLength int64) (string, error) {
+	if length < 0 || length > 1<<30 {
+		return "", errors.New("invalid private blob length")
+	}
+	return withAccountBlobShard(ctx, root, namespace, digest, func(shard *os.File) (string, error) {
+		return inspectBlob(ctx, shard, digest, length, verifiedStamp, destination, prefixLength)
+	}, false)
+}
+
+// CheckBlobStamp confirms that a previously verified inode still occupies its
+// content address. Callers can use it inside a short attachment transaction.
+func CheckBlobStamp(ctx context.Context, root *os.File, namespace, digest, stamp string) error {
+	if stamp == "" {
+		return ErrChanged
+	}
+	return useStampedBlob(ctx, root, namespace, digest, stamp, false)
+}
+
+// RemoveVerifiedBlob removes exactly the inode previously verified by the
+// caller. An empty stamp represents a separately observed missing object.
+func RemoveVerifiedBlob(ctx context.Context, root *os.File, namespace, digest, stamp string) error {
+	err := useStampedBlob(ctx, root, namespace, digest, stamp, true)
+	if errors.Is(err, os.ErrNotExist) && !errors.Is(err, ErrChanged) {
+		return nil
+	}
+	return err
+}
+
+func useStampedBlob(ctx context.Context, root *os.File, namespace, digest, stamp string, remove bool) error {
+	_, err := withAccountBlobShard(ctx, root, namespace, digest, func(shard *os.File) (_ string, resultErr error) {
+		file, err := openPrivate(shard, digest, unix.O_RDONLY)
+		if err != nil {
+			return "", err
+		}
+		defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+		expected, err := documentIdentity(shard, digest)
+		if err != nil {
+			return "", err
+		}
+		if expected == nil || privateBlobStamp(expected) != stamp {
+			return "", ErrChanged
+		}
+		if err := errors.Join(ctx.Err(), sameEntry(int(shard.Fd()), digest, file), verifyDocumentIdentity(shard, digest, expected)); err != nil {
+			return "", err
+		}
+		if !remove {
+			return "", nil
+		}
+		if err := unix.Unlinkat(int(shard.Fd()), digest, 0); err != nil {
+			return "", err
+		}
+		return "", shard.Sync()
+	}, remove)
+	return err
+}
+
+func withAccountBlobShard(ctx context.Context, root *os.File, namespace, digest string,
+	visit func(*os.File) (string, error), verifyBefore bool) (_ string, resultErr error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !validBlobNamespace(namespace) || len(digest) != sha256.Size*2 || strings.ToLower(digest) != digest {
 		return "", errors.New("invalid private blob identity")
 	}
 	if _, err := hex.DecodeString(digest); err != nil {
@@ -275,7 +334,12 @@ func inspectAccountBlob(ctx context.Context, root *os.File, namespace, digest st
 		return "", err
 	}
 	defer func() { resultErr = errors.Join(resultErr, shard.Close()) }()
-	stamp, err := inspectBlob(ctx, shard, digest, length, verifiedStamp, destination, prefixLength)
+	if verifyBefore {
+		if err := verifyBlobDirectories(root, objects, account, shard, namespace, digest[:2]); err != nil {
+			return "", err
+		}
+	}
+	stamp, err := visit(shard)
 	if err != nil {
 		return "", err
 	}

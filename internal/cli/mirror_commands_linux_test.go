@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -160,6 +161,18 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 			if extension == "qresync" {
 				testLinuxMirrorVerificationRestart(t, fixture, accountID.AccountID, invoke, readMirror)
 			}
+			var retiredBlob string
+			readMirror(func(store *mailstore.LinuxMirror) {
+				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
+				if err != nil {
+					t.Fatal(err)
+				}
+				first, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, 1))
+				if err != nil || len(first.SourceHash) != 64 {
+					t.Fatalf("missing disposable fixture source: %v", err)
+				}
+				retiredBlob = filepath.Join(paths.Data, "mirror", "objects", accountID.AccountID, first.SourceHash[:2], first.SourceHash)
+			})
 			fixture.replaceAndFlag()
 			checked := invoke(0, "sync", "--check", "--require-complete").Data.SyncCheck
 			if checked == nil || !checked.Complete || !checked.CountsMatch || len(checked.Mailboxes) != 2 {
@@ -183,6 +196,9 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 				t.Fatal("a read-only comparison opened a raw server body")
 			}
 			verifyLinuxFixtureSync(t, invoke(0, "sync"), 1024)
+			if _, err := os.Lstat(retiredBlob); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the verified expunge did not release its unique fixture object: %v", err)
+			}
 			readMirror(func(store *mailstore.LinuxMirror) {
 				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
 				if err != nil {
@@ -237,8 +253,72 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 				})
 				testLinuxMirrorSourceLimitsAndHealth(t, fixture, paths, accountID.AccountID, invoke)
 				testLinuxMirrorConcurrentObservation(t, fixture, paths, ca, accountID.AccountID, invoke)
+				testLinuxMirrorDeferredDoesNotStarveSmaller(t, fixture, paths, accountID.AccountID, invoke, readMirror)
 			}
 		})
+	}
+}
+
+func testLinuxMirrorDeferredDoesNotStarveSmaller(t *testing.T, fixture *linuxMirrorFixture, paths statepaths.Paths, account string,
+	invoke func(int, ...string) envelope, readMirror func(func(*mailstore.LinuxMirror))) {
+	t.Helper()
+	var retained uint64
+	objects := filepath.Join(paths.Data, "mirror", "objects", account)
+	if err := filepath.WalkDir(objects, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || len(entry.Name()) != 64 {
+			return err
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() {
+			retained += uint64(info.Size())
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.mu.Lock()
+	box := fixture.boxes["Sent"]
+	box.modseq++
+	small, large := mirrorFixtureMail("Sent", box.next, box.modseq), mirrorFixtureMail("Sent", box.next+1, box.modseq)
+	large.source += strings.Repeat("This newer message exceeds the remaining budget.\r\n", 80)
+	box.messages = append(box.messages, small, large)
+	box.next += 2
+	fixture.mu.Unlock()
+
+	catalog, err := accounts.NewStore(paths).Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.MailboxPolicy.MaximumStoredBytes = retained + uint64(len(small.source))
+	if _, err := accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision); err != nil {
+		t.Fatal(err)
+	}
+	before := fixture.rawReadCount()
+	report := fixtureMailboxReport(t, invoke(0, "sync"), "Sent")
+	if report.Gap != "account_source_budget" || report.RawDeferred != 1 || report.RawPending != 0 || fixture.rawReadCount() != before+1 {
+		t.Fatalf("newer unaffordable mail blocked an older eligible source: %+v, raw reads=%d", report, fixture.rawReadCount()-before)
+	}
+	readMirror(func(store *mailstore.LinuxMirror) {
+		sent, err := store.Mailbox(t.Context(), account, "Sent")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.RawSource(t.Context(), fixtureMirrorKey(sent, uint32(small.uid)))
+		if err != nil || string(got) != small.source {
+			t.Fatalf("eligible source unavailable offline: %v", err)
+		}
+		largeMember, err := store.Membership(t.Context(), fixtureMirrorKey(sent, uint32(large.uid)))
+		if err != nil || largeMember.RawState != mailstore.LinuxMirrorRawDeferred || largeMember.SourceHash != "" {
+			t.Fatalf("budget-rejected source was attached: %+v, %v", largeMember, err)
+		}
+	})
+	report = fixtureMailboxReport(t, invoke(0, "sync"), "Sent")
+	if report.RawDeferred != 1 || fixture.rawReadCount() != before+1 {
+		t.Fatalf("retry spent a raw read on an unaffordable source: %+v", report)
 	}
 }
 
