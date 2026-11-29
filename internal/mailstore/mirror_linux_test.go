@@ -214,6 +214,22 @@ func TestLinuxMirrorRevalidatesRestoredBlobPrefixAndIndexStamp(t *testing.T) {
 WHERE account_id = ? AND source_hash = ?`, key.AccountID, digest).Scan(&indexedStamp); err != nil || indexedStamp != newStamp {
 		t.Fatalf("index and source stamp diverged: %v", err)
 	}
+	pinned, size, err := store.openRawSource(ctx, key)
+	if err != nil || size != int64(len(source)) {
+		t.Fatalf("verified stream could not pin the original: %v", err)
+	}
+	writer, err := os.OpenFile(blob, os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(errors.Join(err, pinned.Close()))
+	}
+	_, err = writer.WriteAt([]byte{source[0] ^ 1}, 0)
+	if err := errors.Join(err, writer.Close()); err != nil {
+		t.Fatal(errors.Join(err, pinned.Close()))
+	}
+	count, readErr := pinned.Read(make([]byte, 4096))
+	if closeErr := pinned.Close(); count != 0 || !errors.Is(readErr, privatefile.ErrChanged) || closeErr != nil {
+		t.Fatalf("changed inode yielded %d trusted bytes: %v / %v", count, readErr, closeErr)
+	}
 	source[len(source)-1] ^= 1
 	replace(source)
 	if prefix, err := gateway.readLocalPrefix(ctx, member, 4096); prefix != nil || !errors.Is(err, privatefile.ErrBlobHash) {

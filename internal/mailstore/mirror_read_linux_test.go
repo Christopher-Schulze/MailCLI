@@ -37,6 +37,11 @@ func TestLinuxMirrorReadReferencesAndPagination(t *testing.T) {
 		readFixtureHeader(3, nil, "three", ""), readFixtureHeader(4, nil, "four", ""))
 	ctx := mail.WithOfflineRead(t.Context())
 	request := mail.ListMessagesRequest{Limit: 2}
+	interrupted, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := reader.ListMessages(interrupted, request); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled first use did not exit before initializing the reader: %v", err)
+	}
 	first, err := reader.ListMessages(ctx, request)
 	if err != nil || !reflect.DeepEqual(readFixtureUIDs(t, first.Messages), []uint32{2, 1}) || first.NextCursor == "" {
 		t.Fatalf("incorrect equal-date page: %+v, %v", first, err)

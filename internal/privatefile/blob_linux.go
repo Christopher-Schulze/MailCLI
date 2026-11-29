@@ -251,6 +251,59 @@ func VerifyBlob(ctx context.Context, root *os.File, namespace, digest string, le
 	return inspectAccountBlob(ctx, root, namespace, digest, length, verifiedStamp, io.Discard, -1)
 }
 
+// OpenVerifiedBlob pins the verified content address for bounded streaming.
+// Each read checks the inode after reading and discards bytes from a changed inode.
+func OpenVerifiedBlob(ctx context.Context, root *os.File, namespace, digest string, length int64, stamp string) (io.ReadSeekCloser, error) {
+	if length < 0 || length > 1<<30 {
+		return nil, errors.New("invalid private blob length")
+	}
+	var file *os.File
+	var expected *unix.Stat_t
+	_, err := withAccountBlobShard(ctx, root, namespace, digest, func(shard *os.File) (string, error) {
+		var err error
+		file, err = openPrivate(shard, digest, unix.O_RDONLY)
+		if err != nil {
+			return "", err
+		}
+		expected, _, err = inspectOpenBlob(ctx, shard, file, digest, length, stamp, io.Discard, -1)
+		if err != nil {
+			return "", err
+		}
+		_, err = file.Seek(0, io.SeekStart)
+		return "", err
+	}, false)
+	if err != nil {
+		if file != nil {
+			err = errors.Join(err, file.Close())
+		}
+		return nil, err
+	}
+	return &verifiedBlobReader{file: file, identity: *expected}, nil
+}
+
+type verifiedBlobReader struct {
+	file     *os.File
+	identity unix.Stat_t
+}
+
+func (reader *verifiedBlobReader) Read(data []byte) (int, error) {
+	count, err := reader.file.Read(data)
+	var current unix.Stat_t
+	if statErr := unix.Fstat(int(reader.file.Fd()), &current); statErr != nil {
+		return 0, errors.Join(err, statErr)
+	}
+	if !sameDocumentIdentity(&reader.identity, &current) {
+		return 0, ErrChanged
+	}
+	return count, err
+}
+
+func (reader *verifiedBlobReader) Seek(offset int64, whence int) (int64, error) {
+	return reader.file.Seek(offset, whence)
+}
+
+func (reader *verifiedBlobReader) Close() error { return reader.file.Close() }
+
 func inspectAccountBlob(ctx context.Context, root *os.File, namespace, digest string, length int64,
 	verifiedStamp string, destination io.Writer, prefixLength int64) (string, error) {
 	if length < 0 || length > 1<<30 {
@@ -366,38 +419,44 @@ func inspectBlob(ctx context.Context, shard *os.File, digest string, length int6
 		return "", err
 	}
 	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	_, stamp, err := inspectOpenBlob(ctx, shard, file, digest, length, verifiedStamp, destination, prefixLength)
+	return stamp, err
+}
+
+func inspectOpenBlob(ctx context.Context, shard, file *os.File, digest string, length int64, verifiedStamp string,
+	destination io.Writer, prefixLength int64) (*unix.Stat_t, string, error) {
 	expected, err := documentIdentity(shard, digest)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if expected == nil {
-		return "", ErrChanged
+		return nil, "", ErrChanged
 	}
 	if expected.Size != length {
-		return "", ErrBlobLength
+		return nil, "", ErrBlobLength
 	}
 	stamp := privateBlobStamp(expected)
 	if prefixLength >= 0 && stamp == verifiedStamp {
 		if _, err := io.CopyN(destination, blobContextReader{ctx: ctx, source: file}, prefixLength); err != nil {
-			return "", err
+			return nil, "", err
 		}
 	} else if stamp != verifiedStamp {
 		hash := sha256.New()
 		count, err := io.Copy(io.MultiWriter(destination, hash), io.LimitReader(blobContextReader{ctx: ctx, source: file}, length+1))
 		if err != nil {
-			return "", err
+			return nil, "", err
 		}
 		if count != length {
-			return "", ErrBlobLength
+			return nil, "", ErrBlobLength
 		}
 		if hex.EncodeToString(hash.Sum(nil)) != digest {
-			return "", ErrBlobHash
+			return nil, "", ErrBlobHash
 		}
 	}
 	if err := errors.Join(sameEntry(int(shard.Fd()), digest, file), verifyDocumentIdentity(shard, digest, expected), ctx.Err()); err != nil {
-		return "", err
+		return nil, "", err
 	}
-	return stamp, nil
+	return expected, stamp, nil
 }
 
 func privateBlobStamp(stat *unix.Stat_t) string {

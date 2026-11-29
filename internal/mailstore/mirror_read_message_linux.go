@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"slices"
 	"strings"
 
 	"mailcli/internal/mail"
@@ -232,6 +231,15 @@ func (gateway *LinuxReadGateway) MessageThreadSource(ctx context.Context, ref st
 func (gateway *LinuxReadGateway) EnrichMessages(ctx context.Context, refs []string, request mail.MessageEnrichmentRequest) ([]mail.MessageSummary, error) {
 	rows := make([]mail.MessageSummary, len(refs))
 	remaining := request.ExcerptSourceBudget
+	var pending []mirrorExcerptRead
+	var bound int64
+	flush := func() {
+		if len(pending) == 0 {
+			return
+		}
+		remaining -= gateway.fetchMirrorExcerpts(ctx, pending, bound, rows, request.ExcerptLength)
+		pending = pending[:0]
+	}
 	for index, ref := range refs {
 		rows[index].Ref = ref
 	}
@@ -256,6 +264,12 @@ func (gateway *LinuxReadGateway) EnrichMessages(ctx context.Context, refs []stri
 		if !request.Excerpt {
 			continue
 		}
+		local := target.memberKnown && target.member.RawState == LinuxMirrorRawComplete
+		if len(pending) != 0 && (local || len(pending) == 16 ||
+			!compatibleMirrorExcerpts(pending[0].target, target) ||
+			request.ExcerptSourceBudget > 0 && int64(len(pending)+1)*bound*2 > remaining) {
+			flush()
+		}
 		limit := mail.MaximumExcerptSourceBytes
 		if request.ExcerptSourceBudget > 0 {
 			limit = min(limit, remaining)
@@ -267,55 +281,93 @@ func (gateway *LinuxReadGateway) EnrichMessages(ctx context.Context, refs []stri
 			}
 			continue
 		}
-		input, charged := gateway.readExcerpt(ctx, target, limit)
-		remaining -= charged
-		rows[index].ExcerptSource = input.source
-		noteEnrichmentFailure(&rows[index], input.err)
-		if input.err == nil {
-			text, complete, parseErr := excerptText(ctx, input.data)
-			rows[index].Excerpt = mail.BuildExcerpt(text, request.ExcerptLength)
-			rows[index].ExcerptComplete = complete && input.complete
-			noteEnrichmentFailure(&rows[index], parseErr)
+		if local {
+			data, err := gateway.readLocalPrefix(ctx, target.member, limit)
+			input := excerptInput{data: data, complete: int64(len(data)) == target.member.SourceLength, source: mail.ExcerptSourceLocal}
+			remaining -= int64(len(data))
+			if err != nil {
+				input = excerptInput{source: mail.ExcerptSourceUnavailable, err: mirrorReadSourceError(err)}
+				remaining -= min(limit, target.member.SourceLength)
+			}
+			applyMirrorExcerpt(ctx, &rows[index], input, request.ExcerptLength)
+			continue
 		}
+		if len(pending) == 0 {
+			bound = min(mail.IMAPExcerptTextBytes, limit/2)
+		}
+		if bound < 1 {
+			applyMirrorExcerpt(ctx, &rows[index], excerptInput{source: mail.ExcerptSourceUnavailable,
+				err: operationError(mail.EnrichmentBudgetExhausted, "the excerpt source budget is exhausted")}, request.ExcerptLength)
+			continue
+		}
+		pending = append(pending, mirrorExcerptRead{index: index, target: target})
 	}
+	flush()
 	return rows, ctx.Err()
 }
 
-func (gateway *LinuxReadGateway) readExcerpt(ctx context.Context, target mirrorReadTarget, limit int64) (excerptInput, int64) {
-	if target.memberKnown && target.member.RawState == LinuxMirrorRawComplete {
-		data, err := gateway.readLocalPrefix(ctx, target.member, limit)
-		if err != nil {
-			return excerptInput{source: mail.ExcerptSourceUnavailable, err: mirrorReadSourceError(err)}, min(limit, target.member.SourceLength)
+type mirrorExcerptRead struct {
+	index  int
+	target mirrorReadTarget
+}
+
+func compatibleMirrorExcerpts(a, b mirrorReadTarget) bool {
+	return a.profile.ID == b.profile.ID && a.profile.Revision == b.profile.Revision &&
+		a.wire == b.wire && a.validity == b.validity && a.server == b.server
+}
+
+func (gateway *LinuxReadGateway) fetchMirrorExcerpts(ctx context.Context, pending []mirrorExcerptRead, bound int64,
+	rows []mail.MessageSummary, length int) int64 {
+	first := pending[0].target
+	config, configErr := gateway.remoteReadConfig(ctx, first)
+	var fetched map[uint32]transport.MessageExcerptSource
+	var err error
+	if configErr == nil {
+		uids := make([]uint32, len(pending))
+		for index, read := range pending {
+			uids[index] = read.target.uid
 		}
-		return excerptInput{data: data, complete: int64(len(data)) == target.member.SourceLength, source: mail.ExcerptSourceLocal}, int64(len(data))
+		fetched, err = gateway.client.FetchMessageExcerpts(ctx, config, first.wire, first.validity, uids, bound)
 	}
-	bound := min(mail.IMAPExcerptTextBytes, limit/2)
-	if bound < 1 {
-		return excerptInput{source: mail.ExcerptSourceUnavailable, err: operationError(mail.EnrichmentBudgetExhausted, "the excerpt source budget is exhausted")}, 0
+	var charged int64
+	for _, read := range pending {
+		input := excerptInput{source: mail.ExcerptSourceUnavailable, err: configErr}
+		if configErr == nil {
+			charged += bound * 2
+			input.err = err
+			if input.err == nil {
+				input.err = gateway.confirmReadTarget(ctx, read.target, true)
+			}
+			if input.err == nil {
+				if row, ok := fetched[read.target.uid]; ok {
+					input = excerptInput{data: row.Source, complete: row.Complete, source: mail.ExcerptSourceIMAPPartial}
+					charged += int64(len(row.Source)) - bound*2
+				} else {
+					input.err = operationError("not_found", "no IMAP excerpt was returned for this UID")
+				}
+			}
+		}
+		applyMirrorExcerpt(ctx, &rows[read.index], input, length)
 	}
-	config, err := gateway.remoteReadConfig(ctx, target)
-	if err != nil {
-		return excerptInput{source: mail.ExcerptSourceUnavailable, err: err}, 0
+	return charged
+}
+
+func applyMirrorExcerpt(ctx context.Context, row *mail.MessageSummary, input excerptInput, length int) {
+	row.ExcerptSource = input.source
+	noteEnrichmentFailure(row, input.err)
+	if input.err == nil {
+		text, complete, parseErr := excerptText(ctx, input.data)
+		row.Excerpt = mail.BuildExcerpt(text, length)
+		row.ExcerptComplete = complete && input.complete
+		noteEnrichmentFailure(row, parseErr)
 	}
-	rows, err := gateway.client.FetchMessageExcerpts(ctx, config, target.wire, target.validity, []uint32{target.uid}, bound)
-	if err == nil {
-		err = gateway.confirmReadTarget(ctx, target, true)
-	}
-	if err != nil {
-		return excerptInput{source: mail.ExcerptSourceUnavailable, err: err}, bound * 2
-	}
-	row, ok := rows[target.uid]
-	if !ok {
-		return excerptInput{source: mail.ExcerptSourceUnavailable, err: operationError("not_found", "no IMAP excerpt was returned for this UID")}, bound * 2
-	}
-	return excerptInput{data: row.Source, complete: row.Complete, source: mail.ExcerptSourceIMAPPartial}, int64(len(row.Source))
 }
 
 func (gateway *LinuxReadGateway) openReadSource(ctx context.Context, target mirrorReadTarget) (io.ReadSeekCloser, int64, bool, error) {
 	if target.memberKnown && target.member.RawState == LinuxMirrorRawComplete {
-		raw, err := gateway.store.RawSource(ctx, target.member.Key)
+		source, size, err := gateway.store.openRawSource(ctx, target.member.Key)
 		if err == nil {
-			return byteHydrationSource{bytes.NewReader(raw)}, int64(len(raw)), false, nil
+			return source, size, false, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, 0, false, mirrorReadSourceError(err)
@@ -374,7 +426,7 @@ func mirrorReadSourceError(err error) error {
 		return mirrorStaleReference()
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, ErrLinuxMirrorSourceMissing):
 		return errOfflineSource
-	case errors.Is(err, ErrLinuxMirrorSourceCorrupt):
+	case errors.Is(err, ErrLinuxMirrorSourceCorrupt), errors.Is(err, privatefile.ErrChanged):
 		return operationErrorWithCause("invalid_message_source", "the Linux message source failed integrity verification", err)
 	case errors.Is(err, ErrLinuxMirrorSourceLimit):
 		return operationErrorWithCause(transport.CodeIMAPRawSourceTooLarge, "the original exceeds the interactive raw-source limit", err)
@@ -408,7 +460,7 @@ func (gateway *LinuxReadGateway) WriteRawSource(ctx context.Context, ref string,
 	if err := gateway.confirmReadTarget(ctx, target, remote); err != nil {
 		return err
 	}
-	return copyHydratedSource(ctx, writer, source, size)
+	return mirrorReadSourceError(copyHydratedSource(ctx, writer, source, size))
 }
 
 func (gateway *LinuxReadGateway) SaveAttachmentTo(ctx context.Context, ref, attachmentID, outputPath string) error {
@@ -426,15 +478,18 @@ func (gateway *LinuxReadGateway) SaveAttachmentToWithEvidence(ctx context.Contex
 		return mail.AttachmentEvidence{}, err
 	}
 	defer joinCloseError(&resultErr, source, "Linux attachment source")
-	message, err := messageFromRawReaderWithIntent(ctx, mail.Message{}, mail.MessageSummary{}, source, mail.MessageReadIntentAttachments)
+	// Complete the bounded part proof before creating the destination. The
+	// second pass streams only the selected part from the same pinned source.
+	document, err := parseMIMEDocumentWithContextAndRetention(ctx, mimeContextReader{ctx: ctx, reader: source},
+		false, false, false, false)
 	if err != nil {
 		return mail.AttachmentEvidence{}, err
 	}
-	index := slices.IndexFunc(message.Attachments, func(part mail.Attachment) bool { return part.ID == attachmentID })
-	if index < 0 {
+	part, found := document.Parts[attachmentID]
+	if !found {
 		return mail.AttachmentEvidence{}, operationError("not_found", "the requested MIME attachment was not identified")
 	}
-	if !message.Attachments[index].Downloaded {
+	if !part.Complete {
 		return mail.AttachmentEvidence{}, operationError("attachment_not_downloaded", "the requested MIME attachment is incomplete")
 	}
 	if _, err := source.Seek(0, io.SeekStart); err != nil {
@@ -443,7 +498,8 @@ func (gateway *LinuxReadGateway) SaveAttachmentToWithEvidence(ctx context.Contex
 	if err := gateway.confirmReadTarget(ctx, target, remote); err != nil {
 		return mail.AttachmentEvidence{}, err
 	}
-	return extractMIMEAttachmentWithEvidence(ctx, source, attachmentID, outputPath)
+	evidence, err := extractMIMEAttachmentWithEvidence(ctx, source, attachmentID, outputPath)
+	return evidence, mirrorReadSourceError(err)
 }
 
 func (gateway *LinuxReadGateway) MessageState(ctx context.Context, ref string) (mail.MessageState, error) {

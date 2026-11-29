@@ -134,7 +134,7 @@ func parseMIMEDocumentWithLimitsAndRetention(
 			return document, nil
 		}
 	}
-	if entity == nil || (readErr != nil && !message.IsUnknownCharset(readErr) && !message.IsUnknownEncoding(readErr)) {
+	if entity == nil || (readErr != nil && !mimeDecodingWarning(readErr)) {
 		return mimeDocument{}, operationError("invalid_message_source", fmt.Sprintf("parse RFC message: %v", readErr))
 	}
 	document.Complete = readErr == nil && !partial
@@ -182,6 +182,10 @@ func parseMIMEDocumentWithLimitsAndRetention(
 		return document, err
 	}
 	return document, nil
+}
+
+func mimeDecodingWarning(err error) bool {
+	return message.IsUnknownCharset(err) || message.IsUnknownEncoding(err)
 }
 
 func (document *mimeDocument) contextErr() error {

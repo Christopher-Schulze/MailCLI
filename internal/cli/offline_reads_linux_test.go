@@ -103,6 +103,38 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	if err := offlineLinuxJSON(t, root, ca, 1, false, "messages", "get", serverRef, "--view", "full").Error; err == nil || err.Code != "offline_source_unavailable" {
 		t.Fatalf("an unsynced server source did not report offline unavailability: %+v", err)
 	}
+	t.Run("batch compatible header-only excerpts", func(t *testing.T) {
+		credentialsRoot := filepath.Join(t.TempDir(), "supervisor")
+		if err := os.Mkdir(credentialsRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(credentialsRoot, "fixture-vault-identity"), []byte(private+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CREDENTIALS_DIRECTORY", credentialsRoot)
+		fixture.mu.Lock()
+		before := fixture.excerptReads
+		fixture.mu.Unlock()
+		excerpts := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, nil, nil, 0, time.Minute, nil,
+			"messages", "list", "--account", account, "--limit", "3", "--with-excerpt", "--json")
+		var excerptPage mail.MessagePage
+		if excerpts.Data.Page == nil || json.Unmarshal(*excerpts.Data.Page, &excerptPage) != nil || len(excerptPage.Messages) != 3 {
+			t.Fatalf("missing partially synchronized rows for excerpt hydration: %+v", excerpts.Data.Page)
+		}
+		fixture.mu.Lock()
+		excerptReads := fixture.excerptReads - before
+		fixture.mu.Unlock()
+		for index, message := range excerptPage.Messages {
+			ref, err := mailref.DecodeMessage(message.Ref)
+			if err != nil || ref.ExpectedIMAPUID != uint32(25-index) || message.Excerpt != "original fixture" ||
+				!message.ExcerptComplete || message.ExcerptSource != mail.ExcerptSourceIMAPPartial {
+				t.Fatalf("batched excerpt changed message evidence: %+v", message)
+			}
+		}
+		if excerptReads != 1 {
+			t.Fatalf("three compatible excerpts made %d wire FETCH requests", excerptReads)
+		}
+	})
 	if !online("sync", "--account", account).OK {
 		t.Fatal("the controlled mailbox did not synchronize")
 	}

@@ -159,12 +159,16 @@ func verifyDocumentIdentity(root *os.File, name string, expected *unix.Stat_t) e
 	if expected == nil && current == nil {
 		return nil
 	}
-	if expected == nil || current == nil || expected.Dev != current.Dev || expected.Ino != current.Ino ||
-		expected.Mode != current.Mode || expected.Uid != current.Uid || expected.Nlink != current.Nlink ||
-		expected.Size != current.Size || expected.Mtim != current.Mtim || expected.Ctim != current.Ctim {
+	if expected == nil || current == nil || !sameDocumentIdentity(expected, current) {
 		return ErrChanged
 	}
 	return nil
+}
+
+func sameDocumentIdentity(expected, current *unix.Stat_t) bool {
+	return expected.Dev == current.Dev && expected.Ino == current.Ino &&
+		expected.Mode == current.Mode && expected.Uid == current.Uid && expected.Nlink == current.Nlink &&
+		expected.Size == current.Size && expected.Mtim == current.Mtim && expected.Ctim == current.Ctim
 }
 
 func verifyDirectory(ctx context.Context, path string, pinned *os.File) error {

@@ -151,30 +151,50 @@ WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`,
 	})
 }
 
-// RawSource returns verified original bytes for one active account membership.
-func (store *LinuxMirror) RawSource(ctx context.Context, key LinuxMirrorMessageKey) ([]byte, error) {
+func (store *LinuxMirror) openRawSource(ctx context.Context, key LinuxMirrorMessageKey) (io.ReadSeekCloser, int64, error) {
 	membership, err := store.Membership(ctx, key)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if membership.RawState != LinuxMirrorRawComplete {
-		return nil, ErrLinuxMirrorSourceMissing
+		return nil, 0, ErrLinuxMirrorSourceMissing
 	}
 	if membership.SourceLength > mail.MaximumRawSourceBytes {
-		return nil, ErrLinuxMirrorSourceLimit
+		return nil, 0, ErrLinuxMirrorSourceLimit
 	}
-	payload, err := privatefile.ReadBlob(ctx, store.root, key.AccountID, membership.SourceHash,
-		membership.SourceLength, mail.MaximumRawSourceBytes)
+	var stamp string
+	if err := store.database.QueryRowContext(ctx, `SELECT file_stamp FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,
+		key.AccountID, membership.SourceHash).Scan(&stamp); err != nil {
+		return nil, 0, classifyMirrorError(err)
+	}
+	source, err := privatefile.OpenVerifiedBlob(ctx, store.root, key.AccountID, membership.SourceHash, membership.SourceLength, stamp)
 	if errors.Is(err, privatefile.ErrBlobHash) || errors.Is(err, privatefile.ErrBlobLength) ||
 		errors.Is(err, privatefile.ErrUnsafe) || errors.Is(err, privatefile.ErrChanged) ||
 		errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
-		return nil, errors.Join(ErrLinuxMirrorSourceCorrupt, err)
+		return nil, 0, errors.Join(ErrLinuxMirrorSourceCorrupt, err)
 	}
 	if err != nil {
-		return nil, classifyMirrorError(err)
+		return nil, 0, classifyMirrorError(err)
 	}
 	if err := store.verifyFiles(ctx); err != nil {
-		return nil, classifyMirrorError(err)
+		return nil, 0, errors.Join(classifyMirrorError(err), source.Close())
+	}
+	return source, membership.SourceLength, nil
+}
+
+// RawSource returns verified original bytes for one active account membership.
+func (store *LinuxMirror) RawSource(ctx context.Context, key LinuxMirrorMessageKey) (_ []byte, resultErr error) {
+	source, size, err := store.openRawSource(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer joinCloseError(&resultErr, source, "Linux RFC source")
+	payload := make([]byte, int(size))
+	if _, err := io.ReadFull(mimeContextReader{ctx: ctx, reader: source}, payload); err != nil {
+		if errors.Is(err, privatefile.ErrChanged) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, errors.Join(ErrLinuxMirrorSourceCorrupt, err)
+		}
+		return nil, err
 	}
 	return payload, nil
 }

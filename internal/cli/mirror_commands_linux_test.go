@@ -747,6 +747,7 @@ type linuxMirrorFixture struct {
 	qresync      bool
 	bodies       int
 	headers      int
+	excerptReads int
 	examines     int
 	uidProbes    int
 	flagWindows  int
@@ -1319,9 +1320,17 @@ func (fixture *linuxMirrorFixture) writeSource(writer *bufio.Writer, name, args 
 
 func (fixture *linuxMirrorFixture) writeSingleRead(writer *bufio.Writer, name, args string) error {
 	command, attributes, _ := strings.Cut(args, " (")
-	var uid int
-	if _, err := fmt.Sscanf(command, "FETCH %d", &uid); err != nil || uid < 1 {
-		return fmt.Errorf("fixture received an invalid single read %q", args)
+	uidSet, found := strings.CutPrefix(command, "FETCH ")
+	if !found {
+		return fmt.Errorf("fixture received an invalid read %q", args)
+	}
+	uids := make([]int, 0, strings.Count(uidSet, ",")+1)
+	for _, value := range strings.Split(uidSet, ",") {
+		uid, err := strconv.Atoi(value)
+		if err != nil || uid < 1 {
+			return fmt.Errorf("fixture received an invalid UID %q", value)
+		}
+		uids = append(uids, uid)
 	}
 	const excerptFields = "HEADER.FIELDS (MESSAGE-ID MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING)"
 	var excerptLimit int
@@ -1335,8 +1344,16 @@ func (fixture *linuxMirrorFixture) writeSingleRead(writer *bufio.Writer, name, a
 		attributes != "BODY.PEEK[])" && attributes != "BODY.PEEK[HEADER])" && excerptLimit == 0 {
 		return fmt.Errorf("fixture received an unexpected single read %q", args)
 	}
+	if excerptLimit > 0 {
+		fixture.mu.Lock()
+		fixture.excerptReads++
+		fixture.mu.Unlock()
+	} else if len(uids) != 1 {
+		return fmt.Errorf("fixture expected one UID for %q", attributes)
+	}
 	for index, item := range fixture.snapshot(name).messages {
-		if item.uid != uid {
+		uid := item.uid
+		if !slices.Contains(uids, uid) {
 			continue
 		}
 		if attributes == "UID FLAGS)" {
@@ -1372,7 +1389,10 @@ func (fixture *linuxMirrorFixture) writeSingleRead(writer *bufio.Writer, name, a
 			body = body[:min(len(body), excerptLimit)]
 			_, err := fmt.Fprintf(writer, "* %d FETCH (UID %d BODY[%s] {%d}\r\n%s BODY[TEXT]<0> {%d}\r\n%s)\r\n",
 				index+1, uid, excerptFields, headers.Len(), headers.String(), len(body), body)
-			return err
+			if err != nil {
+				return err
+			}
+			continue
 		}
 		section, literal := "BODY[HEADER]", item.header
 		if attributes == "BODY.PEEK[])" {

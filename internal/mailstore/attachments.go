@@ -561,7 +561,7 @@ func extractMIMEAttachmentWithEvidence(
 ) (evidence mail.AttachmentEvidence, resultErr error) {
 	errAttachmentExtracted := errors.New("attachment extracted")
 	entity, readErr := message.Read(mimeContextReader{ctx: ctx, reader: reader})
-	if entity == nil || readErr != nil {
+	if entity == nil || readErr != nil && !mimeDecodingWarning(readErr) {
 		if err := ctx.Err(); err != nil {
 			return mail.AttachmentEvidence{}, err
 		}
@@ -573,6 +573,12 @@ func extractMIMEAttachmentWithEvidence(
 		// Only leaf entities are exposed by MIME part classification.
 		if mimePartID(path) != attachmentID || part.MultipartReader() != nil {
 			return nil
+		}
+		if len(path) == 0 {
+			partErr = readErr
+		}
+		if mimeDecodingWarning(partErr) {
+			return operationError("attachment_not_downloaded", "the selected MIME attachment has unsupported decoding")
 		}
 		if partErr != nil {
 			return partErr

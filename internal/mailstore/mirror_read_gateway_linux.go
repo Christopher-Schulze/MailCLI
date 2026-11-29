@@ -22,7 +22,8 @@ import (
 var errOfflineSource = &mail.OperationError{Code: "offline_source_unavailable", Message: "the requested source is unavailable in the local Linux mirror"}
 
 type LinuxReadGateway struct {
-	once      sync.Once
+	loadMu    sync.Mutex
+	loaded    bool
 	paths     statepaths.Paths
 	profiles  accounts.Catalog
 	store     *LinuxMirror
@@ -50,11 +51,23 @@ func (gateway *LinuxReadGateway) Close() error {
 }
 
 func (gateway *LinuxReadGateway) load(ctx context.Context) error {
-	gateway.once.Do(func() { gateway.loadError = gateway.open(ctx) })
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	gateway.loadMu.Lock()
+	defer gateway.loadMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !gateway.loaded {
+		gateway.loadError = gateway.open(ctx)
+		gateway.loaded = gateway.loadError == nil || ctx.Err() == nil &&
+			!errors.Is(gateway.loadError, context.Canceled) && !errors.Is(gateway.loadError, context.DeadlineExceeded)
+	}
 	return gateway.loadError
 }
 
-func (gateway *LinuxReadGateway) open(ctx context.Context) error {
+func (gateway *LinuxReadGateway) open(ctx context.Context) (resultErr error) {
 	paths, err := statepaths.Default()
 	if err != nil {
 		return operationErrorWithCause("account_configuration_failed", "resolve private Linux mail paths", err)
@@ -63,34 +76,40 @@ func (gateway *LinuxReadGateway) open(ctx context.Context) error {
 	if err != nil {
 		return operationErrorWithCause("account_configuration_failed", "read the Linux account catalog", err)
 	}
-	gateway.paths, gateway.profiles = paths, profiles
-	gateway.client, err = imapclient.NewWithOptions(imapclient.ClientOptions{MutationLockDir: filepath.Join(paths.State, "imap-locks")})
-	if err != nil {
-		return err
-	}
-	gateway.store, err = OpenLinuxMirrorForCommand(ctx, paths, false)
+	store, err := OpenLinuxMirrorForCommand(ctx, paths, false)
 	if err != nil {
 		if errors.Is(err, statepaths.ErrRestoreMarker) {
 			return err
 		}
 		return operationErrorWithCause(CodeLinuxMirrorStore, "open the private Linux mail mirror", err)
 	}
-	if gateway.store == nil {
-		gateway.identity = LinuxMirrorIdentity{StoreID: profiles.StoreID, ReferenceEpoch: profiles.StoreID}
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, store.Close())
+		}
+	}()
+	var identity LinuxMirrorIdentity
+	if store == nil {
+		identity = LinuxMirrorIdentity{StoreID: profiles.StoreID, ReferenceEpoch: profiles.StoreID}
 		epoch, err := paths.RestoreEpoch(ctx)
 		if err != nil {
 			return err
 		}
 		if epoch != "" {
-			gateway.identity.ReferenceEpoch = epoch
+			identity.ReferenceEpoch = epoch
 		}
-		return nil
+	} else {
+		identity, err = store.Identity(ctx)
+		if err != nil || identity.StoreID != profiles.StoreID {
+			return operationErrorWithCause(CodeLinuxMirrorStore, "the Linux accounts and mail mirror do not share a store identity", err)
+		}
 	}
-	gateway.identity, err = gateway.store.Identity(ctx)
-	if err == nil && gateway.identity.StoreID == profiles.StoreID {
-		return nil
+	client, err := imapclient.NewWithOptions(imapclient.ClientOptions{MutationLockDir: filepath.Join(paths.State, "imap-locks")})
+	if err != nil {
+		return err
 	}
-	return operationErrorWithCause(CodeLinuxMirrorStore, "the Linux accounts and mail mirror do not share a store identity", err)
+	gateway.paths, gateway.profiles, gateway.store, gateway.identity, gateway.client = paths, profiles, store, identity, client
+	return nil
 }
 
 func (gateway *LinuxReadGateway) ListAccounts(ctx context.Context) ([]mail.Account, error) {

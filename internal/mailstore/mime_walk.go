@@ -258,7 +258,7 @@ func parseMIMEMultipart(
 		if child == nil {
 			return combineMIMEText(mediaType, children), err
 		}
-		if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
+		if err != nil && !mimeDecodingWarning(err) {
 			return combineMIMEText(mediaType, children), err
 		}
 		childDepth := int64(len(path)) + 1
