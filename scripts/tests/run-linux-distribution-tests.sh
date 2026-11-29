@@ -46,6 +46,12 @@ diff -qr "${MAILCLI_ROOT}/skills/mailcli-linux" "${PACKAGE}/skills/mailcli"
 diff -qr "${PACKAGE}/skills/mailcli" "${INSTALLED_SKILL}"
 cmp "${PACKAGE}/bin/mailcli" "${BIN}"
 cmp "${PACKAGE}/bin/mailcli" "${INSTALLED_SKILL_BINARY}"
+NOTES="$(readelf -nW "${BIN}")"
+grep -Eq 'Build ID: [0-9a-f]{40}$' <<<"${NOTES}"
+if grep -Fq '.note.go.buildid' <<<"${NOTES}"; then
+  printf 'Linux package contains a producer-specific Go build ID\n' >&2
+  exit 1
+fi
 mkdir -m 0700 "${WORK}/rejected" "${WORK}/bad-signature" "${WORK}/bad-archive"
 cp "${WORK}/assets/SHA256SUMS" "${WORK}/bad-signature/"
 printf 'unsigned\n' >"${WORK}/bad-signature/SHA256SUMS.sig"

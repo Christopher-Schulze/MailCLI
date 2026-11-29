@@ -46,7 +46,8 @@ SOURCE_TREE="$(git -C "${MAILCLI_ROOT}" rev-parse "${SOURCE_COMMIT}^{tree}")"
 GO_BINARY="$(go env GOROOT)/bin/go"
 GO_EXPERIMENT="$(go env GOEXPERIMENT)"
 
-LINK_FLAGS="-s -w -linkmode external -extldflags '-static -s'"
+# Go's action ID depends on the producer. Let the external linker derive its ID from the ELF.
+LINK_FLAGS="-s -w -buildid= -linkmode external -extldflags '-static -s -Wl,--build-id=sha1'"
 for SETTING in linuxGoogleOAuthClientID linuxMicrosoftOAuthClientID linuxMicrosoftOAuthDirectory; do
   case "${SETTING}" in
     linuxGoogleOAuthClientID) VALUE="${MAILCLI_PUBLIC_GOOGLE_CLIENT_ID:-}" ;;
