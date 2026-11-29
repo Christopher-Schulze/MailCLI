@@ -152,6 +152,16 @@ run_go_checks() {
     printf 'golangci-lint is required; install it or add it to PATH\n' >&2
     exit 1
   fi
+  if [[ ! -f "${MAILCLI_ROOT}/scripts/utils/golangci-lint-version" ]]; then
+    printf 'Missing golangci-lint pin file scripts/utils/golangci-lint-version\n' >&2
+    exit 1
+  fi
+  PINNED_LINTER="$(<"${MAILCLI_ROOT}/scripts/utils/golangci-lint-version")"
+  if [[ "v$("${GOLANGCI_LINT_BIN}" version --short 2>/dev/null || true)" != "${PINNED_LINTER}" ]]; then
+    printf 'golangci-lint %s is required; run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@%s\n' \
+      "${PINNED_LINTER}" "${PINNED_LINTER}" >&2
+    exit 1
+  fi
   "${GOLANGCI_LINT_BIN}" run --config "${MAILCLI_ROOT}/.golangci.yml" \
     --concurrency "${MAILCLI_TEST_CPUS}" ./... || exit "$?"
 

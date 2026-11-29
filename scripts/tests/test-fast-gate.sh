@@ -23,7 +23,7 @@ mkdir -p "${REPOSITORY}/scripts/utils" "${REPOSITORY}/scripts/tests" \
 cp -R "${ROOT}/scripts/utils/select-gate-packages" "${REPOSITORY}/scripts/utils/"
 cp "${ROOT}/.golangci.yml" "${REPOSITORY}/.golangci.yml"
 cp "${ROOT}/scripts/tests/"test*.sh "${REPOSITORY}/scripts/tests/"
-for NAME in run-fast-gate.sh run-staged-gate.sh manage-full-proof.sh manage-write-lease.sh check-go-toolchain.sh; do
+for NAME in run-fast-gate.sh run-staged-gate.sh manage-full-proof.sh manage-write-lease.sh check-go-toolchain.sh golangci-lint-version; do
   cp "${ROOT}/scripts/utils/${NAME}" "${REPOSITORY}/scripts/utils/${NAME}"
 done
 printf 'module gatefixture\n\ngo %s\n' "${GOTOOLCHAIN#go}" >"${REPOSITORY}/go.mod"

@@ -62,6 +62,14 @@ if [[ "$(jq -r '.LintAll' "${TEST_ROOT}/plan")" == true ]]; then LINT_PACKAGES=(
 LINTER="$(command -v golangci-lint || true)"
 [[ -n "${LINTER}" ]] || LINTER="$(go env GOPATH)/bin/golangci-lint"
 [[ -x "${LINTER}" ]] || { printf 'Configured golangci-lint is required\n' >&2; exit 2; }
+PIN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/golangci-lint-version"
+[[ -f "${PIN_FILE}" ]] || { printf 'Missing golangci-lint pin file scripts/utils/golangci-lint-version\n' >&2; exit 2; }
+PINNED_LINTER="$(<"${PIN_FILE}")"
+if [[ "v$("${LINTER}" version --short 2>/dev/null || true)" != "${PINNED_LINTER}" ]]; then
+  printf 'golangci-lint %s is required; run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@%s\n' \
+    "${PINNED_LINTER}" "${PINNED_LINTER}" >&2
+  exit 2
+fi
 LINT_IDENTITY="$(
   {
     printf '%s\n%s\n' "${BASELINE_HEAD}" "${INDEX_TREE}"
