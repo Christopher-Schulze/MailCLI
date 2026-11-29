@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -11,7 +13,7 @@ import (
 )
 
 func TestSkillDocumentationSelfContained(t *testing.T) {
-	roots := []string{filepath.Join("..", "..", "skills", "mailcli")}
+	roots := []string{filepath.Join("..", "..", "skills", "mailcli"), filepath.Join("..", "..", "skills", "mailcli-linux")}
 	if installed := os.Getenv("MAILCLI_TEST_SKILL_DIRECTORY"); installed != "" {
 		roots = append(roots, installed)
 	}
@@ -92,7 +94,60 @@ func TestSkillBudgetsEnforceExactBoundariesAndAllAssets(t *testing.T) {
 }
 
 func TestSkillRouterMatchesCapabilityInventory(t *testing.T) {
-	content, err := os.ReadFile(filepath.Join("..", "..", "skills", "mailcli", "SKILL.md"))
+	manifest := mustCapabilities(t)
+	root := filepath.Join("..", "..", "skills", "mailcli")
+	platform := "macOS"
+	ids := skillCommandIDs(manifest)
+	if manifest.Limits.Platform == "linux" {
+		root = filepath.Join("..", "..", "skills", "mailcli-linux")
+		platform = "Linux"
+		if !manifest.Limits.OwnsMailIndex {
+			// The reduced diagnostic executable is not a packaged mail product.
+			ids = expectedLinuxCapabilityCommandIDs(true)
+		}
+	}
+	checkSkillRouter(t, root, platform, ids)
+
+	if binary := os.Getenv("MAILCLI_TEST_SKILL_BINARY"); binary != "" {
+		installed := os.Getenv("MAILCLI_TEST_SKILL_DIRECTORY")
+		if installed == "" || !filepath.IsAbs(binary) || !filepath.IsAbs(installed) {
+			t.Fatal("installed skill verification requires absolute binary and skill paths")
+		}
+		payload, err := exec.CommandContext(t.Context(), binary, "capabilities", "--json").Output()
+		if err != nil {
+			t.Fatalf("inspect the packaged CLI: %v", err)
+		}
+		var response envelope
+		if err := json.Unmarshal(payload, &response); err != nil || !response.OK || response.Data.Capabilities == nil {
+			t.Fatalf("invalid packaged discovery: %v", err)
+		}
+		packaged := *response.Data.Capabilities
+		switch packaged.Limits.Platform {
+		case "darwin":
+			checkSkillRouter(t, installed, "macOS", skillCommandIDs(packaged))
+		case "linux":
+			checkSkillRouter(t, installed, "Linux", skillCommandIDs(packaged))
+		default:
+			t.Fatalf("unknown packaged platform %q", packaged.Limits.Platform)
+		}
+	}
+}
+
+func skillCommandIDs(manifest capabilityManifest) []string {
+	ids := make([]string, 0, len(manifest.Commands))
+	for _, command := range manifest.Commands {
+		ids = append(ids, command.ID)
+	}
+	return ids
+}
+
+func checkSkillRouter(t *testing.T, root, platform string, ids []string) {
+	t.Helper()
+	metadata, err := os.ReadFile(filepath.Join(root, "agents", "openai.yaml"))
+	if err != nil || !strings.Contains(string(metadata), platform) || !strings.Contains(string(metadata), "$mailcli") {
+		t.Fatalf("invalid %s agent metadata in %s: %s, %v", platform, root, metadata, err)
+	}
+	content, err := os.ReadFile(filepath.Join(root, "SKILL.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,14 +171,14 @@ func TestSkillRouterMatchesCapabilityInventory(t *testing.T) {
 			routed[match[1]]++
 		}
 	}
-	for _, command := range mustCapabilities(t).Commands {
-		if command.ID == "capabilities" { // This is the router's preflight, not a routed action.
+	for _, id := range ids {
+		if id == "capabilities" { // Capabilities is the router's preflight.
 			continue
 		}
-		if routed[command.ID] != 1 {
-			t.Errorf("skill router contains command %q %d times; want once", command.ID, routed[command.ID])
+		if routed[id] != 1 {
+			t.Errorf("skill router contains command %q %d times; want once", id, routed[id])
 		}
-		delete(routed, command.ID)
+		delete(routed, id)
 	}
 	for id := range routed {
 		t.Errorf("skill router names unpublished command %q", id)

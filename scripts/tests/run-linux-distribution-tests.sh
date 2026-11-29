@@ -31,9 +31,13 @@ BIN="${WORK}/home/.local/bin/mailcli"
 HOME="${WORK}/home" "${PACKAGE}/install.sh"
 test ! -e "${WORK}/home/.agents/skills/mailcli"
 HOME="${WORK}/home-with-skill" "${PACKAGE}/install.sh" --prefix "${WORK}/home-with-skill/local" --with-skill
-test -f "${WORK}/home-with-skill/.agents/skills/mailcli/SKILL.md"
+INSTALLED_SKILL="${WORK}/home-with-skill/.agents/skills/mailcli"
+INSTALLED_SKILL_BINARY="${WORK}/home-with-skill/local/bin/mailcli"
+test -f "${INSTALLED_SKILL}/SKILL.md"
+diff -qr "${MAILCLI_ROOT}/skills/mailcli-linux" "${PACKAGE}/skills/mailcli"
+diff -qr "${PACKAGE}/skills/mailcli" "${INSTALLED_SKILL}"
 cmp "${PACKAGE}/bin/mailcli" "${BIN}"
-cmp "${PACKAGE}/bin/mailcli" "${WORK}/home-with-skill/local/bin/mailcli"
+cmp "${PACKAGE}/bin/mailcli" "${INSTALLED_SKILL_BINARY}"
 if HOME="${WORK}/home" "${PACKAGE}/install.sh"; then
   printf 'A second installation was allowed to replace an existing executable\n' >&2
   exit 1
@@ -50,8 +54,9 @@ HOME="${WORK}/home" XDG_CONFIG_HOME="${WORK}/home/config" XDG_DATA_HOME="${WORK}
 jq -er '.data.checks[] | select(.name == "sqlite_runtime" and .status == "pass") | .detail' "${WORK}/doctor.json"
 
 CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${BIN}" MAILCLI_TEST_LINUX_ARTIFACT="${ARCHIVE}" \
+  MAILCLI_TEST_SKILL_DIRECTORY="${INSTALLED_SKILL}" MAILCLI_TEST_SKILL_BINARY="${INSTALLED_SKILL_BINARY}" \
   go test -mod=readonly -tags sqlite_fts5 -count=1 -v ./internal/cli \
-  -run '^TestLinux(Distribution|Mirror(Restore|ReadsWithoutNetworkOrCredentials))'
+  -run '^Test(Linux(Distribution|Mirror(Restore|ReadsWithoutNetworkOrCredentials))|Skill(DocumentationSelfContained|RouterMatchesCapabilityInventory))'
 
 if [[ "${MAILCLI_TEST_ALPINE_ROOTFS:-0}" == 1 ]]; then
   ALPINE_VERSION=3.24.4

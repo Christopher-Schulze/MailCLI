@@ -1,0 +1,4 @@
+interface:
+  display_name: "MailCLI"
+  short_description: "Operate standalone Linux accounts through MailCLI"
+  default_prompt: "Use $mailcli to inspect or operate my standalone Linux mail accounts."

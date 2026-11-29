@@ -540,8 +540,8 @@ cmp -s "${PACKAGE_ROOT}/bin/mailcli" "${INSTALLED_BINARY}"
 diff -qr "${PACKAGE_ROOT}/skills/mailcli" "${INSTALLED_SKILL}" >/dev/null
 (
   cd "${MAILCLI_ROOT}"
-  MAILCLI_TEST_SKILL_DIRECTORY="${INSTALLED_SKILL}" \
-    go test ./internal/cli -run '^TestSkillDocumentationSelfContained$' -count=1
+  MAILCLI_TEST_SKILL_DIRECTORY="${INSTALLED_SKILL}" MAILCLI_TEST_SKILL_BINARY="${INSTALLED_BINARY}" \
+    go test ./internal/cli -run '^TestSkill(DocumentationSelfContained|RouterMatchesCapabilityInventory)$' -count=1
 )
 [[ "$(MAILCLI_OUTPUT=human "${INSTALLED_BINARY}" version)" == "mailcli ${TEST_VERSION}" ]]
 CAPABILITIES_JSON="$("${INSTALLED_BINARY}" capabilities --json)"

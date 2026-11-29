@@ -3,6 +3,11 @@ set -euo pipefail
 
 MAILCLI_ROOT="${MAILCLI_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
 REPOSITORY_SKILL="${MAILCLI_ROOT}/skills/mailcli"
+RECONCILE='Run scripts/build/install-local.sh or mailcli update, then rerun this check.'
+if [[ "$(uname -s)" == Linux ]]; then
+  REPOSITORY_SKILL="${MAILCLI_ROOT}/skills/mailcli-linux"
+  RECONCILE='Inspect the installed skill, then use the matching verified Linux package to install the platform skill.'
+fi
 INSTALLED_SKILL="${MAILCLI_SKILL_DESTINATION:-}"
 SNAPSHOT_ROOT=""
 DIFF_OUTPUT=""
@@ -78,21 +83,21 @@ if [[ ! -e "${INSTALLED_SKILL}" && ! -L "${INSTALLED_SKILL}" ]]; then
   printf '%s\n' \
     'status=missing' \
     'message=Installed skill is missing.' \
-    'reconcile=Run scripts/build/install-local.sh or mailcli update, then rerun this check.'
+    "reconcile=${RECONCILE}"
   exit 1
 fi
 if [[ ! -d "${INSTALLED_SKILL}" || -L "${INSTALLED_SKILL}" ]]; then
   printf '%s\n' \
     'status=mismatch' \
     'message=Installed skill is not a real directory.' \
-    'reconcile=Run scripts/build/install-local.sh or mailcli update, then rerun this check.'
+    "reconcile=${RECONCILE}"
   exit 1
 fi
 if find "${INSTALLED_SKILL}" -type l -print -quit | grep -q .; then
   printf '%s\n' \
     'status=mismatch' \
     'message=Installed skill contains a symbolic link.' \
-    'reconcile=Run scripts/build/install-local.sh or mailcli update, then rerun this check.'
+    "reconcile=${RECONCILE}"
   exit 1
 fi
 
@@ -152,7 +157,7 @@ else
     printf '%s\n' \
       'status=mismatch' \
       'message=Installed skill differs from the repository skill.' \
-      'reconcile=Run scripts/build/install-local.sh or mailcli update, then rerun this check.'
+      "reconcile=${RECONCILE}"
     if [[ -n "${DIFF_OUTPUT}" ]]; then
       printf 'diff=%s\n' "${DIFF_OUTPUT//$'\n'/; }"
     fi

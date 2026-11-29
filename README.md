@@ -328,7 +328,7 @@ A failure keeps any retained evidence in `data` and adds typed guidance plus one
 
 ## Agent skill
 
-The companion skill [`skills/mailcli/SKILL.md`](skills/mailcli/SKILL.md) maps user intent to scoped capabilities and seven guides under `references/`; agents load only the guide for the current action. It fixes six standard workflows (triage, thread, search, reply, send, reply matching) and one rule for errors: follow `next.do`. Both installers place it at `~/.agents/skills/mailcli`.
+The [macOS skill](skills/mailcli/SKILL.md) covers Apple Mail and Keychain workflows. The [Linux skill](skills/mailcli-linux/SKILL.md) covers the standalone mirror, account setup and reviewed SMTP sending. Both route intents through scoped capabilities and use `next.do` for recovery. The installers use `~/.agents/skills/mailcli` for the matching platform package. Linux installs its skill when selected.
 
 | Local host | Personal skill location | Setup |
 |---|---|---|

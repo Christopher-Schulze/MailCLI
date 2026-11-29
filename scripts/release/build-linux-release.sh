@@ -79,14 +79,16 @@ for ARCH in "${ARCHITECTURES[@]}"; do
   cp "${MAILCLI_ROOT}/README.md" "${MAILCLI_ROOT}/LICENSE" "${PACKAGE}/"
   cp "${MAILCLI_ROOT}/docs/documentation.md" "${PACKAGE}/docs/"
   cp "${MAILCLI_ROOT}/scripts/release/install-linux.sh" "${PACKAGE}/install.sh"
-  for SKILL_FILE in skills/mailcli/SKILL.md skills/mailcli/agents/openai.yaml \
-    skills/mailcli/references/{drafts,mutations,native-handoff,output-and-recovery,reading,sending,setup}.md; do
-    if [[ ! -f "${MAILCLI_ROOT}/${SKILL_FILE}" || -L "${MAILCLI_ROOT}/${SKILL_FILE}" ]]; then
+  SKILL_SOURCE="${MAILCLI_ROOT}/skills/mailcli-linux"
+  SKILL_DESTINATION="${PACKAGE}/skills/mailcli"
+  for SKILL_FILE in SKILL.md agents/openai.yaml \
+    references/{drafts,mutations,output-and-recovery,reading,sending,setup}.md; do
+    if [[ ! -f "${SKILL_SOURCE}/${SKILL_FILE}" || -L "${SKILL_SOURCE}/${SKILL_FILE}" ]]; then
       printf 'Invalid skill release entry: %s\n' "${SKILL_FILE}" >&2
       exit 1
     fi
-    mkdir -p "${PACKAGE}/$(dirname "${SKILL_FILE}")"
-    cp "${MAILCLI_ROOT}/${SKILL_FILE}" "${PACKAGE}/${SKILL_FILE}"
+    mkdir -p "${SKILL_DESTINATION}/$(dirname "${SKILL_FILE}")"
+    cp "${SKILL_SOURCE}/${SKILL_FILE}" "${SKILL_DESTINATION}/${SKILL_FILE}"
   done
   chmod 0755 "${PACKAGE}/bin/mailcli" "${PACKAGE}/install.sh"
   ASSETS+=("${ARCHIVE_ROOT}.tar.gz")

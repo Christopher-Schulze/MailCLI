@@ -57,7 +57,7 @@ Help remains human text; machines discover the contract through `capabilities`.
 
 Never invent refs, attachment IDs, cursors or reviewed revisions; obtain them from MailCLI output.
 Follow `schema_ref.resolve` with the same executable for exact parameter contracts, or add `--schemas` to inline them.
-The companion skill in `skills/mailcli` routes intents to commands and guides; see [Agent skill](#agent-skill).
+The companion skills route intents to platform-specific commands and guides. See [Agent skill](#agent-skill).
 
 ## Install and update
 
@@ -72,11 +72,11 @@ See [Linux installation and updates](#linux-installation-and-updates) for standa
 
 ### Agent skill
 
-The skill uses a compact `skills/mailcli/SKILL.md` entrypoint and seven operational guides under `skills/mailcli/references/`.
+The macOS skill source is `skills/mailcli`. The standalone Linux skill source is `skills/mailcli-linux`. Each package has a `SKILL.md` entrypoint, platform-specific agent metadata and local operational guides.
 Agents read the guide for the current action and request `capabilities --for COMMAND_ID --json` for one command or `capabilities --for ID,ID,... --json` for a known multi-command workflow; family discovery is for an unknown command set.
-macOS source and release installations copy the entire skill tree. Linux installation includes the skill when explicitly selected. Skill discovery is host-specific. See the [agent skill installation paths](../README.md#agent-skill).
+macOS source and release installations copy the macOS skill. The Linux release archive assembles the Linux source at `skills/mailcli`, and the installer copies it when explicitly selected. See the [agent skill installation paths](../README.md#agent-skill).
 macOS self-update refreshes the canonical skill installation. A host-supported link follows that target, while a separate copy requires its original installer and destination override. Linux self-update replaces the binary.
-`./scripts/tests/report-skill-drift.sh --repository PATH --installed PATH` compares an installed skill read-only and reports match, missing, mismatch or unstable state with reconciliation guidance.
+`./scripts/tests/report-skill-drift.sh` compares the default installation with the checkout's skill for the current host. Use `--repository PATH --installed PATH` for a specific package or installation. The comparison reports match, missing, mismatch or unstable state.
 
 ## Setup
 
