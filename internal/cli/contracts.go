@@ -302,7 +302,8 @@ var commandContracts = []commandContract{
 			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPConfigured},
 			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPConfigured},
 		},
-		resultStates: []string{"configured", "uncommitted"}, linuxOnly: true, published: true, requiresSignal: true,
+		resultStates: []string{"configured", "vault_rekeyed", "credentials_retired", "retirement_pending", "uncommitted", "publication_unknown"},
+		linuxOnly:    true, published: true, requiresSignal: true,
 	},
 	{
 		ID: "accounts.authorize", helpDescription: "Authorize a Linux account with Google or Microsoft",
@@ -313,13 +314,13 @@ var commandContracts = []commandContract{
 			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPConfigured},
 			{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPConfigured},
 		},
-		resultStates: []string{"authorized", "uncommitted"}, linuxOnly: true, published: true, requiresSignal: true,
+		resultStates: []string{"authorized", "uncommitted", "publication_unknown"}, linuxOnly: true, published: true, requiresSignal: true,
 	},
 	{
 		ID: "accounts.remove", helpDescription: "Disable an account and retire its owned credentials",
 		effectClass: "local-write", confirmation: "required-flag", storeDependency: "account-config",
 		dependencies: []commandDependency{{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways}},
-		resultStates: []string{"disabled"}, linuxOnly: true, published: true, requiresSignal: true,
+		resultStates: []string{"disabled", "uncommitted", "publication_unknown"}, linuxOnly: true, published: true, requiresSignal: true,
 	},
 	{
 		ID: "mailboxes.list", handler: runMailboxesList, helpDescription: "List and resolve exact mailbox paths",

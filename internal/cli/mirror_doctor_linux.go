@@ -186,8 +186,16 @@ func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, pro
 		return []mail.Check{{Name: name + "credential_policy", Status: "skip", Detail: "Account disabled. Existing local mail remains available."}}
 	}
 	var busErr error
+	var vaultErr error
 	if profile.CredentialBackend == accounts.CredentialSecretService {
 		busErr = credentials.InspectSecretServiceSocket()
+	}
+	if profile.Vault != nil && profile.Vault.IdentityID != "" {
+		present, err := credentials.VaultIdentityPresent(ctx, paths, profile)
+		vaultErr = err
+		if vaultErr == nil && !present {
+			vaultErr = credentials.ErrVaultAuthentication
+		}
 	}
 	checks := []mail.Check{}
 	for _, protocol := range []credentials.Protocol{credentials.IMAP, credentials.SMTP} {
@@ -200,6 +208,7 @@ func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, pro
 		case accounts.CredentialVault:
 			slot, err := credentials.SlotFor(profile, protocol)
 			var exists bool
+			err = errors.Join(err, vaultErr)
 			if err == nil {
 				exists, err = credentials.VaultSlotPresent(ctx, paths, slot)
 			}

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,39 +25,72 @@ func publishLinuxAccount(ctx context.Context, paths statepaths.Paths, before, pr
 	previous, backend credentials.Store, planned []linuxCredentialWrite, interactive bool) (saved accounts.Account, resultErr error) {
 	profiles := accounts.NewStore(paths)
 	retirement := linuxCredentialRetirement(before, profile)
-	written := make([]credentials.Slot, 0, len(planned))
+	type writtenCredential struct {
+		slot     credentials.Slot
+		revision uint64
+	}
+	written := make([]writtenCredential, 0, len(planned))
+	vault, versionedVault := backend.(*credentials.Vault)
+	stagedIdentity := false
 	defer func() {
 		if resultErr == nil || saved.ID != "" || errorCode(resultErr) == "account_publication_unknown" {
 			return
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		for _, slot := range written {
-			if err := backend.Delete(cleanup, slot, 1, false); err != nil && !errors.Is(err, credentials.ErrNotFound) {
+		var uncertain *privatefile.PublicationError
+		canRetireIdentity := !errors.As(resultErr, &uncertain)
+		for _, entry := range written {
+			if err := backend.Delete(cleanup, entry.slot, entry.revision, false); err != nil && !errors.Is(err, credentials.ErrNotFound) {
+				canRetireIdentity = false
 				resultErr = errors.Join(resultErr, err)
 			}
 		}
+		if stagedIdentity && canRetireIdentity {
+			resultErr = errors.Join(resultErr, vault.RetireIdentity(cleanup))
+		}
 	}()
 	publish := func() error {
+		if versionedVault {
+			var err error
+			stagedIdentity, err = vault.PublishPreparedIdentity(ctx)
+			if err != nil {
+				return err
+			}
+		}
 		for _, entry := range planned {
 			value := entry.value
+			var created credentials.Record
+			var err error
 			if entry.copyFrom != "" {
-				record, err := credentials.Resolve(ctx, previous, before, entry.copyFrom, false, interactive)
+				source, err := credentials.SlotFor(before, entry.copyFrom)
+				if err != nil {
+					return err
+				}
+				record, err := previous.Read(ctx, source, interactive)
 				if err != nil {
 					return err
 				}
 				value = record.Value
+				if versionedVault {
+					created, err = vault.CopyBoundRecord(ctx, entry.slot, source, record)
+					if err != nil {
+						return err
+					}
+				}
 			}
-			created, err := backend.Replace(ctx, entry.slot, 0, value, interactive)
-			if err != nil {
-				return err
+			if created.Revision == 0 {
+				created, err = backend.Replace(ctx, entry.slot, 0, value, interactive)
+				if err != nil {
+					return err
+				}
 			}
-			written = append(written, entry.slot)
+			written = append(written, writtenCredential{slot: entry.slot, revision: created.Revision})
 			observed, err := backend.Read(ctx, entry.slot, interactive)
 			if err != nil {
 				return err
 			}
-			if created.Revision != 1 || observed.Revision != 1 || !reflect.DeepEqual(observed.Value, value) {
+			if created.Revision == 0 || observed.Revision != created.Revision || !reflect.DeepEqual(observed.Value, value) {
 				return credentials.ErrInvalidRecord
 			}
 		}
@@ -127,24 +161,106 @@ func linuxCredentialRetirement(before, after accounts.Account) *accounts.Credent
 
 func completeLinuxRetirement(ctx context.Context, paths statepaths.Paths, profile *accounts.Account,
 	revision uint64, backend credentials.Store, interactive bool) error {
-	index := slices.IndexFunc(profile.CredentialRetirements, func(retirement accounts.CredentialRetirement) bool {
-		return retirement.Revision == revision
-	})
+	index := linuxRetirementIndex(*profile, revision)
 	if index < 0 {
 		return nil
 	}
+	retirement := profile.CredentialRetirements[index]
+	profiles := accounts.NewStore(paths)
+	if retirement.Vault == nil || retirement.Vault.IdentityID == "" {
+		return finishLinuxRetirement(ctx, paths, profiles, profile, index, backend, interactive)
+	}
+	return privatefile.WithLock(ctx, filepath.Join(paths.State, "credential-retirement"), profile.ID, func() error {
+		catalog, err := profiles.Load(ctx)
+		if err != nil {
+			return err
+		}
+		current, err := catalog.Find(profile.ID)
+		if err != nil {
+			return err
+		}
+		if current.Revision != profile.Revision {
+			return accounts.ErrProfileConflict
+		}
+		profile.CredentialRetirements = current.CredentialRetirements
+		index := linuxRetirementIndex(*profile, revision)
+		if index < 0 {
+			return nil
+		}
+		return finishLinuxRetirement(ctx, paths, profiles, profile, index, backend, interactive)
+	})
+}
+
+func linuxRetirementIndex(profile accounts.Account, revision uint64) int {
+	return slices.IndexFunc(profile.CredentialRetirements, func(retirement accounts.CredentialRetirement) bool {
+		return retirement.Revision == revision
+	})
+}
+
+func finishLinuxRetirement(ctx context.Context, paths statepaths.Paths, profiles *accounts.Store, profile *accounts.Account,
+	index int, backend credentials.Store, interactive bool) error {
+	retirement := profile.CredentialRetirements[index]
+	before := retirement.PreviousProfile(*profile)
 	if backend == nil {
-		return credentials.ErrUnlockRequired
+		exists, err := linuxRetirementHasData(ctx, paths, before)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return credentials.ErrUnlockRequired
+		}
+	} else {
+		if err := retireLinuxCredentialSlots(ctx, backend, before, interactive); err != nil {
+			return err
+		}
+		if vault, ok := backend.(*credentials.Vault); ok && before.Vault != nil && before.Vault.IdentityID != "" &&
+			!linuxVaultIdentityReferenced(*profile, retirement) {
+			if err := vault.RetireIdentity(ctx); err != nil {
+				return err
+			}
+		}
 	}
-	before := profile.CredentialRetirements[index].PreviousProfile(*profile)
-	if err := retireLinuxCredentialSlots(ctx, backend, before, interactive); err != nil {
-		return err
-	}
-	if err := accounts.NewStore(paths).CompleteRetirement(ctx, profile.ID, profile.Revision, revision); err != nil {
+	if err := profiles.CompleteRetirement(ctx, profile.ID, profile.Revision, retirement.Revision); err != nil {
 		return err
 	}
 	profile.CredentialRetirements = slices.Delete(profile.CredentialRetirements, index, index+1)
 	return nil
+}
+
+func linuxVaultIdentityReferenced(profile accounts.Account, retired accounts.CredentialRetirement) bool {
+	id := retired.Vault.IdentityID
+	if profile.Enabled && profile.Vault != nil && profile.Vault.IdentityID == id {
+		return true
+	}
+	return slices.ContainsFunc(profile.CredentialRetirements, func(other accounts.CredentialRetirement) bool {
+		return other.Revision != retired.Revision && other.Vault != nil && other.Vault.IdentityID == id
+	})
+}
+
+func linuxRetirementHasData(ctx context.Context, paths statepaths.Paths, before accounts.Account) (bool, error) {
+	if before.Vault == nil || before.Vault.IdentityID == "" {
+		return true, nil
+	}
+	exists, err := credentials.VaultIdentityPresent(ctx, paths, before)
+	if exists || err != nil {
+		return exists, err
+	}
+	for _, leg := range []struct {
+		protocol credentials.Protocol
+		endpoint *accounts.Endpoint
+	}{{credentials.IMAP, before.IMAP}, {credentials.SMTP, before.SMTP}} {
+		if leg.endpoint == nil {
+			continue
+		}
+		slot, err := credentials.SlotFor(before, leg.protocol)
+		if err != nil {
+			return false, err
+		}
+		if exists, err := credentials.VaultSlotPresent(ctx, paths, slot); exists || err != nil {
+			return exists, err
+		}
+	}
+	return false, nil
 }
 
 func retireLinuxCredentialSlots(ctx context.Context, backend credentials.Store, before accounts.Account, interactive bool) error {

@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"mailcli/internal/mailref"
 )
 
 type VaultMode string
@@ -17,6 +19,7 @@ type VaultSettings struct {
 	Mode           VaultMode `json:"mode"`
 	Recipient      string    `json:"recipient,omitempty"`
 	CredentialName string    `json:"credential_name,omitempty"`
+	IdentityID     string    `json:"identity_id,omitempty"`
 }
 
 func validateVaultSettings(backend CredentialBackend, settings *VaultSettings) error {
@@ -28,17 +31,22 @@ func validateVaultSettings(backend CredentialBackend, settings *VaultSettings) e
 	}
 	switch settings.Mode {
 	case VaultInteractive:
-		if settings.Recipient == "" && settings.CredentialName == "" {
+		if settings.CredentialName == "" && ((settings.IdentityID == "" && settings.Recipient == "") ||
+			(mailref.ValidUUID(settings.IdentityID) && validVaultRecipient(settings.Recipient))) {
 			return nil
 		}
 	case VaultService:
 		name := settings.CredentialName
-		if strings.HasPrefix(settings.Recipient, "age1") && validText(settings.Recipient, 128, true) &&
+		if settings.IdentityID == "" && validVaultRecipient(settings.Recipient) &&
 			(name == "" || (validText(name, 128, true) && filepath.Base(name) == name && name != "." && name != "..")) {
 			return nil
 		}
 	}
 	return invalid("invalid vault mode, public recipient or supervisor credential name")
+}
+
+func validVaultRecipient(recipient string) bool {
+	return strings.HasPrefix(recipient, "age1") && validText(recipient, 128, true)
 }
 
 type LegState string

@@ -95,6 +95,14 @@ func openLinuxCredentialBackend(ctx context.Context, paths statepaths.Paths, pro
 				err = credentials.ErrUnlockRequired
 			}
 		} else if interactive {
+			if profile.Vault != nil && profile.Vault.IdentityID != "" {
+				passphrase, err := readInteractiveVaultPassphrase(ctx, false)
+				if err != nil {
+					return nil, err
+				}
+				defer clear(passphrase)
+				return credentials.OpenInteractiveVault(ctx, paths, profile, passphrase)
+			}
 			keys, err = readInteractiveVaultKeys(ctx, confirm)
 		} else {
 			err = credentials.ErrUnlockRequired
@@ -106,6 +114,27 @@ func openLinuxCredentialBackend(ctx context.Context, paths statepaths.Paths, pro
 	default:
 		return nil, credentials.ErrServiceUnavailable
 	}
+}
+
+func prepareLinuxCredentialBackend(ctx context.Context, paths statepaths.Paths, profile *accounts.Account, unlock int,
+	interactive, initialize bool) (credentials.Store, error) {
+	if !initialize || !usesLinuxPassphraseVault(*profile) {
+		return openLinuxCredentialBackend(ctx, paths, *profile, unlock, interactive, initialize)
+	}
+	if !interactive {
+		return nil, credentials.ErrUnlockRequired
+	}
+	passphrase, err := readInteractiveVaultPassphrase(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(passphrase)
+	backend, settings, err := credentials.PrepareInteractiveVault(ctx, paths, profile.ID, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	profile.Vault = &settings
+	return backend, nil
 }
 
 func sameLinuxCredentialBackend(left, right accounts.Account) bool {

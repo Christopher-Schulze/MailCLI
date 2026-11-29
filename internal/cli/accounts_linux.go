@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -140,7 +139,11 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	outcome, err := configureLinuxAccount(ctx, paths, before, document, options)
-	return writeLinuxAccountChange(command, "configured", *jsonOutput, outcome, err, stdout, stderr)
+	state := "configured"
+	if options.rekeyVault {
+		state = "vault_rekeyed"
+	}
+	return writeLinuxAccountChange(command, state, *jsonOutput, outcome, err, stdout, stderr)
 }
 
 func linuxSetupCredentialFlags(flags *flag.FlagSet) *linuxCredentialInput {
@@ -207,7 +210,8 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 		retireRevision = before.Revision
 	}
 	outcome := linuxSetupOutcome{profile: disabled, committed: true}
-	if !before.Enabled && len(before.CredentialRetirements) == 0 && before.CredentialBackend != "" {
+	if !before.Enabled && len(before.CredentialRetirements) == 0 && before.CredentialBackend != "" &&
+		(before.Vault == nil || before.Vault.IdentityID == "") {
 		// Older installations may have declined or lost the cleanup after
 		// disabling the account, before the catalog carried retirement records.
 		backend, err := openLinuxCredentialBackend(ctx, paths, before, *unlock, !*jsonOutput, false)
@@ -224,13 +228,18 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 
 func retryLinuxCredentialRetirement(ctx context.Context, paths statepaths.Paths, profile *accounts.Account,
 	revision uint64, unlock int, interactive bool) error {
-	index := slices.IndexFunc(profile.CredentialRetirements, func(retirement accounts.CredentialRetirement) bool {
-		return retirement.Revision == revision
-	})
+	index := linuxRetirementIndex(*profile, revision)
 	if index < 0 {
 		return nil
 	}
 	previous := profile.CredentialRetirements[index].PreviousProfile(*profile)
+	exists, err := linuxRetirementHasData(ctx, paths, previous)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return completeLinuxRetirement(ctx, paths, profile, revision, nil, interactive)
+	}
 	if unlock != -1 && (previous.Vault == nil || previous.Vault.Mode != accounts.VaultService) {
 		return credentials.ErrUnsafeUnlockSource
 	}

@@ -15,6 +15,8 @@ import (
 	"filippo.io/age"
 	"golang.org/x/sys/unix"
 
+	"mailcli/internal/accounts"
+	"mailcli/internal/mailref"
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 )
@@ -27,11 +29,23 @@ const (
 var ErrUnsafeUnlockSource = errors.New("vault unlock source must be a private credential file or dedicated inherited descriptor")
 
 // VaultSlotPresent inspects ciphertext metadata without reading or unlocking it.
-func VaultSlotPresent(ctx context.Context, paths statepaths.Paths, slot Slot) (_ bool, resultErr error) {
+func VaultSlotPresent(ctx context.Context, paths statepaths.Paths, slot Slot) (bool, error) {
 	if len(slot.endpoints) == 0 {
 		return false, ErrBinding
 	}
-	root, err := privatefile.OpenDirectory(ctx, filepath.Join(paths.Data, "credentials"), false)
+	return vaultFilePresent(ctx, slot.vaultDirectory(filepath.Join(paths.Data, "credentials")), slot.vaultFilename())
+}
+
+func VaultIdentityPresent(ctx context.Context, paths statepaths.Paths, profile accounts.Account) (bool, error) {
+	if profile.Vault == nil || !mailref.ValidUUID(profile.Vault.IdentityID) || !mailref.ValidUUID(profile.ID) {
+		return false, ErrBinding
+	}
+	binding := vaultIdentityBinding{accountID: profile.ID, id: profile.Vault.IdentityID}
+	return vaultFilePresent(ctx, binding.directory(filepath.Join(paths.Data, "credentials")), vaultIdentityFilename)
+}
+
+func vaultFilePresent(ctx context.Context, path, name string) (_ bool, resultErr error) {
+	root, err := privatefile.OpenDirectory(ctx, path, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -40,7 +54,6 @@ func VaultSlotPresent(ctx context.Context, paths statepaths.Paths, slot Slot) (_
 	}
 	defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
 	var status unix.Stat_t
-	name := slot.accountID + "-" + slot.id + ".age"
 	err = unix.Fstatat(int(root.Fd()), name, &status, unix.AT_SYMLINK_NOFOLLOW)
 	if errors.Is(err, unix.ENOENT) {
 		return false, nil
@@ -48,7 +61,7 @@ func VaultSlotPresent(ctx context.Context, paths statepaths.Paths, slot Slot) (_
 	if err != nil {
 		return false, err
 	}
-	if status.Mode&unix.S_IFMT != unix.S_IFREG || status.Mode&0o077 != 0 ||
+	if status.Mode&unix.S_IFMT != unix.S_IFREG || status.Mode&0o7777 != 0o600 ||
 		status.Uid != uint32(os.Geteuid()) || status.Nlink != 1 || status.Size <= 0 {
 		return false, ErrUnsafeUnlockSource
 	}

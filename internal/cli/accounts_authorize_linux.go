@@ -82,11 +82,11 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 	if err := configureLinuxOAuthBackend(ctx, paths, &profile, before, options); err != nil {
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
-	backend, err := openLinuxCredentialBackend(ctx, paths, profile, options.unlock, interactive, before.ID == "" || options.recoverVault)
+	backend, err := prepareLinuxCredentialBackend(ctx, paths, &profile, options.unlock, interactive, !before.Enabled || options.recoverVault)
 	if err != nil {
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
-	if !options.recoverVault && usesLinuxPassphraseVault(before) {
+	if !options.recoverVault && usesLegacyLinuxPassphraseVault(before) {
 		if err := verifyLinuxSetupSource(ctx, backend, before, interactive, false); err != nil {
 			return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 		}

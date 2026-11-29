@@ -43,10 +43,11 @@ type endpointBinding struct {
 
 // Slot is derived from an account configuration. It contains no secret values.
 type Slot struct {
-	accountID string
-	id        string
-	method    accounts.AuthMethod
-	endpoints []endpointBinding
+	accountID       string
+	id              string
+	method          accounts.AuthMethod
+	endpoints       []endpointBinding
+	vaultIdentityID string
 }
 
 func SlotFor(account accounts.Account, protocol Protocol) (Slot, error) {
@@ -65,6 +66,9 @@ func SlotFor(account accounts.Account, protocol Protocol) (Slot, error) {
 		return Slot{}, ErrBinding
 	}
 	slot := Slot{accountID: account.ID, id: target.CredentialID, method: target.AuthMethod}
+	if account.Vault != nil {
+		slot.vaultIdentityID = account.Vault.IdentityID
+	}
 	if account.IMAP != nil && account.IMAP.CredentialID == slot.id {
 		slot.endpoints = append(slot.endpoints, endpointBinding{Protocol: IMAP, Endpoint: *account.IMAP})
 	}

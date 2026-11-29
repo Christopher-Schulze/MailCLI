@@ -19,7 +19,7 @@ type linuxSetupLeg struct {
 }
 
 func planLinuxSetupLegs(profile *accounts.Account, before accounts.Account, options linuxSetupOptions,
-	shared, sameBackend bool) ([]linuxSetupLeg, error) {
+	shared, keepSlotIDs bool) ([]linuxSetupLeg, error) {
 	legs := []linuxSetupLeg{{protocol: credentials.IMAP, endpoint: profile.IMAP, previous: before.IMAP, fd: options.input.imap},
 		{protocol: credentials.SMTP, endpoint: profile.SMTP, previous: before.SMTP, fd: options.input.smtp}}
 	for index := range legs {
@@ -48,7 +48,7 @@ func planLinuxSetupLegs(profile *accounts.Account, before accounts.Account, opti
 	}
 	keepShared := linuxProfileSharesCredential(before) && legs[0].preserve && legs[1].preserve
 	for _, leg := range legs {
-		if leg.preserve && sameBackend && (!linuxProfileSharesCredential(before) || keepShared) {
+		if leg.preserve && keepSlotIDs && (!linuxProfileSharesCredential(before) || keepShared) {
 			leg.endpoint.CredentialID = leg.previous.CredentialID
 		}
 	}
@@ -96,6 +96,10 @@ func verifyLinuxSetupSource(ctx context.Context, backend credentials.Store, prof
 func usesLinuxPassphraseVault(profile accounts.Account) bool {
 	return profile.Enabled && profile.CredentialBackend == accounts.CredentialVault &&
 		(profile.Vault == nil || profile.Vault.Mode == accounts.VaultInteractive)
+}
+
+func usesLegacyLinuxPassphraseVault(profile accounts.Account) bool {
+	return usesLinuxPassphraseVault(profile) && (profile.Vault == nil || profile.Vault.IdentityID == "")
 }
 
 func observeLinuxSetupLegs(ctx context.Context, profile, before accounts.Account, legs []linuxSetupLeg,

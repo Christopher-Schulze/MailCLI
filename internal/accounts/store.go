@@ -49,6 +49,28 @@ func (s *Store) Load(ctx context.Context) (Catalog, error) {
 	return s.readBoundCatalog(ctx, payload)
 }
 
+// WithProfileRevision serializes an operation that changes an account's
+// identity protection while its catalog binding stays unchanged.
+func (s *Store) WithProfileRevision(ctx context.Context, id string, expectedRevision uint64, operation func() error) error {
+	if operation == nil {
+		return invalid("vault protection change requires an operation")
+	}
+	return privatefile.WithLock(ctx, s.paths.Config, catalogFilename, func() error {
+		catalog, err := s.Load(ctx)
+		if err != nil {
+			return err
+		}
+		profile, err := catalog.Find(id)
+		if err != nil {
+			return err
+		}
+		if profile.Revision != expectedRevision {
+			return ErrProfileConflict
+		}
+		return operation()
+	})
+}
+
 // Upsert creates a profile at expected revision zero or replaces the profile
 // at exactly the expected revision. Profile identity is supplied by the caller.
 func (s *Store) Upsert(ctx context.Context, input Account, expectedRevision uint64) (Account, error) {

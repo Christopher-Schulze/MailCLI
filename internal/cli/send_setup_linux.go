@@ -126,7 +126,7 @@ func forgetLinuxSMTPCredential(ctx context.Context, paths statepaths.Paths, befo
 	if err != nil {
 		return linuxSetupOutcome{}, err
 	}
-	if usesLinuxPassphraseVault(before) {
+	if usesLegacyLinuxPassphraseVault(before) {
 		if err := verifyLinuxSetupSource(ctx, backend, before, interactive, false); err != nil {
 			return linuxSetupOutcome{}, err
 		}

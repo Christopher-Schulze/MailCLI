@@ -13,6 +13,7 @@ import (
 	"mailcli/internal/accounts"
 	"mailcli/internal/credentials"
 	"mailcli/internal/mailref"
+	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 	"mailcli/internal/transport/imapclient"
@@ -77,11 +78,13 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 	if err != nil {
 		return linuxSetupOutcome{}, err
 	}
-	sameBackend := sameLinuxCredentialBackend(before, profile) && !options.rekeyVault && !options.recoverVault
+	sameBackend := before.Enabled && sameLinuxCredentialBackend(before, profile) && !options.rekeyVault && !options.recoverVault
 	if options.input.previousUnlock != -1 && (sameBackend || before.Vault == nil || before.Vault.Mode != accounts.VaultService) {
 		return linuxSetupOutcome{}, &commandError{code: "invalid_argument", message: "previous unlock input requires a separately opened existing service vault"}
 	}
-	legs, err := planLinuxSetupLegs(&profile, before, options, shared, sameBackend)
+	installIdentity := !sameBackend && usesLinuxPassphraseVault(profile)
+	rewrapIdentity := options.rekeyVault && installIdentity && before.Vault != nil && before.Vault.IdentityID != ""
+	legs, err := planLinuxSetupLegs(&profile, before, options, shared, sameBackend || installIdentity)
 	if err != nil {
 		return linuxSetupOutcome{}, err
 	}
@@ -102,6 +105,9 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 		if err != nil {
 			return linuxSetupOutcome{}, err
 		}
+		if rewrapIdentity {
+			return changeLinuxVaultPassphrase(ctx, paths, before, priorBackend)
+		}
 		if err := verifyLinuxSetupSource(ctx, priorBackend, before, options.interactive, true); err != nil {
 			return linuxSetupOutcome{}, err
 		}
@@ -109,13 +115,13 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 	var backend credentials.Store
 	needsPassword := slices.ContainsFunc(legs, func(leg linuxSetupLeg) bool { return leg.endpoint != nil && !leg.preserve })
 	if !sameBackend || needsPassword || options.input.unlock != -1 || linuxCredentialRetirement(before, profile) != nil {
-		backend, err = openLinuxCredentialBackend(ctx, paths, profile, options.input.unlock, options.interactive, !sameBackend)
+		backend, err = prepareLinuxCredentialBackend(ctx, paths, &profile, options.input.unlock, options.interactive, !sameBackend)
 		if err != nil {
 			return linuxSetupOutcome{}, err
 		}
 		if sameBackend {
 			priorBackend = backend
-			if usesLinuxPassphraseVault(before) {
+			if usesLegacyLinuxPassphraseVault(before) {
 				if err := verifyLinuxSetupSource(ctx, backend, before, options.interactive, false); err != nil {
 					return linuxSetupOutcome{}, err
 				}
@@ -143,6 +149,34 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 		}
 	}
 	return outcome, err
+}
+
+func changeLinuxVaultPassphrase(ctx context.Context, paths statepaths.Paths, profile accounts.Account, backend credentials.Store) (linuxSetupOutcome, error) {
+	vault, ok := backend.(*credentials.Vault)
+	if !ok {
+		return linuxSetupOutcome{}, credentials.ErrBinding
+	}
+	passphrase, err := readInteractiveVaultPassphrase(ctx, true)
+	if err != nil {
+		return linuxSetupOutcome{}, err
+	}
+	defer clear(passphrase)
+	outcome := linuxSetupOutcome{profile: profile}
+	err = accounts.NewStore(paths).WithProfileRevision(ctx, profile.ID, profile.Revision, func() error {
+		err := vault.RewrapIdentity(ctx, passphrase)
+		outcome.committed = err == nil
+		return err
+	})
+	var uncertain *privatefile.PublicationError
+	switch {
+	case errors.Is(err, credentials.ErrConflict):
+		return outcome, accounts.ErrProfileConflict
+	case errors.As(err, &uncertain):
+		return outcome, &commandError{code: "account_publication_unknown",
+			message: "vault passphrase change requires verification. Try opening the vault with the new passphrase before retrying.", cause: err}
+	default:
+		return outcome, err
+	}
 }
 
 func linuxSetupProfile(document linuxSetupDocument, before accounts.Account) (accounts.Account, error) {

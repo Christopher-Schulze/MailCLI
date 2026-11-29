@@ -62,7 +62,8 @@ func TestVaultPTYConfirmationAndRestoration(t *testing.T) {
 			diagnostics := make(vaultPromptCapture, 8)
 			result := make(chan error, 1)
 			go func() {
-				_, err := readVaultKeysFromTerminal(ctx, terminal, diagnostics, true)
+				passphrase, err := readVaultPassphraseFromTerminal(ctx, terminal, diagnostics, true)
+				clear(passphrase)
 				result <- err
 			}()
 			select {

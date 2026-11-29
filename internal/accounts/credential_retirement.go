@@ -44,7 +44,7 @@ func validateCredentialRetirements(account Account) error {
 		}
 		active := []*Endpoint{account.IMAP, account.SMTP}
 		for _, endpoint := range []*Endpoint{previous.IMAP, previous.SMTP} {
-			if endpoint != nil && account.Enabled && slices.ContainsFunc(active, func(current *Endpoint) bool {
+			if endpoint != nil && account.Enabled && sameCredentialNamespace(account, previous) && slices.ContainsFunc(active, func(current *Endpoint) bool {
 				return current != nil && current.CredentialID == endpoint.CredentialID
 			}) {
 				return invalid("active credential cannot be retired")
@@ -52,4 +52,18 @@ func validateCredentialRetirements(account Account) error {
 		}
 	}
 	return nil
+}
+
+func sameCredentialNamespace(left, right Account) bool {
+	if left.CredentialBackend != right.CredentialBackend {
+		return false
+	}
+	var leftIdentity, rightIdentity string
+	if left.Vault != nil {
+		leftIdentity = left.Vault.IdentityID
+	}
+	if right.Vault != nil {
+		rightIdentity = right.Vault.IdentityID
+	}
+	return leftIdentity == rightIdentity
 }

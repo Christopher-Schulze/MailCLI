@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"filippo.io/age"
 
@@ -77,8 +78,9 @@ func GenerateServiceKey() (publicRecipient, privateIdentity string, err error) {
 }
 
 type Vault struct {
-	root string
-	keys VaultKeys
+	root     string
+	keys     VaultKeys
+	identity *vaultIdentity
 }
 
 var _ Store = (*Vault)(nil)
@@ -92,7 +94,7 @@ func (v *Vault) Read(ctx context.Context, slot Slot, _ bool) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	payload, err := privatefile.Read(ctx, v.root, name, maxVaultCiphertext)
+	payload, err := privatefile.Read(ctx, slot.vaultDirectory(v.root), name, maxVaultCiphertext)
 	if errors.Is(err, os.ErrNotExist) && !errors.Is(err, privatefile.ErrChanged) {
 		return Record{}, ErrNotFound
 	}
@@ -114,7 +116,29 @@ func (v *Vault) Replace(ctx context.Context, slot Slot, expectedRevision uint64,
 	if !validRecord(slot, record) {
 		return Record{}, ErrInvalidRecord
 	}
-	err = privatefile.Update(ctx, v.root, name, maxVaultCiphertext, func(previous []byte) ([]byte, error) {
+	return v.writeRecord(ctx, slot, name, expectedRevision, record)
+}
+
+// CopyBoundRecord keeps the revision when an unchanged authenticated slot
+// migrates to a separate interactive vault namespace.
+func (v *Vault) CopyBoundRecord(ctx context.Context, target, source Slot, record Record) (Record, error) {
+	if v.identity == nil || source.vaultIdentityID == target.vaultIdentityID ||
+		source.accountID != target.accountID || source.id != target.id || source.method != target.method ||
+		!slices.Equal(source.endpoints, target.endpoints) {
+		return v.Replace(ctx, target, 0, record.Value, false)
+	}
+	name, err := v.filename(target)
+	if err != nil {
+		return Record{}, err
+	}
+	if !validRecord(target, record) {
+		return Record{}, ErrInvalidRecord
+	}
+	return v.writeRecord(ctx, target, name, 0, record)
+}
+
+func (v *Vault) writeRecord(ctx context.Context, slot Slot, name string, expectedRevision uint64, record Record) (Record, error) {
+	err := privatefile.Update(ctx, slot.vaultDirectory(v.root), name, maxVaultCiphertext, func(previous []byte) ([]byte, error) {
 		if err := v.verifyRevision(ctx, slot, previous, expectedRevision); err != nil {
 			return nil, err
 		}
@@ -134,7 +158,7 @@ func (v *Vault) Delete(ctx context.Context, slot Slot, expectedRevision uint64, 
 	if expectedRevision == 0 {
 		return ErrConflict
 	}
-	err = privatefile.Remove(ctx, v.root, name, maxVaultCiphertext, func(previous []byte) error {
+	err = privatefile.Remove(ctx, slot.vaultDirectory(v.root), name, maxVaultCiphertext, func(previous []byte) error {
 		return v.verifyRevision(ctx, slot, previous, expectedRevision)
 	})
 	if errors.Is(err, os.ErrNotExist) && !errors.Is(err, privatefile.ErrChanged) {
@@ -150,7 +174,22 @@ func (v *Vault) filename(slot Slot) (string, error) {
 	if len(slot.endpoints) == 0 {
 		return "", ErrBinding
 	}
-	return slot.accountID + "-" + slot.id + ".age", nil
+	if v.identity == nil && slot.vaultIdentityID != "" || v.identity != nil &&
+		(slot.accountID != v.identity.binding.accountID || slot.vaultIdentityID != v.identity.binding.id) {
+		return "", ErrBinding
+	}
+	return slot.vaultFilename(), nil
+}
+
+func (slot Slot) vaultDirectory(root string) string {
+	if slot.vaultIdentityID == "" {
+		return root
+	}
+	return (vaultIdentityBinding{accountID: slot.accountID, id: slot.vaultIdentityID}).directory(root)
+}
+
+func (slot Slot) vaultFilename() string {
+	return slot.accountID + "-" + slot.id + ".age"
 }
 
 func (v *Vault) verifyRevision(ctx context.Context, slot Slot, previous []byte, expected uint64) error {

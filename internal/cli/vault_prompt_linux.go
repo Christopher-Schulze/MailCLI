@@ -15,35 +15,46 @@ import (
 // truncated by the terminal can then never be accepted as a passphrase.
 const maximumVaultTerminalPassphraseBytes = 1024
 
-func readInteractiveVaultKeys(ctx context.Context, confirm bool) (keys credentials.VaultKeys, resultErr error) {
-	if err := ctx.Err(); err != nil {
+func readInteractiveVaultKeys(ctx context.Context, confirm bool) (credentials.VaultKeys, error) {
+	passphrase, err := readInteractiveVaultPassphrase(ctx, confirm)
+	if err != nil {
 		return credentials.VaultKeys{}, err
+	}
+	defer clear(passphrase)
+	return credentials.PassphraseKeys(string(passphrase))
+}
+
+func readInteractiveVaultPassphrase(ctx context.Context, confirm bool) (passphrase []byte, resultErr error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		return credentials.VaultKeys{}, credentials.ErrUnlockRequired
+		return nil, credentials.ErrUnlockRequired
 	}
 	defer func() {
 		resultErr = errors.Join(resultErr, terminal.Close())
 		if resultErr != nil {
-			keys = credentials.VaultKeys{}
+			clear(passphrase)
+			passphrase = nil
 		}
 	}()
-	return readVaultKeysFromTerminal(ctx, terminal, os.Stderr, confirm)
+	return readVaultPassphraseFromTerminal(ctx, terminal, os.Stderr, confirm)
 }
 
-func readVaultKeysFromTerminal(ctx context.Context, terminal *os.File, diagnostics io.Writer, confirm bool) (keys credentials.VaultKeys, resultErr error) {
+func readVaultPassphraseFromTerminal(ctx context.Context, terminal *os.File, diagnostics io.Writer, confirm bool) (passphrase []byte, resultErr error) {
 	restore, err := prepareLinuxPasswordTerminal(int(terminal.Fd()))
 	if err != nil {
-		return credentials.VaultKeys{}, err
+		return nil, err
 	}
 	if restore == nil {
-		return credentials.VaultKeys{}, credentials.ErrUnlockRequired
+		return nil, credentials.ErrUnlockRequired
 	}
 	defer func() {
 		resultErr = errors.Join(resultErr, restore())
 		if resultErr != nil {
-			keys = credentials.VaultKeys{}
+			clear(passphrase)
+			passphrase = nil
 		}
 	}()
 	read := func(prompt string) ([]byte, error) {
@@ -63,20 +74,22 @@ func readVaultKeysFromTerminal(ctx context.Context, terminal *os.File, diagnosti
 		}
 		return line, nil
 	}
-	passphrase, err := read("Vault passphrase: ")
+	first, err := read("Vault passphrase: ")
 	if err != nil {
-		return credentials.VaultKeys{}, err
+		return nil, err
 	}
-	defer clear(passphrase)
 	if confirm {
 		repeated, err := read("Repeat vault passphrase: ")
 		if err != nil {
-			return credentials.VaultKeys{}, err
+			clear(first)
+			return nil, err
 		}
-		defer clear(repeated)
-		if !bytes.Equal(passphrase, repeated) {
-			return credentials.VaultKeys{}, errors.New("vault passphrases do not match")
+		matches := bytes.Equal(first, repeated)
+		clear(repeated)
+		if !matches {
+			clear(first)
+			return nil, errors.New("vault passphrases do not match")
 		}
 	}
-	return credentials.PassphraseKeys(string(passphrase))
+	return first, nil
 }

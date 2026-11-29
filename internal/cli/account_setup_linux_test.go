@@ -514,6 +514,173 @@ func TestLinuxAccountVaultWrongPassphraseStopsBeforeCredentialInput(t *testing.T
 	}
 }
 
+func TestLinuxAccountMigratesAndRewrapsInteractiveVault(t *testing.T) {
+	manifest, _ := fixtureOutputContracts(t)
+	setup := findCapability(t, manifest, "accounts.setup")
+	for _, state := range []string{"configured", "vault_rekeyed", "credentials_retired", "retirement_pending", "uncommitted", "publication_unknown"} {
+		if !slices.Contains(setup.ResultStates, state) {
+			t.Fatalf("accounts setup omitted the runtime result state %q", state)
+		}
+	}
+	root := t.TempDir()
+	paths := statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli"), State: filepath.Join(root, "state", "mailcli")}
+	const legacyPassphrase = "legacy fixture passphrase"
+	const migratedPassphrase = "migrated fixture passphrase"
+	const rewrappedPassphrase = "rewrapped fixture passphrase"
+	const providerPassword = "fixture provider password preserved through migration"
+	keys, err := credentials.PassphraseKeys(legacyPassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles := accounts.NewStore(paths)
+	profile, err := profiles.Upsert(t.Context(), accounts.Account{
+		ID: "11111111-1111-4111-8111-111111111111", Enabled: true, DisplayName: "Legacy vault",
+		PrimarySender: "owner@example.org", SenderAliases: []string{"owner@example.org"}, CredentialBackend: accounts.CredentialVault,
+		IMAP: &accounts.Endpoint{Host: "127.0.0.1", Port: 1, Username: "reader", TLSMode: accounts.TLSImplicit,
+			AuthMethod: accounts.AuthPassword, CredentialID: "legacy-imap"},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacySlot, err := credentials.SlotFor(profile, credentials.IMAP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyVault := credentials.NewVault(paths, keys)
+	for _, revision := range []uint64{0, 1} {
+		if _, err := legacyVault.Replace(t.Context(), legacySlot, revision, credentials.Value{Password: providerPassword}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyFile := filepath.Join(paths.Data, "credentials", profile.ID+"-"+profile.IMAP.CredentialID+".age")
+	before, err := os.ReadFile(legacyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, stage := range []struct {
+		revision uint64
+		from, to string
+		race     bool
+	}{
+		{revision: 1, from: legacyPassphrase, to: migratedPassphrase, race: true},
+		{revision: 2, from: legacyPassphrase, to: migratedPassphrase},
+		{revision: 3, from: migratedPassphrase, to: rewrappedPassphrase},
+	} {
+		t.Run(fmt.Sprintf("rekey at profile revision %d", stage.revision), func(t *testing.T) {
+			var beforeCommit func()
+			if stage.race {
+				beforeCommit = func() {
+					edited := profile
+					edited.DisplayName = "Concurrent local edit"
+					if _, err := profiles.Upsert(t.Context(), edited, profile.Revision); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			runLinuxInteractiveRekey(t, root, ref, stage.revision, stage.from, stage.to, beforeCommit)
+			current := loadLinuxFixtureProfile(t, paths, profile.ID)
+			if stage.race {
+				after, err := os.ReadFile(legacyFile)
+				if err != nil || !bytes.Equal(before, after) || current.Revision != 2 || current.Vault != nil {
+					t.Fatal("failed publication did not leave the legacy vault and winning metadata in place")
+				}
+				candidates, err := filepath.Glob(filepath.Join(paths.Data, "credentials", "identities", profile.ID, "*", "*.age"))
+				if err != nil || len(candidates) != 0 {
+					t.Fatal("failed publication left a staged encrypted credential")
+				}
+				return
+			}
+			if current.Revision != 3 || current.Vault == nil || current.Vault.IdentityID == "" ||
+				*current.IMAP != *profile.IMAP || len(current.CredentialRetirements) != 0 {
+				t.Fatal("vault upgrade did not preserve the live slot binding or recorded revision")
+			}
+			active, err := credentials.OpenInteractiveVault(t.Context(), paths, current, []byte(stage.to))
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := credentials.Resolve(t.Context(), active, current, credentials.IMAP, false, false)
+			if err != nil || record.Revision != 2 || record.Value.Password != providerPassword {
+				t.Fatal("vault upgrade did not preserve the credential generation and value")
+			}
+			if _, err := os.Stat(legacyFile); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("published vault retained its old encrypted slot")
+			}
+		})
+	}
+}
+
+func runLinuxInteractiveRekey(t *testing.T, root, ref string, revision uint64, oldPassphrase, newPassphrase string, beforeCommit func()) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	master, terminal := openEditorTestTerminal(t)
+	child := exec.CommandContext(ctx, executable, "-test.run=^TestLinuxAccountCLIProcess$", "--", "accounts", "setup",
+		"--account", ref, "--expected-revision", fmt.Sprint(revision), "--rekey-vault")
+	child.Env = append(os.Environ(), "MAILCLI_TEST_ACCOUNT_CHILD=1", "XDG_CONFIG_HOME="+filepath.Join(root, "config"),
+		"XDG_DATA_HOME="+filepath.Join(root, "data"), "XDG_STATE_HOME="+filepath.Join(root, "state"))
+	child.Stdin = terminal
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	var output bytes.Buffer
+	child.Stdout = &output
+	stderr, err := child.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if child.ProcessState == nil {
+			cancel()
+			if err := child.Wait(); err != nil {
+				t.Logf("discarding interrupted rekey fixture: %v", err)
+			}
+		}
+	})
+	for index, step := range []struct{ prompt, passphrase string }{
+		{"Credential storage: vault\nUnlock the previous vault:\nVault passphrase: ", oldPassphrase},
+		{"\nVault passphrase: ", newPassphrase},
+		{"\nRepeat vault passphrase: ", newPassphrase},
+	} {
+		prompt := make([]byte, len(step.prompt))
+		if _, err := io.ReadFull(stderr, prompt); err != nil || string(prompt) != step.prompt {
+			t.Fatalf("rekey prompt %d differs: %q %v", index+1, prompt, err)
+		}
+		if index == 2 && beforeCommit != nil {
+			beforeCommit()
+		}
+		if _, err := io.WriteString(master, step.passphrase+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diagnostics, readErr := io.ReadAll(stderr)
+	waitErr := child.Wait()
+	if readErr != nil || ctx.Err() != nil || child.ProcessState == nil {
+		t.Fatalf("rekey did not complete: %v", errors.Join(readErr, waitErr))
+	}
+	if beforeCommit != nil {
+		if child.ProcessState.ExitCode() != 1 || !bytes.Contains(diagnostics, []byte("account revision changed")) {
+			t.Fatalf("old rekey writer did not lose the profile CAS: %v", waitErr)
+		}
+	} else if waitErr != nil || !strings.Contains(output.String(), "vault_rekeyed") {
+		t.Fatalf("rekey failed: %v %s", waitErr, diagnostics)
+	}
+	for _, secret := range []string{oldPassphrase, newPassphrase} {
+		if bytes.Contains(diagnostics, []byte(secret)) || strings.Contains(output.String(), secret) {
+			t.Fatal("rekey exposed a passphrase")
+		}
+	}
+}
+
 func linuxSetupTestCA(t *testing.T, root string) (string, []tls.Certificate) {
 	t.Helper()
 	server := httptest.NewTLSServer(http.NotFoundHandler())
