@@ -154,6 +154,16 @@ func TestHelpAndFamilyChoicesComeFromCommandContracts(t *testing.T) {
 	}
 }
 
+func TestSyncHelpDocumentsRequireComplete(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	code := Run(context.Background(), newTestService(), []string{"sync", "--help"}, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "--require-complete") ||
+		!strings.Contains(stdout.String(), "exit 3") {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestTopLevelHelpIsCompact(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer

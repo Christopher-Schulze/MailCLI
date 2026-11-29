@@ -40,6 +40,12 @@ jobs:
           uname -smr
           if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
           bash scripts/tests/run-linux-platform-tests.sh
+      - name: Run the complete native Go suite and analysis
+        run: |
+          if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
+          bash scripts/tests/run-linux-platform-tests.sh --full
       - name: Verify signed native Linux distribution and Alpine userspace
         env:
           EXPECTED_MACHINE: ${{ matrix.machine }}

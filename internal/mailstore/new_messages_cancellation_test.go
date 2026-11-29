@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"testing"
 
 	"mailcli/internal/cli"
@@ -78,6 +79,10 @@ func TestNewMessagesCancellationCLIContract(t *testing.T) {
 		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
 			client, recent := newMessagesFixture(t, "new-cancel-cli@gmail.com", nil)
 			client.send.Imap = &canceledRecentOperator{recentImapOperator: recent, err: fmt.Errorf("FETCH: %w", context.Canceled)}
+			wantCode, wantNext := "operation_canceled", "stop"
+			if runtime.GOOS == "linux" {
+				wantCode, wantNext = "linux_mail_store_unavailable", "fix_input"
+			}
 			args := []string{"messages", "new"}
 			if jsonOutput {
 				args = []string{"messages", "new", "--json"}
@@ -101,7 +106,7 @@ func TestNewMessagesCancellationCLIContract(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
 				t.Fatal(err)
 			}
-			if response.OK || response.Error.Code != "operation_canceled" || response.Next.Do != "stop" || stderr.Len() != 0 {
+			if response.OK || response.Error.Code != wantCode || response.Next.Do != wantNext || stderr.Len() != 0 {
 				t.Fatalf("cancellation envelope=%+v stderr=%s", response, stderr.String())
 			}
 		})

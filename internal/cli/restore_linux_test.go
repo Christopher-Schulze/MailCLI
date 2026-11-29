@@ -48,12 +48,12 @@ func TestLinuxMirrorRestoreFencesHistoricalMutationAndKeepsOfflineMail(t *testin
 		return runLinuxFixtureProcess(t, "TestMirrorCLIProcess", restored, ca, nil, nil, exit, time.Minute, nil,
 			append(slices.Clone(args), "--json")...)
 	}
-	requests := func(fixture *linuxMirrorFixture) int {
+	connections := func(fixture *linuxMirrorFixture) int {
 		fixture.mu.Lock()
 		defer fixture.mu.Unlock()
-		return fixture.requests
+		return fixture.connections
 	}
-	before, secondBefore := requests(imap), requests(secondIMAP)
+	before, secondBefore := connections(imap), connections(secondIMAP)
 	ref := restoreFixtureMessageRef(t, probe(0, "messages", "list", "--account", account, "--offline"), 3)
 	if ref == refs[3] {
 		t.Fatal("the restore did not issue a new reference epoch")
@@ -73,7 +73,7 @@ func TestLinuxMirrorRestoreFencesHistoricalMutationAndKeepsOfflineMail(t *testin
 	supervisor := os.Getenv("CREDENTIALS_DIRECTORY")
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
 	assertFixtureSendCode(t, probe(1, "accounts", "setup", "--account", account, "--resume-restored", "--confirm"), "account_credential_unlock_required")
-	if requests(imap) != before || requests(secondIMAP) != secondBefore {
+	if connections(imap) != before || connections(secondIMAP) != secondBefore {
 		t.Fatal("quarantined activity or a missing key reached a mail provider")
 	}
 	t.Setenv("CREDENTIALS_DIRECTORY", supervisor)
@@ -101,7 +101,7 @@ func TestLinuxMirrorRestoreFencesHistoricalMutationAndKeepsOfflineMail(t *testin
 	imap.mu.Lock()
 	copies, stores := imap.mutations.copyCount, imap.mutations.storeCount
 	imap.mu.Unlock()
-	if copies != 1 || stores != 1 || requests(secondIMAP) != secondBefore {
+	if copies != 1 || stores != 1 || connections(secondIMAP) != secondBefore {
 		t.Fatalf("restart crossed the account or historical effect fence: copies=%d stores=%d", copies, stores)
 	}
 }

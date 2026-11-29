@@ -12,7 +12,7 @@
     {"name":"--vault-recipient","value_type":"string","takes_value":true,"value_required":true,"description":"public age recipient for a new service vault"},
     {"name":"--vault-credential","value_type":"string","takes_value":true,"value_required":true,"description":"supervisor credential name for a new service vault"},
     {"name":"--unlock-fd","value_type":"integer","takes_value":true,"value_required":true,"minimum":3,"description":"dedicated service vault identity descriptor"},
-    {"name":"--callback-port","value_type":"integer","takes_value":true,"value_required":true,"minimum":0,"maximum":65535,"default":0,"description":"Google Linux loopback port, with zero choosing an available port"},
+    {"name":"--callback-port","value_type":"integer","takes_value":true,"value_required":true,"minimum":0,"maximum":65535,"default":"0","description":"Google Linux loopback port, with zero choosing an available port"},
     {"name":"--show-challenge","value_type":"boolean","takes_value":false,"description":"permit short-lived authorization instructions on stderr in JSON mode"},
     {"name":"--json","value_type":"boolean","takes_value":false,"description":"emit the final nonsecret result as JSON"}
   ],

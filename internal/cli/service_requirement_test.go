@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"mailcli/internal/mail"
@@ -53,7 +54,7 @@ func TestRequiresMailService(t *testing.T) {
 		{name: "local draft update", args: []string{"drafts", "update", "--ref", "draft", "--input", "-"}},
 		{name: "local draft discard", args: []string{"drafts", "discard", "--ref", "draft", "--confirm"}},
 		{name: "removed draft save", args: []string{"drafts", "save", "--ref", "draft"}},
-		{name: "direct draft send", args: []string{"drafts", "send", "--ref", "draft", "--confirm"}},
+		{name: "direct draft send", args: []string{"drafts", "send", "--ref", "draft", "--confirm"}, want: linuxMirrorAvailable},
 		{name: "send group", args: []string{"send"}},
 		{name: "send setup resolves account", args: []string{"send", "setup", "--from", "user@icloud.com"}, want: true},
 		{name: "send setup explicit account", args: []string{"send", "setup", "--from", "user@icloud.com", "--account", "acct"}},
@@ -61,7 +62,7 @@ func TestRequiresMailService(t *testing.T) {
 		{name: "send setup invalid flag", args: []string{"send", "setup", "--unknown"}},
 		{name: "reply draft resolves source", args: []string{"messages", "reply", "--ref", "ref"}, want: true},
 		{name: "forward draft resolves source", args: []string{"messages", "forward", "--ref", "ref"}, want: true},
-		{name: "doctor", args: []string{"doctor"}, want: true},
+		{name: "doctor", args: []string{"doctor"}, want: runtime.GOOS != "linux"},
 		{name: "list accounts", args: []string{"accounts", "list"}, want: true},
 		{name: "read message", args: []string{"--json", "messages", "get", "--ref", "ref"}, want: true},
 		{name: "open Mail draft", args: []string{"drafts", "open", "--ref", "ref"}, want: true},
@@ -93,7 +94,7 @@ func TestRequiresSignalContext(t *testing.T) {
 		{args: []string{"drafts", "update", "--ref", "draft"}, want: true},
 		{args: []string{"messages", "reply", "--ref", "ref"}, want: true},
 		{args: []string{"messages", "forward", "--ref", "ref"}, want: true},
-		{args: []string{"drafts", "handoff", "--ref", "draft"}, want: true},
+		{args: []string{"drafts", "handoff", "--ref", "draft"}, want: runtime.GOOS != "linux"},
 		{args: []string{"drafts", "save", "--ref", "draft"}},
 		{args: []string{"drafts", "send", "--ref", "draft", "--confirm"}, want: true},
 		{args: []string{"drafts", "reconcile", "--ref", "draft"}, want: true},
@@ -115,8 +116,8 @@ func TestRequiresMainThread(t *testing.T) {
 		want bool
 	}{
 		{args: []string{"drafts", "list"}},
-		{args: []string{"drafts", "handoff", "--ref", "draft"}, want: true},
-		{args: []string{"--json", "drafts", "handoff", "--ref", "draft"}, want: true},
+		{args: []string{"drafts", "handoff", "--ref", "draft"}, want: runtime.GOOS != "linux"},
+		{args: []string{"--json", "drafts", "handoff", "--ref", "draft"}, want: runtime.GOOS != "linux"},
 	} {
 		if got := RequiresMainThread(test.args); got != test.want {
 			t.Fatalf("RequiresMainThread(%q) = %t, want %t", test.args, got, test.want)
@@ -124,9 +125,10 @@ func TestRequiresMainThread(t *testing.T) {
 	}
 }
 
-func TestRequiresMailServiceSkipsDirectReconcile(t *testing.T) {
+func TestRequiresMailServiceForDirectReconcile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	configRoot, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatalf("UserConfigDir() error = %v", err)
@@ -156,8 +158,8 @@ func TestRequiresMailServiceSkipsDirectReconcile(t *testing.T) {
 		{"drafts", "reconcile", "--ref", draft.Ref},
 		{"drafts", "reconcile", draft.Ref},
 	} {
-		if RequiresMailService(args) {
-			t.Fatalf("RequiresMailService(%q) = true for a direct unknown claim", args)
+		if got := RequiresMailService(args); got != linuxMirrorAvailable {
+			t.Fatalf("RequiresMailService(%q) = %t, want %t for a direct unknown claim", args, got, linuxMirrorAvailable)
 		}
 		if !RequiresSignalContext(args) {
 			t.Fatalf("RequiresSignalContext(%q) = false for direct IMAP recovery", args)

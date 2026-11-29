@@ -39,6 +39,7 @@ import (
 const mirrorFixturePassword = "isolated mailbox transport fixture"
 
 func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
+	manifest, outputs := fixtureOutputContracts(t)
 	for _, extension := range []string{"baseline", "qresync"} {
 		t.Run(extension, func(t *testing.T) {
 			root := t.TempDir()
@@ -86,7 +87,9 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 			invoke := func(exit int, args ...string) envelope {
 				t.Helper()
 				flags := append(slices.Clone(args), "--account", ref, "--unlock-fd", "3", "--json")
-				return runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, nil, []string{private}, exit, 90*time.Second, nil, flags...)
+				result, payload := captureLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, nil, []string{private}, exit, 90*time.Second, nil, flags...)
+				validateCommandFixture(t, payload, manifest, outputs)
+				return result
 			}
 			readMirror(func(store *mailstore.LinuxMirror) {
 				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
@@ -401,7 +404,9 @@ func testLinuxMirrorConcurrentObservation(t *testing.T, fixture *linuxMirrorFixt
 	defer func() {
 		release()
 		cancel()
-		<-done
+		if err := <-done; err != nil {
+			t.Logf("concurrent sync ended during cleanup: %v", err)
+		}
 	}()
 	select {
 	case <-pause.ready:
@@ -519,7 +524,7 @@ type linuxMirrorFixture struct {
 	boxes        map[string]*mirrorFixtureBox
 	qresync      bool
 	bodies       int
-	requests     int
+	connections  int
 	truncateNext bool
 	partialList  bool
 	pause        *mirrorFixturePause
@@ -599,11 +604,15 @@ func newLinuxMirrorFixture(t *testing.T, root string, qresync bool) (*linuxMirro
 				}
 				return
 			}
+			// A previous subprocess can leave a LOGOUT command in flight.
+			fixture.mu.Lock()
+			fixture.connections++
+			fixture.mu.Unlock()
 			sessions.Add(1)
 			go func() {
 				defer sessions.Done()
 				if err := fixture.serve(connection); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EPIPE) &&
-					!errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, fixtureInterruptedRaw) {
+					!errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, errFixtureInterruptedRaw) {
 					t.Error(err)
 				}
 			}()
@@ -651,7 +660,7 @@ func (fixture *linuxMirrorFixture) rebuildInbox() {
 		messages: []mirrorFixtureMessage{mirrorFixtureMail("rebuilt", 2, 4)}}
 }
 
-var fixtureInterruptedRaw = errors.New("controlled interruption during raw literal")
+var errFixtureInterruptedRaw = errors.New("controlled interruption during raw literal")
 
 func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) {
 	defer func() { resultErr = errors.Join(resultErr, connection.Close()) }()
@@ -691,9 +700,6 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			return errors.New("fixture received an untagged command")
 		}
 		verb, args, _ := strings.Cut(command, " ")
-		fixture.mu.Lock()
-		fixture.requests++
-		fixture.mu.Unlock()
 		switch verb {
 		case "CAPABILITY":
 			_, err = fmt.Fprintf(writer, "* CAPABILITY %s\r\n", capabilities)
@@ -794,7 +800,7 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			err = fixture.writeSentSearch(writer, selected, args, false)
 		case "APPEND":
 			err = fixture.acceptSentAppend(reader, writer, tag, args)
-			if errors.Is(err, fixtureAppendRefused) {
+			if errors.Is(err, errFixtureAppendRefused) {
 				continue
 			}
 		case "UID":
@@ -1005,7 +1011,7 @@ func (fixture *linuxMirrorFixture) writeSource(writer *bufio.Writer, name, args 
 				close(pause.ready)
 				<-pause.release
 			}
-			return errors.Join(fixtureInterruptedRaw, err, flushErr)
+			return errors.Join(errFixtureInterruptedRaw, err, flushErr)
 		}
 		_, err := fmt.Fprintf(writer, "%s)\r\n", literal)
 		return err
@@ -1121,7 +1127,7 @@ func (fixture *linuxMirrorFixture) writeSentSearch(writer *bufio.Writer, mailbox
 	return err
 }
 
-var fixtureAppendRefused = errors.New("fixture refused APPEND before continuation")
+var errFixtureAppendRefused = errors.New("fixture refused APPEND before continuation")
 
 func (fixture *linuxMirrorFixture) acceptSentAppend(reader *bufio.Reader, writer *bufio.Writer, tag, args string) error {
 	fixture.mu.Lock()
@@ -1148,7 +1154,7 @@ func (fixture *linuxMirrorFixture) acceptSentAppend(reader *bufio.Reader, writer
 		if err != nil {
 			return err
 		}
-		return fixtureAppendRefused
+		return errFixtureAppendRefused
 	}
 	if _, err := fmt.Fprint(writer, "+ send literal\r\n"); err != nil {
 		return err

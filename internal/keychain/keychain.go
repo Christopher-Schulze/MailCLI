@@ -12,8 +12,6 @@ import (
 	"mailcli/internal/transport"
 )
 
-const serviceName = "mailcli-smtp"
-
 // KeychainError is the typed error for all keychain failures.
 type KeychainError struct {
 	Code    string

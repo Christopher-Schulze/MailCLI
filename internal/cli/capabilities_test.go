@@ -53,7 +53,10 @@ func TestCapabilitiesJSONContract(t *testing.T) {
 	if manifest.SchemaVersion != capabilitySchemaVersion || manifest.Name != name || manifest.Version != version {
 		t.Fatalf("manifest identity = %+v", manifest)
 	}
-	if !manifest.Limits.RawMIMESend || !manifest.Limits.RawMIMERead || manifest.Limits.OwnsMailIndex || manifest.Limits.BackgroundProcess {
+	linux := runtime.GOOS == "linux"
+	mailBackend := !linux || linuxMirrorAvailable
+	if manifest.Limits.RawMIMESend != mailBackend || manifest.Limits.RawMIMERead != mailBackend ||
+		manifest.Limits.OwnsMailIndex != linuxMirrorAvailable || manifest.Limits.BackgroundProcess {
 		t.Fatalf("manifest limits = %+v", manifest.Limits)
 	}
 	if manifest.Limits.ComposeAttachmentWrite {
@@ -62,41 +65,57 @@ func TestCapabilitiesJSONContract(t *testing.T) {
 	if manifest.Limits.ComposeWrite {
 		t.Fatal("Mail 16 scripted compose writes must not be advertised")
 	}
-	if !manifest.Limits.VisibleComposeHandoff || !manifest.Limits.VisibleAttachmentHandoff {
-		t.Fatal("visible system compose handoff must be advertised")
+	if manifest.Limits.VisibleComposeHandoff != !linux || manifest.Limits.VisibleAttachmentHandoff != !linux {
+		t.Fatalf("visible compose handoff does not match platform %s", runtime.GOOS)
 	}
-	if manifest.Limits.SendTransport != "smtp" {
-		t.Fatalf("send transport = %q, want smtp", manifest.Limits.SendTransport)
+	wantSendTransport := ""
+	if mailBackend {
+		wantSendTransport = "smtp"
 	}
-	if !reflect.DeepEqual(manifest.Limits.SupportedProviders, transport.SupportedProviders()) ||
+	if manifest.Limits.SendTransport != wantSendTransport {
+		t.Fatalf("send transport = %q, want %q", manifest.Limits.SendTransport, wantSendTransport)
+	}
+	if !linux && (!reflect.DeepEqual(manifest.Limits.SupportedProviders, transport.SupportedProviders()) ||
 		manifest.Limits.UnsupportedProviderCode != transport.CodeUnsupportedProvider ||
-		manifest.Limits.ProviderSupportDescription != transport.ProviderSupportDescription() {
+		manifest.Limits.ProviderSupportDescription != transport.ProviderSupportDescription()) {
 		t.Fatalf("provider support = %+v", manifest.Limits)
 	}
 	if manifest.Limits.MaximumPageSize != mail.MaximumPageLimit || manifest.Limits.MaximumDraftInputBytes != 16*1024*1024 {
 		t.Fatalf("manifest bounds = %+v", manifest.Limits)
 	}
-	if manifest.Limits.MaximumComposeBodyBytes != mail.MaximumComposeBodyBytes {
+	wantComposeBodyBytes := 0
+	if !linux {
+		wantComposeBodyBytes = mail.MaximumComposeBodyBytes
+	}
+	if manifest.Limits.MaximumComposeBodyBytes != wantComposeBodyBytes {
 		t.Fatalf("maximum compose body bytes = %d", manifest.Limits.MaximumComposeBodyBytes)
 	}
 	if manifest.Limits.MaximumDraftSubjectBytes != mail.MaximumDraftSubjectBytes {
 		t.Fatalf("maximum draft subject bytes = %d", manifest.Limits.MaximumDraftSubjectBytes)
 	}
-	if manifest.DraftSavePolicy.NewNativeSave != "rejected_before_mail_contact" ||
+	if linux {
+		if manifest.DraftSavePolicy != nil {
+			t.Fatalf("Linux exposes a native Mail.app save policy: %+v", manifest.DraftSavePolicy)
+		}
+	} else if manifest.DraftSavePolicy == nil || manifest.DraftSavePolicy.NewNativeSave != "rejected_before_mail_contact" ||
 		manifest.DraftSavePolicy.LegacyClaimHandling != "reconcile_only" ||
 		manifest.DraftSavePolicy.SafeRecoveryCommand != "mailcli drafts reconcile --ref <DRAFT_REF> --json" {
 		t.Fatalf("draft save policy = %+v", manifest.DraftSavePolicy)
 	}
-	if !manifest.SyncCheckPolicy.IncompleteIsSuccessfulResult ||
+	if !mailBackend {
+		if manifest.SyncCheckPolicy != nil {
+			t.Fatalf("diagnostic executable exposes sync policy: %+v", manifest.SyncCheckPolicy)
+		}
+	} else if manifest.SyncCheckPolicy == nil || !manifest.SyncCheckPolicy.IncompleteIsSuccessfulResult ||
 		manifest.SyncCheckPolicy.DefaultIncompleteExitCode != 0 ||
 		manifest.SyncCheckPolicy.RequireCompleteFlag != "--require-complete" ||
 		manifest.SyncCheckPolicy.RequireCompleteIncompleteExitCode != syncCheckIncompleteExitCode {
 		t.Fatalf("sync check policy = %+v", manifest.SyncCheckPolicy)
 	}
-	if !bytes.Contains(stdout.Bytes(), []byte(`"require_complete_incomplete_exit_code":3`)) {
+	if mailBackend && !bytes.Contains(stdout.Bytes(), []byte(`"require_complete_incomplete_exit_code":3`)) {
 		t.Fatalf("serialized sync check policy = %s", stdout.String())
 	}
-	if !bytes.Contains(stdout.Bytes(), []byte(`"imap_operation_contract":[{"operation":"LIST"`)) {
+	if mailBackend && !bytes.Contains(stdout.Bytes(), []byte(`"imap_operation_contract":[{"operation":"LIST"`)) {
 		t.Fatalf("serialized IMAP operation contract = %s", stdout.String())
 	}
 	for _, field := range []string{`"mail_app_dependency"`, `"credential_dependencies"`, `"network_dependencies"`} {
@@ -256,9 +275,7 @@ func TestCapabilityCommandInventory(t *testing.T) {
 	}
 }
 
-// The audited Apple Events paths are account/message-list fallback, default sync
-// and live doctor; message/raw/attachment detail and drafts.open hydrate via IMAP,
-// while visible handoff uses AppKit and scripted compose writes stay disabled.
+// Each platform publishes its own audited dependency inventory.
 func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 	want := map[string][]commandDependency{
 		"capabilities": {},
@@ -358,6 +375,9 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 		},
 		"drafts.handoff-reconcile": {},
 	}
+	if runtime.GOOS == "linux" {
+		want = expectedLinuxCapabilityDependencies(linuxMirrorAvailable)
+	}
 
 	validKinds := map[dependencyKind]struct{}{
 		dependencyKindNetwork: {}, dependencyKindCredential: {}, dependencyKindApp: {},
@@ -365,7 +385,7 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 	validTargets := map[dependencyTarget]struct{}{
 		dependencyTargetIMAP: {}, dependencyTargetSMTP: {}, dependencyTargetGitHubRelease: {},
 		dependencyTargetKeychain: {}, dependencyTargetMailApp: {}, dependencyTargetEditor: {},
-		dependencyTargetSystemComposeService: {},
+		dependencyTargetSystemComposeService: {}, dependencyTargetAccountCredentials: {}, dependencyTargetOAuthProvider: {},
 	}
 	validConditions := map[dependencyCondition]struct{}{
 		dependencyConditionAlways: {}, dependencyConditionIfLocalSourceIncomplete: {},
@@ -375,6 +395,14 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 		dependencyConditionIfSyncDefault: {}, dependencyConditionIfDoctorLive: {},
 		dependencyConditionIfSend: {}, dependencyConditionIfSMTPAccepted: {},
 		dependencyConditionIfTransportClaimNeedsIMAPReconciliation: {},
+		dependencyConditionIfOnline:                                {},
+		dependencyConditionIfOnlineSourceMissing:                   {},
+		dependencyConditionIfOAuthOnline:                           {},
+		dependencyConditionIfSyncRemote:                            {},
+		dependencyConditionIfIMAPConfigured:                        {},
+		dependencyConditionIfSMTPConfigured:                        {},
+		dependencyConditionIfIMAPCredentialWritten:                 {},
+		dependencyConditionIfSMTPCredentialWritten:                 {},
 	}
 	manifest := mustCapabilities(t)
 	seen := make(map[string]struct{}, len(manifest.Commands))
@@ -407,11 +435,12 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 			seenDependencies[dependency] = struct{}{}
 			switch dependency.Kind {
 			case dependencyKindNetwork:
-				if dependency.Target != dependencyTargetIMAP && dependency.Target != dependencyTargetSMTP && dependency.Target != dependencyTargetGitHubRelease {
+				if dependency.Target != dependencyTargetIMAP && dependency.Target != dependencyTargetSMTP &&
+					dependency.Target != dependencyTargetGitHubRelease && dependency.Target != dependencyTargetOAuthProvider {
 					t.Errorf("%s network dependency has incompatible target %q", command.ID, dependency.Target)
 				}
 			case dependencyKindCredential:
-				if dependency.Target != dependencyTargetKeychain {
+				if dependency.Target != dependencyTargetKeychain && dependency.Target != dependencyTargetAccountCredentials {
 					t.Errorf("%s credential dependency has incompatible target %q", command.ID, dependency.Target)
 				}
 			case dependencyKindApp:
@@ -429,6 +458,58 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 			t.Errorf("audited command %q is missing from the manifest", id)
 		}
 	}
+}
+
+func expectedLinuxCapabilityDependencies(mirror bool) map[string][]commandDependency {
+	want := make(map[string][]commandDependency)
+	for _, id := range expectedLinuxCapabilityCommandIDs(mirror) {
+		want[id] = []commandDependency{}
+	}
+	credentials := commandDependency{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionAlways}
+	oauth := commandDependency{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionIfOAuthOnline}
+	imapConfigured := commandDependency{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPConfigured}
+	smtpConfigured := commandDependency{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPConfigured}
+	want["accounts.setup"] = []commandDependency{credentials, imapConfigured, smtpConfigured}
+	want["accounts.authorize"] = []commandDependency{credentials,
+		{Kind: dependencyKindNetwork, Target: dependencyTargetOAuthProvider, Condition: dependencyConditionAlways},
+		imapConfigured, smtpConfigured}
+	want["accounts.remove"] = []commandDependency{credentials}
+	want["drafts.edit"] = []commandDependency{{Kind: dependencyKindApp, Target: dependencyTargetEditor, Condition: dependencyConditionAlways}}
+	want["send.setup"] = []commandDependency{credentials,
+		{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfIMAPCredentialWritten},
+		{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSMTPCredentialWritten}}
+	if !mirror {
+		return want
+	}
+	want["accounts.setup"] = append(want["accounts.setup"], oauth)
+	want["update"] = []commandDependency{{Kind: dependencyKindNetwork, Target: dependencyTargetGitHubRelease, Condition: dependencyConditionAlways}}
+	remoteRead := func(condition dependencyCondition) []commandDependency {
+		return []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: condition},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: condition},
+			oauth,
+		}
+	}
+	for _, id := range []string{"messages.list", "messages.get", "messages.raw", "attachments.list", "attachments.save",
+		"drafts.open", "drafts.adopt", "messages.reply", "messages.forward"} {
+		want[id] = remoteRead(dependencyConditionIfOnlineSourceMissing)
+	}
+	for _, id := range []string{"messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete"} {
+		want[id] = remoteRead(dependencyConditionIfOnline)
+	}
+	want["batch"] = remoteRead(dependencyConditionIfBatchItemRequiresIMAP)
+	want["messages.new"] = remoteRead(dependencyConditionAlways)
+	want["sync"] = remoteRead(dependencyConditionIfSyncRemote)
+	want["doctor"] = []commandDependency{
+		{Kind: dependencyKindCredential, Target: dependencyTargetAccountCredentials, Condition: dependencyConditionIfDoctorLive},
+		{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfDoctorLive},
+		{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfDoctorLive},
+		oauth,
+	}
+	want["drafts.send"] = append(remoteRead(dependencyConditionIfSend),
+		commandDependency{Kind: dependencyKindNetwork, Target: dependencyTargetSMTP, Condition: dependencyConditionIfSend})
+	want["drafts.reconcile"] = remoteRead(dependencyConditionIfTransportClaimNeedsIMAPReconciliation)
+	return want
 }
 
 func TestCommandCapabilityResultStatesAreIndependent(t *testing.T) {
@@ -468,9 +549,10 @@ func TestCommandCapabilityDependenciesAreIndependent(t *testing.T) {
 		t.Fatal("messages.get dependency contract is missing")
 	}
 	first := mustCommandCapability(t, *contract)
+	expected := first.Dependencies[0]
 	first.Dependencies[0].Condition = "mutated"
 	second := mustCommandCapability(t, *contract)
-	if second.Dependencies[0].Condition != dependencyConditionIfLocalSourceIncomplete {
+	if second.Dependencies[0] != expected {
 		t.Fatalf("later dependency contract = %+v, want independent source value", second.Dependencies[0])
 	}
 }

@@ -27,17 +27,7 @@ func TestCapabilityLimitReferencesMatchSelectedWireKeys(t *testing.T) {
 			if !reflect.DeepEqual(selected, command) {
 				t.Fatalf("selected contract changed: %+v vs %+v", selected, command)
 			}
-			var envelope struct {
-				Data struct {
-					Capabilities struct {
-						Limits json.RawMessage `json:"limits"`
-					} `json:"capabilities"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal(output, &envelope); err != nil {
-				t.Fatal(err)
-			}
-			keys := flattenedLimitValues(t, envelope.Data.Capabilities.Limits)
+			keys := flattenedLimitValues(t, publishedCapabilityLimits(t, output))
 			if len(keys) != len(command.LimitRefs) {
 				t.Fatalf("keys=%v refs=%v", keys, command.LimitRefs)
 			}
@@ -54,6 +44,24 @@ func TestCapabilityLimitReferencesMatchSelectedWireKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func publishedCapabilityLimits(t *testing.T, output []byte) json.RawMessage {
+	t.Helper()
+	var envelope struct {
+		Data struct {
+			Capabilities struct {
+				Limits json.RawMessage `json:"limits"`
+			} `json:"capabilities"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(output, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope.Data.Capabilities.Limits) == 0 {
+		t.Fatal("capabilities output omitted limits")
+	}
+	return envelope.Data.Capabilities.Limits
 }
 
 func flattenedLimitValues(t *testing.T, payload []byte) map[string]json.RawMessage {
@@ -143,7 +151,11 @@ func TestCapabilityLimitsSelectorReturnsCompleteLimitsOnly(t *testing.T) {
 	if code != 0 || !response.OK || response.Data.Capabilities == nil || response.Data.Capabilities.Commands == nil || len(response.Data.Capabilities.Commands) != 0 {
 		t.Fatalf("code=%d output=%s", code, output)
 	}
-	if !reflect.DeepEqual(response.Data.Capabilities.Limits, mustCapabilities(t).Limits) {
+	expected, err := marshalCLIJSON(mustCapabilities(t).Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(publishedCapabilityLimits(t, output), expected) {
 		t.Fatal("limits selector dropped full limits")
 	}
 }

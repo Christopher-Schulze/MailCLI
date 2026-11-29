@@ -733,7 +733,7 @@ func init() {
 		case "drafts.create":
 			commandContracts[index].familyHandler = runDrafts
 			if runtime.GOOS == "linux" {
-				commandContracts[index].helpDescription = "Create, edit, review, and manage local drafts"
+				commandContracts[index].helpDescription = "Create and review drafts"
 			}
 		case "send.setup":
 			commandContracts[index].familyHandler = runSendCommandFamily

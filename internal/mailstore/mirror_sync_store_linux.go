@@ -91,7 +91,7 @@ func (store *LinuxMirror) commitSyncWindow(ctx context.Context, mailbox LinuxMir
 	uids := make([]uint32, len(headers))
 	for i, header := range headers {
 		if header.UID < lower || header.UID >= upper {
-			return errors.New("Linux sync header lies outside its verified UID interval")
+			return errors.New("the Linux sync header lies outside its verified UID interval")
 		}
 		uids[i] = header.UID
 	}

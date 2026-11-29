@@ -19,8 +19,8 @@ const (
 )
 
 var (
-	ErrLinuxMirrorNotFound = errors.New("Linux mail record was not found in this account")
-	ErrLinuxMirrorStale    = errors.New("Linux mail observation is stale")
+	ErrLinuxMirrorNotFound = errors.New("mail record was not found in this Linux account")
+	ErrLinuxMirrorStale    = errors.New("the Linux mail observation is stale")
 )
 
 type LinuxMirrorMailbox struct {

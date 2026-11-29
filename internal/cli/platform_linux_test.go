@@ -87,6 +87,7 @@ func TestLinuxOAuthUnregisteredBuildDoesNotStartAuthorization(t *testing.T) {
 	for _, category := range []string{"CONFIG", "DATA", "STATE", "CACHE"} {
 		t.Setenv("XDG_"+category+"_HOME", filepath.Join(root, strings.ToLower(category)))
 	}
+	manifest, outputs := fixtureOutputContracts(t)
 	for _, test := range []struct {
 		provider, address, code string
 		show                    bool
@@ -106,6 +107,7 @@ func TestLinuxOAuthUnregisteredBuildDoesNotStartAuthorization(t *testing.T) {
 			response.Error.Code != test.code || stderr.Len() != 0 {
 			t.Fatalf("unqualified authorization attempted side effects: status=%d, stdout=%s, stderr=%s", code, &stdout, &stderr)
 		}
+		validateCommandFixture(t, stdout.Bytes(), manifest, outputs)
 	}
 	if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
 		t.Fatalf("unregistered build created local account state: %v", err)

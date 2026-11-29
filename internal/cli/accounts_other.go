@@ -14,7 +14,18 @@ func platformAccountCatalog(ctx context.Context, service *mail.Service) (mail.Ac
 }
 
 func runPlatformSendSetup(ctx context.Context, service *mail.Service, args []string, stdout, stderr io.Writer) int {
-	return runSendSetupCommand(ctx, service, args, stdout, stderr)
+	var invalidateCredentials func(string)
+	var bindings mail.AccountBindingStore
+	listAccounts := sendSetupAccounts
+	if service != nil {
+		invalidateCredentials = service.InvalidateCredentials
+		bindings = service.AccountBindingStore()
+		listAccounts = service.ListAccounts
+	}
+	if bindings == nil {
+		bindings = sendSetupBindings()
+	}
+	return runSendSetup(ctx, args, stdout, stderr, invalidateCredentials, bindings, listAccounts)
 }
 
 func platformAccountHandler(string) commandRunner {

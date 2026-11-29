@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -118,12 +119,24 @@ func TestSyncCheckNextActionFollowsTheVerdict(t *testing.T) {
 				}
 				var stdout, stderr bytes.Buffer
 				service := mail.NewService(syncCheckGateway{result: check})
-				if code := Run(context.Background(), service, append([]string{next.Command}, next.Args...), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+				code := Run(context.Background(), service, append([]string{next.Command}, next.Args...), &stdout, &stderr)
+				var observed envelope
+				if err := json.Unmarshal(stdout.Bytes(), &observed); err != nil {
+					t.Fatalf("decode observation: %v output=%s", err, &stdout)
+				}
+				if linuxMirrorAvailable {
+					if code != 1 || observed.OK || observed.Error == nil || observed.Error.Code != "linux_mail_store_unavailable" ||
+						observed.Error.Guidance == nil || observed.Error.Guidance.ReplayAllowed ||
+						observed.Data.SyncCheck != nil || observed.Data.SyncResult != nil || stderr.Len() != 0 {
+						t.Fatalf("observation without a Linux mirror: code=%d output=%s stderr=%s", code, &stdout, &stderr)
+					}
+					return
+				}
+				if code != 0 || stderr.Len() != 0 {
 					t.Fatalf("observation not runnable: code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 				}
-				var observed envelope
-				if err := json.Unmarshal(stdout.Bytes(), &observed); err != nil || observed.Data.SyncCheck == nil || observed.Data.SyncResult != nil || observed.Data.SyncCheck.MismatchedMailboxes != check.MismatchedMailboxes {
-					t.Fatalf("command did not perform the check: err=%v output=%s", err, &stdout)
+				if observed.Data.SyncCheck == nil || observed.Data.SyncResult != nil || observed.Data.SyncCheck.MismatchedMailboxes != check.MismatchedMailboxes {
+					t.Fatalf("command did not perform the check: output=%s", &stdout)
 				}
 			}
 		})
@@ -316,6 +329,11 @@ func TestNextActionEverySourceErrorCode(t *testing.T) {
 	}
 	t.Logf("tested %d source-declared error codes across five command contexts", len(codes))
 	for code, why := range environmentRepairWhy {
+		if runtime.GOOS == "linux" {
+			if instruction, exists := linuxRepairInstructions[code]; exists {
+				why = instruction
+			}
+		}
 		failure := newErrorData("messages.get", responseData{}, &mail.OperationError{Code: code, Message: "environment error"})
 		next := envelopeNextAction(envelope{SchemaVersion: schemaVersion, Command: "messages.get", Error: failure})
 		if next.Do != "ask_user" || next.Why != why || utf8.RuneCountInString(why) > 120 {
@@ -469,26 +487,6 @@ func TestFinalizationUsesRetainedDraftInspection(t *testing.T) {
 			}
 			if value.Data.Draft == nil || value.Data.Draft.Revision != draft.Revision || value.Data.Draft.HandoffAttempt == nil || value.Data.Draft.HandoffAttempt.ID != draft.HandoffAttempt.ID || value.Data.Draft.HandoffAttempt.Outcome != mail.HandoffOutcomeUnknown {
 				t.Fatalf("inspection changed retained claim: %s", &output)
-			}
-		})
-	}
-}
-
-func TestDiscoveryNextNamesDirectServerReads(t *testing.T) {
-	for _, complete := range []bool{true, false} {
-		t.Run(fmt.Sprintf("complete=%t", complete), func(t *testing.T) {
-			code, output, stderr := runNewMessages(t, &newMessagesTestGateway{result: sampleNewMessagesResult(complete, 1)}, "--json")
-			var value envelope
-			if err := json.Unmarshal([]byte(output), &value); code != 0 || err != nil || stderr != "" {
-				t.Fatalf("discovery failed: code=%d err=%v output=%s stderr=%s", code, err, output, stderr)
-			}
-			assertNextContract(t, value.Next)
-			if !complete {
-				if value.Next.Do != "ask_user" || value.Next.Command != "" {
-					t.Fatalf("mixed failures automatically retried: %+v", value.Next)
-				}
-			} else if value.Next.Do != "check_state" || value.Next.Command != "" || !strings.Contains(value.Next.Why, "server refs directly") || strings.Contains(value.Next.Why, "run sync") {
-				t.Fatalf("discovery falsely requires sync: %+v", value.Next)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -26,6 +27,15 @@ func TestMutationCommandsJSONTable(t *testing.T) {
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
 			code := Run(context.Background(), newTestService(), test.args, &stdout, &stderr)
+			if linuxMirrorAvailable && test.command == "sync" {
+				var response envelope
+				if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 1 || stderr.Len() != 0 ||
+					response.OK || response.Command != "sync" || response.Error == nil ||
+					response.Error.Code != "linux_mail_store_unavailable" || response.Data.SyncResult != nil {
+					t.Fatalf("sync without a native mirror: code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+				}
+				return
+			}
 			if code != 0 || !strings.Contains(stdout.String(), `"command":"`+test.command+`"`) {
 				t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 			}

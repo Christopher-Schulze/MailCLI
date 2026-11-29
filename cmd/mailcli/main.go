@@ -27,10 +27,6 @@ func main() {
 	os.Exit(run())
 }
 
-func runWithFallbackFactory(newFallback func() mail.FallbackGateway) int {
-	return runWithFactories(newFallback, newInvocationTransport)
-}
-
 func runWithFactories(
 	newFallback func() mail.FallbackGateway,
 	newTransport func() *invocationTransport,

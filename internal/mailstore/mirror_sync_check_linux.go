@@ -434,7 +434,7 @@ func recentMirrorMailbox(profile accounts.Account, entries []mirrorCatalogEntry,
 		}
 		if matched {
 			if match.ServerName != "" {
-				return mirrorCatalogEntry{}, errors.New("Linux mailbox selector matched multiple IMAP mailboxes")
+				return mirrorCatalogEntry{}, errors.New("the Linux mailbox selector matched multiple IMAP mailboxes")
 			}
 			match = entry
 		}

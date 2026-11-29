@@ -207,6 +207,9 @@ func TestPublishedOutputContractsRealReadFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := page.Data.Page.Messages[0].Ref
+	if linuxMirrorAvailable {
+		seedLinuxPagingAccounts(t, 1)
+	}
 	accounts := captureOutputFixture(t, service, "accounts", "list")
 	var catalog struct {
 		Data struct{ Accounts []mail.Account }
@@ -217,7 +220,15 @@ func TestPublishedOutputContractsRealReadFixtures(t *testing.T) {
 	if len(catalog.Data.Accounts) == 0 {
 		t.Fatal("fixture has no account")
 	}
-	for _, args := range [][]string{{"messages", "search"}, {"messages", "list"}, {"messages", "filter"}, {"messages", "get", "--ref", ref}, {"messages", "raw", "--ref", ref}, {"attachments", "list", "--ref", ref}, {"accounts", "list"}, {"mailboxes", "list"}, {"mailboxes", "resolve", "--account", catalog.Data.Accounts[0].Ref, "--path", "INBOX"}, {"doctor"}, {"version"}, {"capabilities"}} {
+	mailboxAccount := catalog.Data.Accounts[0].Ref
+	if linuxMirrorAvailable {
+		storeAccounts, err := service.ListAccounts(t.Context())
+		if err != nil || len(storeAccounts) == 0 {
+			t.Fatalf("read the store fixture account: %v", err)
+		}
+		mailboxAccount = storeAccounts[0].Ref
+	}
+	for _, args := range [][]string{{"messages", "search"}, {"messages", "list"}, {"messages", "filter"}, {"messages", "get", "--ref", ref}, {"messages", "raw", "--ref", ref}, {"attachments", "list", "--ref", ref}, {"accounts", "list"}, {"mailboxes", "list"}, {"mailboxes", "resolve", "--account", mailboxAccount, "--path", "INBOX"}, {"doctor"}, {"version"}, {"capabilities"}} {
 		t.Run(strings.Join(args[:min(2, len(args))], "."), func(t *testing.T) {
 			validateCommandFixture(t, captureOutputFixture(t, service, args...), manifest, outputs)
 		})
@@ -369,6 +380,9 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 	validate(captureOutputFixture(t, adoption, "drafts", "open", "--ref", "msg_store_draft"))
 	boundaryService := mail.NewServiceWithDraftRoot(testGateway{}, t.TempDir())
 	for _, args := range [][]string{{"messages", "state", "--ref", "msg_ref"}, {"messages", "thread", "--ref", "msg_ref"}, {"messages", "new"}, {"messages", "mark", "--ref", "msg_ref", "--read=true"}, {"messages", "copy", "--ref", "msg_ref", "--mailbox", "mbx_ref"}, {"messages", "move", "--ref", "msg_ref", "--mailbox", "mbx_ref"}, {"messages", "delete", "--ref", "msg_ref", "--confirm"}, {"sync"}, {"attachments", "save", "--ref", "msg_ref", "--attachment", "a1", "--output", filepath.Join(t.TempDir(), "attachment.txt")}} {
+		if linuxMirrorAvailable && (args[0] == "sync" || slices.Equal(args, []string{"messages", "new"})) {
+			continue // Validated with the native SQLite and IMAP fixture.
+		}
 		validate(captureOutputFixture(t, boundaryService, args...))
 	}
 	batchPath := filepath.Join(t.TempDir(), "batch.json")
@@ -380,8 +394,48 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !linuxMirrorAvailable {
+		validateDarwinHandoffOutputFixtures(t, boundaryService, localDraft.Ref, validate)
+	}
+	validate(captureOutputFixture(t, boundaryService, "drafts", "discard", "--ref", localDraft.Ref, "--confirm"))
+	if !linuxMirrorAvailable {
+		credentials := newStubSetupCredentials()
+		previousCredentials, previousInput := sendSetupCredentials, sendSetupStdin
+		sendSetupCredentials = func() transport.CredentialStore { return credentials }
+		sendSetupStdin = strings.NewReader("fixture-password\n")
+		t.Cleanup(func() { sendSetupCredentials = previousCredentials; sendSetupStdin = previousInput })
+		var setupOutput, setupError bytes.Buffer
+		code := runSendSetup(context.Background(), []string{"--from", "sender@icloud.com", "--json"}, &setupOutput, &setupError, nil, mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "bindings.json")), setupAccountLister(t, "sender@icloud.com"))
+		if code != 0 || setupError.Len() != 0 {
+			t.Fatalf("setup code=%d output=%s error=%s", code, &setupOutput, &setupError)
+		}
+		validate(setupOutput.Bytes())
+	}
+	server := newUpdateTestServer(t, version, nil, nil)
+	defer server.Close()
+	var updateOutput, updateError bytes.Buffer
+	code := runUpdateWithEnvironment(context.Background(), true, updateTestEnvironment(t, server, version), &updateOutput, &updateError)
+	if code != 0 || updateError.Len() != 0 {
+		t.Fatalf("update code=%d output=%s error=%s", code, &updateOutput, &updateError)
+	}
+	validate(updateOutput.Bytes())
+	coveredElsewhere := []string{"messages.search", "messages.list", "messages.filter", "messages.get", "messages.raw", "attachments.list", "accounts.list", "mailboxes.list", "mailboxes.resolve", "doctor", "version", "capabilities"}
+	if linuxMirrorAvailable {
+		// Native account and mirror fixtures validate successful output. OAuth
+		// without a linked registration exercises the actual refusal envelope.
+		coveredElsewhere = append(coveredElsewhere, "accounts.setup", "accounts.authorize", "accounts.remove", "send.setup", "messages.new", "sync")
+	}
+	for id := range outputs {
+		if !seen[id] && !slices.Contains(coveredElsewhere, id) {
+			t.Fatalf("published command lacks a success fixture: %s", id)
+		}
+	}
+}
+
+func validateDarwinHandoffOutputFixtures(t *testing.T, service *mail.Service, ref string, validate func([]byte)) {
+	t.Helper()
 	var handoffOutput, handoffError bytes.Buffer
-	code := runDraftHandoffWith(context.Background(), boundaryService, []string{"--ref", localDraft.Ref, "--json"}, &handoffOutput, &handoffError, func(_ context.Context, request compose.Request) (compose.Result, error) {
+	code := runDraftHandoffWith(context.Background(), service, []string{"--ref", ref, "--json"}, &handoffOutput, &handoffError, func(_ context.Context, request compose.Request) (compose.Result, error) {
 		if request.Subject != "Native fixture" || request.PlainBody != "Reviewed body" {
 			t.Fatalf("invalid boundary request: %+v", request)
 		}
@@ -393,7 +447,7 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 	validate(handoffOutput.Bytes())
 	// A real retained unknown handoff is resolved through its durable attempt.
 	handoffOutput.Reset()
-	code = runDraftHandoffWithDispatch(context.Background(), boundaryService, []string{"--ref", localDraft.Ref, "--json"}, &handoffOutput, &handoffError, func(_ context.Context, _ compose.Request, observer compose.DispatchObserver) (compose.Result, error) {
+	code = runDraftHandoffWithDispatch(context.Background(), service, []string{"--ref", ref, "--json"}, &handoffOutput, &handoffError, func(_ context.Context, _ compose.Request, observer compose.DispatchObserver) (compose.Result, error) {
 		if err := observer(); err != nil {
 			return compose.Result{}, err
 		}
@@ -402,35 +456,9 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("unknown handoff exit=%d", code)
 	}
-	retained, err := boundaryService.GetDraft(localDraft.Ref)
+	retained, err := service.GetDraft(ref)
 	if err != nil || retained.HandoffAttempt == nil {
 		t.Fatalf("missing retained attempt: %+v %v", retained, err)
 	}
-	validate(captureOutputFixture(t, boundaryService, "drafts", "handoff-reconcile", "--ref", localDraft.Ref, "--attempt", retained.HandoffAttempt.ID, "--outcome", "opened", "--confirm"))
-	validate(captureOutputFixture(t, boundaryService, "drafts", "discard", "--ref", localDraft.Ref, "--confirm"))
-	credentials := newStubSetupCredentials()
-	previousCredentials, previousInput := sendSetupCredentials, sendSetupStdin
-	sendSetupCredentials = func() transport.CredentialStore { return credentials }
-	sendSetupStdin = strings.NewReader("fixture-password\n")
-	t.Cleanup(func() { sendSetupCredentials = previousCredentials; sendSetupStdin = previousInput })
-	var setupOutput, setupError bytes.Buffer
-	code = runSendSetup(context.Background(), []string{"--from", "sender@icloud.com", "--json"}, &setupOutput, &setupError, nil, mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "bindings.json")), setupAccountLister(t, "sender@icloud.com"))
-	if code != 0 || setupError.Len() != 0 {
-		t.Fatalf("setup code=%d output=%s error=%s", code, &setupOutput, &setupError)
-	}
-	validate(setupOutput.Bytes())
-	server := newUpdateTestServer(t, version, nil, nil)
-	defer server.Close()
-	var updateOutput, updateError bytes.Buffer
-	code = runUpdateWithEnvironment(context.Background(), true, updateTestEnvironment(t, server, version), &updateOutput, &updateError)
-	if code != 0 || updateError.Len() != 0 {
-		t.Fatalf("update code=%d output=%s error=%s", code, &updateOutput, &updateError)
-	}
-	validate(updateOutput.Bytes())
-	readIDs := []string{"messages.search", "messages.list", "messages.filter", "messages.get", "messages.raw", "attachments.list", "accounts.list", "mailboxes.list", "mailboxes.resolve", "doctor", "version", "capabilities"}
-	for id := range outputs {
-		if !seen[id] && !slices.Contains(readIDs, id) {
-			t.Fatalf("published command lacks a success fixture: %s", id)
-		}
-	}
+	validate(captureOutputFixture(t, service, "drafts", "handoff-reconcile", "--ref", ref, "--attempt", retained.HandoffAttempt.ID, "--outcome", "opened", "--confirm"))
 }

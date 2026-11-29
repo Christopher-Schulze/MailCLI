@@ -101,10 +101,17 @@ func TestDraftReconcileHistoricalSaveClaims(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
 				t.Fatalf("decode %q: %v", stdout.String(), err)
 			}
-			if stderr.Len() != 0 || gateway.saves != 0 || gateway.observations != test.wantObservations || response.Command != "drafts.reconcile" {
+			wantObservations, wantCode := test.wantObservations, test.wantCode
+			if linuxMirrorAvailable {
+				wantObservations = 0
+				if !test.invalid && !test.handoffConflict {
+					wantCode = "send_reconcile_unavailable"
+				}
+			}
+			if stderr.Len() != 0 || gateway.saves != 0 || gateway.observations != wantObservations || response.Command != "drafts.reconcile" {
 				t.Fatalf("code=%d response=%+v stderr=%q saves=%d observations=%d", code, response, stderr.String(), gateway.saves, gateway.observations)
 			}
-			if test.observed {
+			if test.observed && !linuxMirrorAvailable {
 				if code != 0 || !response.OK || response.Data.SavedDraft == nil || response.Data.SavedDraft.LocalDraftRef != draft.Ref || response.Data.SavedDraft.Message.Ref != "msg_observed" || response.Data.SendResult != nil {
 					t.Fatalf("response=%+v", response)
 				}
@@ -115,8 +122,9 @@ func TestDraftReconcileHistoricalSaveClaims(t *testing.T) {
 				}
 				return
 			}
-			if code != 1 || response.OK || response.Error == nil || response.Error.Code != test.wantCode {
-				t.Fatalf("code=%d response=%+v", code, response)
+			if code != 1 || response.OK || response.Error == nil || response.Error.Code != wantCode ||
+				response.Data.SendResult != nil || response.Data.SavedDraft != nil {
+				t.Fatalf("code=%d response=%s, want %s", code, &stdout, wantCode)
 			}
 			for i, path := range paths {
 				after, err := os.ReadFile(path)
@@ -124,7 +132,7 @@ func TestDraftReconcileHistoricalSaveClaims(t *testing.T) {
 					t.Fatalf("retained state changed %s: %v", path, err)
 				}
 			}
-			if test.wantCode == "draft_save_outcome_unknown" {
+			if wantCode == "draft_save_outcome_unknown" {
 				guidance := response.Error.Guidance
 				if guidance == nil || guidance.ReplayAllowed || guidance.Recovery.Command != "drafts.reconcile" || !slices.Equal(guidance.Recovery.Args, []string{"--ref", draft.Ref, "--json"}) {
 					t.Fatalf("guidance=%+v", guidance)

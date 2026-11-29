@@ -329,11 +329,11 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 	root, fixture, run, refs, _ := linuxMutationFixture(t)
 	account := linuxFixtureAccountRef(t, refs[1])
 	fixture.mu.Lock()
-	before := fixture.requests
+	before := fixture.connections
 	fixture.mu.Unlock()
 	local := offlineLinuxJSON(t, root, filepath.Join(root, "mirror-ca.pem"), 0, true, "doctor", "--account", account, "--diagnostics")
 	fixture.mu.Lock()
-	afterLocal := fixture.requests
+	afterLocal := fixture.connections
 	fixture.mu.Unlock()
 	if before != afterLocal || !local.OK || len(local.Data.Timings) != 1 ||
 		!hasLinuxDoctorCheck(local, "mirror", "pass") || !hasLinuxDoctorCheck(local, "tls_trust", "pass") {
@@ -341,7 +341,7 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 	}
 	live := run(0, nil, "doctor", "--account", account, "--live", "--diagnostics")
 	fixture.mu.Lock()
-	afterLive := fixture.requests
+	afterLive := fixture.connections
 	fixture.mu.Unlock()
 	id, err := mailref.DecodeAccount(account)
 	if err != nil {
@@ -411,8 +411,8 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 	}
 	fixture.mu.Lock()
 	defer fixture.mu.Unlock()
-	if fixture.requests != afterLive {
-		t.Fatal("a local doctor or missing unlock key reached the configured provider")
+	if fixture.connections != afterLive {
+		t.Fatalf("a local doctor or missing unlock key reached the configured provider: %d -> %d connections", afterLive, fixture.connections)
 	}
 }
 
@@ -487,7 +487,9 @@ func startLinuxFixtureWatchProcess(t *testing.T, process *exec.Cmd, cancel conte
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-watch.done
+		if err := <-watch.done; err != nil {
+			t.Logf("watch fixture ended during cleanup: %v", err)
+		}
 	})
 	return watch
 }

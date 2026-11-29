@@ -69,8 +69,15 @@ func TestCatalogCursorDocumentationMatchesRuntimeContract(t *testing.T) {
 
 func TestHistoricalSaveRecoveryDocumentationMatchesRemovedCommand(t *testing.T) {
 	manifest := mustCapabilities(t)
-	if len(manifest.Commands) != 40 || manifest.DraftSavePolicy.SafeRecoveryCommand != "mailcli drafts reconcile --ref <DRAFT_REF> --json" {
-		t.Fatalf("published inventory=%d policy=%+v", len(manifest.Commands), manifest.DraftSavePolicy)
+	if len(manifest.Commands) != len(expectedCapabilityCommandIDs()) {
+		t.Fatalf("published inventory=%d", len(manifest.Commands))
+	}
+	if runtime.GOOS == "linux" {
+		if manifest.DraftSavePolicy != nil {
+			t.Fatalf("Linux publishes a native Mail.app save policy: %+v", manifest.DraftSavePolicy)
+		}
+	} else if manifest.DraftSavePolicy == nil || manifest.DraftSavePolicy.SafeRecoveryCommand != "mailcli drafts reconcile --ref <DRAFT_REF> --json" {
+		t.Fatalf("historical draft save policy = %+v", manifest.DraftSavePolicy)
 	}
 	for _, command := range manifest.Commands {
 		if command.ID == "drafts.save" {

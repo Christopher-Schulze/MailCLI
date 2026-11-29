@@ -5,11 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
+	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
 )
 
 type catalogPagingGateway struct {
@@ -83,6 +88,43 @@ func newCatalogPagingGateway(count int) *catalogPagingGateway {
 	return gateway
 }
 
+func seedLinuxPagingAccounts(t *testing.T, count int) (*accounts.Store, []accounts.Account) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	paths, err := statepaths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := accounts.NewStore(paths)
+	profiles := make([]accounts.Account, 0, count)
+	for index := range count {
+		address := fmt.Sprintf("catalog-%03d@example.com", index)
+		profile, err := store.Upsert(t.Context(), accounts.Account{
+			ID: fmt.Sprintf("AAAAAAAA-BBBB-4CCC-8DDD-%012X", index+1), DisplayName: "same display name", Enabled: true,
+			PrimarySender: address, SenderAliases: []string{address},
+			IMAP: &accounts.Endpoint{Host: "imap.example.com", Port: 993, TLSMode: accounts.TLSImplicit,
+				Username: address, AuthMethod: accounts.AuthPassword, CredentialID: fmt.Sprintf("credential-%03d", index)},
+		}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profiles = append(profiles, profile)
+	}
+	return store, profiles
+}
+
+func linuxPagingAccountRef(t *testing.T, profile accounts.Account) string {
+	t.Helper()
+	ref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ref
+}
+
 func runListJSON(t *testing.T, service *mail.Service, args []string) (envelope, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -111,24 +153,46 @@ func responsePage(t *testing.T, response envelope) catalogPageMetadata {
 
 func TestCatalogListsPageStableIdentitiesAboveTwoHundred(t *testing.T) {
 	t.Run("accounts", func(t *testing.T) {
-		gateway := newCatalogPagingGateway(205)
-		gateway.accounts[204].State = "degraded"
-		service := mail.NewService(gateway)
-		first, code := runListJSON(t, service, []string{"accounts", "list", "--limit", "200", "--json"})
-		if code != 0 || first.Data.Accounts == nil || len(*first.Data.Accounts) != 200 {
+		linux := runtime.GOOS == "linux"
+		pageLimit := 200
+		var gateway *catalogPagingGateway
+		var service *mail.Service
+		var store *accounts.Store
+		var profiles []accounts.Account
+		if linux {
+			// The native catalog accepts up to 128 profiles.
+			pageLimit = 100
+			store, profiles = seedLinuxPagingAccounts(t, pageLimit+5)
+			service = mail.NewService(nil)
+		} else {
+			gateway = newCatalogPagingGateway(pageLimit + 5)
+			gateway.accounts[pageLimit+4].State = "degraded"
+			service = mail.NewService(gateway)
+		}
+		first, code := runListJSON(t, service, []string{"accounts", "list", "--limit", strconv.Itoa(pageLimit), "--json"})
+		if code != 0 || first.Data.Accounts == nil || len(*first.Data.Accounts) != pageLimit {
 			t.Fatalf("first account page: code=%d response=%+v", code, first.Data)
 		}
-		if first.Data.Complete == nil || *first.Data.Complete {
+		if first.Data.Complete == nil || *first.Data.Complete != linux {
 			t.Fatal("account completeness was calculated from the page instead of the full catalog")
 		}
 		cursor := responsePage(t, first).NextCursor
 		if cursor == "" || (*first.Data.Accounts)[0].Name != "same display name" {
 			t.Fatalf("account cursor or duplicate display fixture is missing: %q", cursor)
 		}
-		gateway.accounts[0].Name = "mutable account metadata"
+		secondRef := "account-200"
+		if linux {
+			profiles[0].DisplayName = "mutable account metadata"
+			if _, err := store.Upsert(t.Context(), profiles[0], profiles[0].Revision); err != nil {
+				t.Fatal(err)
+			}
+			secondRef = linuxPagingAccountRef(t, profiles[pageLimit])
+		} else {
+			gateway.accounts[0].Name = "mutable account metadata"
+		}
 		second, code := runListJSON(t, service, []string{"accounts", "list", "--limit", "5", "--cursor", cursor, "--json"})
 		if code != 0 || second.Data.Accounts == nil || len(*second.Data.Accounts) != 5 ||
-			(*second.Data.Accounts)[0].Ref != "account-200" || responsePage(t, second).NextCursor != "" {
+			(*second.Data.Accounts)[0].Ref != secondRef || responsePage(t, second).NextCursor != "" {
 			t.Fatalf("second account page: code=%d response=%+v", code, second.Data)
 		}
 	})
@@ -176,11 +240,17 @@ func TestCatalogListsPageStableIdentitiesAboveTwoHundred(t *testing.T) {
 
 func TestCatalogCursorBindsCommand(t *testing.T) {
 	service := mail.NewService(newCatalogPagingGateway(205))
+	if runtime.GOOS == "linux" {
+		seedLinuxPagingAccounts(t, 2)
+	}
 	first, code := runListJSON(t, service, []string{"accounts", "list", "--limit", "1", "--json"})
 	if code != 0 {
 		t.Fatalf("first page failed: %+v", first.Error)
 	}
 	cursor := responsePage(t, first).NextCursor
+	if cursor == "" {
+		t.Fatal("first account page omitted the cursor")
+	}
 	response, code := runListJSON(t, service, []string{"mailboxes", "list", "--cursor", cursor, "--json"})
 	if code != 2 || response.Error == nil || response.Error.Code != "invalid_cursor" {
 		t.Fatalf("account cursor was accepted by mailboxes.list: code=%d error=%+v", code, response.Error)
@@ -190,13 +260,34 @@ func TestCatalogCursorBindsCommand(t *testing.T) {
 func TestCatalogCursorRejectsChangedIdentityOrder(t *testing.T) {
 	gateway := newCatalogPagingGateway(205)
 	service := mail.NewService(gateway)
-	first, code := runListJSON(t, service, []string{"accounts", "list", "--limit", "200", "--json"})
+	limit := "200"
+	var store *accounts.Store
+	var profiles []accounts.Account
+	if runtime.GOOS == "linux" {
+		limit = "1"
+		store, profiles = seedLinuxPagingAccounts(t, 3)
+	}
+	first, code := runListJSON(t, service, []string{"accounts", "list", "--limit", limit, "--json"})
 	if code != 0 {
 		t.Fatalf("first page failed: %+v", first.Error)
 	}
 	cursor := responsePage(t, first).NextCursor
-	gateway.accounts[0], gateway.accounts[1] = gateway.accounts[1], gateway.accounts[0]
-	changed, code := runListJSON(t, service, []string{"accounts", "list", "--limit", "200", "--cursor", cursor, "--json"})
+	if cursor == "" {
+		t.Fatal("first account page omitted the cursor")
+	}
+	if store != nil {
+		profile := profiles[0]
+		if err := store.Remove(t.Context(), profile.ID, profile.Revision); err != nil {
+			t.Fatal(err)
+		}
+		profile.Revision = 0
+		if _, err := store.Upsert(t.Context(), profile, 0); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		gateway.accounts[0], gateway.accounts[1] = gateway.accounts[1], gateway.accounts[0]
+	}
+	changed, code := runListJSON(t, service, []string{"accounts", "list", "--limit", limit, "--cursor", cursor, "--json"})
 	if code != 2 || changed.Error == nil || changed.Error.Code != "invalid_cursor" {
 		t.Fatalf("changed identity order was accepted: code=%d response=%+v", code, changed)
 	}
@@ -329,11 +420,19 @@ func TestListOutputOverflowReturnsNoRowsOrContinuation(t *testing.T) {
 func TestListOverflowRecoveryCanRetrySameIncomingCursor(t *testing.T) {
 	gateway := newCatalogPagingGateway(205)
 	service := mail.NewService(gateway)
+	wantRef := "account-001"
+	if runtime.GOOS == "linux" {
+		_, profiles := seedLinuxPagingAccounts(t, 3)
+		wantRef = linuxPagingAccountRef(t, profiles[1])
+	}
 	first, code := runListJSON(t, service, []string{"accounts", "list", "--limit", "1", "--json"})
 	if code != 0 {
 		t.Fatalf("first page failed: %+v", first.Error)
 	}
 	cursor := responsePage(t, first).NextCursor
+	if cursor == "" {
+		t.Fatal("first account page omitted the cursor")
+	}
 	args := []string{"accounts", "list", "--limit", "1", "--cursor", cursor, "--max-bytes", "1", "--json"}
 	tooLarge, code := runListJSON(t, service, args)
 	if code != 1 || tooLarge.Error == nil || tooLarge.Error.Code != "output_too_large" || tooLarge.Data.Page != nil {
@@ -345,7 +444,7 @@ func TestListOverflowRecoveryCanRetrySameIncomingCursor(t *testing.T) {
 	args[len(args)-2] = strconv.FormatInt(*tooLarge.Data.RequiredBytes, 10)
 	retried, code := runListJSON(t, service, args)
 	if code != 0 || retried.Data.Accounts == nil || len(*retried.Data.Accounts) != 1 ||
-		(*retried.Data.Accounts)[0].Ref != "account-001" || responsePage(t, retried).NextCursor == "" {
+		(*retried.Data.Accounts)[0].Ref != wantRef || responsePage(t, retried).NextCursor == "" {
 		t.Fatalf("same-cursor exact-budget retry failed: code=%d response=%+v", code, retried.Data)
 	}
 }

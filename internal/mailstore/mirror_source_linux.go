@@ -18,10 +18,10 @@ import (
 const LinuxMirrorMaximumSource = int64(1 << 30)
 
 var (
-	ErrLinuxMirrorSourceLimit    = errors.New("Linux mail source exceeds the size limit")
-	ErrLinuxMirrorSourceQuota    = errors.New("Linux mail account has reached its raw source budget")
-	ErrLinuxMirrorSourceMissing  = errors.New("Linux mail source is unavailable")
-	ErrLinuxMirrorSourceCorrupt  = errors.New("Linux mail source failed verification")
+	ErrLinuxMirrorSourceLimit    = errors.New("the Linux mail source exceeds the size limit")
+	ErrLinuxMirrorSourceQuota    = errors.New("the Linux mail account has reached its raw source budget")
+	ErrLinuxMirrorSourceMissing  = errors.New("the Linux mail source is unavailable")
+	ErrLinuxMirrorSourceCorrupt  = errors.New("the Linux mail source failed verification")
 	ErrLinuxMirrorSourceConflict = errors.New("different source bytes are already committed for this Linux mail membership")
 )
 

@@ -227,9 +227,10 @@ func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome lin
 	if result.Readiness != nil {
 		writeFormat(stdout, "IMAP: %s\nSMTP: %s\n", result.Readiness.IMAP.State, result.Readiness.SMTP.State)
 	}
-	if result.InitialSync == "pending" {
+	switch result.InitialSync {
+	case "pending":
 		writeLine(stdout, "Initial sync pending.")
-	} else if result.InitialSync == "previewed" {
+	case "previewed":
 		writeLine(stdout, "Recent inbox headers are available. Run sync to continue.")
 	}
 	return 0

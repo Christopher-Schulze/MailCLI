@@ -49,7 +49,7 @@ func openBlobDirectory(parent *os.File, name string, create bool) (*os.File, err
 
 func validBlobNamespace(namespace string) bool {
 	return len(namespace) == 36 && !strings.ContainsFunc(namespace, func(value rune) bool {
-		return value != '-' && !(value >= '0' && value <= '9') && !(value >= 'A' && value <= 'F')
+		return value != '-' && (value < '0' || value > '9') && (value < 'A' || value > 'F')
 	})
 }
 

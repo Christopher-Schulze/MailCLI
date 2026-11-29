@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,56 @@ import (
 
 	"mailcli/internal/mail"
 )
+
+func TestMessagesNewRejectsALimitOutsideTheRange(t *testing.T) {
+	for _, limit := range []string{"0", "-1", "51"} {
+		var stdout, stderr bytes.Buffer
+		args := []string{"messages", "new", "--limit", limit, "--require-complete", "--json"}
+		code := Run(context.Background(), nil, args, &stdout, &stderr)
+		if code != 2 || !strings.Contains(stdout.String(), `"ok":false`) {
+			t.Errorf("--limit %s: exit code = %d, output = %q", limit, code, stdout.String())
+		}
+	}
+}
+
+func TestMessagesNewPublishesStrictFlagAndWindowEvidence(t *testing.T) {
+	var help, stderr bytes.Buffer
+	code := Run(context.Background(), nil, []string{"messages", "new", "--help"}, &help, &stderr)
+	if code != 0 || stderr.Len() != 0 || !strings.Contains(help.String(), "--require-complete") || !strings.Contains(help.String(), "exit 3") {
+		t.Fatalf("help=%q stderr=%q exit=%d", help.String(), stderr.String(), code)
+	}
+	code, _, response := captureCapabilitiesJSON(t, "--for", "messages.new", "--schemas", "--outputs", "--json")
+	manifest := response.Data.Capabilities
+	if code != 0 || manifest == nil || len(manifest.Commands) != 1 {
+		t.Fatalf("scoped discovery=%+v exit=%d", response, code)
+	}
+	var schema struct {
+		Flags []outputParameter `json:"flags"`
+	}
+	if err := json.Unmarshal(manifest.Commands[0].Schema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, flag := range schema.Flags {
+		if flag.Name == "--require-complete" {
+			found = flag.ValueType == "boolean" && !flag.TakesValue && strings.Contains(flag.Description, "exit 3")
+		}
+	}
+	if !found {
+		t.Fatal("canonical strict flag is absent or wrong")
+	}
+	for name, kind := range map[string]string{"scanned_messages": "integer", "window_limited": "boolean"} {
+		found := false
+		for _, field := range manifest.OutputDefinitions["new_mailbox"].Fields {
+			if field.Name == name {
+				found = field.Type == kind && field.AlwaysPresent && !field.Nullable
+			}
+		}
+		if !found {
+			t.Fatalf("missing always-present typed output field %s", name)
+		}
+	}
+}
 
 func TestPublishedCommandSchemasAreComplete(t *testing.T) {
 	for _, contract := range commandContracts {
@@ -172,7 +223,7 @@ func projectionSchemaMetadata(t *testing.T, id string, source json.RawMessage) [
 		switch {
 		case id == "send.setup":
 			linuxEnabled = runtime.GOOS == "linux"
-		case id == "sync", id == "messages.new", id == "doctor", linuxReadCommand(id), linuxMailboxMutation(id), linuxDraftSendCommand(id):
+		case id == "accounts.setup", id == "sync", id == "messages.new", id == "doctor", linuxReadCommand(id), linuxMailboxMutation(id), linuxDraftSendCommand(id):
 			linuxEnabled = linuxMirrorAvailable
 		default:
 			t.Fatalf("%s has undeclared Linux schema flags", id)
@@ -634,8 +685,12 @@ func TestCapabilitiesScopeKeepsCommandContractMetadata(t *testing.T) {
 	if manifest.Scope != "messages.search" || len(manifest.Commands) != 1 {
 		t.Fatalf("scope = %+v, commands = %d", manifest.Scope, len(manifest.Commands))
 	}
-	if !reflect.DeepEqual(manifest.Commands[0], full.Commands[10]) {
-		t.Fatalf("scoped command = %+v, full command = %+v", manifest.Commands[0], full.Commands[10])
+	index := slices.IndexFunc(full.Commands, func(command commandCapability) bool { return command.ID == "messages.search" })
+	if index < 0 {
+		t.Fatal("full contract omits messages.search")
+	}
+	if !reflect.DeepEqual(manifest.Commands[0], full.Commands[index]) {
+		t.Fatalf("scoped command = %+v, full command = %+v", manifest.Commands[0], full.Commands[index])
 	}
 
 	stdout.Reset()
@@ -935,8 +990,12 @@ func TestSchemaDescribesRepeatableDraftFlags(t *testing.T) {
 
 func TestReferenceRouteSchemasPublishCanonicalFlagAndOperand(t *testing.T) {
 	commands := referenceRouteIDs()
-	if len(commands) != 23 {
-		t.Fatalf("reference route inventory has %d commands, want 23", len(commands))
+	want := 23
+	if runtime.GOOS == "linux" {
+		want = 21
+	}
+	if len(commands) != want {
+		t.Fatalf("reference route inventory has %d commands, want %d", len(commands), want)
 	}
 	for _, command := range commands {
 		t.Run(command, func(t *testing.T) {

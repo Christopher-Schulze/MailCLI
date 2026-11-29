@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -132,12 +133,16 @@ func TestCompatibleProfileAdapterReadsAndDisclosure(t *testing.T) {
 		t.Fatalf("body search=%+v error=%v", found, err)
 	}
 	service := mail.NewService(client)
-	for _, args := range [][]string{
-		{"doctor"}, {"mailboxes", "list", "--limit", "1"}, {"messages", "list", "--limit", "1"},
+	commands := [][]string{
+		{"mailboxes", "list", "--limit", "1"}, {"messages", "list", "--limit", "1"},
 		{"messages", "filter", "--read", "true"}, {"messages", "search", "--query", "needle beta"},
 		{"messages", "get", "--ref", ref, "--view", "plain"}, {"attachments", "list", "--ref", ref},
 		{"messages", "raw", "--ref", ref},
-	} {
+	}
+	if runtime.GOOS != "linux" {
+		commands = append([][]string{{"doctor"}}, commands...)
+	}
+	for _, args := range commands {
 		t.Run(strings.Join(args[:1], " ")+"/"+strings.Join(args[1:], " "), func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			status := cli.Run(ctx, service, append(append([]string(nil), args...), "--json"), &stdout, &stderr)

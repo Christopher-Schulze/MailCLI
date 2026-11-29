@@ -262,7 +262,9 @@ func publishLinuxOAuthAccount(ctx context.Context, paths statepaths.Paths, backe
 	}
 	readiness.ObservedAt = time.Now().UTC()
 	profile.Readiness = &readiness
-	if !(imap && readiness.IMAP.State == accounts.LegReady || smtp && readiness.SMTP.State == accounts.LegReady) {
+	imapReady := imap && readiness.IMAP.State == accounts.LegReady
+	smtpReady := smtp && readiness.SMTP.State == accounts.LegReady
+	if !imapReady && !smtpReady {
 		return linuxSetupOutcome{profile: profile}, &commandError{code: "account_probe_failed", message: "neither selected protocol accepted OAuth authentication over verified TLS"}
 	}
 	slot, err := credentials.SlotFor(profile, credentialProtocol)

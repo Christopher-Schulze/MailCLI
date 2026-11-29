@@ -252,7 +252,7 @@ func filterMirrorSearchHeaders(raw []byte, partial bool, sender, recipient, subj
 			return -1
 		}
 		address, err := stdmail.ParseAddress(headers.From)
-		if err != nil || !(strings.Contains(foldSearchText(address.Name), sender) || strings.Contains(foldSearchText(address.Address), sender)) {
+		if err != nil || (!strings.Contains(foldSearchText(address.Name), sender) && !strings.Contains(foldSearchText(address.Address), sender)) {
 			if partial {
 				return -1
 			}

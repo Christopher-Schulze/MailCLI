@@ -520,6 +520,9 @@ func TestFileAccessGateRevalidatesPathAfterMailPIDLookup(t *testing.T) {
 
 func TestFileAccessGateRefusesStateMutationAfterParentReplacement(t *testing.T) {
 	root := testAccessGateRoot(t)
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatalf("secure fixture parent: %v", err)
+	}
 	directory := filepath.Join(root, "MailCLI")
 	path := filepath.Join(directory, "mail.lock")
 	gate := &fileAccessGate{path: path, mailPID: func(context.Context) (int, error) { return 42, nil }}

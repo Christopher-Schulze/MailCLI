@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -142,11 +143,13 @@ func TestReferenceConflictsFailBeforeEveryRouteDispatch(t *testing.T) {
 }
 
 func referenceRouteIDs() []string {
-	return []string{
+	routes := []string{
 		"messages.get", "messages.raw", "messages.state", "messages.thread", "messages.mark", "messages.move", "messages.copy", "messages.delete", "messages.reply", "messages.forward",
 		"attachments.list", "attachments.save",
 		"drafts.open", "drafts.adopt", "drafts.inspect", "drafts.update", "drafts.send", "drafts.discard", "drafts.reconcile", "drafts.handoff", "drafts.preview", "drafts.edit", "drafts.handoff-reconcile",
 	}
+	published := expectedCapabilityCommandIDs()
+	return slices.DeleteFunc(routes, func(id string) bool { return !slices.Contains(published, id) })
 }
 
 func parseReferenceTestArguments(args []string) (int, string, bool, string, string) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -72,7 +73,7 @@ func TestUnavailableStoreReadRecovery(t *testing.T) {
 				t.Fatalf("expected a refused store, got %+v", client)
 			}
 			service := mail.NewService(client)
-			for _, command := range []struct {
+			commands := []struct {
 				args        []string
 				unavailable string
 			}{
@@ -83,7 +84,12 @@ func TestUnavailableStoreReadRecovery(t *testing.T) {
 				{[]string{"messages", "list", "--mailbox", "inbox", "--limit", "1"}, "safe_message_listing_unavailable"},
 				{[]string{"messages", "search", "--query", "recovery-probe", "--limit", "1"}, "safe_search_unavailable"},
 				{[]string{"messages", "filter", "--read", "false", "--limit", "1"}, "safe_search_unavailable"},
-			} {
+			}
+			// Linux doctor reads its native mirror.
+			if runtime.GOOS == "linux" {
+				commands = commands[1:]
+			}
+			for _, command := range commands {
 				t.Run(strings.Join(command.args, " "), func(t *testing.T) {
 					var stdout, stderr bytes.Buffer
 					args := append(append([]string(nil), command.args...), "--json")

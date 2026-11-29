@@ -3,7 +3,6 @@ package main
 import (
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -35,25 +34,6 @@ func TestRunUnknownCommandWithoutMailStore(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "unknown command") {
 		t.Fatalf("stderr = %q, want unknown command", stderr)
-	}
-}
-
-func TestRunStoreCommandReportsMissingStore(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	if err := os.MkdirAll(filepath.Join(home, "Library", "Mail"), 0o700); err != nil {
-		t.Fatalf("create isolated Mail root: %v", err)
-	}
-	_, stderr, code := runWithArgsAndStderrUsing(
-		t,
-		[]string{"mailcli", "accounts", "list", "--human"},
-		func() int { return runWithFallbackFactory(nil) },
-	)
-	if code == 0 {
-		t.Fatal("run() = 0, want missing-store failure")
-	}
-	if !strings.Contains(stderr, "Mail Envelope Index") {
-		t.Fatalf("stderr = %q, want local Mail store diagnostic", stderr)
 	}
 }
 

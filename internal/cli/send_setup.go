@@ -84,27 +84,6 @@ func runSendWithBindingsContext(
 	return runCommandFamily(ctx, nil, "send", args, stdout, stderr, handler)
 }
 
-func runSendSetupCommand(
-	ctx context.Context,
-	service *mail.Service,
-	args []string,
-	stdout io.Writer,
-	stderr io.Writer,
-) int {
-	var invalidateCredentials func(string)
-	var bindings mail.AccountBindingStore
-	listAccounts := sendSetupAccounts
-	if service != nil {
-		invalidateCredentials = service.InvalidateCredentials
-		bindings = service.AccountBindingStore()
-		listAccounts = service.ListAccounts
-	}
-	if bindings == nil {
-		bindings = sendSetupBindings()
-	}
-	return runSendSetup(ctx, args, stdout, stderr, invalidateCredentials, bindings, listAccounts)
-}
-
 type sendSetupOptions struct {
 	from, accountRef, credentialAccount, smtpHost, imapHost *string
 	smtpPort, imapPort                                      *int

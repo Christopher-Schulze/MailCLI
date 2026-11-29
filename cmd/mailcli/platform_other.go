@@ -12,3 +12,7 @@ func run() int {
 		return mailapp.NewClient()
 	})
 }
+
+func runWithFallbackFactory(newFallback func() mail.FallbackGateway) int {
+	return runWithFactories(newFallback, newInvocationTransport)
+}

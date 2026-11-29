@@ -26,6 +26,8 @@ import (
 	"unsafe"
 )
 
+const serviceName = "mailcli-smtp"
+
 type osStore struct{}
 
 func newOSStore() store { return osStore{} }

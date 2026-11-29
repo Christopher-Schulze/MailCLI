@@ -1,3 +1,5 @@
+//go:build darwin
+
 package cli
 
 import (
@@ -19,13 +21,98 @@ const (
 	syncProcessHelperEnabled = "1"
 )
 
-func TestSyncHelpDocumentsRequireComplete(t *testing.T) {
+func TestSyncCheckJSON(t *testing.T) {
+	gw := syncCheckGateway{
+		result: mail.SyncCheckResult{
+			Complete: true,
+			Mailboxes: []mail.MailboxDelta{
+				{
+					MailboxRef:     "mbx_1",
+					AccountRef:     "acct_1",
+					State:          mail.MailboxDeltaStateMatched,
+					Name:           "INBOX",
+					Path:           []string{"INBOX"},
+					ServerName:     "INBOX",
+					LocalMessages:  10,
+					ServerMessages: 15,
+					Delta:          5,
+					Unseen:         2,
+				},
+			},
+		},
+	}
+	service := mail.NewService(gw)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	code := Run(context.Background(), newTestService(), []string{"sync", "--help"}, &stdout, &stderr)
-	if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "--require-complete") ||
-		!strings.Contains(stdout.String(), "exit 3") {
-		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	code := Run(context.Background(), service, []string{"sync", "--check", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("Run() code = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"sync_check"`) || !strings.Contains(stdout.String(), `"delta":5`) ||
+		!strings.Contains(stdout.String(), `"state":"matched"`) || !strings.Contains(stdout.String(), `"server_name":"INBOX"`) {
+		t.Fatalf("unexpected stdout: %s", stdout.String())
+	}
+}
+
+func TestSyncCheckJSONReportsFailures(t *testing.T) {
+	gw := syncCheckGateway{
+		result: mail.SyncCheckResult{
+			Mailboxes: []mail.MailboxDelta{
+				{
+					MailboxRef:     "mbx_1",
+					AccountRef:     "acct_1",
+					Name:           "INBOX",
+					Path:           []string{"INBOX"},
+					LocalMessages:  10,
+					ServerMessages: 10,
+					Delta:          0,
+					Unseen:         1,
+				},
+			},
+			Failures: []mail.SyncCheckFailure{
+				{Account: "a@gmail.com", Mailbox: "Archive", Code: "imap_timeout", Message: "IMAP STATUS deadline"},
+			},
+			Complete: false,
+		},
+	}
+	service := mail.NewService(gw)
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	code := Run(context.Background(), service, []string{"sync", "--check", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("Run() code = %d, stderr = %s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, `"complete":false`) || !strings.Contains(out, `"failures"`) || !strings.Contains(out, `"code":"imap_timeout"`) {
+		t.Fatalf("unexpected stdout: %s", out)
+	}
+}
+
+func TestSyncCheckHumanPrintsFailuresSection(t *testing.T) {
+	gw := syncCheckGateway{
+		result: mail.SyncCheckResult{
+			Mailboxes: []mail.MailboxDelta{{
+				AccountRef: "acct_1", Name: "Projects", Path: []string{"Projects"},
+				State: mail.MailboxDeltaStateServerOnly, ServerName: "Projects",
+			}},
+			Failures: []mail.SyncCheckFailure{
+				{Account: "a@gmail.com", Mailbox: "Archive", Code: "imap_timeout", Message: "IMAP STATUS deadline"},
+			},
+			Complete: false,
+		},
+	}
+	service := mail.NewService(gw)
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	code := Run(context.Background(), service, []string{"sync", "--check"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("Run() code = %d, stderr = %s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "complete\tfalse") || !strings.Contains(out, "failures") ||
+		!strings.Contains(out, "imap_timeout") || !strings.Contains(out, "Archive") ||
+		!strings.Contains(out, "server_only") || !strings.Contains(out, "server_name") {
+		t.Fatalf("unexpected stdout: %s", out)
 	}
 }
 

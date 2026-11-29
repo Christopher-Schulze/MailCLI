@@ -2,10 +2,15 @@
 set -euo pipefail
 
 MAILCLI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-if [[ "$#" == 0 ]]; then
-  exec bash "${MAILCLI_ROOT}/scripts/utils/run-linux-test-fixture.sh" platform bash "${BASH_SOURCE[0]}" --fixture-worker
+if [[ "${1:-}" != --fixture-worker ]]; then
+  if [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --contracts && "$1" != --full ) ]]; then
+    printf 'Usage: %s [--contracts|--full]\n' "${BASH_SOURCE[0]}" >&2
+    exit 2
+  fi
+  exec bash "${MAILCLI_ROOT}/scripts/utils/run-linux-test-fixture.sh" platform bash "${BASH_SOURCE[0]}" --fixture-worker "$@"
 fi
-[[ "$#" == 1 && "$1" == --fixture-worker && -n "${MAILCLI_TEST_FIXTURE_ROOT:-}" && "${MAILCLI_TEST_FIXTURE_ROOT}" == "${TMPDIR:-}" ]]
+[[ -n "${MAILCLI_TEST_FIXTURE_ROOT:-}" && "${MAILCLI_TEST_FIXTURE_ROOT}" == "${TMPDIR:-}" ]]
+shift
 
 cd "${MAILCLI_ROOT}"
 source "${MAILCLI_ROOT}/scripts/utils/check-go-toolchain.sh"
@@ -13,18 +18,50 @@ check_go_toolchain "${MAILCLI_ROOT}"
 unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
 GOARCH="$(go env GOHOSTARCH)"
 export CGO_ENABLED=0 GOOS=linux GOARCH
-
-go build -mod=readonly ./...
-go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials ./internal/mailoauth
-go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
-go test -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
-go test -mod=readonly -count=1 ./internal/transport/imapclient -run '^TestMirrorIMAP'
 TEST_ROOT="$(mktemp -d "${TMPDIR:?fixture root is required}/platform.XXXXXXXX")"
+HOST_GO_ENV="$(go env GOENV)"
+TEST_RUNTIME="env XDG_CONFIG_HOME=${TEST_ROOT}/config XDG_DATA_HOME=${TEST_ROOT}/data XDG_STATE_HOME=${TEST_ROOT}/state"
+
+run_go_tests() {
+  # A test executable and any nested build use the host's Go settings.
+  GOENV="${HOST_GO_ENV}" go test -exec "${TEST_RUNTIME}" "$@"
+}
+
+run_contract_checks() {
+  local CONTRACTS='ErrorCatalog(IsPublishedWithOutputs|LeavesOnlyNamedResidueWithoutRecovery|RecoveryMatchesRuntime)'
+  CONTRACTS+='|PublishedCommandSchemasAreComplete|CanonicalCommandSchemasMatchRuntimePayload|PartialUpdateSchemaRejectionsMatchParser'
+  CONTRACTS+='|Linux(DiscoveryContract|CapabilityPlatformPolicy)|PlatformRecoveryAndWatchOutputContract'
+  CONTRACTS+='|CapabilitiesJSONContract|CapabilityDependenciesMatchAuditedInventory|ContractSHA256IdentifiesTheFullContract'
+  CONTRACTS+='|CapabilityOutputSchemaViewPreservesReachableContracts|ReferenceRouteSchemasPublishCanonicalFlagAndOperand'
+  CONTRACTS+='|SkillRouterMatchesCapabilityInventory|Manual(DocumentationStructure|CommandExamplesMatchPublishedSchemas)'
+  CGO_ENABLED=1 run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./internal/cli \
+    -run "^Test(${CONTRACTS})$"
+}
+
+case "${1:-}" in
+  --contracts) run_contract_checks; exit ;;
+  --full)
+    export CGO_ENABLED=1
+    run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./...
+    LINTER="$(command -v golangci-lint || true)"
+    [[ -n "${LINTER}" ]] || LINTER="$(go env GOPATH)/bin/golangci-lint"
+    "${LINTER}" run --modules-download-mode readonly --build-tags sqlite_fts5 ./...
+    GOFLAGS='-mod=readonly -tags=sqlite_fts5' scripts/utils/run-vulnerability-check.sh
+    exit
+    ;;
+esac
+go build -mod=readonly ./...
+go vet -mod=readonly ./...
+run_go_tests -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials ./internal/mailoauth
+run_go_tests -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
+run_go_tests -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
+run_go_tests -mod=readonly -count=1 ./internal/transport/imapclient -run '^TestMirrorIMAP'
+run_contract_checks
 MAILCLI_BUILD_OUTPUT="${TEST_ROOT}/mailcli" scripts/build/build.sh
 CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \
-  go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/mailstore -run '^TestLinuxMirror' -v
+  run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./internal/mailstore -run '^TestLinuxMirror' -v
 CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \
-  go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/cli -run '^TestLinux(Mirror|Discovery|RejectsUnavailable)'
+  run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./internal/cli -run '^TestLinux(Mirror|Discovery|RejectsUnavailable)'
 
 run_secret_service_fixture() {
   local FIXTURE_ROOT="${TEST_ROOT}/$1"

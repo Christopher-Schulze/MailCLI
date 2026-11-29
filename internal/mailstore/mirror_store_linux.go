@@ -22,13 +22,13 @@ import (
 
 var (
 	ErrLinuxMirrorSchema     = errors.New("unsupported Linux mail database schema")
-	ErrLinuxMirrorIdentity   = errors.New("Linux mail database does not match its private store identity")
-	ErrLinuxMirrorFilesystem = errors.New("Linux mail database requires a local filesystem with SQLite locking")
-	ErrLinuxMirrorReadOnly   = errors.New("Linux mail database is read-only")
-	ErrLinuxMirrorBusy       = errors.New("Linux mail database writer is busy")
-	ErrLinuxMirrorSpace      = errors.New("Linux mail store has insufficient disk space")
-	ErrLinuxMirrorPermission = errors.New("Linux mail store access was denied")
-	ErrLinuxMirrorIO         = errors.New("Linux mail store I/O failed")
+	ErrLinuxMirrorIdentity   = errors.New("the Linux mail database does not match its private store identity")
+	ErrLinuxMirrorFilesystem = errors.New("the Linux mail database requires a local filesystem with SQLite locking")
+	ErrLinuxMirrorReadOnly   = errors.New("the Linux mail database is read-only")
+	ErrLinuxMirrorBusy       = errors.New("the Linux mail database writer is busy")
+	ErrLinuxMirrorSpace      = errors.New("the Linux mail store has insufficient disk space")
+	ErrLinuxMirrorPermission = errors.New("access to the Linux mail store was denied")
+	ErrLinuxMirrorIO         = errors.New("the Linux mail store encountered an I/O failure")
 )
 
 const (

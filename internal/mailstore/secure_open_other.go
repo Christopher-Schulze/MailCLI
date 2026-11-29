@@ -81,7 +81,7 @@ func openPathWithoutSymlinks(
 	}
 	info, err := pinnedRoot.Lstat(relative)
 	if err != nil {
-		return nil, nil, fmt.Errorf("inspect Mail store path: %w", err)
+		return nil, nil, err
 	}
 	validType := info.Mode().IsRegular()
 	if directory {
@@ -123,7 +123,8 @@ func validatePinnedPathWithoutSymlinks(root *os.Root, relative string) error {
 		current = filepath.Join(current, component)
 		info, err := root.Lstat(current)
 		if err != nil {
-			return fmt.Errorf("inspect Mail store path component: %w", err)
+			// Keep the PathError so optional source lookups recognize a missing entry.
+			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return operationError("unsafe_message_source", "Mail store path contains a symlink")

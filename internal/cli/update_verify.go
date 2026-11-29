@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"debug/macho"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -67,25 +66,6 @@ func checksumForArchive(archiveName string, checksums string) ([]byte, error) {
 		return nil, fmt.Errorf("SHA256SUMS contains an invalid digest for %s", archiveName)
 	}
 	return decoded, nil
-}
-
-func verifyReleaseBinary(ctx context.Context, binaryPath string, expectedVersion string) error {
-	file, err := macho.Open(binaryPath)
-	if err != nil {
-		return fmt.Errorf("open Mach-O binary: %w", err)
-	}
-	cpu := file.Cpu
-	closeErr := file.Close()
-	if closeErr != nil {
-		return closeErr
-	}
-	if cpu != macho.CpuArm64 {
-		return fmt.Errorf("release binary architecture is %s, want arm64", cpu)
-	}
-	if output, err := exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--strict", binaryPath).CombinedOutput(); err != nil {
-		return fmt.Errorf("verify code signature: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return verifyBinaryVersion(ctx, binaryPath, expectedVersion)
 }
 
 func verifyInstalledBinary(ctx context.Context, binaryPath string, expectedVersion string) error {

@@ -30,6 +30,7 @@ import (
 )
 
 func TestLinuxAccountSetupPersistsIndependentReadinessAndOwnedCredentials(t *testing.T) {
+	manifest, outputs := fixtureOutputContracts(t)
 	for _, shared := range []bool{false, true} {
 		name := "split provider passwords"
 		if shared {
@@ -47,6 +48,12 @@ func TestLinuxAccountSetupPersistsIndependentReadinessAndOwnedCredentials(t *tes
 			caPath := filepath.Join(root, "test-ca.pem")
 			if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate().Raw}), 0o600); err != nil {
 				t.Fatal(err)
+			}
+			invoke := func(input []byte, secrets []string, args ...string) envelope {
+				t.Helper()
+				result, payload := captureLinuxFixtureProcess(t, "TestLinuxAccountCLIProcess", root, caPath, input, secrets, 0, 12*time.Second, nil, args...)
+				validateCommandFixture(t, payload, manifest, outputs)
+				return result
 			}
 			imapPort, imapPeer := linuxSetupMailPeer(t, cert.TLS.Certificates, 1, func(conn net.Conn) error {
 				return observeLinuxSetupIMAP(conn, imapPassword)
@@ -74,7 +81,7 @@ func TestLinuxAccountSetupPersistsIndependentReadinessAndOwnedCredentials(t *tes
 				args = append(args, "--imap-credential-fd", "4", "--smtp-credential-fd", "5")
 				protected = append(protected, smtpPassword)
 			}
-			created := runLinuxAccountFixtureCLI(t, root, caPath, input, protected, 0, args...)
+			created := invoke(input, protected, args...)
 			change := created.Data.AccountChange
 			wantSMTP := accounts.LegReady
 			if shared {
@@ -101,13 +108,13 @@ func TestLinuxAccountSetupPersistsIndependentReadinessAndOwnedCredentials(t *tes
 				observed.Linux.Readiness.SMTP.State != wantSMTP || !observed.Linux.Readiness.ObservedAt.Equal(change.Readiness.ObservedAt) {
 				t.Fatal("local account list lost the committed identity or readiness")
 			}
-			forgotten := runLinuxAccountFixtureCLI(t, root, caPath, nil, []string{private}, 0,
+			forgotten := invoke(nil, []string{private},
 				"send", "setup", "--from", document.PrimarySender, "--account", change.Ref, "--remove", "--unlock-fd", "3", "--json")
 			if forgotten.Data.SendSetup == nil || forgotten.Data.SendSetup.Action != "removed" || forgotten.Data.AccountChange.Revision != 2 {
 				t.Fatal("SMTP forget did not commit the expected account revision")
 			}
 			assertLinuxFixtureVault(t, root, change.Ref, private, public, imapPassword)
-			disabled := runLinuxAccountFixtureCLI(t, root, caPath, nil, []string{private}, 0,
+			disabled := invoke(nil, []string{private},
 				"accounts", "remove", "--account", change.Ref, "--expected-revision", "2", "--confirm", "--unlock-fd", "3", "--json")
 			if disabled.Data.AccountChange == nil || disabled.Data.AccountChange.State != "disabled" || disabled.Data.AccountChange.Revision != 3 {
 				t.Fatal("disable did not preserve the account identity and publish revision 3")
@@ -219,6 +226,13 @@ func runLinuxAccountFixtureCLIFor(t *testing.T, root, caPath string, input []byt
 func runLinuxFixtureProcess(t *testing.T, process, root, caPath string, input []byte, secrets []string, exit int,
 	timeout time.Duration, fault []string, args ...string) envelope {
 	t.Helper()
+	decoded, _ := captureLinuxFixtureProcess(t, process, root, caPath, input, secrets, exit, timeout, fault, args...)
+	return decoded
+}
+
+func captureLinuxFixtureProcess(t *testing.T, process, root, caPath string, input []byte, secrets []string, exit int,
+	timeout time.Duration, fault []string, args ...string) (envelope, []byte) {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -266,7 +280,7 @@ func runLinuxFixtureProcess(t *testing.T, process, root, caPath string, input []
 		if err == nil || ctx.Err() != nil || len(out) != 0 {
 			t.Fatalf("injected process loss did not terminate the CLI before output: %v", err)
 		}
-		return envelope{}
+		return envelope{}, nil
 	}
 	if child.ProcessState == nil || child.ProcessState.ExitCode() != exit {
 		t.Fatalf("CLI exit differs: %v; stdout=%s; stderr=%s", err, out, &diagnostics)
@@ -275,7 +289,7 @@ func runLinuxFixtureProcess(t *testing.T, process, root, caPath string, input []
 	if err := json.Unmarshal(out, &decoded); err != nil {
 		t.Fatalf("CLI did not emit one JSON envelope: %v", err)
 	}
-	return decoded
+	return decoded, out
 }
 
 func TestLinuxAccountCLIProcess(t *testing.T) {

@@ -62,6 +62,16 @@ func TestContractSHA256IdentifiesTheFullContract(t *testing.T) {
 	}
 	published.Data.Capabilities.Version = full.Version
 	published.Data.Capabilities.ContractSHA256 = ""
+	if full.Limits.selectedRefs != nil {
+		// The typed decoder does not retain which limits were present on the wire.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(publishedCapabilityLimits(t, output), &fields); err != nil {
+			t.Fatal(err)
+		}
+		for name := range fields {
+			published.Data.Capabilities.Limits.selectedRefs = append(published.Data.Capabilities.Limits.selectedRefs, name)
+		}
+	}
 	if digest, err := contractSHA256Of(published.Data.Capabilities); err != nil || digest != expected {
 		t.Fatalf("published --outputs contract does not reproduce the digest: %q, %v", digest, err)
 	}

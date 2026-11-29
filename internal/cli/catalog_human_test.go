@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -30,6 +31,16 @@ func TestHumanCatalogContinuation(t *testing.T) {
 			for _, count := range []int{0, 3} {
 				t.Run(fmt.Sprintf("%s/terminal=%t/count=%d", catalog.family, terminal, count), func(t *testing.T) {
 					service := mail.NewService(newCatalogPagingGateway(count))
+					refs := make([]string, count)
+					for row := range refs {
+						refs[row] = fmt.Sprintf("%s-%03d", catalog.prefix, row)
+					}
+					if runtime.GOOS == "linux" && catalog.family == "accounts" {
+						_, profiles := seedLinuxPagingAccounts(t, count)
+						for row, profile := range profiles {
+							refs[row] = linuxPagingAccountRef(t, profile)
+						}
+					}
 					var capture bytes.Buffer
 					var writer io.Writer = &capture
 					if terminal {
@@ -61,8 +72,7 @@ func TestHumanCatalogContinuation(t *testing.T) {
 						if terminal != strings.Contains(output, "REF") {
 							t.Fatalf("wrong output branch: %q", output)
 						}
-						for row := 0; row < count; row++ {
-							ref := fmt.Sprintf("%s-%03d", catalog.prefix, row)
+						for row, ref := range refs {
 							if strings.Contains(output, ref) != (row == index) {
 								t.Fatalf("wrong row on page %d: %q", index, output)
 							}
@@ -87,11 +97,17 @@ func TestHumanCatalogContinuation(t *testing.T) {
 
 func TestHumanCatalogRejectsInvalidPaging(t *testing.T) {
 	service := mail.NewService(newCatalogPagingGateway(3))
+	if runtime.GOOS == "linux" {
+		seedLinuxPagingAccounts(t, 3)
+	}
 	first, code := runListJSON(t, service, []string{"accounts", "list", "--limit", "1", "--json"})
 	if code != 0 {
 		t.Fatal("cannot obtain account cursor")
 	}
 	cursor := responsePage(t, first).NextCursor
+	if cursor == "" {
+		t.Fatal("first account page omitted the cursor")
+	}
 	for _, args := range [][]string{
 		{"accounts", "list", "--limit", "0"},
 		{"mailboxes", "list", "--limit", "201"},

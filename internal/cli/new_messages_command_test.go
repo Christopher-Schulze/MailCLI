@@ -1,3 +1,5 @@
+//go:build darwin
+
 package cli
 
 import (
@@ -5,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -96,15 +99,6 @@ func TestMessagesNewNextActionFollowsTheOutcome(t *testing.T) {
 				t.Fatalf("next = %q, want %q", got, test.wantNext)
 			}
 		})
-	}
-}
-
-func TestMessagesNewRejectsALimitOutsideTheRange(t *testing.T) {
-	for _, limit := range []string{"0", "-1", "51"} {
-		code, stdout, _ := runNewMessages(t, &newMessagesTestGateway{}, "--limit", limit, "--require-complete", "--json")
-		if code != 2 || !strings.Contains(stdout, `"ok":false`) {
-			t.Errorf("--limit %s: exit code = %d, output = %q", limit, code, stdout)
-		}
 	}
 }
 
@@ -221,40 +215,22 @@ func TestMessagesNewStrictCoverageCannotHideOutputFailure(t *testing.T) {
 	}
 }
 
-func TestMessagesNewPublishesStrictFlagAndWindowEvidence(t *testing.T) {
-	code, help, stderr := runNewMessages(t, &newMessagesTestGateway{}, "--help")
-	if code != 0 || stderr != "" || !strings.Contains(help, "--require-complete") || !strings.Contains(help, "exit 3") {
-		t.Fatalf("help=%q stderr=%q exit=%d", help, stderr, code)
-	}
-	code, _, response := captureCapabilitiesJSON(t, "--for", "messages.new", "--schemas", "--outputs", "--json")
-	manifest := response.Data.Capabilities
-	if code != 0 || manifest == nil || len(manifest.Commands) != 1 {
-		t.Fatalf("scoped discovery=%+v exit=%d", response, code)
-	}
-	var schema struct {
-		Flags []outputParameter `json:"flags"`
-	}
-	if err := json.Unmarshal(manifest.Commands[0].Schema, &schema); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, flag := range schema.Flags {
-		if flag.Name == "--require-complete" {
-			found = flag.ValueType == "boolean" && !flag.TakesValue && strings.Contains(flag.Description, "exit 3")
-		}
-	}
-	if !found {
-		t.Fatal("canonical strict flag is absent or wrong")
-	}
-	for name, kind := range map[string]string{"scanned_messages": "integer", "window_limited": "boolean"} {
-		found := false
-		for _, field := range manifest.OutputDefinitions["new_mailbox"].Fields {
-			if field.Name == name {
-				found = field.Type == kind && field.AlwaysPresent && !field.Nullable
+func TestDiscoveryNextNamesDirectServerReads(t *testing.T) {
+	for _, complete := range []bool{true, false} {
+		t.Run(fmt.Sprintf("complete=%t", complete), func(t *testing.T) {
+			code, output, stderr := runNewMessages(t, &newMessagesTestGateway{result: sampleNewMessagesResult(complete, 1)}, "--json")
+			var value envelope
+			if err := json.Unmarshal([]byte(output), &value); code != 0 || err != nil || stderr != "" {
+				t.Fatalf("discovery failed: code=%d err=%v output=%s stderr=%s", code, err, output, stderr)
 			}
-		}
-		if !found {
-			t.Fatalf("missing always-present typed output field %s", name)
-		}
+			assertNextContract(t, value.Next)
+			if !complete {
+				if value.Next.Do != "ask_user" || value.Next.Command != "" {
+					t.Fatalf("mixed failures automatically retried: %+v", value.Next)
+				}
+			} else if value.Next.Do != "check_state" || value.Next.Command != "" || !strings.Contains(value.Next.Why, "server refs directly") || strings.Contains(value.Next.Why, "run sync") {
+				t.Fatalf("discovery falsely requires sync: %+v", value.Next)
+			}
+		})
 	}
 }

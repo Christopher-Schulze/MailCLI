@@ -107,7 +107,7 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 		t.Fatal("the controlled mailbox did not synchronize")
 	}
 	fixture.mu.Lock()
-	requests := fixture.requests
+	connections := fixture.connections
 	fixture.mu.Unlock()
 
 	listing := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list")
@@ -261,7 +261,7 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 
 	fixture.mu.Lock()
 	defer fixture.mu.Unlock()
-	if fixture.requests != requests || fixture.boxes["INBOX"].messages[4].seen {
+	if fixture.connections != connections || fixture.boxes["INBOX"].messages[4].seen {
 		t.Fatal("offline activity contacted the IMAP peer or changed its source flags")
 	}
 }

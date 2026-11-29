@@ -1,18 +1,27 @@
+//go:build darwin
+
 package cli
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"mailcli/internal/mail"
 )
 
 type installerFixture struct {
@@ -750,5 +759,421 @@ func TestInstallerPreservesNonemptyManifestlessTransaction(t *testing.T) {
 	after, statErr := os.Stat(path)
 	if err != nil || statErr != nil || !os.SameFile(before, after) || string(content) != "keep this evidence" {
 		t.Fatalf("ambiguous transaction removed: %q, %v, %v", content, err, statErr)
+	}
+}
+
+func TestPerformUpdateInstallsVerifiedRelease(t *testing.T) {
+	archive := buildTestUpdateArchive(t, "1.0.5")
+	checksums := checksumFile("mailcli_1.0.5_darwin_arm64.tar.gz", archive)
+	server := newUpdateTestServer(t, "1.0.5", archive, checksums)
+	defer server.Close()
+	environment := updateTestEnvironment(t, server, "1.0.4")
+	createInstalledUpdateFixture(t, environment, "1.0.4", "old skill")
+
+	result, err := performUpdate(
+		context.Background(), environment, newUpdateReporter(io.Discard, false, false),
+	)
+	if err != nil || !result.Updated || result.LatestVersion != "1.0.5" {
+		t.Fatalf("performUpdate() = %+v, %v", result, err)
+	}
+	if err := verifyBinaryVersion(context.Background(), environment.executablePath, "1.0.5"); err != nil {
+		t.Fatal(err)
+	}
+	skill, err := os.ReadFile(filepath.Join(environment.homeDirectory, ".agents", "skills", "mailcli", "SKILL.md"))
+	if err != nil || string(skill) != "new skill\n" {
+		t.Fatalf("installed skill = %q, %v", skill, err)
+	}
+	if _, err := os.Stat(environment.executablePath + ".mailcli-backup"); !os.IsNotExist(err) {
+		t.Fatalf("binary backup remains after update: %v", err)
+	}
+}
+
+func TestPerformUpdateLockHoldMeasurement(t *testing.T) {
+	installer, err := os.ReadFile(filepath.Join("..", "..", "scripts", "release", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 32*1024*1024)
+	state := uint64(1)
+	for index := range payload {
+		state ^= state << 13
+		state ^= state >> 7
+		state ^= state << 17
+		payload[index] = byte(state)
+	}
+	root := "mailcli_1.0.5_darwin_arm64"
+	archive := buildUpdateArchive(t, map[string]updateArchiveFile{
+		root + "/bin/mailcli":                       {content: testUpdateBinary("1.0.5"), mode: 0o755},
+		root + "/skills/mailcli/SKILL.md":           {content: "new skill\n", mode: 0o600},
+		root + "/skills/mailcli/agents/openai.yaml": {content: "new agent\n", mode: 0o600},
+		root + "/install.sh":                        {content: string(installer), mode: 0o755},
+		root + "/README.md":                         {content: string(payload), mode: 0o600},
+	})
+	server := newUpdateTestServer(t, "1.0.5", archive, checksumFile(root+".tar.gz", archive))
+	defer server.Close()
+	durations := make([]time.Duration, 0, 3)
+	for attempt := range 3 {
+		environment := updateTestEnvironment(t, server, "1.0.4")
+		createInstalledUpdateFixture(t, environment, "1.0.4", "old skill")
+		intervals := recordUpdateLockIntervals(&environment)
+		result, err := performUpdate(context.Background(), environment, newUpdateReporter(io.Discard, false, false))
+		if err != nil || !result.Updated || len(intervals.starts) != 1 || len(intervals.ends) != 1 {
+			t.Fatalf("measured install %d = %+v, %v; intervals=%+v", attempt, result, err, intervals)
+		}
+		assertInstalledUpdatePayload(t, environment)
+		duration := intervals.ends[0].Sub(intervals.starts[0])
+		if duration <= 0 {
+			t.Fatalf("invalid installation lock interval: %s", duration)
+		}
+		durations = append(durations, duration)
+	}
+	sort.Slice(durations, func(left, right int) bool { return durations[left] < durations[right] })
+	t.Logf("archive_sha256=%x archive_bytes=%d lock_hold_samples=%v lock_hold_median=%s", sha256.Sum256(archive), len(archive), durations, durations[1])
+}
+
+func TestPerformUpdateDownloadsBeforeLockAndSerializesConcurrentUpdates(t *testing.T) {
+	fixture := newGatedUpdateFixture(t, "1.0.4", 2)
+	installCount := countUpdateInstalls(&fixture.environment)
+	lockIntervals := recordUpdateLockIntervals(&fixture.environment)
+	updateContext, cancelUpdates := context.WithCancel(context.Background())
+	defer cancelUpdates()
+	startedAt := time.Now()
+	attempts := startUpdateAttempts(updateContext, fixture.environment, 2)
+	networkStart := waitForArchiveStart(t, fixture.archiveStarted)
+	secondNetworkStart := waitForArchiveStart(t, fixture.archiveStarted)
+	if secondNetworkStart.Before(networkStart) {
+		networkStart = secondNetworkStart
+	}
+	assertInstallerLockAvailable(t, fixture.environment.homeDirectory)
+	networkEnd := fixture.releaseArchiveAfter(networkStart, 250*time.Millisecond)
+	updates := collectUpdateAttempts(t, attempts, 2)
+	assertConcurrentUpdateResults(t, updates, installCount, fixture.environment)
+	lockIntervals.assertExcludesNetworkDelay(t, startedAt, networkStart, networkEnd)
+}
+
+func TestUpdateReportsVerificationFailureAfterInstallation(t *testing.T) {
+	for _, jsonOutput := range []bool{true, false} {
+		mode := "human"
+		if jsonOutput {
+			mode = "json"
+		}
+		t.Run(mode, func(t *testing.T) {
+			environment := newIsolatedUpdateEnvironment(t)
+			environment.verifyInstallation = func(context.Context, string, string) error {
+				return errors.New("injected installed-binary verification failure")
+			}
+			assertPostInstallUpdateFailure(t, environment, jsonOutput, updatePhaseVerification, "unknown", false)
+		})
+	}
+}
+
+func TestUpdateReportsInstallerErrorAfterCommitAsUnknown(t *testing.T) {
+	environment := newIsolatedUpdateEnvironment(t)
+	installPackage := environment.installPackage
+	environment.installPackage = func(
+		ctx context.Context,
+		installerPath string,
+		binaryPath string,
+		homeDirectory string,
+		installationLock *os.File,
+	) error {
+		if err := installPackage(ctx, installerPath, binaryPath, homeDirectory, installationLock); err != nil {
+			return err
+		}
+		return errors.New("injected post-commit installer cleanup failure")
+	}
+	assertPostInstallUpdateFailure(t, environment, true, updatePhaseInstaller, "unknown", false)
+}
+
+func TestUpdateReportsPostInstallCleanupAndLockFailures(t *testing.T) {
+	tests := []struct {
+		name  string
+		phase string
+		setup func(*testing.T, *updateEnvironment)
+	}{
+		{
+			name: "package cleanup", phase: updatePhasePackageCleanup,
+			setup: func(t *testing.T, environment *updateEnvironment) {
+				cleanupRoot := ""
+				t.Cleanup(func() {
+					if cleanupRoot != "" {
+						if err := os.RemoveAll(cleanupRoot); err != nil {
+							t.Errorf("remove injected package root: %v", err)
+						}
+					}
+				})
+				environment.removePackageRoot = func(path string) error {
+					cleanupRoot = path
+					return errors.New("injected package cleanup failure")
+				}
+			},
+		},
+		{
+			name: "lock validation", phase: updatePhaseLockValidation,
+			setup: func(_ *testing.T, environment *updateEnvironment) {
+				environment.validateLock = func(*os.File) error {
+					return errors.New("injected update lock validation failure")
+				}
+			},
+		},
+		{
+			name: "lock close", phase: updatePhaseLockClose,
+			setup: func(_ *testing.T, environment *updateEnvironment) {
+				environment.closeLock = func(lock *os.File) error {
+					if err := lock.Close(); err != nil {
+						return err
+					}
+					return errors.New("injected update lock close failure")
+				}
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			environment := newIsolatedUpdateEnvironment(t)
+			test.setup(t, &environment)
+			assertPostInstallUpdateFailure(t, environment, true, test.phase, "complete", true)
+		})
+	}
+}
+
+func newIsolatedUpdateEnvironment(t *testing.T) updateEnvironment {
+	t.Helper()
+	archive := buildTestUpdateArchive(t, "1.0.5")
+	server := newUpdateTestServer(t, "1.0.5", archive,
+		checksumFile("mailcli_1.0.5_darwin_arm64.tar.gz", archive))
+	t.Cleanup(server.Close)
+	environment := updateTestEnvironment(t, server, "1.0.4")
+	createInstalledUpdateFixture(t, environment, "1.0.4", "old skill")
+	return environment
+}
+
+func assertPostInstallUpdateFailure(
+	t *testing.T,
+	environment updateEnvironment,
+	jsonOutput bool,
+	wantPhase string,
+	wantCertainty string,
+	wantUpdated bool,
+) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := runUpdateWithEnvironment(context.Background(), jsonOutput, environment, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("update exit code = %d, stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if jsonOutput {
+		assertJSONPostInstallUpdateFailure(t, environment, stdout.Bytes(), wantPhase, wantCertainty, wantUpdated)
+	} else if !strings.Contains(stderr.String(), "failed_phase="+wantPhase) ||
+		!strings.Contains(stderr.String(), "binary_path=\""+environment.executablePath+"\"") ||
+		!strings.Contains(stderr.String(), "target_version=1.0.5") ||
+		!strings.Contains(stderr.String(), "effect_certainty="+wantCertainty) ||
+		!strings.Contains(stderr.String(), "mailcli version --json") {
+		t.Fatalf("human post-install evidence = %q", stderr.String())
+	}
+	assertInstalledUpdatePayload(t, environment)
+}
+
+func assertJSONPostInstallUpdateFailure(
+	t *testing.T,
+	environment updateEnvironment,
+	output []byte,
+	wantPhase string,
+	wantCertainty string,
+	wantUpdated bool,
+) {
+	t.Helper()
+	var response envelope
+	if err := json.Unmarshal(output, &response); err != nil {
+		t.Fatalf("decode update error: %v, output=%q", err, output)
+	}
+	result := response.Data.UpdateResult
+	if response.OK || response.Error == nil || result == nil || result.Updated != wantUpdated ||
+		result.FailedPhase != wantPhase || result.BinaryPath != environment.executablePath || result.LatestVersion != "1.0.5" {
+		t.Fatalf("post-install error result = %+v", response)
+	}
+	guidance := response.Error.Guidance
+	if string(guidance.EffectCertainty) != wantCertainty || guidance.Retryability != "observe_required" ||
+		guidance.ReplayAllowed || guidance.Recovery.Action != "observe" || guidance.Recovery.Command != "version" ||
+		len(guidance.Recovery.Args) != 1 || guidance.Recovery.Args[0] != "--json" {
+		t.Fatalf("post-install recovery guidance = %+v", guidance)
+	}
+}
+
+func assertInstalledUpdatePayload(t *testing.T, environment updateEnvironment) {
+	t.Helper()
+	if err := verifyBinaryVersion(context.Background(), environment.executablePath, "1.0.5"); err != nil {
+		t.Fatalf("read-only installed version recovery failed: %v", err)
+	}
+	binary, err := os.ReadFile(environment.executablePath)
+	if err != nil || string(binary) != testUpdateBinary("1.0.5") {
+		t.Fatalf("installed binary bytes do not match target: error=%v", err)
+	}
+	for path, want := range map[string]string{
+		filepath.Join(environment.homeDirectory, ".agents", "skills", "mailcli", "SKILL.md"):              "new skill\n",
+		filepath.Join(environment.homeDirectory, ".agents", "skills", "mailcli", "agents", "openai.yaml"): "new agent\n",
+	} {
+		contents, readErr := os.ReadFile(path)
+		if readErr != nil || string(contents) != want {
+			t.Errorf("installed update payload at %s = %q, %v; want %q", path, contents, readErr, want)
+		}
+	}
+}
+
+type updateLockIntervals struct {
+	mutex  sync.Mutex
+	starts []time.Time
+	ends   []time.Time
+}
+
+func (fixture *gatedUpdateFixture) releaseArchiveAfter(
+	networkStart time.Time,
+	delay time.Duration,
+) time.Time {
+	if wait := time.Until(networkStart.Add(delay)); wait > 0 {
+		time.Sleep(wait)
+	}
+	fixture.releaseArchive()
+	return time.Now()
+}
+
+func recordUpdateLockIntervals(environment *updateEnvironment) *updateLockIntervals {
+	intervals := &updateLockIntervals{}
+	readVersion := environment.readInstalledVersion
+	environment.readInstalledVersion = func(ctx context.Context, path string) (string, error) {
+		intervals.recordStart(time.Now())
+		return readVersion(ctx, path)
+	}
+	closeLock := environment.closeLock
+	environment.closeLock = func(lock *os.File) error {
+		var err error
+		if closeLock == nil {
+			err = lock.Close()
+		} else {
+			err = closeLock(lock)
+		}
+		intervals.recordEnd(time.Now())
+		return err
+	}
+	return intervals
+}
+
+func (intervals *updateLockIntervals) recordStart(at time.Time) {
+	intervals.mutex.Lock()
+	defer intervals.mutex.Unlock()
+	intervals.starts = append(intervals.starts, at)
+}
+
+func (intervals *updateLockIntervals) recordEnd(at time.Time) {
+	intervals.mutex.Lock()
+	defer intervals.mutex.Unlock()
+	intervals.ends = append(intervals.ends, at)
+}
+
+func (intervals *updateLockIntervals) assertExcludesNetworkDelay(
+	t *testing.T,
+	operationStart time.Time,
+	networkStart time.Time,
+	networkEnd time.Time,
+) {
+	t.Helper()
+	intervals.mutex.Lock()
+	starts := append([]time.Time(nil), intervals.starts...)
+	ends := append([]time.Time(nil), intervals.ends...)
+	intervals.mutex.Unlock()
+	if len(starts) != 2 || len(ends) != 2 {
+		t.Fatalf("recorded lock intervals = %d starts, %d ends; want 2 each", len(starts), len(ends))
+	}
+	var lockDuration time.Duration
+	for index := range starts {
+		if starts[index].Before(networkEnd) || ends[index].Before(starts[index]) {
+			t.Fatalf("lock interval %d overlaps network download: %s to %s", index, starts[index], ends[index])
+		}
+		lockDuration += ends[index].Sub(starts[index])
+	}
+	networkDelay := networkEnd.Sub(networkStart)
+	if elapsedOutsideLock := time.Since(operationStart) - lockDuration; elapsedOutsideLock < networkDelay {
+		t.Fatalf("network delay %s was included in lock-held time %s", networkDelay, lockDuration)
+	}
+}
+
+func assertInstallerLockAvailable(t *testing.T, homeDirectory string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lock, err := acquireUpdateLock(ctx, homeDirectory)
+	if err != nil {
+		t.Fatalf("installation lock unavailable during download: %v", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatalf("close installation lock probe: %v", err)
+	}
+}
+
+func assertConcurrentUpdateResults(
+	t *testing.T,
+	attempts []updateAttemptResult,
+	installCount *atomic.Int32,
+	environment updateEnvironment,
+) {
+	t.Helper()
+	if installCount.Load() != 1 {
+		t.Fatalf("concurrent update invoked installer %d times; want 1", installCount.Load())
+	}
+	updated := 0
+	for _, attempt := range attempts {
+		if attempt.err != nil || attempt.result.LatestVersion != "1.0.5" {
+			t.Fatalf("concurrent update result = %+v, %v", attempt.result, attempt.err)
+		}
+		if attempt.result.Updated {
+			updated++
+		}
+	}
+	if updated != 1 {
+		t.Fatalf("concurrent updates reported %d installations; want 1", updated)
+	}
+	if err := verifyBinaryVersion(context.Background(), environment.executablePath, "1.0.5"); err != nil {
+		t.Fatalf("final binary version = %v", err)
+	}
+}
+
+func TestUpdateBoundaryErrorsRetainCancellation(t *testing.T) {
+	for _, stage := range []string{"installed version", "package verification", "installer", "installed verification"} {
+		t.Run(stage, func(t *testing.T) {
+			environment := newIsolatedUpdateEnvironment(t)
+			switch stage {
+			case "installed version":
+				environment.readInstalledVersion = func(context.Context, string) (string, error) { return "", context.Canceled }
+			case "package verification":
+				environment.verifyPackage = func(context.Context, string, string) error { return context.Canceled }
+			case "installer":
+				install := environment.installPackage
+				environment.installPackage = func(ctx context.Context, path, binary, home string, lock *os.File) error {
+					if err := install(ctx, path, binary, home, lock); err != nil {
+						return err
+					}
+					return context.Canceled
+				}
+			case "installed verification":
+				environment.verifyInstallation = func(context.Context, string, string) error { return context.Canceled }
+			}
+			result, err := performUpdate(context.Background(), environment, newUpdateReporter(io.Discard, false, false))
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s lost cause: %v", stage, err)
+			}
+			if stage == "installer" || stage == "installed verification" {
+				failure := newErrorData("update", responseData{UpdateResult: &result}, err)
+				next := failureNextAction(failure, nil)
+				if result.FailedPhase == "" || next.Do != "check_state" || failure.Guidance.ReplayAllowed || failure.Guidance.Recovery.Command != "version" {
+					t.Fatalf("cancellation erased install uncertainty: result=%+v, next=%+v", result, next)
+				}
+			} else {
+				failure := newErrorData("update", responseData{UpdateResult: &result}, err)
+				next := failureNextAction(failure, nil)
+				if next.Do != "stop" || failure.Guidance.EffectCertainty != mail.EffectNone {
+					t.Fatalf("pre-install cancellation suggests an uncertain effect: next=%+v, guidance=%+v", next, failure.Guidance)
+				}
+			}
+		})
 	}
 }

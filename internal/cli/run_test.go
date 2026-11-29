@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -226,6 +227,17 @@ func (failingGateway) ListAccounts(context.Context) ([]mail.Account, error) {
 	return nil, fmt.Errorf("account read failed")
 }
 
+func (failingGateway) ListMailboxes(context.Context, mail.ListMailboxesRequest) ([]mail.Mailbox, error) {
+	return nil, fmt.Errorf("mailbox read failed")
+}
+
+func (failingGateway) readCommand() []string {
+	if runtime.GOOS == "linux" {
+		return []string{"mailboxes", "list", "--json"}
+	}
+	return []string{"accounts", "list", "--json"}
+}
+
 func (busyProbeGateway) Probe(context.Context, bool) mail.DiagnosticReport {
 	return mail.DiagnosticReport{Checks: []mail.Check{{
 		Name: "mail-automation", Status: "fail", Code: "mail_busy", Detail: "did not start",
@@ -280,13 +292,18 @@ func TestRunTable(t *testing.T) {
 }
 
 func TestDoctorDiagnosticsExposeTimingsWithoutPrivateData(t *testing.T) {
+	phase := "probe"
+	if linuxMirrorAvailable {
+		seedLinuxPagingAccounts(t, 1)
+		phase = "local"
+	}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	code := Run(
 		context.Background(), newTestService(), []string{"doctor", "--diagnostics", "--json"},
 		&stdout, &stderr,
 	)
-	if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), `"timings":[{"phase":"probe"`) {
+	if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), `"timings":[{"phase":"`+phase+`"`) {
 		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 	for _, forbidden := range []string{"@example.com", "/Users/", "Subject", "Body"} {
@@ -548,6 +565,18 @@ func TestJSONGroupSubcommandFailuresReturnValidChoices(t *testing.T) {
 		}},
 		{name: "send", validSubcommands: []string{"setup"}},
 	}
+	if runtime.GOOS == "linux" {
+		for index := range groups {
+			switch groups[index].name {
+			case "accounts":
+				groups[index].validSubcommands = []string{"list", "setup", "authorize", "remove"}
+			case "drafts":
+				groups[index].validSubcommands = slices.DeleteFunc(groups[index].validSubcommands, func(name string) bool {
+					return name == "handoff" || name == "handoff-reconcile"
+				})
+			}
+		}
+	}
 	for _, group := range groups {
 		t.Run(group.name, func(t *testing.T) {
 			for _, missing := range []bool{true, false} {
@@ -606,6 +635,9 @@ func assertJSONGroupSubcommandFailure(t *testing.T, group string, validSubcomman
 }
 
 func TestDoctorJSONWithoutLiveProbe(t *testing.T) {
+	if linuxMirrorAvailable {
+		seedLinuxPagingAccounts(t, 1)
+	}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 
@@ -621,6 +653,16 @@ func TestDoctorJSONWithoutLiveProbe(t *testing.T) {
 	if !response.OK {
 		t.Fatalf("response = %+v", response)
 	}
+	if linuxMirrorAvailable {
+		if !slices.ContainsFunc(response.Data.Checks, func(check mail.Check) bool {
+			return check.Name == "accounts" && check.Status == "pass"
+		}) || slices.ContainsFunc(response.Data.Checks, func(check mail.Check) bool {
+			return strings.HasSuffix(check.Name, "/imap") || strings.HasSuffix(check.Name, "/smtp") || check.Name == "live"
+		}) {
+			t.Fatalf("expected only local checks: %+v", response.Data.Checks)
+		}
+		return
+	}
 	if len(response.Data.Checks) != 6 {
 		t.Fatalf("checks = %d, want 6", len(response.Data.Checks))
 	}
@@ -630,11 +672,18 @@ func TestDoctorJSONWithoutLiveProbe(t *testing.T) {
 }
 
 func TestDoctorJSONPreservesTypedCapabilityFailure(t *testing.T) {
+	wantCode := "mail_busy"
+	if linuxMirrorAvailable {
+		seedLinuxPagingAccounts(t, 0)
+		wantCode = "account_imap_unavailable"
+	}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	service := mail.NewService(busyProbeGateway{})
 	code := Run(context.Background(), service, []string{"doctor", "--live", "--json"}, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stdout.String(), `"code":"mail_busy"`) {
+	var response envelope
+	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 1 || stderr.Len() != 0 ||
+		response.OK || response.Error == nil || response.Error.Code != wantCode {
 		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 }
@@ -912,8 +961,9 @@ func TestRawHumanOutputIsUnchanged(t *testing.T) {
 func TestJSONOperationFailure(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	service := mail.NewService(failingGateway{})
-	code := Run(context.Background(), service, []string{"accounts", "list", "--json"}, &stdout, &stderr)
+	gateway := failingGateway{}
+	service := mail.NewService(gateway)
+	code := Run(context.Background(), service, gateway.readCommand(), &stdout, &stderr)
 	if code != 1 {
 		t.Fatalf("Run() code = %d", code)
 	}
@@ -943,101 +993,6 @@ type syncCheckGateway struct {
 
 func (g syncCheckGateway) SyncCheck(context.Context, string) (mail.SyncCheckResult, error) {
 	return g.result, g.err
-}
-
-func TestSyncCheckJSON(t *testing.T) {
-	gw := syncCheckGateway{
-		result: mail.SyncCheckResult{
-			Complete: true,
-			Mailboxes: []mail.MailboxDelta{
-				{
-					MailboxRef:     "mbx_1",
-					AccountRef:     "acct_1",
-					State:          mail.MailboxDeltaStateMatched,
-					Name:           "INBOX",
-					Path:           []string{"INBOX"},
-					ServerName:     "INBOX",
-					LocalMessages:  10,
-					ServerMessages: 15,
-					Delta:          5,
-					Unseen:         2,
-				},
-			},
-		},
-	}
-	service := mail.NewService(gw)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := Run(context.Background(), service, []string{"sync", "--check", "--json"}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("Run() code = %d, stderr = %s", code, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), `"sync_check"`) || !strings.Contains(stdout.String(), `"delta":5`) ||
-		!strings.Contains(stdout.String(), `"state":"matched"`) || !strings.Contains(stdout.String(), `"server_name":"INBOX"`) {
-		t.Fatalf("unexpected stdout: %s", stdout.String())
-	}
-}
-
-func TestSyncCheckJSONReportsFailures(t *testing.T) {
-	gw := syncCheckGateway{
-		result: mail.SyncCheckResult{
-			Mailboxes: []mail.MailboxDelta{
-				{
-					MailboxRef:     "mbx_1",
-					AccountRef:     "acct_1",
-					Name:           "INBOX",
-					Path:           []string{"INBOX"},
-					LocalMessages:  10,
-					ServerMessages: 10,
-					Delta:          0,
-					Unseen:         1,
-				},
-			},
-			Failures: []mail.SyncCheckFailure{
-				{Account: "a@gmail.com", Mailbox: "Archive", Code: "imap_timeout", Message: "IMAP STATUS deadline"},
-			},
-			Complete: false,
-		},
-	}
-	service := mail.NewService(gw)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := Run(context.Background(), service, []string{"sync", "--check", "--json"}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("Run() code = %d, stderr = %s", code, stderr.String())
-	}
-	out := stdout.String()
-	if !strings.Contains(out, `"complete":false`) || !strings.Contains(out, `"failures"`) || !strings.Contains(out, `"code":"imap_timeout"`) {
-		t.Fatalf("unexpected stdout: %s", out)
-	}
-}
-
-func TestSyncCheckHumanPrintsFailuresSection(t *testing.T) {
-	gw := syncCheckGateway{
-		result: mail.SyncCheckResult{
-			Mailboxes: []mail.MailboxDelta{{
-				AccountRef: "acct_1", Name: "Projects", Path: []string{"Projects"},
-				State: mail.MailboxDeltaStateServerOnly, ServerName: "Projects",
-			}},
-			Failures: []mail.SyncCheckFailure{
-				{Account: "a@gmail.com", Mailbox: "Archive", Code: "imap_timeout", Message: "IMAP STATUS deadline"},
-			},
-			Complete: false,
-		},
-	}
-	service := mail.NewService(gw)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := Run(context.Background(), service, []string{"sync", "--check"}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("Run() code = %d, stderr = %s", code, stderr.String())
-	}
-	out := stdout.String()
-	if !strings.Contains(out, "complete\tfalse") || !strings.Contains(out, "failures") ||
-		!strings.Contains(out, "imap_timeout") || !strings.Contains(out, "Archive") ||
-		!strings.Contains(out, "server_only") || !strings.Contains(out, "server_name") {
-		t.Fatalf("unexpected stdout: %s", out)
-	}
 }
 
 // The CLI rejects --older-than below 1 day as invalid_argument in both
@@ -1168,10 +1123,11 @@ func TestInvalidBodyFormatValidation(t *testing.T) {
 }
 
 func TestRuntimeErrorClassifiedAsOperationFailed(t *testing.T) {
-	service := mail.NewService(failingGateway{})
+	gateway := failingGateway{}
+	service := mail.NewService(gateway)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	code := Run(context.Background(), service, []string{"accounts", "list", "--json"}, &stdout, &stderr)
+	code := Run(context.Background(), service, gateway.readCommand(), &stdout, &stderr)
 	if code != 1 {
 		t.Fatalf("Run() code = %d, want 1, stdout = %s", code, stdout.String())
 	}

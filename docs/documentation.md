@@ -1549,13 +1549,15 @@ Both native Linux test runners use GNU Coreutils `timeout`. Each invocation prin
 
 The signed distribution runner can also execute the verified binary in a disposable Alpine userspace with `MAILCLI_TEST_ALPINE_ROOTFS=1`. This opt-in step uses `sudo -n chroot` on the extracted fixture and mounts no filesystems. Use a separately provisioned disposable host for reboot, systemd-user-session and NFS acceptance cases.
 
+On native Linux, `scripts/tests/run-linux-platform-tests.sh --contracts` runs the shared CLI contract tests with cgo and FTS5. The default mode also checks the Go-only build with `go vet` and exercises the focused platform fixtures. Run `scripts/tests/run-linux-platform-tests.sh --full` for the complete Go suite, configured lint and vulnerability scan with cgo and FTS5. The manual Linux workflow runs all three levels on both supported CPU architectures. Test executables receive fixture-owned XDG config, data and state paths. Test compilation, nested builds and analysis use the configured Go environment.
+
 Build with `./scripts/build/build.sh`; it writes `bin/mailcli` unless `MAILCLI_BUILD_OUTPUT` names another destination.
 `./scripts/tests/test.sh` checks the exact staged change: changed-source formatting and shell syntax, configured lint, changed Go packages and their transitive reverse dependencies, applicable documentation contracts, and registered shell checks; it omits vulnerability scanning.
 `./scripts/tests/test.sh --full` is the integrated non-live suite: shell script checks, `gofmt`, module verification, one configured `golangci-lint` pass (errcheck, ineffassign, staticcheck and unused; vet runs in no standard flow), blocking `govulncheck`, coverage tests, forbidden-path architecture checks, commit and release authority checks, and isolated release, source-installation and skill-validation tests.
 `--push-check` validates a matching full proof without publishing.
 It runs four Go packages concurrently with `GOMAXPROCS=4` and runs the shell regressions in one ordered lane beside the Go checks; `MAILCLI_TEST_CPUS` and `MAILCLI_TEST_PACKAGES` accept positive-integer overrides.
 No gate, CI run or full proof uses the race detector; run `scripts/tests/run-race-tests.sh [PACKAGE...]` manually when a race check is wanted.
-Install the tools with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2` and `go install golang.org/x/vuln/cmd/govulncheck@v1.7.0`; binaries in `$(go env GOPATH)/bin` are accepted.
+Install the tools with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0` and `go install golang.org/x/vuln/cmd/govulncheck@v1.7.0`; binaries in `$(go env GOPATH)/bin` are accepted.
 `go.mod` is the version source of truth: entry points select its exact version with invocation-scoped `GOTOOLCHAIN`, check `GOVERSION` and reject conflicting overrides.
 Vulnerability findings fail, and offline or unavailable scanning is incomplete, never a successful full proof.
 

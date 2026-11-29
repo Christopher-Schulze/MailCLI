@@ -62,27 +62,6 @@ func (s *draftStorage) apply(action uint8, name string, other string, perm uint3
 	return nil
 }
 
-func draftStorageLstat(storage *draftStorage, name string) (os.FileInfo, error) {
-	if storage.root != nil {
-		return storage.root.Lstat(name)
-	}
-	return os.Lstat(storage.absolute(name))
-}
-
-func draftStorageOpen(storage *draftStorage, name string) (*os.File, error) {
-	if storage.root != nil {
-		return storage.root.Open(name)
-	}
-	return os.Open(storage.absolute(name))
-}
-
-func draftStorageOpenFile(storage *draftStorage, name string, flag int, perm os.FileMode) (*os.File, error) {
-	if storage.root != nil {
-		return storage.root.OpenFile(name, flag, perm)
-	}
-	return os.OpenFile(storage.absolute(name), flag, perm)
-}
-
 func removeDraftStorageLock(storage *draftStorage, name string, expected os.FileInfo) error {
 	current, err := storage.lstat(name)
 	if os.IsNotExist(err) {
