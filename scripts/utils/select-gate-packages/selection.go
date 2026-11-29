@@ -194,6 +194,11 @@ func routePath(path string, plan *checkPlan, checks map[string]bool) {
 		plan.LintAll = true
 		checks["scripts/tests/test-verification-policy.sh"] = true
 	}
+	if path == "scripts/utils/golangci-lint-version" {
+		plan.LintAll = true
+		checks["scripts/tests/test-fast-gate.sh"] = true
+		checks["scripts/tests/test-verification-policy.sh"] = true
+	}
 	if path == "README.md" || strings.HasPrefix(path, "docs/") || strings.HasPrefix(path, "skills/") {
 		plan.Documentation = true
 	}

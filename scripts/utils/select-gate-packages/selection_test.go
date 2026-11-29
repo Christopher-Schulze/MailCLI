@@ -107,6 +107,7 @@ func TestDocumentationAndToolingRoutes(t *testing.T) {
 		{path: "scripts/utils/manage-write-lease.sh", check: "scripts/tests/test-write-coordination.sh"},
 		{path: "scripts/tests/test-bootstrap.sh", check: "scripts/tests/test-bootstrap.sh"},
 		{path: ".golangci.yml", check: "scripts/tests/test-verification-policy.sh"},
+		{path: "scripts/utils/golangci-lint-version", check: "scripts/tests/test-fast-gate.sh"},
 	}
 	for _, test := range cases {
 		t.Run(test.path, func(t *testing.T) {
@@ -118,6 +119,15 @@ func TestDocumentationAndToolingRoutes(t *testing.T) {
 				t.Fatalf("non-Go path unexpectedly selected packages: %v", plan.Packages)
 			}
 		})
+	}
+}
+
+func TestLinterPolicyChangesLintEverything(t *testing.T) {
+	for _, path := range []string{".golangci.yml", "scripts/utils/golangci-lint-version"} {
+		plan, err := selectChecks("/product", fixtureGraph(), fixtureGraph(), []byte(path+"\x00"))
+		if err != nil || !plan.LintAll {
+			t.Fatalf("%s: route = %+v, %v", path, plan, err)
+		}
 	}
 }
 

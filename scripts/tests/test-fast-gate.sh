@@ -90,6 +90,15 @@ grep -qx 'lint_reused=true' "${TEST_ROOT}/valid-gate.log"
 grep -qx 'gate_tier=fast' "${TEST_ROOT}/valid-gate.log"
 grep -qx 'full_gate=deferred' "${TEST_ROOT}/valid-gate.log"
 ! grep -q 'vulnerability_check=passed' "${TEST_ROOT}/valid-gate.log"
+
+# A staged pin change must be enforced from the candidate, not the baseline harness.
+printf 'v9.9.9\n' >"${REPOSITORY}/scripts/utils/golangci-lint-version"
+stage_path scripts/utils/golangci-lint-version
+STATUS=0
+"${ROOT}/scripts/utils/run-fast-gate.sh" "${REPOSITORY}" "${BASELINE_HEAD}" \
+  "$(git -C "${REPOSITORY}" write-tree)" --lint-only "${TEST_ROOT}/pin-receipt" >"${TEST_ROOT}/pin.log" 2>&1 || STATUS=$?
+[[ "${STATUS}" == 2 ]]
+grep -q 'golangci-lint v9.9.9 is required' "${TEST_ROOT}/pin.log"
 git -C "${REPOSITORY}" read-tree --reset -u "${BASELINE_TREE}"
 MAILCLI_WRITE_ROOT="${REPOSITORY}" "${REPOSITORY}/scripts/utils/manage-write-lease.sh" abort "${TOKEN}" >/dev/null
 
