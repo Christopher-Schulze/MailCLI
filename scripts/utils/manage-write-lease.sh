@@ -508,7 +508,8 @@ requires_native_gate() {
       go.mod | go.sum | .golangci.yml | README.md | docs/documentation.md | internal/* | cmd/* | skills/mailcli-linux/* | \
         .github/workflows/linux-platform.yml | scripts/build/* | scripts/release/* | scripts/tests/run-linux-* | \
         scripts/utils/*linux* | scripts/utils/run-native-gate.sh | scripts/utils/manage-write-lease.sh | \
-        scripts/utils/select-gate-packages/* | scripts/utils/check-go-toolchain.sh | scripts/utils/run-vulnerability-check.sh)
+        scripts/utils/select-gate-packages/* | scripts/utils/check-go-toolchain.sh | scripts/utils/run-vulnerability-check.sh | \
+        scripts/utils/golangci-lint-version)
         return 0 ;;
     esac
   done <"$(lease_file changed_paths)"

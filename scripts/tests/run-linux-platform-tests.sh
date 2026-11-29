@@ -46,13 +46,21 @@ run_contract_checks() {
 }
 
 run_linux_lint() {
-  local LINTER
-  LINTER="$(command -v golangci-lint || true)"
-  [[ -n "${LINTER}" ]] || LINTER="$(go env GOPATH)/bin/golangci-lint"
-  if [[ ! -x "${LINTER}" ]]; then
-    printf 'Install the pinned golangci-lint before native Linux verification.\n' >&2
+  local PINNED LINTER
+  PINNED="$(<"${MAILCLI_ROOT}/scripts/utils/golangci-lint-version")"
+  if [[ ! "${PINNED}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf 'Invalid pinned golangci-lint version: %s\n' "${PINNED}" >&2
     return 2
   fi
+  LINTER="$(command -v golangci-lint || true)"
+  [[ -n "${LINTER}" ]] || LINTER="$(go env GOPATH)/bin/golangci-lint"
+  if [[ ! -x "${LINTER}" || "v$("${LINTER}" version --short 2>/dev/null || true)" != "${PINNED}" ]]; then
+    # Build the pinned linter inside the fixture root, which the fixture removes on exit.
+    GOENV="${HOST_GO_ENV}" GOBIN="${TEST_ROOT}/bin" \
+      go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${PINNED}"
+    LINTER="${TEST_ROOT}/bin/golangci-lint"
+  fi
+  printf 'native_lint_version=%s\n' "$("${LINTER}" version --short)"
   CGO_ENABLED=1 "${LINTER}" run --modules-download-mode readonly --build-tags sqlite_fts5 \
     --max-issues-per-linter 0 --max-same-issues 0 ./...
 }
