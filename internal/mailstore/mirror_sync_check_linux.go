@@ -183,15 +183,64 @@ func (store *LinuxMirror) compareMirrorMailbox(ctx context.Context, client *imap
 	return row, err
 }
 
+type mirrorComparisonSnapshot struct {
+	mailbox  LinuxMirrorMailbox
+	counts   mirrorMailboxCounts
+	uids     []uint32
+	revision int64
+}
+
 func (store *LinuxMirror) compareMirrorSnapshot(ctx context.Context, mailbox LinuxMirrorMailbox,
-	remote *imapclient.MirrorMailbox, row *mail.MailboxDelta) (resultErr error) {
-	connection, err := store.database.Conn(ctx)
+	remote *imapclient.MirrorMailbox, row *mail.MailboxDelta) error {
+	snapshot, err := store.readMirrorComparison(ctx, mailbox, remote.Selection().UIDNext, row.ServerMessages)
 	if err != nil {
 		return err
 	}
+	delta := row.ServerMessages - snapshot.counts.headers
+	var matches bool
+	var compareErr error
+	if delta == 0 {
+		matches, compareErr = compareMirrorUIDs(ctx, snapshot.uids, remote)
+		if compareErr != nil && ctx.Err() != nil {
+			return compareErr
+		}
+	}
+	var confirmed int64
+	if err := store.verifyFiles(ctx); err != nil {
+		return classifyMirrorError(err)
+	}
+	if err := store.database.QueryRowContext(ctx, "SELECT search_revision FROM mirror_identity WHERE singleton = 1").Scan(&confirmed); err != nil {
+		return classifyMirrorError(err)
+	}
+	if confirmed != snapshot.revision {
+		row.Linux.Gap = "mailbox_observation_changed"
+		return ErrLinuxMirrorStale
+	}
+	current, counts := snapshot.mailbox, snapshot.counts
+	row.LocalMessagesAvailable, row.LocalMessages = true, counts.headers
+	row.State, row.Delta = mail.MailboxDeltaStateMatched, delta
+	row.Linux.ObservedUnix, row.Linux.InventoryComplete = current.ObservedAt, current.Inventory.Complete
+	row.Linux.HeaderCount, row.Linux.OldestUID, row.Linux.NewestUID = counts.headers, counts.lowestUID, counts.highestUID
+	row.Linux.RawComplete, row.Linux.RawPending, row.Linux.RawDeferred = counts.rawComplete, counts.rawMissing, counts.deferred
+	row.Linux.RawOversize, row.Linux.RawUnavailable, row.Linux.Indexed = counts.oversize, counts.unavailable, counts.indexed
+	row.Linux.RawMissing, row.Linux.RawCorrupt, row.Linux.RawInaccessible = counts.missingBlob, counts.corrupt, counts.inaccessible
+	row.Linux.Gap = mirrorSyncGap(nil, *row.Linux)
+	if compareErr != nil {
+		return compareErr
+	}
+	row.IdentityMatches = &matches
+	return nil
+}
+
+func (store *LinuxMirror) readMirrorComparison(ctx context.Context, mailbox LinuxMirrorMailbox, upper uint32, serverCount int) (
+	snapshot mirrorComparisonSnapshot, resultErr error) {
+	connection, err := store.database.Conn(ctx)
+	if err != nil {
+		return snapshot, err
+	}
 	defer func() { resultErr = errors.Join(resultErr, connection.Close()) }()
 	if _, err := connection.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
-		return classifyMirrorError(err)
+		return snapshot, classifyMirrorError(err)
 	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
@@ -199,67 +248,71 @@ func (store *LinuxMirror) compareMirrorSnapshot(ctx context.Context, mailbox Lin
 		_, err := connection.ExecContext(cleanup, "ROLLBACK")
 		resultErr = errors.Join(resultErr, classifyMirrorError(err))
 	}()
-	current, err := scanMirrorMailbox(connection.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
+	snapshot.mailbox, err = scanMirrorMailbox(connection.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
 FROM mirror_mailboxes WHERE account_id = ? AND id = ?`, mailbox.AccountID, mailbox.ID))
-	if err != nil || current.Revision != mailbox.Revision || current.UIDValidity != mailbox.UIDValidity {
-		return errors.Join(ErrLinuxMirrorStale, err)
+	if err != nil || snapshot.mailbox.Revision != mailbox.Revision || snapshot.mailbox.UIDValidity != mailbox.UIDValidity {
+		return snapshot, errors.Join(ErrLinuxMirrorStale, err)
 	}
-	counts, err := readMirrorCounts(ctx, connection, current)
+	snapshot.counts, err = readMirrorCounts(ctx, connection, snapshot.mailbox)
 	if err != nil {
-		return err
+		return snapshot, err
 	}
-	row.LocalMessagesAvailable, row.LocalMessages = true, counts.headers
-	row.State, row.Delta = mail.MailboxDeltaStateMatched, row.ServerMessages-row.LocalMessages
-	row.Linux.ObservedUnix, row.Linux.InventoryComplete = current.ObservedAt, current.Inventory.Complete
-	row.Linux.HeaderCount, row.Linux.OldestUID, row.Linux.NewestUID = counts.headers, counts.lowestUID, counts.highestUID
-	row.Linux.RawComplete, row.Linux.RawPending, row.Linux.RawDeferred = counts.rawComplete, counts.rawMissing, counts.deferred
-	row.Linux.RawOversize, row.Linux.RawUnavailable, row.Linux.Indexed = counts.oversize, counts.unavailable, counts.indexed
-	row.Linux.RawMissing, row.Linux.RawCorrupt, row.Linux.RawInaccessible = counts.missingBlob, counts.corrupt, counts.inaccessible
-	row.Linux.Gap = mirrorSyncGap(nil, *row.Linux)
-	match := false
-	if row.Delta == 0 {
-		match, err = compareMirrorUIDs(ctx, connection, current, remote)
-		if err != nil {
-			return err
+	if err := connection.QueryRowContext(ctx, "SELECT search_revision FROM mirror_identity WHERE singleton = 1").Scan(&snapshot.revision); err != nil {
+		return snapshot, classifyMirrorError(err)
+	}
+	if serverCount != 0 && snapshot.counts.headers == serverCount {
+		snapshot.uids, err = readMirrorComparisonUIDs(ctx, connection, snapshot.mailbox, upper, serverCount)
+	}
+	return snapshot, err
+}
+
+func readMirrorComparisonUIDs(ctx context.Context, connection *sql.Conn, mailbox LinuxMirrorMailbox,
+	upper uint32, count int) (_ []uint32, resultErr error) {
+	const limit = linuxCheckUIDWindows*LinuxMirrorInventoryBatch + 1
+	rows, err := connection.QueryContext(ctx, `SELECT uid FROM mirror_memberships
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid < ? AND present = 1
+ORDER BY uid DESC LIMIT ?`, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, upper, limit)
+	if err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	known := make([]uint32, 0, min(count, limit))
+	for rows.Next() {
+		var uid uint32
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
 		}
+		known = append(known, uid)
 	}
-	row.IdentityMatches = &match
-	return nil
+	return known, classifyMirrorError(rows.Err())
 }
 
-type mirrorUIDReader interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func compareMirrorUIDs(ctx context.Context, database mirrorUIDReader, mailbox LinuxMirrorMailbox, remote *imapclient.MirrorMailbox) (bool, error) {
+func compareMirrorUIDs(ctx context.Context, known []uint32, remote *imapclient.MirrorMailbox) (bool, error) {
 	before := remote.Selection().UIDNext
 	for range linuxCheckUIDWindows {
 		batch, err := remote.Inventory(ctx, before, 0, LinuxMirrorInventoryBatch, imapclient.MirrorUIDsOnly)
 		if err != nil {
 			return false, err
 		}
-		lower := uint32(1)
-		if !batch.ReachedBase {
-			lower = batch.Entries[0].UID
-		}
-		known, err := visibleMirrorUIDs(ctx, database, mailbox, lower, before)
-		if err != nil {
-			return false, err
-		}
-		if len(known) != len(batch.Entries) {
-			return false, nil
-		}
-		for _, found := range batch.Entries {
-			if _, exists := known[found.UID]; !exists {
+		for _, found := range slices.Backward(batch.Entries) {
+			if len(known) == 0 || known[0] != found.UID {
 				return false, nil
 			}
+			known = known[1:]
 		}
 		if batch.ReachedBase {
+			if len(known) != 0 {
+				return false, nil
+			}
 			return true, remote.VerifyInventory(ctx)
 		}
-		before = lower
+		before = batch.Entries[0].UID
 	}
 	return false, errLinuxCheckBudget
+}
+
+type mirrorUIDReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 func visibleMirrorUIDs(ctx context.Context, database mirrorUIDReader, mailbox LinuxMirrorMailbox, lower, upper uint32) (_ map[uint32]struct{}, resultErr error) {

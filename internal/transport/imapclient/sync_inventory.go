@@ -92,7 +92,11 @@ func (mailbox *MirrorMailbox) Inventory(ctx context.Context, before, after uint3
 		return MirrorInventoryBatch{}, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirror inventory range"}
 	}
 	high, low := mailbox.selection.Exists, uint32(1)
-	if before != 0 {
+	previousUID, previousSequence := mailbox.previousFirstUID, mailbox.previousSequence
+	mailbox.previousFirstUID = 0
+	if before != 0 && before == previousUID {
+		high = previousSequence - 1
+	} else if before != 0 {
 		sequence, err := mailbox.lastSequenceBefore(ctx, uint64(before), high)
 		if err != nil {
 			return MirrorInventoryBatch{}, err
@@ -120,6 +124,7 @@ func (mailbox *MirrorMailbox) Inventory(ctx context.Context, before, after uint3
 	if (after != 0 && entries[0].UID <= after) || (before != 0 && entries[len(entries)-1].UID >= before) {
 		return MirrorInventoryBatch{}, mirrorResponseMalformed(mailbox.session, errors.New("IMAP UID window changed during inventory"))
 	}
+	mailbox.previousFirstUID, mailbox.previousSequence = entries[0].UID, first
 	return MirrorInventoryBatch{Entries: entries, ReachedBase: first == low}, nil
 }
 

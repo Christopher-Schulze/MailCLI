@@ -415,6 +415,10 @@ func TestLinuxMirrorUsesLinkedSQLiteAndStableIdentity(t *testing.T) {
 	if err := store.database.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
 		t.Fatalf("journal mode = %q, error = %v", mode, err)
 	}
+	var synchronous int
+	if err := store.database.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&synchronous); err != nil || synchronous != 2 {
+		t.Fatalf("synchronous mode = %d, want SQLite FULL (2): %v", synchronous, err)
+	}
 	linkedVersion, linkedNumber, linkedSource := sqlite3.Version()
 	if version != linkedVersion || linkedNumber < mirrorMinimumSQLite || sourceID != linkedSource {
 		t.Fatalf("SQLite identity mismatch: %s %s", version, sourceID)
@@ -1141,6 +1145,12 @@ func TestLinuxMirrorSurvivesSystemCallFailuresAndProcessLoss(t *testing.T) {
 			t.Fatalf("could not trace successful %s: %s, %v", action, output, err)
 		}
 		fixtures[action] = mirrorTraceWorker(t, trace)
+		operations := make(map[string]int)
+		for _, call := range fixtures[action] {
+			operations[call.operation]++
+		}
+		t.Logf("%s fixture operations openat=%d fsync=%d fdatasync=%d renameat2=%d linkat=%d",
+			action, operations["openat"], operations["fsync"], operations["fdatasync"], operations["renameat2"], operations["linkat"])
 	}
 	t.Run("initial schema transaction", func(t *testing.T) {
 		dryRun := statepaths.Paths{Data: filepath.Join(t.TempDir(), "data")}

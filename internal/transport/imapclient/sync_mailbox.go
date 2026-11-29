@@ -56,10 +56,12 @@ type MirrorSelection struct {
 // MirrorMailbox is the read-only selected state for one bounded observation, on
 // a connection owned by WithMirrorMailbox for the lifetime of its callback.
 type MirrorMailbox struct {
-	client    *Client
-	session   *session
-	quoted    string
-	selection MirrorSelection
+	client           *Client
+	session          *session
+	quoted           string
+	selection        MirrorSelection
+	previousFirstUID uint32
+	previousSequence uint32
 }
 
 func (mailbox *MirrorMailbox) Selection() MirrorSelection { return mailbox.selection }
@@ -136,6 +138,7 @@ func (c *Client) observeMirrorMailbox(ctx context.Context, cfg transport.ImapCon
 // VerifyInventory reconfirms the mailbox identity and population at the end of
 // a completed inventory before the caller publishes deletion or completeness.
 func (mailbox *MirrorMailbox) VerifyInventory(ctx context.Context) error {
+	mailbox.previousFirstUID = 0
 	if mailbox.session == nil {
 		return &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "IMAP mirror observation is closed"}
 	}

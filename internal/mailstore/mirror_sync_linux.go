@@ -25,6 +25,7 @@ import (
 
 const (
 	linuxSyncInventoryWindows = 8
+	linuxSyncWindowsPerSelect = 2
 	linuxSyncRawBatch         = 16
 	linuxSyncRawLimit         = 1024
 	linuxSyncDeferredLimit    = 64
@@ -116,9 +117,9 @@ func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepath
 	var progress mirrorSyncProgress
 	var resultErr error
 	var deferredGap string
-	for index := range windows {
-		current, saved, finished, err := store.syncInventoryStep(ctx, paths, client, profile, config, entry,
-			mode, index == 0, index == 1, &report)
+	for start := 0; start < windows; start += linuxSyncWindowsPerSelect {
+		current, saved, finished, err := store.syncInventoryGroup(ctx, paths, client, profile, config, entry,
+			mode, start, min(windows, start+linuxSyncWindowsPerSelect), &report)
 		if current.ID != 0 {
 			mailbox, progress = current, saved
 		}
@@ -170,9 +171,9 @@ func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepath
 	return report, resultErr
 }
 
-func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
+func (store *LinuxMirror) syncInventoryGroup(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
 	profile accounts.Account, config transport.ImapConfig, entry mirrorCatalogEntry, mode mail.LinuxSyncMode,
-	first, preferHistory bool, report *mail.LinuxSyncMailboxReport) (mailbox LinuxMirrorMailbox, progress mirrorSyncProgress, finished bool, resultErr error) {
+	firstWindow, endWindow int, report *mail.LinuxSyncMailboxReport) (mailbox LinuxMirrorMailbox, progress mirrorSyncProgress, finished bool, resultErr error) {
 	start, err := store.Mailbox(ctx, profile.ID, entry.ServerName)
 	if err != nil && !errors.Is(err, ErrLinuxMirrorNotFound) {
 		return mailbox, progress, false, err
@@ -222,7 +223,7 @@ func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepath
 			if selection.UIDNext < progress.coveredUIDNext || selection.UIDNext < progress.prefixTarget {
 				return ErrLinuxMirrorStale
 			}
-			if first && mode == mail.LinuxSyncRefresh && progress.historyDone && progress.verifyTarget == 0 {
+			if firstWindow == 0 && mode == mail.LinuxSyncRefresh && progress.historyDone && progress.verifyTarget == 0 {
 				stillQualified := progress.modSequence != 0 && selection.HighestModSeq == progress.modSequence &&
 					selection.UIDNext == progress.coveredUIDNext
 				if !stillQualified && selection.DeltaComplete {
@@ -242,22 +243,27 @@ func (store *LinuxMirror) syncInventoryStep(ctx context.Context, paths statepath
 					progress.verifyModSeq = selection.HighestModSeq
 				}
 			}
-			if progress.prefixTarget == 0 && selection.UIDNext > progress.coveredUIDNext {
-				progress.prefixBefore, progress.prefixTarget = selection.UIDNext, selection.UIDNext
-			}
-			if mode == mail.LinuxSyncPreview {
-				preferHistory = true
-			}
-			if err := store.fetchMirrorInventoryWindow(ctx, remote, &mailbox, &progress, mode, preferHistory); err != nil {
-				return err
-			}
-			if progress.historyDone && progress.prefixTarget == 0 && progress.verifyBefore == 0 && progress.coveredUIDNext == selection.UIDNext {
-				if err := remote.VerifyInventory(ctx); err != nil {
+			for window := firstWindow; window < endWindow; window++ {
+				if window > firstWindow {
+					if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+						return err
+					}
+				}
+				if progress.prefixTarget == 0 && selection.UIDNext > progress.coveredUIDNext {
+					progress.prefixBefore, progress.prefixTarget = selection.UIDNext, selection.UIDNext
+				}
+				preferHistory := mode == mail.LinuxSyncPreview || window == 1
+				if err := store.fetchMirrorInventoryWindow(ctx, remote, &mailbox, &progress, mode, preferHistory); err != nil {
 					return err
 				}
-				mailbox.Inventory.Complete, err = store.finishSyncInventory(ctx, mailbox, selection, progress)
-				finished = true
-				return err
+				if progress.historyDone && progress.prefixTarget == 0 && progress.verifyBefore == 0 && progress.coveredUIDNext == selection.UIDNext {
+					if err := remote.VerifyInventory(ctx); err != nil {
+						return err
+					}
+					mailbox.Inventory.Complete, err = store.finishSyncInventory(ctx, mailbox, selection, progress)
+					finished = true
+					return err
+				}
 			}
 			return nil
 		})

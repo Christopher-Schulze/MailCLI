@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -131,6 +133,7 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 			before := fixture.rawReadCount()
 			fixture.mu.Lock()
 			headersBefore := fixture.headers
+			selectionsBefore, probesBefore, flagsBefore := fixture.examines, fixture.uidProbes, fixture.flagWindows
 			fixture.mu.Unlock()
 			verifyLinuxFixtureSync(t, invoke(0, "sync"), 1024)
 			if fixture.rawReadCount() != before {
@@ -138,7 +141,16 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 			}
 			fixture.mu.Lock()
 			headersAfter := fixture.headers
+			selections, probes, flags := fixture.examines-selectionsBefore, fixture.uidProbes-probesBefore, fixture.flagWindows-flagsBefore
 			fixture.mu.Unlock()
+			t.Logf("stable %s sync wire counts: EXAMINE=%d UID-probes=%d flag-windows=%d header-windows=%d raw-reads=%d",
+				extension, selections, probes, flags, headersAfter-headersBefore, fixture.rawReadCount()-before)
+			if extension == "baseline" && (selections != 5 || probes != 22 || flags != 5) {
+				t.Fatal("stable baseline sync lost its bounded selection and sequence reuse")
+			}
+			if extension == "qresync" && (selections != 4 || probes != 0 || flags != 0) {
+				t.Fatal("stable QRESYNC sync performed unnecessary inventory operations")
+			}
 			if headersAfter != headersBefore {
 				t.Fatalf("repeat sync fetched %d historical header windows", headersAfter-headersBefore)
 			}
@@ -609,6 +621,60 @@ func testLinuxMirrorConcurrentObservation(t *testing.T, fixture *linuxMirrorFixt
 	if err != nil || !slices.Contains(item.Header.Flags, "\\Seen") {
 		t.Fatalf("newer committed flags were not retained: %+v, %v", item, err)
 	}
+	t.Run("check releases the WAL snapshot before remote UID reads", func(t *testing.T) {
+		comparison, stop := context.WithTimeout(t.Context(), 20*time.Second)
+		defer stop()
+		block := &mirrorFixturePause{ready: make(chan struct{}), release: make(chan struct{})}
+		fixture.mu.Lock()
+		fixture.uidPause = block
+		fixture.mu.Unlock()
+		var once sync.Once
+		release := func() { once.Do(func() { close(block.release) }) }
+		type observation struct {
+			result mail.SyncCheckResult
+			err    error
+		}
+		done := make(chan observation, 1)
+		go func() {
+			result, err := store.CheckAccount(comparison, independent, profile, config)
+			done <- observation{result: result, err: err}
+		}()
+		defer release()
+		select {
+		case <-block.ready:
+		case <-comparison.Done():
+			t.Fatal("the comparison never reached the remote UID read")
+		}
+		if _, err := store.ObserveMailbox(comparison, mailbox); err != nil {
+			t.Fatal(err)
+		}
+		address := url.URL{Scheme: "file", Path: filepath.Join(paths.Data, "mirror", "mail.sqlite3"), RawQuery: "_busy_timeout=0"}
+		database, err := sql.Open("sqlite3", address.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := database.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		var busy, logFrames, checkedFrames int
+		if err := database.QueryRowContext(comparison, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkedFrames); err != nil ||
+			busy != 0 || logFrames != 0 || checkedFrames != 0 {
+			t.Fatalf("blocked IMAP comparison pinned the WAL: %d/%d/%d, %v", busy, logFrames, checkedFrames, err)
+		}
+		release()
+		select {
+		case outcome := <-done:
+			if outcome.err != nil || outcome.result.Complete || !slices.ContainsFunc(outcome.result.Failures, func(failure mail.SyncCheckFailure) bool {
+				return failure.Mailbox == "INBOX" && failure.Code == mailstore.CodeLinuxMirrorChanged
+			}) {
+				t.Fatalf("a changed local snapshot was accepted: %+v, %v", outcome.result, outcome.err)
+			}
+		case <-comparison.Done():
+			t.Fatal("the remote comparison did not finish after release")
+		}
+	})
 }
 
 func fixtureMailboxReport(t *testing.T, response envelope, name string) mail.LinuxSyncMailboxReport {
@@ -674,10 +740,14 @@ type linuxMirrorFixture struct {
 	qresync      bool
 	bodies       int
 	headers      int
+	examines     int
+	uidProbes    int
+	flagWindows  int
 	connections  int
 	truncateNext bool
 	partialList  bool
 	pause        *mirrorFixturePause
+	uidPause     *mirrorFixturePause
 	verification *mirrorFixtureVerification
 	mutations    *mirrorFixtureMutations
 	sending      *mirrorFixtureSending
@@ -947,6 +1017,11 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 				name, len(box.messages), unseen, box.next, box.validity)
 		case "EXAMINE", "SELECT":
 			name, modifier, _ := strings.Cut(args, " ")
+			if verb == "EXAMINE" {
+				fixture.mu.Lock()
+				fixture.examines++
+				fixture.mu.Unlock()
+			}
 			next := strings.Trim(name, "\"")
 			if selected != "" && selected != next && (strings.Contains(capabilities, " QRESYNC") || strings.Contains(capabilities, " CONDSTORE")) {
 				if _, err := fmt.Fprint(writer, "* OK [CLOSED] previous mailbox closed\r\n"); err != nil {
@@ -1117,6 +1192,21 @@ func (fixture *linuxMirrorFixture) writeSelection(writer *bufio.Writer, name, mo
 func (fixture *linuxMirrorFixture) writeInventory(writer *bufio.Writer, name, args string) error {
 	box := fixture.snapshot(name)
 	rangeText, attributes, _ := strings.Cut(args, " ")
+	fixture.mu.Lock()
+	switch attributes {
+	case "(UID)":
+		fixture.uidProbes++
+		if pause := fixture.uidPause; pause != nil {
+			fixture.uidPause = nil
+			fixture.mu.Unlock()
+			close(pause.ready)
+			<-pause.release
+			fixture.mu.Lock()
+		}
+	case "(UID FLAGS)":
+		fixture.flagWindows++
+	}
+	fixture.mu.Unlock()
 	if attributes == "(UID FLAGS)" || strings.Contains(attributes, "BODY.PEEK") {
 		fixture.mu.Lock()
 		pause := fixture.pause

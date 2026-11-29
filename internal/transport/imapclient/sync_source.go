@@ -61,6 +61,7 @@ func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, leng
 }
 
 func (mailbox *MirrorMailbox) fetchSourceChunk(ctx context.Context, uid uint32, offset, count int64) ([]byte, error) {
+	mailbox.previousFirstUID = 0
 	sess, client := mailbox.session, mailbox.client
 	if sess == nil {
 		return nil, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "IMAP mirror observation is closed"}
