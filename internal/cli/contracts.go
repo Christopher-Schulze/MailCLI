@@ -15,6 +15,7 @@ type commandContract struct {
 	handler            commandRunner
 	familyHandler      commandRunner
 	helpDescription    string
+	linuxHelp          string
 	emptyFamilyHelp    bool
 	effectClass        string
 	confirmation       string
@@ -298,6 +299,7 @@ var commandContracts = []commandContract{
 	},
 	{
 		ID: "accounts.list", handler: runAccountsList, helpDescription: "List configured accounts and sender identities",
+		linuxHelp:   "Manage mail accounts",
 		limitRefs:   []string{"sender_identity_scan_limit", "maximum_sender_identity_scan_limit", "sender_identity_coverage_states", "direct_ops_support_reasons", "supported_providers"},
 		effectClass: "read", confirmation: "none",
 		storeDependency: "mail-store",
@@ -505,6 +507,7 @@ var commandContracts = []commandContract{
 	},
 	{
 		ID: "drafts.create", handler: runDraftCreateContext, helpDescription: "Create, preview, edit, hand off, and prune drafts",
+		linuxHelp:   "Create and review drafts",
 		limitRefs:   []string{"maximum_draft_input_bytes", "maximum_draft_subject_bytes", "maximum_draft_body_bytes", "maximum_draft_recipients", "maximum_draft_attachments", "maximum_draft_attachment_bytes"},
 		effectClass: "local-write", confirmation: "none",
 		storeDependency: "draft-store",
@@ -619,6 +622,7 @@ var commandContracts = []commandContract{
 	},
 	{
 		ID: "send.setup", handler: runPlatformSendSetup, helpDescription: "Store or remove app-specific SMTP send credentials",
+		linuxHelp:   "Manage SMTP credentials",
 		limitRefs:   []string{"supported_providers", "unsupported_provider_code", "provider_support_description"},
 		effectClass: "keychain-write", confirmation: "none",
 		storeDependency: "mail-store-if-no-account",
@@ -729,7 +733,8 @@ var commandContracts = []commandContract{
 		published:    true,
 	},
 	{
-		ID: "sync", handler: runSync, helpDescription: platformSyncDescription,
+		ID: "sync", handler: runSync, helpDescription: "Sync Mail.app; --check observes IMAP",
+		linuxHelp:   "Synchronize local mail over IMAP; --check compares current coverage",
 		limitRefs:   []string{"imap_connections_per_account", "maximum_imap_connections_per_account"},
 		effectClass: "mail-write", confirmation: "none",
 		storeDependency: "mail-store",
@@ -771,9 +776,6 @@ func init() {
 			commandContracts[index].handler = runVersionCommand
 		case "accounts.list":
 			commandContracts[index].familyHandler = runAccounts
-			if runtime.GOOS == "linux" {
-				commandContracts[index].helpDescription = "Manage mail accounts"
-			}
 		case "accounts.setup", "accounts.authorize", "accounts.remove":
 			commandContracts[index].handler = platformAccountHandler(commandContracts[index].ID)
 		case "vault.unlock", "vault.lock", "vault.generate-service-key":
@@ -789,14 +791,8 @@ func init() {
 			commandContracts[index].familyHandler = runAttachments
 		case "drafts.create":
 			commandContracts[index].familyHandler = runDrafts
-			if runtime.GOOS == "linux" {
-				commandContracts[index].helpDescription = "Create and review drafts"
-			}
 		case "send.setup":
 			commandContracts[index].familyHandler = runSendCommandFamily
-			if runtime.GOOS == "linux" {
-				commandContracts[index].helpDescription = "Manage SMTP credentials"
-			}
 		case "restore.begin":
 			commandContracts[index].familyHandler = runRestoreFamily
 		}
@@ -824,10 +820,14 @@ func commandContractForArgs(args []string) (*commandContract, []string) {
 }
 
 func commandFamilyChoices(family string) []string {
+	return nativePlatformContract().commandFamilyChoices(family)
+}
+
+func (platform platformContract) commandFamilyChoices(family string) []string {
 	prefix := family + "."
 	choices := make([]string, 0)
 	for _, contract := range commandContracts {
-		if !commandAvailable(contract) || !strings.HasPrefix(contract.ID, prefix) {
+		if !platform.commandAvailable(contract) || !strings.HasPrefix(contract.ID, prefix) {
 			continue
 		}
 		choice := strings.TrimPrefix(contract.ID, prefix)
@@ -864,10 +864,14 @@ func commandFamilyShowsHelpWhenEmpty(family string) bool {
 }
 
 func commandRootContracts() []commandContract {
+	return nativePlatformContract().commandRootContracts()
+}
+
+func (platform platformContract) commandRootContracts() []commandContract {
 	roots := make([]commandContract, 0, len(commandContracts))
 	seen := make(map[string]struct{}, len(commandContracts))
 	for _, contract := range commandContracts {
-		if !commandAvailable(contract) {
+		if !platform.commandAvailable(contract) {
 			continue
 		}
 		parts := strings.SplitN(contract.ID, ".", 2)
@@ -875,6 +879,9 @@ func commandRootContracts() []commandContract {
 			continue
 		}
 		seen[parts[0]] = struct{}{}
+		if platform.isLinux() && contract.linuxHelp != "" {
+			contract.helpDescription = contract.linuxHelp
+		}
 		roots = append(roots, contract)
 	}
 	return roots

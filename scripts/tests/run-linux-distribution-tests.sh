@@ -171,3 +171,13 @@ fi
 
 uname -smr
 sha256sum "${ARCHIVE}" "${BIN}"
+
+EVIDENCE="${MAILCLI_TEST_LINUX_BUILD_EVIDENCE:-}"
+if [[ -n "${EVIDENCE}" ]]; then
+  if [[ "${EVIDENCE}" != /* || -e "${EVIDENCE}" || -L "${EVIDENCE}" ]]; then
+    printf 'Linux build evidence requires a new absolute directory.\n' >&2
+    exit 2
+  fi
+  mkdir -m 0700 -- "${EVIDENCE}"
+  cp -- "${BIN}" "${WORK}/assets/BUILD-INPUTS" "${WORK}/assets/SHA256SUMS" "${EVIDENCE}/"
+fi

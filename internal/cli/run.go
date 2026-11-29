@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"runtime"
 	"strings"
 	"time"
 
@@ -902,16 +901,26 @@ func runCommandFamily(
 }
 
 func failUnavailableCommand(command string, jsonOutput bool, stdout, stderr io.Writer) int {
-	message := "command is unavailable on Linux. Run mailcli capabilities for supported commands."
-	if runtime.GOOS != "linux" {
-		message = "standalone account setup, authorization and removal require Linux. Run mailcli capabilities for supported commands."
-	}
+	message := nativePlatformContract().unavailableCommandMessage(command)
 	return failCommand(command, jsonOutput, &commandError{code: "unsupported_platform", message: message}, stdout, stderr)
 }
 
+func (platform platformContract) unavailableCommandMessage(command string) string {
+	name := "mailcli " + strings.ReplaceAll(command, ".", " ")
+	const hint = " Run mailcli capabilities for supported commands."
+	if platform.isLinux() {
+		return name + " is unavailable on Linux in this build." + hint
+	}
+	return name + " requires a Linux build." + hint
+}
+
 func writeCommandFamilyUsage(writer io.Writer, family string, choices []string) {
+	nativePlatformContract().writeCommandFamilyUsage(writer, family, choices)
+}
+
+func (platform platformContract) writeCommandFamilyUsage(writer io.Writer, family string, choices []string) {
 	if family == "send" {
-		if runtime.GOOS == "linux" {
+		if platform.isLinux() {
 			writeFormat(writer, "Usage:\n  mailcli send %s --from <email> [--account <ref>] [--credential-fd <fd>] [--unlock-fd <fd>] [--remove] [--json]\n", strings.Join(choices, "|"))
 			return
 		}
@@ -1172,14 +1181,18 @@ func writeDoctorReport(report mail.DiagnosticReport, timings []mail.DiagnosticTi
 		}
 		if !healthy {
 			code := "environment_unhealthy"
+			message := "one or more required MailCLI checks failed"
 			for _, check := range report.Checks {
 				if check.Status == "fail" && check.Code != "" {
 					code = check.Code
+					if code == linuxPrivatePathUnsafeCode {
+						message = "a MailCLI state directory is unsafe. See the paths check for its location and how to fix it"
+					}
 					break
 				}
 			}
 			response.Error = newErrorData("doctor", response.Data, &commandError{
-				code: code, message: "one or more required MailCLI checks failed",
+				code: code, message: message,
 			})
 		}
 		if code := writeJSON(stdout, response); code != 0 {
@@ -1254,6 +1267,10 @@ func writeFailureEnvelope(
 
 // AttemptedCommand returns the command identifier represented by normalized args.
 func AttemptedCommand(args []string) string {
+	return nativePlatformContract().attemptedCommand(args)
+}
+
+func (platform platformContract) attemptedCommand(args []string) string {
 	if len(args) == 0 {
 		return ""
 	}
@@ -1263,11 +1280,11 @@ func AttemptedCommand(args []string) string {
 		case "accounts", "attachments", "batch", "drafts", "mailboxes", "messages", "send":
 			return command + "." + args[1]
 		case "vault":
-			if runtime.GOOS == "linux" {
+			if platform.isLinux() {
 				return command + "." + args[1]
 			}
 		case "restore":
-			if linuxMirrorAvailable {
+			if platform.mirror {
 				return command + "." + args[1]
 			}
 		}
@@ -1311,11 +1328,15 @@ func helpOnly(args []string) bool {
 }
 
 func writeHelp(writer io.Writer) {
+	nativePlatformContract().writeHelp(writer)
+}
+
+func (platform platformContract) writeHelp(writer io.Writer) {
 	writeRaw(writer, `MailCLI
 Usage: mailcli <command> [flags]
 Commands:
 `)
-	for _, contract := range commandRootContracts() {
+	for _, contract := range platform.commandRootContracts() {
 		command := strings.SplitN(contract.ID, ".", 2)[0]
 		writeFormat(writer, "%s: %s\n", command, contract.helpDescription)
 	}

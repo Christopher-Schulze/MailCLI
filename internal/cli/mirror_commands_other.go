@@ -12,9 +12,8 @@ import (
 )
 
 const (
-	linuxMirrorAvailable    = false
-	platformSyncDescription = "Sync Mail.app; --check observes IMAP"
-	platformSyncCheckHelp   = "check server vs local message counts over IMAP without launching Mail.app"
+	linuxMirrorAvailable  = false
+	platformSyncCheckHelp = "check server vs local message counts over IMAP without launching Mail.app"
 )
 
 func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, _ *bool, stdout, stderr io.Writer) (context.Context, int) {

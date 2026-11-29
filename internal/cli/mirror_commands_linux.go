@@ -23,9 +23,8 @@ import (
 )
 
 const (
-	linuxMirrorAvailable    = true
-	platformSyncDescription = "Synchronize local mail over IMAP; --check compares current coverage"
-	platformSyncCheckHelp   = "compare server and local mailbox counts and UIDs without fetching bodies"
+	linuxMirrorAvailable  = true
+	platformSyncCheckHelp = "compare server and local mailbox counts and UIDs without fetching bodies"
 )
 
 type LinuxMirrorBackend interface {

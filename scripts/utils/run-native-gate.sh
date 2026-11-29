@@ -36,6 +36,8 @@ if [[ "${1:-}" == --worker ]]; then
     x86_64:linux/amd64 | aarch64:linux/arm64) ;;
     *) printf 'Unsupported native gate platform: %s\n' "${PLATFORM}" >&2; exit 2 ;;
   esac
+  bash scripts/tests/run-linux-platform-tests.sh --lint
+  printf 'native_lint=passed\n'
   CGO_ENABLED=1 go list -mod=readonly -tags sqlite_fts5 -deps -test -json ./... >"${WORKSPACE}/staged-packages"
   go run -mod=readonly ./scripts/utils/select-gate-packages "${PRODUCT}" \
     "${WORKSPACE}/baseline-packages" "${WORKSPACE}/staged-packages" "${WORKSPACE}/changed-paths" >"${WORKSPACE}/plan"

@@ -92,6 +92,9 @@ func (platform platformContract) failureNextAction(failure *errorData, previous 
 		}
 	case guidance.Retryability == mail.RetryUserInputRequired:
 		next.Do, next.Why = "fix_input", "Fix the input."
+		if platform.isLinux() && failure.Code == linuxPrivatePathUnsafeCode {
+			next.Why = "Correct the directory permissions or use a private XDG directory. See the path diagnosis."
+		}
 	}
 	attachNextRecovery(next, guidance.Recovery)
 	if next.Do == "check_state" && next.Command != "" {

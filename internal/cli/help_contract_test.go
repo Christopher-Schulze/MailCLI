@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,103 @@ import (
 
 	"mailcli/internal/transport"
 )
+
+func TestPlatformHelpGoldens(t *testing.T) {
+	for _, fixture := range []struct {
+		platform   platformContract
+		help, send string
+	}{
+		{
+			platformContract{operatingSystem: "darwin", architecture: "arm64"},
+			"593d2c834fa20f77d40bc8b1df39e926021430d59a9108c4bc26735bdc718e8e",
+			"eac38ac8288c684dabc4e98e525982bbc321e63f0149b64be8b8bdf4e752725c",
+		},
+		{
+			platformContract{operatingSystem: "linux", architecture: "arm64", mirror: true},
+			"3143fdd9a786daaad2ac7892adbe63662ea1e0c0563b426cb9df3c672b0cd06a",
+			"c4a09c17859e0f6aa1cd2be0d62ce7b7d82dbdb3ac5647ea360ef669de4beb22",
+		},
+	} {
+		t.Run(fixture.platform.operatingSystem, func(t *testing.T) {
+			var help, send bytes.Buffer
+			fixture.platform.writeHelp(&help)
+			fixture.platform.writeCommandFamilyUsage(&send, "send", fixture.platform.commandFamilyChoices("send"))
+			if digest := fmt.Sprintf("%x", sha256.Sum256(help.Bytes())); digest != fixture.help {
+				t.Errorf("top-level help digest = %s, want %s:\n%s", digest, fixture.help, help.String())
+			}
+			if digest := fmt.Sprintf("%x", sha256.Sum256(send.Bytes())); digest != fixture.send {
+				t.Errorf("send usage digest = %s, want %s:\n%s", digest, fixture.send, send.String())
+			}
+		})
+	}
+}
+
+func TestPlatformUnavailableCommands(t *testing.T) {
+	native := nativePlatformContract()
+	for _, fixture := range []struct {
+		name     string
+		platform platformContract
+		commands []string
+		suffix   string
+	}{
+		{"darwin", platformContract{operatingSystem: "darwin"},
+			[]string{"accounts setup", "accounts authorize", "accounts remove", "vault unlock", "vault lock",
+				"vault generate-service-key", "restore begin", "messages effect"}, " requires a Linux build."},
+		{"linux", platformContract{operatingSystem: "linux", mirror: true},
+			[]string{"drafts handoff"}, " is unavailable on Linux in this build."},
+		{"linux without mirror", platformContract{operatingSystem: "linux"},
+			[]string{"restore begin", "messages effect"}, " is unavailable on Linux in this build."},
+	} {
+		for _, command := range fixture.commands {
+			t.Run(fixture.name+"/"+command, func(t *testing.T) {
+				args := strings.Fields(command)
+				contract, _ := commandContractForArgs(args)
+				if contract == nil || fixture.platform.commandAvailable(*contract) {
+					t.Fatalf("expected a recognized unavailable command: %s", command)
+				}
+				want := "mailcli " + command + fixture.suffix + " Run mailcli capabilities for supported commands."
+				if message := fixture.platform.unavailableCommandMessage(contract.ID); message != want {
+					t.Fatalf("message = %q, want %q", message, want)
+				}
+				if fixture.platform.operatingSystem != native.operatingSystem || fixture.platform.mirror != native.mirror {
+					return
+				}
+				var stdout, stderr bytes.Buffer
+				if code := Run(t.Context(), nil, args, &stdout, &stderr); code != 1 || stdout.Len() != 0 ||
+					stderr.String() != want+"\n" {
+					t.Fatalf("human refusal: code=%d, stdout=%q, stderr=%q", code, &stdout, &stderr)
+				}
+				stderr.Reset()
+				code := Run(t.Context(), nil, append(args, "--json"), &stdout, &stderr)
+				var response envelope
+				if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 1 || stderr.Len() != 0 ||
+					response.OK || response.Command != contract.ID || response.Error == nil ||
+					response.Error.Code != "unsupported_platform" || response.Error.Message != want {
+					t.Fatalf("JSON refusal: code=%d, stdout=%q, stderr=%q, error=%v", code, &stdout, &stderr, err)
+				}
+			})
+		}
+	}
+}
+
+func TestAttemptedCommandPlatformFamilies(t *testing.T) {
+	for _, fixture := range []struct {
+		platform       platformContract
+		vault, restore string
+	}{
+		{platformContract{operatingSystem: "darwin"}, "vault", "restore"},
+		{platformContract{operatingSystem: "linux"}, "vault.unlock", "restore"},
+		{platformContract{operatingSystem: "linux", mirror: true}, "vault.unlock", "restore.begin"},
+	} {
+		for _, test := range []struct{ command, want string }{
+			{"vault unlock", fixture.vault}, {"restore begin", fixture.restore}, {"accounts list", "accounts.list"},
+		} {
+			if got := fixture.platform.attemptedCommand(strings.Fields(test.command)); got != test.want {
+				t.Errorf("%+v %s: got %q, want %q", fixture.platform, test.command, got, test.want)
+			}
+		}
+	}
+}
 
 func TestHelpContractTable(t *testing.T) {
 	tests := []struct {
@@ -257,8 +355,8 @@ func TestStandaloneAccountHelpRequiresTheLinuxPlatform(t *testing.T) {
 				t.Fatalf("Linux account help exited %d: %s %s", exit, &stdout, &stderr)
 			}
 		} else {
-			if exit != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "require Linux") ||
-				!strings.Contains(stderr.String(), "authorization") {
+			want := "mailcli accounts " + action + " requires a Linux build."
+			if exit != 1 || stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), want) {
 				t.Fatalf("incompatible account help exited %d: %s %s", exit, &stdout, &stderr)
 			}
 			stdout.Reset()

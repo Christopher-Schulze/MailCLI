@@ -9,8 +9,8 @@ if [[ "${1:-}" != --fixture-worker ]]; then
       [[ "${PACKAGE}" =~ ^mailcli(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$ ]] ||
         { printf 'Invalid MailCLI package: %s\n' "${PACKAGE}" >&2; exit 2; }
     done
-  elif [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --contracts && "$1" != --full ) ]]; then
-    printf 'Usage: %s [--contracts|--full|--packages PACKAGE...]\n' "${BASH_SOURCE[0]}" >&2
+  elif [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --contracts && "$1" != --lint && "$1" != --full ) ]]; then
+    printf 'Usage: %s [--contracts|--lint|--full|--packages PACKAGE...]\n' "${BASH_SOURCE[0]}" >&2
     exit 2
   fi
   exec bash "${MAILCLI_ROOT}/scripts/utils/run-linux-test-fixture.sh" platform bash "${BASH_SOURCE[0]}" --fixture-worker "$@"
@@ -40,12 +40,26 @@ run_contract_checks() {
   CONTRACTS+='|CapabilitiesJSONContract|CapabilityDependenciesMatchAuditedInventory|ContractSHA256IdentifiesTheFullContract'
   CONTRACTS+='|CapabilityOutputSchemaViewPreservesReachableContracts|ReferenceRouteSchemasPublishCanonicalFlagAndOperand'
   CONTRACTS+='|SkillRouterMatchesCapabilityInventory|Manual(DocumentationStructure|CommandExamplesMatchPublishedSchemas)'
+  CONTRACTS+='|PlatformHelpGoldens|PlatformUnavailableCommands|AttemptedCommandPlatformFamilies'
   CGO_ENABLED=1 run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./internal/cli \
     -run "^Test(${CONTRACTS})$"
 }
 
+run_linux_lint() {
+  local LINTER
+  LINTER="$(command -v golangci-lint || true)"
+  [[ -n "${LINTER}" ]] || LINTER="$(go env GOPATH)/bin/golangci-lint"
+  if [[ ! -x "${LINTER}" ]]; then
+    printf 'Install the pinned golangci-lint before native Linux verification.\n' >&2
+    return 2
+  fi
+  CGO_ENABLED=1 "${LINTER}" run --modules-download-mode readonly --build-tags sqlite_fts5 \
+    --max-issues-per-linter 0 --max-same-issues 0 ./...
+}
+
 case "${1:-}" in
   --contracts) run_contract_checks; exit ;;
+  --lint) run_linux_lint; exit ;;
   --packages)
     shift
     CGO_ENABLED=1 run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 "$@"
@@ -54,9 +68,7 @@ case "${1:-}" in
   --full)
     export CGO_ENABLED=1
     run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./...
-    LINTER="$(command -v golangci-lint || true)"
-    [[ -n "${LINTER}" ]] || LINTER="$(go env GOPATH)/bin/golangci-lint"
-    "${LINTER}" run --modules-download-mode readonly --build-tags sqlite_fts5 ./...
+    run_linux_lint
     GOFLAGS='-mod=readonly -tags=sqlite_fts5' scripts/utils/run-vulnerability-check.sh
     exit
     ;;

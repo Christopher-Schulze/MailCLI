@@ -67,5 +67,15 @@ jobs:
           printf '%s  %s\n' "$DIGEST" "$TOOLCHAIN/$COMPILER.tar.xz" | sha256sum --check
           tar -xJf "$TOOLCHAIN/$COMPILER.tar.xz" -C "$TOOLCHAIN"
           export MAILCLI_ZIG="$TOOLCHAIN/$COMPILER/zig" ZIG_GLOBAL_CACHE_DIR="$TOOLCHAIN/cache"
+          export MAILCLI_TEST_LINUX_BUILD_EVIDENCE="$RUNNER_TEMP/mailcli-linux-evidence"
           if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
           bash scripts/tests/run-linux-distribution-tests.sh
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: linux-build-evidence-${{ matrix.machine }}
+          path: |
+            ${{ runner.temp }}/mailcli-linux-evidence/mailcli
+            ${{ runner.temp }}/mailcli-linux-evidence/BUILD-INPUTS
+            ${{ runner.temp }}/mailcli-linux-evidence/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3

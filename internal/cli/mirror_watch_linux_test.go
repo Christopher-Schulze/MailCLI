@@ -551,6 +551,7 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", "")
 	fallback := run(1, nil, "doctor", "--account", account)
 	socket, err := os.Stat(fmt.Sprintf("/run/user/%d/bus", os.Geteuid()))
 	wantStatus := "warn"

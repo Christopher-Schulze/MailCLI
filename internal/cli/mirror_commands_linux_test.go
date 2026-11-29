@@ -425,6 +425,11 @@ func TestLinuxMirrorReportsUnsafeConfigAncestor(t *testing.T) {
 			if index < 0 || response.Data.Checks[index].Code != linuxPrivatePathUnsafeCode {
 				t.Fatalf("doctor did not classify its path check: %+v", response.Data.Checks)
 			}
+			if !strings.Contains(response.Error.Message, "state directory is unsafe") || response.Next == nil ||
+				response.Next.Do != "fix_input" || !strings.Contains(response.Next.Why, "private XDG directory") ||
+				!strings.Contains(response.Next.Why, "directory permissions") {
+				t.Fatalf("doctor did not summarize path repair: %+v, next=%+v", response.Error, response.Next)
+			}
 			detail = response.Data.Checks[index].Detail
 		}
 		for _, expected := range []string{config, "0775", "can write", "chmod g-w", "XDG_CONFIG_HOME", "outside this tree"} {
