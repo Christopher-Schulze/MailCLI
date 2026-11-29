@@ -105,7 +105,7 @@ func openMirrorCommand(ctx context.Context, accountRef string, options mirrorCom
 		return command, &commandError{code: "account_imap_unavailable", message: "configure an enabled account with IMAP access"}
 	}
 	if !options.indexOnly && accountRef != "" {
-		if err := paths.RequireRestoredAccount(ctx, command.profiles[0].ID); err != nil {
+		if err := paths.RequireRestoredAccount(ctx, command.profiles[0].ID, command.profiles[0].CreatedRestoreEpoch); err != nil {
 			return command, err
 		}
 	}
@@ -148,7 +148,7 @@ func (command linuxMirrorCommand) close() error {
 }
 
 func (command linuxMirrorCommand) configure(ctx context.Context, profile accounts.Account) (transport.ImapConfig, error) {
-	if err := command.paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+	if err := command.paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 		return transport.ImapConfig{}, err
 	}
 	backend, err := openLinuxCredentialBackend(ctx, command.paths, profile, command.options.unlockFD, command.options.interactive, false)
@@ -263,7 +263,7 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 	if err := ctx.Err(); err != nil {
 		return transport.ImapConfig{}, err
 	}
-	if err := paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+	if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 		return transport.ImapConfig{}, err
 	}
 	if access.unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
@@ -429,7 +429,7 @@ func initialLinuxMirrorPreview(ctx context.Context, paths statepaths.Paths, prof
 	}
 	previewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := paths.RequireRestoredAccount(previewCtx, profile.ID); err != nil {
+	if err := paths.RequireRestoredAccount(previewCtx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 		return "pending"
 	}
 	config, err := linuxMirrorIMAPConfig(previewCtx, paths, profile, backend, interactive)

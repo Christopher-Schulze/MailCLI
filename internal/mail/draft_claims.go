@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"mailcli/internal/mailref"
 )
 
 func rejectClaimedDraft(draft Draft) error {
@@ -289,6 +291,8 @@ type storedSendReceipt struct {
 	Version  int         `json:"version"`
 	DraftRef string      `json:"draft_ref"`
 	Receipt  SendReceipt `json:"receipt"`
+
+	RestoreEpoch string `json:"restore_epoch,omitempty"`
 }
 
 func receiptFromAttempt(ref string, attempt SendAttempt) SendReceipt {
@@ -343,7 +347,7 @@ func resultForReceipt(receipt SendReceipt) SendResult {
 
 func encodeSendReceipt(receipt SendReceipt) ([]byte, error) {
 	payload, err := json.Marshal(storedSendReceipt{
-		Version: 1, DraftRef: receipt.DraftRef, Receipt: receipt,
+		Version: 1, DraftRef: receipt.DraftRef, Receipt: receipt, RestoreEpoch: receipt.restoreEpoch,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode send receipt: %w", err)
@@ -390,6 +394,7 @@ func readSendReceipt(root string, ref string, storage ...*draftStorage) (*SendRe
 		return nil, &OperationError{Code: "send_receipt_invalid", Message: "send receipt is invalid"}
 	}
 	receipt := stored.Receipt
+	receipt.restoreEpoch = stored.RestoreEpoch
 	return &receipt, nil
 }
 
@@ -407,6 +412,7 @@ func readActiveSendReceipt(root string, ref string, storage ...*draftStorage) (*
 func validSendReceipt(stored storedSendReceipt, ref string) bool {
 	receipt := stored.Receipt
 	if stored.Version != 1 || stored.DraftRef != ref || receipt.DraftRef != ref ||
+		stored.RestoreEpoch != "" && !mailref.ValidUUID(stored.RestoreEpoch) ||
 		receipt.AttemptID == "" || receipt.StartedAt.IsZero() || receipt.CompletedAt.IsZero() ||
 		receipt.ExpiresAt.IsZero() || receipt.CompletedAt.Before(receipt.StartedAt) ||
 		receipt.ExpiresAt.Before(receipt.CompletedAt) || !receipt.Accepted {
@@ -428,7 +434,7 @@ func validSendReceipt(stored storedSendReceipt, ref string) bool {
 
 func sendReceiptsEqual(left SendReceipt, right SendReceipt) bool {
 	return left.DraftRef == right.DraftRef && left.AttemptID == right.AttemptID &&
-		left.DraftRevision == right.DraftRevision &&
+		left.DraftRevision == right.DraftRevision && left.restoreEpoch == right.restoreEpoch &&
 		left.StartedAt.Equal(right.StartedAt) && left.CompletedAt.Equal(right.CompletedAt) &&
 		left.ExpiresAt.Equal(right.ExpiresAt) && left.Outcome == right.Outcome &&
 		left.Accepted == right.Accepted && left.SubmissionAccepted == right.SubmissionAccepted &&
@@ -442,7 +448,7 @@ func sendReceiptsEqual(left SendReceipt, right SendReceipt) bool {
 func persistSendReceipt(root string, ref string, receipt SendReceipt, storage ...*draftStorage) error {
 	state := draftStorageFor(root, storage...)
 	receipt = normalizeSendReceipt(receipt)
-	if !validSendReceipt(storedSendReceipt{Version: 1, DraftRef: ref, Receipt: receipt}, ref) {
+	if !validSendReceipt(storedSendReceipt{Version: 1, DraftRef: ref, Receipt: receipt, RestoreEpoch: receipt.restoreEpoch}, ref) {
 		return &OperationError{Code: "send_receipt_invalid", Message: "terminal send receipt is invalid"}
 	}
 	existing, err := readSendReceipt(root, ref, state)
@@ -475,9 +481,10 @@ func persistSendReceipt(root string, ref string, receipt SendReceipt, storage ..
 	return nil
 }
 
-func ensureSendReceipt(root string, ref string, attempt SendAttempt, storage ...*draftStorage) (*SendReceipt, error) {
+func ensureSendReceipt(root string, ref string, attempt SendAttempt, epoch string, storage ...*draftStorage) (*SendReceipt, error) {
 	state := draftStorageFor(root, storage...)
 	derived := receiptFromAttempt(ref, attempt)
+	derived.restoreEpoch = epoch
 	if !time.Now().UTC().Before(derived.ExpiresAt) {
 		return nil, &OperationError{Code: "send_receipt_expired", Message: "the terminal send evidence is older than the receipt retention window"}
 	}
@@ -489,7 +496,7 @@ func ensureSendReceipt(root string, ref string, attempt SendAttempt, storage ...
 		if !time.Now().UTC().Before(receipt.ExpiresAt) {
 			return nil, &OperationError{Code: "send_receipt_expired", Message: "the terminal send receipt has expired; the retained claim remains available for explicit recovery"}
 		}
-		if receipt.DraftRef != derived.DraftRef || receipt.AttemptID != derived.AttemptID ||
+		if receipt.DraftRef != derived.DraftRef || receipt.AttemptID != derived.AttemptID || receipt.restoreEpoch != epoch ||
 			receipt.DraftRevision != derived.DraftRevision ||
 			receipt.Outcome != derived.Outcome || receipt.Accepted != derived.Accepted ||
 			receipt.SubmissionAccepted != derived.SubmissionAccepted ||

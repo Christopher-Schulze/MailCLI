@@ -559,6 +559,7 @@ type SendReceipt struct {
 	UIDValidity        uint32      `json:"uidvalidity,omitempty"`
 	UID                uint32      `json:"uid,omitempty"`
 	SentAppended       bool        `json:"sent_appended,omitempty"`
+	restoreEpoch       string
 }
 
 type DraftSaveAttempt struct {

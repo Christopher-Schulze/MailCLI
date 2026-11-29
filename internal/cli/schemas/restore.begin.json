@@ -1,0 +1,44 @@
+{
+  "id": "restore.begin@v1",
+  "version": 1,
+  "flags": [
+    {
+      "name": "--data-root",
+      "value_type": "path",
+      "takes_value": true,
+      "value_required": true,
+      "description": "exact configured private XDG MailCLI data directory"
+    },
+    {
+      "name": "--expected-store-id",
+      "value_type": "string",
+      "takes_value": true,
+      "value_required": true,
+      "description": "store ID verified against the selected backup"
+    },
+    {
+      "name": "--confirm",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "confirm starting recovery in the selected cold copy"
+    },
+    {
+      "name": "--json",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "emit JSON"
+    }
+  ],
+  "positional_arguments": [],
+  "constraints": [
+    {
+      "kind": "requires",
+      "flags": [
+        "--data-root",
+        "--expected-store-id",
+        "--confirm"
+      ],
+      "description": "Confirm the exact configured private restore root and expected store ID."
+    }
+  ]
+}

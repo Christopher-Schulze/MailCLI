@@ -95,7 +95,12 @@ func (s *Store) upsert(ctx context.Context, input Account, expectedRevision uint
 			if expectedRevision != 0 || retirement != nil {
 				return ErrProfileConflict
 			}
+			epoch, err := s.paths.RestoreEpoch(ctx)
+			if err != nil {
+				return err
+			}
 			account.Revision = 1
+			account.CreatedRestoreEpoch = epoch
 			account.CredentialRetirements = nil
 			catalog.Accounts = append(catalog.Accounts, account)
 			return nil
@@ -104,6 +109,7 @@ func (s *Store) upsert(ctx context.Context, input Account, expectedRevision uint
 			return ErrProfileConflict
 		}
 		account.Revision = expectedRevision + 1
+		account.CreatedRestoreEpoch = catalog.Accounts[index].CreatedRestoreEpoch
 		account.CredentialRetirements = catalog.Accounts[index].CredentialRetirements
 		if retirement != nil {
 			if retirement.Revision != expectedRevision {

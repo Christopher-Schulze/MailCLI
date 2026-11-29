@@ -632,7 +632,7 @@ func isInputErrorCode(code string) bool {
 func effectfulCommand(command string) bool {
 	switch command {
 	case "batch", "update", "attachments.save", "attachment_save", "send.setup", "accounts.setup", "accounts.authorize", "accounts.remove", "sync",
-		"vault.unlock", "vault.lock", "vault.generate-service-key",
+		"vault.unlock", "vault.lock", "vault.generate-service-key", "restore.begin",
 		"drafts.create", "drafts.edit", "drafts.handoff", "drafts.update", "drafts.adopt",
 		"drafts.send", "drafts.reconcile", "drafts.handoff-reconcile", "drafts.discard", "drafts.prune",
 		"messages.reply", "messages.forward", "messages.effect":

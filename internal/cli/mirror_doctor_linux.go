@@ -137,7 +137,7 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 		if epoch == "" {
 			continue
 		}
-		if err := paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+		if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 			detail := statepaths.ErrRestoreAccount.Error()
 			if errors.Is(err, statepaths.ErrRestoreMarker) {
 				detail = statepaths.ErrRestoreMarker.Error()
@@ -297,7 +297,7 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 			checks = append(checks, mail.Check{Name: prefix + "live", Status: "skip", Detail: "No enabled endpoint was probed within the diagnostic deadline."})
 			continue
 		}
-		if err := paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+		if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 			checks = append(checks, linuxLiveCheck(prefix+"live", err))
 			continue
 		}

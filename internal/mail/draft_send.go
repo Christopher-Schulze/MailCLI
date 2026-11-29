@@ -44,14 +44,14 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	}
 	// Keep the lease's lock linked until receipt revision checks complete.
 	draft, err := readDraftFileWithObserver(root, ref, nil, storage)
-	if epoch != "" && draft.restoreEpoch != epoch {
-		return SendResult{}, statepaths.ErrRestoreDraft
-	}
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "not_found" {
 			receipt, receiptErr := readActiveSendReceipt(root, ref, storage)
 			if receiptErr == nil && receipt != nil {
+				if epoch != "" && receipt.restoreEpoch != epoch {
+					return SendResult{}, statepaths.ErrRestoreDraft
+				}
 				if err := requireDraftRevision(ref, request.ExpectedRevision, receipt.DraftRevision); err != nil {
 					return SendResult{}, err
 				}
@@ -75,6 +75,9 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 			err = errors.Join(err, lease.removeLock())
 		}
 		return SendResult{}, err
+	}
+	if epoch != "" && draft.restoreEpoch != epoch {
+		return SendResult{}, statepaths.ErrRestoreDraft
 	}
 	if err := requireDraftRevision(ref, request.ExpectedRevision, draft.Revision); err != nil {
 		return SendResult{}, err
@@ -101,7 +104,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		if err := requireDraftRevision(ref, request.ExpectedRevision, draft.SendAttempt.DraftRevision); err != nil {
 			return SendResult{}, err
 		}
-		return replaySendAttempt(lease, root, ref, *draft.SendAttempt)
+		return replaySendAttempt(lease, root, ref, draft.restoreEpoch, *draft.SendAttempt)
 	}
 	if receipt, receiptErr := readActiveSendReceipt(root, ref, storage); receiptErr != nil {
 		var operation *OperationError
@@ -109,6 +112,9 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 			return SendResult{}, receiptErr
 		}
 	} else if receipt != nil {
+		if epoch != "" && receipt.restoreEpoch != epoch {
+			return SendResult{}, statepaths.ErrRestoreDraft
+		}
 		if err := requireDraftRevision(ref, request.ExpectedRevision, receipt.DraftRevision); err != nil {
 			return SendResult{}, err
 		}
@@ -298,7 +304,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 			Message: fmt.Sprintf("the message was sent and mirrored, but its local send state could not be recorded safely: %v", err),
 		})
 	}
-	result, finishErr := finishObservedSend(lease, root, ref, attempt, false)
+	result, finishErr := finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, false)
 	return result, joinSubmissionError(submissionErr, finishErr)
 }
 
@@ -351,7 +357,7 @@ func (s *Service) adoptObservedSentMessage(
 			Message: fmt.Sprintf("the existing Sent message was verified, but the reconciled state could not be recorded: %v", stateErr),
 		}
 	}
-	return finishObservedSend(lease, root, ref, attempt, reconciled)
+	return finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, reconciled)
 }
 
 func fetchSentMessageSource(ctx context.Context, imap transport.ImapOperator, cfg transport.ImapConfig, mailbox string, uid uint32, validity uint32) (io.ReadCloser, int64, error) {
@@ -426,9 +432,6 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 	} else {
 		draft, err = readDraftForMutation(lease, root, ref)
 	}
-	if !observeOnly && epoch != "" && draft.restoreEpoch != epoch {
-		return SendResult{}, statepaths.ErrRestoreDraft
-	}
 	if observeOnly {
 		if err != nil {
 			var operation *OperationError
@@ -458,6 +461,9 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 		if errors.As(err, &operation) && operation.Code == "not_found" {
 			receipt, receiptErr := readActiveSendReceipt(root, ref, storage)
 			if receiptErr == nil && receipt != nil {
+				if epoch != "" && receipt.restoreEpoch != epoch {
+					return SendResult{}, statepaths.ErrRestoreDraft
+				}
 				result := resultForReceipt(*receipt)
 				result.Reconciled = true
 				if cleanupErr := errors.Join(removeDraftClaims(root, ref, storage), lease.removeLock()); cleanupErr != nil {
@@ -474,13 +480,22 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 					return SendResult{}, receiptErr
 				}
 			}
+			if epoch != "" {
+				err = errors.Join(err, lease.removeLock())
+			}
 		}
 		return SendResult{}, err
+	}
+	if epoch != "" && draft.restoreEpoch != epoch {
+		return SendResult{}, statepaths.ErrRestoreDraft
 	}
 	if draft.SendAttempt == nil {
 		if receipt, receiptErr := readActiveSendReceipt(root, ref, storage); receiptErr != nil {
 			return SendResult{}, receiptErr
 		} else if receipt != nil {
+			if epoch != "" && receipt.restoreEpoch != epoch {
+				return SendResult{}, statepaths.ErrRestoreDraft
+			}
 			result := resultForReceipt(*receipt)
 			result.Reconciled = true
 			if cleanupErr := discardDraftFiles(lease, root, ref); cleanupErr != nil {
@@ -496,7 +511,7 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 	}
 	attempt := *draft.SendAttempt
 	if attempt.Outcome == SendOutcomeObserved || attempt.Outcome == SendOutcomeSent {
-		result, err := replaySendAttempt(lease, root, ref, attempt)
+		result, err := replaySendAttempt(lease, root, ref, draft.restoreEpoch, attempt)
 		result.Reconciled = true
 		return result, err
 	}
@@ -539,7 +554,7 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 				Message: fmt.Sprintf("the Sent copy was observed, but the reconciled state could not be recorded: %v", err),
 			}
 		}
-		return finishObservedSend(lease, root, ref, attempt, true)
+		return finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, true)
 	}
 	result = resultForReconcile(ref, attempt)
 	if attempt.Outcome == SendOutcomeAccepted {
@@ -643,7 +658,7 @@ func (s *Service) reconcileUnknownViaImap(
 				Message: fmt.Sprintf("the Sent copy was located over IMAP, but the reconciled state could not be recorded: %v", err),
 			}
 		}
-		return finishObservedSend(lease, root, ref, attempt, true)
+		return finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, true)
 	}
 	return resultForReconcile(ref, attempt), unverifiableSendError(attempt, draft, "the Sent mailbox contains no message with the claimed Message-ID")
 }
@@ -863,7 +878,7 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 			Message: fmt.Sprintf("the Sent copy was mirrored, but the reconciled state could not be recorded: %v", err),
 		}
 	}
-	return finishObservedSend(lease, root, ref, attempt, reconciled)
+	return finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, reconciled)
 }
 
 func resolveAttemptSentMailbox(ctx context.Context, imap transport.ImapOperator, config transport.ImapConfig) (string, error) {

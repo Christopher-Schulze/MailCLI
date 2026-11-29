@@ -71,7 +71,7 @@ func commandIsPublished(contract commandContract) bool {
 }
 
 func commandAvailable(contract commandContract) bool {
-	if contract.ID == "messages.effect" {
+	if contract.ID == "messages.effect" || contract.ID == "restore.begin" {
 		return linuxMirrorAvailable
 	}
 	if runtime.GOOS != "linux" {
@@ -743,6 +743,13 @@ var commandContracts = []commandContract{
 		published:       true,
 		requiresSignal:  true,
 	},
+	{
+		ID: "restore.begin", handler: runRestoreBegin,
+		helpDescription: "Start Linux recovery",
+		effectClass:     "local-write", confirmation: "required-flag", storeDependency: "linux-mail-store",
+		resultStates: []string{"begun", "already_begun"},
+		published:    true, requiresSignal: true,
+	},
 }
 
 func init() {
@@ -781,6 +788,8 @@ func init() {
 			if runtime.GOOS == "linux" {
 				commandContracts[index].helpDescription = "Manage SMTP credentials"
 			}
+		case "restore.begin":
+			commandContracts[index].familyHandler = runRestoreFamily
 		}
 	}
 }

@@ -20,7 +20,7 @@ Use `--json` for structured calls. Check the exit status, `ok`, `next.do` and re
 | Draft | `drafts.create`,`drafts.list`,`drafts.inspect`,`drafts.preview`,`drafts.edit`,`drafts.update`,`drafts.open`,`drafts.adopt`,`drafts.discard`,`drafts.prune`,`messages.reply`,`messages.forward` | [Drafts](references/drafts.md) |
 | Send | `drafts.send`,`drafts.reconcile` | [Sending](references/sending.md) |
 | Mutate, observe or sync | `messages.state`,`messages.effect`,`messages.mark`,`messages.move`,`messages.copy`,`messages.delete`,`sync` | [Mutations and sync](references/mutations.md) |
-| Setup | `version`,`update`,`doctor`,`accounts.setup`,`accounts.authorize`,`accounts.remove`,`send.setup`,`vault.unlock`,`vault.lock`,`vault.generate-service-key` | [Setup](references/setup.md) |
+| Setup or recover | `version`,`update`,`doctor`,`accounts.setup`,`accounts.authorize`,`accounts.remove`,`send.setup`,`vault.unlock`,`vault.lock`,`vault.generate-service-key`,`restore.begin` | [Setup](references/setup.md) |
 | Batch | `batch` | [Output and recovery](references/output-and-recovery.md) |
 
 ## Choose the execution boundary

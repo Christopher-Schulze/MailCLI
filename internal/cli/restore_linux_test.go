@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"mailcli/internal/credentials"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 )
 
@@ -29,6 +31,7 @@ func TestLinuxMirrorRestoreFencesHistoricalMutationAndKeepsOfflineMail(t *testin
 	run(0, nil, "sync", "--account", second)
 	oldDraft := createLinuxReviewedFixtureDraft(t, run, mail.DraftInput{AccountRef: account, From: "reader@example.invalid",
 		Subject: "Historical local draft", Body: "Retain this exact draft.", To: []mail.Recipient{{Address: "recipient@example.invalid"}}})
+	ageLinuxRestoreFixtureDraft(t, source, oldDraft.Ref)
 	original := run(0, nil, "messages", "raw", refs[3], "--offline").Data.RawSource
 	if original == nil {
 		t.Fatal("fixture does not have an original to recover")
@@ -104,6 +107,44 @@ func TestLinuxMirrorRestoreFencesHistoricalMutationAndKeepsOfflineMail(t *testin
 	if current := restoreFixtureMessageRef(t, probe(0, "messages", "list", "--account", account, "--offline"), 3); current != ref {
 		t.Fatal("resuming an account changed the restored epoch a second time")
 	}
+	if err := os.Mkdir(filepath.Join(restored, "supervisor"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", filepath.Join(restored, "supervisor"))
+	newIMAP, newAccount := addLinuxFixtureWatchAccount(t, restored, "restore-fresh")
+	newIMAP.mu.Lock()
+	newIMAP.mutations = &mirrorFixtureMutations{}
+	newIMAP.boxes["Trash"] = &mirrorFixtureBox{validity: 88, next: 1}
+	newIMAP.mu.Unlock()
+	probe(0, "sync", "--account", newAccount)
+	newRef := restoreFixtureMessageRef(t, probe(0, "messages", "list", "--account", newAccount, "--offline"), 1)
+	current := probe(0, "messages", "mark", newRef, "--read", "true").Data.MessageState
+	newIMAP.mu.Lock()
+	newStores := newIMAP.mutations.storeCount
+	newIMAP.mu.Unlock()
+	if current == nil || !current.Read || newStores != 1 {
+		t.Fatalf("current-epoch profile did not apply exactly one flag change: state=%+v stores=%d", current, newStores)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", supervisor)
+	fresh := probe(0, "drafts", "create", "--account", newAccount, "--from", "restore-fresh@example.invalid",
+		"--to", "recipient@example.invalid", "--subject", "Current epoch", "--body", "Current epoch fixture").Data.Draft
+	if fresh == nil {
+		t.Fatal("current-epoch draft could not be created")
+	}
+	ageLinuxRestoreFixtureDraft(t, restored, fresh.Ref)
+	oldPath := filepath.Join("data", "mailcli", "drafts", oldDraft.Ref+".json")
+	previewPrune := probe(0, "drafts", "prune", "--older-than", "7").Data.PruneResult
+	if previewPrune == nil || len(previewPrune.Candidates) != 1 || previewPrune.Candidates[0].Ref != fresh.Ref {
+		t.Fatalf("prune preview did not distinguish current and historical epochs: %+v", previewPrune)
+	}
+	pruned := probe(0, "drafts", "prune", "--older-than", "7", "--confirm").Data.PruneResult
+	if pruned == nil || !slices.Equal(pruned.Removed, []string{fresh.Ref}) ||
+		restoreFixtureDigest(t, filepath.Join(restored, oldPath)) != restoreFixtureDigest(t, filepath.Join(source, oldPath)) {
+		t.Fatalf("epoch-scoped pruning changed historical evidence: %+v", pruned)
+	}
+	assertFixtureSendCode(t, probe(1, "drafts", "send", fresh.Ref, "--expected-revision", fresh.Revision, "--confirm"), "not_found")
+	assertFixtureSendCode(t, probe(1, "drafts", "reconcile", fresh.Ref), "not_found")
+	assertFixtureSendCode(t, probe(1, "drafts", "discard", fresh.Ref, "--confirm"), "not_found")
 	available := restoreFixtureMessageRef(t, probe(0, "messages", "list", "--account", account, "--offline"), 1)
 	probe(0, "messages", "mark", available, "--read", "true")
 	imap.mu.Lock()
@@ -174,7 +215,9 @@ func TestLinuxMirrorRestoreNeverResubmitsHistoricalDrafts(t *testing.T) {
 	start(0, nil, "accounts", "setup", "--account", account, "--resume-restored", "--confirm")
 	assertFixtureSendCode(t, start(1, nil, send(stale)...), "restore_quarantine")
 	assertFixtureSendCode(t, start(1, nil, "drafts", "reconcile", pending.Ref), "restore_quarantine")
-	assertFixtureSendCode(t, start(1, nil, "drafts", "prune", "--older-than", "7", "--confirm"), "restore_quarantine")
+	if result := start(0, nil, "drafts", "prune", "--older-than", "7", "--confirm").Data.PruneResult; result == nil || len(result.Removed) != 0 {
+		t.Fatalf("prune removed historical send evidence: %+v", result)
+	}
 	missing := start(1, nil, "drafts", "reconcile", pending.Ref, "--observe-only").Data.SendResult
 	if missing == nil || missing.SentCopyObserved || !missing.DraftRetained || missing.AttemptID != accepted.AttemptID {
 		t.Fatalf("missing Sent evidence incorrectly settled a historical attempt: %+v", missing)
@@ -207,6 +250,70 @@ func TestLinuxMirrorRestoreNeverResubmitsHistoricalDrafts(t *testing.T) {
 	fresh := createLinuxReviewedFixtureDraft(t, start, input)
 	if result := start(0, nil, send(fresh)...).Data.SendResult; result == nil || !result.SubmissionAccepted || !result.SentCopyObserved {
 		t.Fatal("a genuinely new reviewed draft could not send after resumed access")
+	}
+	deliveredNow, _ := smtp.snapshot()
+	replayed := start(0, nil, send(fresh)...).Data.SendResult
+	if replayed == nil || !replayed.Replayed || replayed.Receipt == nil {
+		t.Fatalf("current-epoch terminal receipt did not replay without delivery: %+v", replayed)
+	}
+	historicalCopy := coldRestoreLinuxFixture(t, restored)
+	historicalReceipt := run(historicalCopy)(0, nil, "drafts", "reconcile", fresh.Ref, "--observe-only").Data.SendResult
+	receiptPath := filepath.Join("data", "mailcli", "drafts", fresh.Ref+".send-receipt")
+	if historicalReceipt == nil || historicalReceipt.Receipt == nil || historicalReceipt.AttemptID != replayed.AttemptID ||
+		restoreFixtureDigest(t, filepath.Join(restored, receiptPath)) != restoreFixtureDigest(t, filepath.Join(historicalCopy, receiptPath)) {
+		t.Fatalf("historical receipt was not observable byte-for-byte: %+v", historicalReceipt)
+	}
+	assertFixtureSendCode(t, run(historicalCopy)(1, nil, send(fresh)...), "restore_quarantine")
+	sentNow, _ := smtp.snapshot()
+	if sentNow != deliveredNow {
+		t.Fatal("terminal receipt inspection repeated a delivery")
+	}
+}
+
+func TestLinuxMirrorRestoreMarkerPublicationSurvivesProcessLoss(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") != "1" {
+		t.Skip("requires native syscall tracing")
+	}
+	tracer, err := exec.LookPath("strace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		name      string
+		injection string
+		published bool
+	}{
+		{"before marker rename", "renameat:error=EIO:signal=SIGKILL:when=1", false},
+		{"after marker rename", "fsync:error=EIO:signal=SIGKILL:when=2", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			root := t.TempDir()
+			paths := statepaths.Paths{Data: filepath.Join(root, "data", "mailcli")}
+			id, err := paths.EnsureStoreID(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := restoreFixtureDigest(t, filepath.Join(paths.Data, "store-id"))
+			tracePath := filepath.Join(root, "restore.trace")
+			fault := []string{tracer, "-f", "-yy", "-s", "256", "-e", "trace=fsync,renameat", "-e", "inject=" + fixture.injection,
+				"-o", tracePath, "--"}
+			args := []string{"restore", "begin", "--data-root", paths.Data, "--expected-store-id", id, "--confirm", "--json"}
+			runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, "", nil, nil, -1, time.Minute, fault, args...)
+			trace, err := os.ReadFile(tracePath)
+			if err != nil || !strings.Contains(string(trace), "killed by SIGKILL") ||
+				strings.Contains(string(trace), `"restore.pending") = 0`) != fixture.published {
+				t.Fatalf("restore interruption missed its marker boundary: %s, %v", trace, err)
+			}
+			epoch, err := paths.RestoreEpoch(t.Context())
+			if err != nil || (epoch != "") != fixture.published {
+				t.Fatalf("interrupted marker was partial or missing: %q, %v", epoch, err)
+			}
+			resumed := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, "", nil, nil, 0, time.Minute, nil, args...).Data.RestoreBegin
+			if resumed == nil || (resumed.State == "already_begun") != fixture.published ||
+				epoch != "" && resumed.ReferenceEpoch != epoch || restoreFixtureDigest(t, filepath.Join(paths.Data, "store-id")) != before {
+				t.Fatalf("retry changed published epoch or store identity: %+v", resumed)
+			}
+		})
 	}
 }
 
@@ -343,14 +450,65 @@ func coldRestoreLinuxFixture(t *testing.T, source string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	epoch, err := mailref.NewUUID()
+	marker := filepath.Join(root, "restore.pending")
+	if _, err := os.Lstat(marker); err == nil {
+		fingerprint := restoreFixtureDigest(t, marker)
+		previous := marker + ".previous"
+		if _, err := os.Lstat(previous); !os.IsNotExist(err) {
+			t.Fatalf("fixture prior marker destination already exists: %v", err)
+		}
+		if err := os.Rename(marker, previous); err != nil || restoreFixtureDigest(t, previous) != fingerprint {
+			t.Fatalf("preserve the previous restore marker: %v", err)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	begin := func(exit int, dataRoot, identity string) envelope {
+		t.Helper()
+		return runLinuxFixtureProcess(t, "TestMirrorCLIProcess", destination, filepath.Join(source, "mirror-ca.pem"), nil, nil,
+			exit, time.Minute, nil, "restore", "begin", "--data-root", dataRoot, "--expected-store-id", identity, "--confirm", "--json")
+	}
+	expected := strings.TrimSpace(string(storeID))
+	assertFixtureSendCode(t, begin(2, filepath.Join(destination, "wrong-root"), expected), "invalid_argument")
+	wrongStore, err := mailref.NewUUID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "restore.pending"), append(storeID, (epoch+"\n")...), 0o600); err != nil {
-		t.Fatal(err)
+	assertFixtureSendCode(t, begin(1, root, wrongStore), "restore_quarantine")
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a bad restore request published a marker: %v", err)
+	}
+	first := begin(0, root, expected).Data.RestoreBegin
+	second := begin(0, root, expected).Data.RestoreBegin
+	if first == nil || second == nil || first.State != "begun" || second.State != "already_begun" ||
+		first.ReferenceEpoch != second.ReferenceEpoch || first.StoreID != expected || first.DataRoot != root {
+		t.Fatalf("restore begin did not publish one stable scoped epoch: %+v, %+v", first, second)
 	}
 	return destination
+}
+
+func ageLinuxRestoreFixtureDraft(t *testing.T, root, ref string) {
+	t.Helper()
+	path := filepath.Join(root, "data", "mailcli", "drafts", ref+".json")
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &document); err != nil {
+		t.Fatal(err)
+	}
+	document["updated_at"], err = json.Marshal(time.Now().UTC().Add(-8 * 24 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func restoreFixtureDigest(t *testing.T, path string) [32]byte {

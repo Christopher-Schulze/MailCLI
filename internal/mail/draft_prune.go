@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"mailcli/internal/statepaths"
 )
 
 type PruneCandidate struct {
@@ -92,6 +94,7 @@ type draftPruneInventory struct {
 	entries              []draftPruneDirectoryEntry
 	directoryIdentity    os.FileInfo
 	directoryRevision    string
+	restoreEpoch         string
 	entryVisits          int64
 	classificationVisits int64
 	metadataBytes        int64
@@ -202,15 +205,12 @@ func (s *Service) PruneDraftsContext(ctx context.Context, request PruneDraftsReq
 	if err != nil {
 		return PruneDraftsResult{}, err
 	}
-	if epoch != "" {
-		return PruneDraftsResult{}, &OperationError{Code: "restore_quarantine", Message: "automatic pruning is disabled for a restored store to preserve historical draft and send evidence"}
-	}
 	cutoff := time.Now().Add(-request.OlderThan)
-	return executeDraftPrune(ctx, root, cutoff, request.Confirm)
+	return executeDraftPrune(ctx, root, cutoff, request.Confirm, epoch)
 }
 
-func executeDraftPrune(ctx context.Context, root string, cutoff time.Time, confirm bool) (PruneDraftsResult, error) {
-	inventory, err := collectDraftPruneInventory(ctx, root, cutoff)
+func executeDraftPrune(ctx context.Context, root string, cutoff time.Time, confirm bool, epoch string) (PruneDraftsResult, error) {
+	inventory, err := collectDraftPruneInventory(ctx, root, cutoff, epoch)
 	if err != nil {
 		return PruneDraftsResult{}, classifyDraftContextError(ctx, err, "prune")
 	}
@@ -260,17 +260,19 @@ func confirmDraftPrune(
 		return PruneDraftsResult{}, err
 	}
 	var err error
-	result, err = pruneListedDrafts(ctx, root, cutoff, result)
+	result, err = pruneListedDrafts(ctx, root, cutoff, result, inventory.restoreEpoch)
 	if err != nil {
 		return result, err
 	}
-	result, err = pruneListedReceipts(ctx, root, result)
+	result, err = pruneListedReceipts(ctx, root, result, inventory.restoreEpoch)
 	if err != nil {
 		return result, err
 	}
-	result, err = sweepPruneInventory(ctx, root, inventory, result)
-	if err != nil {
-		return result, err
+	if inventory.restoreEpoch == "" {
+		result, err = sweepPruneInventory(ctx, root, inventory, result)
+		if err != nil {
+			return result, err
+		}
 	}
 	if len(result.Failed) > 0 {
 		return result, &OperationError{Code: "prune_failed", Message: "one or more drafts could not be pruned"}
@@ -278,12 +280,12 @@ func confirmDraftPrune(
 	return result, nil
 }
 
-func pruneListedDrafts(ctx context.Context, root string, cutoff time.Time, result PruneDraftsResult) (PruneDraftsResult, error) {
+func pruneListedDrafts(ctx context.Context, root string, cutoff time.Time, result PruneDraftsResult, epoch string) (PruneDraftsResult, error) {
 	for _, candidate := range result.Candidates {
 		if err := draftContextError(ctx, "prune"); err != nil {
 			return result, err
 		}
-		if err := pruneDraftOnce(ctx, root, candidate.Ref, cutoff); err != nil {
+		if err := pruneDraftOnce(ctx, root, candidate.Ref, cutoff, epoch); err != nil {
 			if ContextErrorCode(err) != "" {
 				return result, err
 			}
@@ -295,14 +297,14 @@ func pruneListedDrafts(ctx context.Context, root string, cutoff time.Time, resul
 	return result, nil
 }
 
-func pruneListedReceipts(ctx context.Context, root string, result PruneDraftsResult) (PruneDraftsResult, error) {
+func pruneListedReceipts(ctx context.Context, root string, result PruneDraftsResult, epoch string) (PruneDraftsResult, error) {
 	receiptCandidates := result.ExpiredReceipts
 	result.ExpiredReceipts = result.ExpiredReceipts[:0]
 	for _, ref := range receiptCandidates {
 		if err := draftContextError(ctx, "prune"); err != nil {
 			return result, err
 		}
-		if err := pruneExpiredSendReceiptOnce(ctx, root, ref, time.Now().UTC()); err != nil {
+		if err := pruneExpiredSendReceiptOnce(ctx, root, ref, time.Now().UTC(), epoch); err != nil {
 			if ContextErrorCode(err) != "" {
 				return result, err
 			}
@@ -338,7 +340,7 @@ func sweepPruneInventory(
 	return result, nil
 }
 
-func collectDraftPruneInventory(ctx context.Context, root string, cutoff time.Time) (inventory *draftPruneInventory, resultErr error) {
+func collectDraftPruneInventory(ctx context.Context, root string, cutoff time.Time, epoch string) (inventory *draftPruneInventory, resultErr error) {
 	pinned, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, fmt.Errorf("open draft directory: %w", err)
@@ -358,7 +360,7 @@ func collectDraftPruneInventory(ctx context.Context, root string, cutoff time.Ti
 	if err != nil {
 		return nil, err
 	}
-	return collectDraftPruneInventoryFromReader(ctx, root, cutoff, time.Now().UTC(), state, identity, revision, directory)
+	return collectDraftPruneInventoryFromReader(ctx, root, cutoff, time.Now().UTC(), state, identity, revision, directory, epoch)
 }
 
 func collectDraftPruneInventoryFromReader(
@@ -370,9 +372,11 @@ func collectDraftPruneInventoryFromReader(
 	identity os.FileInfo,
 	revision string,
 	reader draftPruneDirectoryReader,
+	epoch string,
 ) (inventory *draftPruneInventory, resultErr error) {
-	inventory = &draftPruneInventory{directoryIdentity: identity, directoryRevision: revision}
-	fixedBytes := pruneDirectoryFixedMetadataBytes + retainedPruneStringBytes(revision) + retainedPruneFileInfoBytes(identity, root, ".")
+	inventory = &draftPruneInventory{directoryIdentity: identity, directoryRevision: revision, restoreEpoch: epoch}
+	fixedBytes := pruneDirectoryFixedMetadataBytes + retainedPruneStringBytes(revision) +
+		retainedPruneStringBytes(epoch) + retainedPruneFileInfoBytes(identity, root, ".")
 	if err := inventory.reserveMetadata(fixedBytes); err != nil {
 		return nil, err
 	}
@@ -437,6 +441,11 @@ func appendAndClassifyDraftPruneEntry(
 	inventory *draftPruneInventory,
 	name string,
 ) error {
+	// Orphan locks and artifacts carry no epoch proof.
+	if inventory.restoreEpoch != "" && (!strings.HasPrefix(name, "draft_") ||
+		!strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".send-receipt")) {
+		return nil
+	}
 	entry := draftPruneDirectoryEntry{name: name}
 	entries, err := appendPruneMetadata(inventory, inventory.entries, entry, 0)
 	if err != nil {
@@ -535,7 +544,7 @@ func classifyDraftPruneJSON(
 	if err := inventory.retainRef(entry, ref); err != nil {
 		return err
 	}
-	draft, err := readDraftSummary(ctx, ref, state)
+	draft, err := readDraftSummaryInEpoch(ctx, ref, state, inventory.restoreEpoch)
 	if err != nil {
 		if ctx.Err() != nil {
 			return draftContextError(ctx, "prune")
@@ -569,7 +578,8 @@ func classifyDraftPruneReceipt(
 		return err
 	}
 	receipt, err := readSendReceipt(root, ref, state)
-	if err != nil || receipt == nil || now.Before(receipt.ExpiresAt) {
+	if err != nil || receipt == nil || now.Before(receipt.ExpiresAt) ||
+		inventory.restoreEpoch != "" && receipt.restoreEpoch != inventory.restoreEpoch {
 		return nil
 	}
 	attempt, err := readSendAttempt(root, ref, state)
@@ -644,7 +654,7 @@ func prepareDraftPruneResult(
 			return PruneDraftsResult{}, err
 		}
 	}
-	if dryRun {
+	if dryRun && inventory.restoreEpoch == "" {
 		if err := appendDraftPruneOrphanResults(ctx, root, inventory, &result); err != nil {
 			return PruneDraftsResult{}, err
 		}
@@ -793,7 +803,7 @@ func terminalSendOutcome(outcome SendOutcome) bool {
 	return outcome == SendOutcomeObserved || outcome == SendOutcomeSent
 }
 
-func pruneExpiredSendReceiptOnce(ctx context.Context, root string, ref string, now time.Time) error {
+func pruneExpiredSendReceiptOnce(ctx context.Context, root string, ref string, now time.Time, epoch string) error {
 	lockContext, cancel := draftLockContext(ctx)
 	defer cancel()
 	lease, err := acquireDraftLease(lockContext, root, ref)
@@ -813,6 +823,16 @@ func pruneExpiredSendReceiptOnce(ctx context.Context, root string, ref string, n
 	if err != nil || receipt == nil || now.Before(receipt.ExpiresAt) {
 		resultErr = err
 		goto release
+	}
+	if epoch != "" {
+		if receipt.restoreEpoch != epoch {
+			resultErr = statepaths.ErrRestoreDraft
+			goto release
+		}
+		if err := verifyDraftPruneEpoch(ctx, root, epoch); err != nil {
+			resultErr = err
+			goto release
+		}
 	}
 	attempt, err = readSendAttempt(root, ref, lease.storage)
 	if err != nil {
@@ -892,7 +912,7 @@ func hasPruneEntryKind(entries []draftPruneDirectoryEntry, kind pruneDirectoryEn
 	return false
 }
 
-func pruneDraftOnce(ctx context.Context, root string, ref string, cutoff time.Time) error {
+func pruneDraftOnce(ctx context.Context, root string, ref string, cutoff time.Time, epoch string) error {
 	lockContext, cancel := draftLockContext(ctx)
 	defer cancel()
 	lease, err := acquireDraftLease(lockContext, root, ref)
@@ -919,6 +939,16 @@ func pruneDraftOnce(ctx context.Context, root string, ref string, cutoff time.Ti
 		resultErr = &OperationError{Code: "prune_state_changed", Message: "draft changed since listing; skipped"}
 		goto release
 	}
+	if epoch != "" {
+		if draft.restoreEpoch != epoch {
+			resultErr = statepaths.ErrRestoreDraft
+			goto release
+		}
+		if err := verifyDraftPruneEpoch(ctx, root, epoch); err != nil {
+			resultErr = err
+			goto release
+		}
+	}
 	err = draftContextError(ctx, "prune")
 	if err != nil {
 		resultErr = err
@@ -933,6 +963,14 @@ func pruneDraftOnce(ctx context.Context, root string, ref string, cutoff time.Ti
 	}
 release:
 	return errors.Join(resultErr, lease.release())
+}
+
+func verifyDraftPruneEpoch(ctx context.Context, root, expected string) error {
+	epoch, err := (statepaths.Paths{Data: filepath.Dir(root)}).RestoreEpoch(ctx)
+	if err != nil || epoch != expected {
+		return errors.Join(statepaths.ErrRestoreMarker, err)
+	}
+	return nil
 }
 
 // A nonempty ref with known=false is a well-formed but unknown writer suffix.

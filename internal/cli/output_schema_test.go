@@ -426,6 +426,7 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 		coveredElsewhere = append(coveredElsewhere, "accounts.setup", "accounts.authorize", "accounts.remove", "send.setup", "messages.new", "messages.effect", "sync")
 		// Native keyring and service provisioning fixtures validate real output.
 		coveredElsewhere = append(coveredElsewhere, "vault.unlock", "vault.lock", "vault.generate-service-key")
+		coveredElsewhere = append(coveredElsewhere, "restore.begin")
 	}
 	for id := range outputs {
 		if !seen[id] && !slices.Contains(coveredElsewhere, id) {

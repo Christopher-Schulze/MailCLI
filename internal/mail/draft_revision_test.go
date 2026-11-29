@@ -208,7 +208,7 @@ func TestLegacyReceiptDoesNotPretendRevisionProtection(t *testing.T) {
 	if err := replaceSendAttempt(root, draft.Ref, attempt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ensureSendReceipt(root, draft.Ref, attempt); err != nil {
+	if _, err := ensureSendReceipt(root, draft.Ref, attempt, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(root, draft.Ref+".json")); err != nil {
@@ -401,7 +401,7 @@ func TestReviewedSendChecksEvidenceRevisionBeforeReplay(t *testing.T) {
 			suffix := ".send-claim"
 			if test.receipt {
 				suffix = ".send-receipt"
-				_, err = ensureSendReceipt(root, draft.Ref, attempt)
+				_, err = ensureSendReceipt(root, draft.Ref, attempt, "")
 			} else {
 				err = replaceSendAttempt(root, draft.Ref, attempt)
 			}

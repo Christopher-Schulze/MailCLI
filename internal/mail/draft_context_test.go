@@ -136,10 +136,10 @@ func TestDraftPruneDeadlineRetainsCompletedEvidence(t *testing.T) {
 			var err error
 			if receipts {
 				result.ExpiredReceipts = []string{ref}
-				result, err = pruneListedReceipts(ctx, root, result)
+				result, err = pruneListedReceipts(ctx, root, result, "")
 			} else {
 				result.Candidates = []PruneCandidate{{Ref: ref}}
-				result, err = pruneListedDrafts(ctx, root, time.Now(), result)
+				result, err = pruneListedDrafts(ctx, root, time.Now(), result, "")
 			}
 			if errorCode(err) != "draft_operation_timeout" || !errors.Is(err, context.DeadlineExceeded) || len(result.Failed) != 0 || len(result.Removed) != 1 || result.Removed[0] != "already-removed" {
 				t.Fatalf("prune lost timeout or prior effects: result=%+v, error=%v", result, err)

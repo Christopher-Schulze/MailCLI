@@ -270,9 +270,12 @@ func (s *Service) DiscardDraftContext(ctx context.Context, ref string) error {
 		return errors.Join(err, lease.release())
 	}
 	if epoch != "" {
-		draft, err := loadDraftDocument(root, ref, lease.storage)
-		if err != nil || draft.restoreEpoch != epoch {
-			return errors.Join(statepaths.ErrRestoreDraft, err, lease.release())
+		draft, err := readDraftForMutation(lease, root, ref)
+		if err != nil {
+			return errors.Join(err, lease.release())
+		}
+		if draft.restoreEpoch != epoch {
+			return errors.Join(statepaths.ErrRestoreDraft, lease.release())
 		}
 	}
 	return errors.Join(discardDraftFiles(lease, root, ref), lease.release())

@@ -8,15 +8,24 @@ import (
 	"io"
 	"os"
 	"syscall"
+
+	"mailcli/internal/statepaths"
 )
 
 func readDraftSummary(ctx context.Context, ref string, state *draftStorage) (DraftSummary, error) {
+	return readDraftSummaryInEpoch(ctx, ref, state, "")
+}
+
+func readDraftSummaryInEpoch(ctx context.Context, ref string, state *draftStorage, epoch string) (DraftSummary, error) {
 	if _, err := draftPath(state.rootName, ref); err != nil {
 		return DraftSummary{}, err
 	}
 	document, err := readDraftSummaryRecord[storedDraftDocument](ctx, ref+".json", state)
 	if err != nil {
 		return DraftSummary{}, err
+	}
+	if epoch != "" && document.RestoreEpoch != epoch {
+		return DraftSummary{}, statepaths.ErrRestoreDraft
 	}
 	draft := document.Draft
 	if draft.Ref != ref {

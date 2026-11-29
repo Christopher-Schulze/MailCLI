@@ -116,6 +116,7 @@ type responseData struct {
 	DeleteResult             *mail.DeleteResult           `json:"delete_result,omitempty"`
 	SyncResult               *mail.SyncResult             `json:"sync_result,omitempty"`
 	SyncCheck                *mail.SyncCheckResult        `json:"sync_check,omitempty"`
+	RestoreBegin             *restoreBeginResult          `json:"restore_begin,omitempty"`
 	NewMessages              *mail.NewMessagesResult      `json:"new_messages,omitempty"`
 	BatchResult              *mail.BatchResult            `json:"batch_result,omitempty"`
 	StoreProfile             *mail.StoreProfile           `json:"store_profile,omitempty"`
@@ -1252,6 +1253,10 @@ func AttemptedCommand(args []string) string {
 			return command + "." + args[1]
 		case "vault":
 			if runtime.GOOS == "linux" {
+				return command + "." + args[1]
+			}
+		case "restore":
+			if linuxMirrorAvailable {
 				return command + "." + args[1]
 			}
 		}

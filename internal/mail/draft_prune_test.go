@@ -427,7 +427,7 @@ func BenchmarkDraftPruneDirectoryScan100K(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for iteration := 0; iteration < b.N; iteration++ {
-		inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now())
+		inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now(), "")
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -480,7 +480,7 @@ func TestPruneMixedDirectoryReportsAndPreservesArtifacts(t *testing.T) {
 		}
 	}
 	before := snapshotPrunePaths(t, service.draftRoot)
-	inventory, err := collectDraftPruneInventory(context.Background(), service.draftRoot, time.Now().Add(-30*24*time.Hour))
+	inventory, err := collectDraftPruneInventory(context.Background(), service.draftRoot, time.Now().Add(-30*24*time.Hour), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ type observedPruneDirectoryReader struct {
 
 func collectPruneTestInventory(t testing.TB, root string) *draftPruneInventory {
 	t.Helper()
-	inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now())
+	inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now(), "")
 	if err != nil {
 		t.Fatalf("collectDraftPruneInventory() error = %v", err)
 	}
@@ -707,7 +707,7 @@ func TestPruneInventoryUsesOneObservedDirectoryStream(t *testing.T) {
 	reader := &observedPruneDirectoryReader{directory: directory}
 	inventory, err := collectDraftPruneInventoryFromReader(
 		context.Background(), root, time.Now(), time.Now().UTC(),
-		&draftStorage{rootName: root, root: pinned, directory: directory}, identity, revision, reader,
+		&draftStorage{rootName: root, root: pinned, directory: directory}, identity, revision, reader, "",
 	)
 	if err != nil {
 		t.Fatalf("collectDraftPruneInventoryFromReader() error = %v", err)
@@ -721,7 +721,7 @@ func TestPruneInventoryUsesOneObservedDirectoryStream(t *testing.T) {
 func TestPruneInventoryBoundsMixedEntryClassification(t *testing.T) {
 	const entriesPerClass = 2000
 	root := createPruneMixedDirectoryFixture(t)
-	inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now())
+	inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now(), "")
 	if err != nil {
 		t.Fatalf("collectDraftPruneInventory() error = %v", err)
 	}
@@ -969,7 +969,7 @@ func BenchmarkDraftPruneCandidateSelection(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now())
+		inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now(), "")
 		if err != nil || inventory.entryVisits != count {
 			b.Fatalf("entry visits = %d, error = %v; want %d", inventory.entryVisits, err, count)
 		}
@@ -1001,7 +1001,7 @@ func BenchmarkDraftPruneOnePassInventory10K(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now())
+		inventory, err := collectDraftPruneInventory(context.Background(), root, time.Now(), "")
 		if err != nil {
 			b.Fatal(err)
 		}

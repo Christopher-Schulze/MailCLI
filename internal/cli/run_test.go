@@ -565,6 +565,12 @@ func TestJSONGroupSubcommandFailuresReturnValidChoices(t *testing.T) {
 		}},
 		{name: "send", validSubcommands: []string{"setup"}},
 	}
+	if linuxMirrorAvailable {
+		groups = append(groups, struct {
+			name             string
+			validSubcommands []string
+		}{name: "restore", validSubcommands: []string{"begin"}})
+	}
 	if runtime.GOOS == "linux" {
 		for index := range groups {
 			switch groups[index].name {

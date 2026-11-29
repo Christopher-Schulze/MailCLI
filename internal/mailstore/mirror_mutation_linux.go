@@ -99,7 +99,7 @@ func (gateway *LinuxReadGateway) mutateMirror(ctx context.Context, ref string, i
 	if err != nil {
 		return mail.MessageSummary{}, err
 	}
-	if err := gateway.paths.RequireRestoredAccount(ctx, source.profile.ID); err != nil {
+	if err := gateway.paths.RequireRestoredAccount(ctx, source.profile.ID, source.profile.CreatedRestoreEpoch); err != nil {
 		return mail.MessageSummary{}, err
 	}
 	if intent.Destination != "" {

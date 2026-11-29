@@ -52,8 +52,8 @@ AND NOT EXISTS (
 )
 `
 
-func (store *LinuxMirror) collectAbsentMirrorSources(ctx context.Context, paths statepaths.Paths, account string) error {
-	if err := paths.RequireRestoredAccount(ctx, account); err != nil {
+func (store *LinuxMirror) collectAbsentMirrorSources(ctx context.Context, paths statepaths.Paths, account, createdRestoreEpoch string) error {
+	if err := paths.RequireRestoredAccount(ctx, account, createdRestoreEpoch); err != nil {
 		return err
 	}
 	// Check for actual work before reading draft metadata.

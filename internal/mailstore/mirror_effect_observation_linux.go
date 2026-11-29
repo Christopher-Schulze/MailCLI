@@ -102,7 +102,7 @@ func (gateway *LinuxReadGateway) withMirrorEffectStore(ctx context.Context, prof
 		if err := verifyMirrorProfile(ctx, gateway.paths, profile); err != nil {
 			return mirrorStaleReference()
 		}
-		if err := gateway.paths.RequireRestoredAccount(ctx, profile.ID); err != nil {
+		if err := gateway.paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 			return err
 		}
 		store, err := OpenLinuxMirror(ctx, gateway.paths, LinuxMirrorOpenExisting)

@@ -217,12 +217,13 @@ func finishObservedSend(
 	lease *draftLease,
 	root string,
 	ref string,
+	epoch string,
 	attempt SendAttempt,
 	reconciled bool,
 ) (SendResult, error) {
 	result := resultForAttempt(ref, attempt, true)
 	result.Reconciled = reconciled
-	receipt, err := ensureSendReceipt(root, ref, attempt, lease.storage)
+	receipt, err := ensureSendReceipt(root, ref, attempt, epoch, lease.storage)
 	if err != nil {
 		return result, &OperationError{
 			Code:    "send_receipt_persist_failed",
@@ -248,12 +249,12 @@ func removeDraftClaims(root string, ref string, storage *draftStorage) error {
 	)
 }
 
-func replaySendAttempt(lease *draftLease, root string, ref string, attempt SendAttempt) (SendResult, error) {
+func replaySendAttempt(lease *draftLease, root string, ref string, epoch string, attempt SendAttempt) (SendResult, error) {
 	result := resultForAttempt(ref, attempt, true)
 	result.Replayed = true
 	switch attempt.Outcome {
 	case SendOutcomeObserved, SendOutcomeSent:
-		receipt, err := ensureSendReceipt(root, ref, attempt, lease.storage)
+		receipt, err := ensureSendReceipt(root, ref, attempt, epoch, lease.storage)
 		if err != nil {
 			return result, &OperationError{
 				Code:    "send_receipt_unavailable",

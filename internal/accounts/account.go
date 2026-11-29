@@ -75,6 +75,8 @@ type Account struct {
 	SMTP              *Endpoint         `json:"smtp,omitempty"`
 	MailboxPolicy     MailboxPolicy     `json:"mailbox_policy"`
 
+	CreatedRestoreEpoch string `json:"created_restore_epoch,omitempty"`
+
 	CredentialRetirements []CredentialRetirement `json:"credential_retirements,omitempty"`
 }
 
@@ -111,6 +113,9 @@ func validText(value string, maximum int, required bool) bool {
 func Normalize(account Account) (Account, error) {
 	if !mailref.ValidUUID(account.ID) || !validText(account.DisplayName, 256, true) {
 		return Account{}, invalid("account requires a canonical UUID and bounded display name")
+	}
+	if account.CreatedRestoreEpoch != "" && !mailref.ValidUUID(account.CreatedRestoreEpoch) {
+		return Account{}, invalid("the profile creation epoch is malformed")
 	}
 	switch account.CredentialBackend {
 	case "", CredentialSecretService, CredentialVault:

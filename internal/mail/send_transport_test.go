@@ -824,7 +824,7 @@ func TestSendDraftRecoversReceiptPersistedBeforeDraftCleanup(t *testing.T) {
 	if err := replaceSendAttempt(root, draft.Ref, attempt); err != nil {
 		t.Fatalf("replaceSendAttempt() error = %v", err)
 	}
-	written, err := ensureSendReceipt(root, draft.Ref, attempt)
+	written, err := ensureSendReceipt(root, draft.Ref, attempt, "")
 	if err != nil {
 		t.Fatalf("ensureSendReceipt() error = %v", err)
 	}

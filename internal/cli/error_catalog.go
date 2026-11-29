@@ -91,10 +91,12 @@ func buildErrorCatalog() []errorCatalogEntry {
 				case "not_found", "invalid_reference", "stale_reference", "account_not_found", "imap_account_busy",
 					"imap_flags_outcome_unknown", "imap_flags_partial", "imap_copy_outcome_unknown", "imap_move_outcome_unknown":
 					commands = append(commands, "messages.effect")
+				case "confirmation_required":
+					commands = append(commands, "restore.begin")
 				}
 				switch definition.Code {
 				case "restore_quarantine":
-					commands = append(commands, "sync", "doctor", "batch", "messages.new")
+					commands = append(commands, "sync", "doctor", "batch", "messages.new", "restore.begin")
 					commands = append(commands, linuxReadCommands...)
 				case "account_not_found", "draft_state_error", "imap_auth_failed", "smtp_auth_failed", "imap_tls_failed", "smtp_tls_failed",
 					"imap_timeout", "smtp_timeout", "mailbox_observation_changed":

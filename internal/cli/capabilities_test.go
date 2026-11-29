@@ -148,7 +148,7 @@ func expectedLinuxCapabilityCommandIDs(mirror bool) []string {
 			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.effect", "messages.thread", "messages.new",
 			"attachments.list", "attachments.save", "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update",
 			"drafts.open", "drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "drafts.prune", "messages.reply", "messages.forward",
-			"messages.mark", "messages.move", "messages.copy", "messages.delete", "sync"}
+			"messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "restore.begin"}
 	}
 	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
 		"vault.unlock", "vault.lock", "vault.generate-service-key",

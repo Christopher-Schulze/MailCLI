@@ -151,7 +151,16 @@ func OpenLinuxMirror(ctx context.Context, paths statepaths.Paths, mode LinuxMirr
 		wait, cancel := context.WithTimeout(ctx, mirrorWriteDeadline)
 		defer cancel()
 		err = store.retryWrite(ctx, wait, func(ctx context.Context, transaction *sql.Tx) error {
-			return initializeLinuxMirror(ctx, transaction, storeID)
+			if err := initializeLinuxMirror(ctx, transaction, storeID); err != nil || store.restoreEpoch == "" {
+				return err
+			}
+			epoch, err := paths.RestoreEpoch(ctx)
+			if err != nil || epoch != store.restoreEpoch {
+				return errors.Join(statepaths.ErrRestoreMarker, err)
+			}
+			_, err = transaction.ExecContext(ctx, `UPDATE mirror_identity SET reference_epoch = ?
+WHERE singleton = 1 AND reference_epoch <> ?`, epoch, epoch)
+			return err
 		})
 	} else {
 		_, err = readMirrorIdentity(ctx, store.database, storeID)

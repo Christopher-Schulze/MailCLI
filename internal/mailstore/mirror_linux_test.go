@@ -289,7 +289,7 @@ func TestLinuxMirrorCollectionPreservesDurableReferences(t *testing.T) {
 				}
 			}
 			for range 2 {
-				if err := store.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID); err != nil {
+				if err := store.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil {
 					t.Fatal(err)
 				}
 				want := int64(len(mirrorPreviousSource))
@@ -334,7 +334,7 @@ func TestLinuxMirrorCollectionCannotAttachAnUnlinkedOriginal(t *testing.T) {
 	if err != nil || published.Digest != digest {
 		t.Fatalf("publisher could not reuse the original before attachment: %v", err)
 	}
-	if err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID); err != nil {
+	if err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil {
 		t.Fatal(err)
 	}
 	key := mirrorFixtureKey(mailbox, 3)
@@ -348,7 +348,7 @@ func TestLinuxMirrorCollectionCannotAttachAnUnlinkedOriginal(t *testing.T) {
 	if got, err := publisher.CommitSource(ctx, key, mailbox.Revision, strings.NewReader(mirrorFixtureSource), length, 0); err != nil || got != digest {
 		t.Fatalf("ordinary source retry did not restore verified bytes: %v", err)
 	}
-	if err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID); err != nil {
+	if err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := publisher.RawSource(ctx, key); err != nil || string(got) != mirrorFixtureSource {
@@ -1086,7 +1086,7 @@ func TestMirrorSQLiteChild(t *testing.T) {
 		}
 		return
 	case "collect":
-		if err := store.collectAbsentMirrorSources(t.Context(), statepaths.Paths{Data: data}, mirrorFixtureAccountA); err != nil {
+		if err := store.collectAbsentMirrorSources(t.Context(), statepaths.Paths{Data: data}, mirrorFixtureAccountA, ""); err != nil {
 			t.Fatal(err)
 		}
 	case "inventory":
