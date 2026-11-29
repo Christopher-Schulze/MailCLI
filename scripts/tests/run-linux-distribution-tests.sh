@@ -2,6 +2,10 @@
 set -euo pipefail
 
 MAILCLI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+if [[ "$#" == 0 ]]; then
+  exec bash "${MAILCLI_ROOT}/scripts/utils/run-linux-test-fixture.sh" distribution bash "${BASH_SOURCE[0]}" --fixture-worker
+fi
+[[ "$#" == 1 && "$1" == --fixture-worker && -n "${MAILCLI_TEST_FIXTURE_ROOT:-}" && "${MAILCLI_TEST_FIXTURE_ROOT}" == "${TMPDIR:-}" ]]
 cd "${MAILCLI_ROOT}"
 source scripts/utils/check-go-toolchain.sh
 check_go_toolchain "${MAILCLI_ROOT}"
@@ -10,8 +14,7 @@ unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
 ARCH="$(go env GOHOSTARCH)"
 MACHINE="$(uname -m)"
 VERSION="$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' internal/cli/run.go)"
-WORK="$(mktemp -d)"
-trap 'rm -rf -- "${WORK}"' EXIT
+WORK="$(mktemp -d "${TMPDIR:?fixture root is required}/distribution.XXXXXXXX")"
 mkdir -m 0700 "${WORK}/home" "${WORK}/home-with-skill" "${WORK}/unpacked" "${WORK}/empty-path"
 PUBLIC_KEY="$(go run -mod=readonly ./cmd/mailcli-release-sign keygen --private "${WORK}/test-signing-key")"
 MAILCLI_RELEASE_DIRECTORY="${WORK}/assets" MAILCLI_RELEASE_SIGNING_KEY="${WORK}/test-signing-key" \
@@ -95,4 +98,3 @@ fi
 
 uname -smr
 sha256sum "${ARCHIVE}" "${BIN}"
-printf 'Linux distribution checks passed on %s\n' "${ARCH}"

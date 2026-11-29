@@ -1545,6 +1545,10 @@ Caller cancellation and earlier parent deadlines always take precedence, and tim
 
 ## Development
 
+Both native Linux test runners use GNU Coreutils `timeout`. Each invocation prints its own temporary root and process group and reports one final status after cleanup. The runner requests termination at 15 minutes and allows five seconds for shutdown. A controlled interrupt terminates the owned process group and removes the private fixture root. Concurrent runs get independent, short paths under `/tmp` so Unix socket paths fit within the kernel limit. The root holds compilation temporaries and test scratch while Go reuses the configured build cache.
+
+The signed distribution runner can also execute the verified binary in a disposable Alpine userspace with `MAILCLI_TEST_ALPINE_ROOTFS=1`. This opt-in step uses `sudo -n chroot` on the extracted fixture and mounts no filesystems. Use a separately provisioned disposable host for reboot, systemd-user-session and NFS acceptance cases.
+
 Build with `./scripts/build/build.sh`; it writes `bin/mailcli` unless `MAILCLI_BUILD_OUTPUT` names another destination.
 `./scripts/tests/test.sh` checks the exact staged change: changed-source formatting and shell syntax, configured lint, changed Go packages and their transitive reverse dependencies, applicable documentation contracts, and registered shell checks; it omits vulnerability scanning.
 `./scripts/tests/test.sh --full` is the integrated non-live suite: shell script checks, `gofmt`, module verification, one configured `golangci-lint` pass (errcheck, ineffassign, staticcheck and unused; vet runs in no standard flow), blocking `govulncheck`, coverage tests, forbidden-path architecture checks, commit and release authority checks, and isolated release, source-installation and skill-validation tests.

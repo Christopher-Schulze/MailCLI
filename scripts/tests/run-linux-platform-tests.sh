@@ -2,10 +2,10 @@
 set -euo pipefail
 
 MAILCLI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-if [[ "$(uname -s)" != Linux ]]; then
-  printf 'The Linux platform checks require a Linux host\n' >&2
-  exit 2
+if [[ "$#" == 0 ]]; then
+  exec bash "${MAILCLI_ROOT}/scripts/utils/run-linux-test-fixture.sh" platform bash "${BASH_SOURCE[0]}" --fixture-worker
 fi
+[[ "$#" == 1 && "$1" == --fixture-worker && -n "${MAILCLI_TEST_FIXTURE_ROOT:-}" && "${MAILCLI_TEST_FIXTURE_ROOT}" == "${TMPDIR:-}" ]]
 
 cd "${MAILCLI_ROOT}"
 source "${MAILCLI_ROOT}/scripts/utils/check-go-toolchain.sh"
@@ -19,8 +19,7 @@ go test -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal
 go test -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 go test -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
 go test -mod=readonly -count=1 ./internal/transport/imapclient -run '^TestMirrorIMAP'
-TEST_ROOT="$(mktemp -d)"
-trap 'rm -rf -- "${TEST_ROOT}"' EXIT
+TEST_ROOT="$(mktemp -d "${TMPDIR:?fixture root is required}/platform.XXXXXXXX")"
 MAILCLI_BUILD_OUTPUT="${TEST_ROOT}/mailcli" scripts/build/build.sh
 CGO_ENABLED=1 MAILCLI_TEST_MIRROR_BINARY="${TEST_ROOT}/mailcli" \
   go test -mod=readonly -tags sqlite_fts5 -count=1 ./internal/mailstore -run '^TestLinuxMirror' -v
@@ -72,4 +71,3 @@ REJECTED="$("$TEST_ROOT/mailcli" drafts handoff --json)" || STATUS=$?
 [[ "${STATUS}" == 1 ]]
 jq -e '.ok == false and .command == "drafts.handoff" and .error.code == "unsupported_platform"' \
   >/dev/null <<<"${REJECTED}"
-printf 'Linux platform checks passed on %s\n' "${GOARCH}"
