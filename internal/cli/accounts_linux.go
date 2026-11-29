@@ -89,6 +89,9 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 			secretInput.shared != -1 || secretInput.imap != -1 || secretInput.smtp != -1 || secretInput.previousUnlock != -1 {
 			return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "--resume-restored requires --confirm and --account; configure replacement credentials separately"}, stdout, stderr)
 		}
+		if err := secretInput.capture(ctx); err != nil {
+			return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+		}
 		paths, profile, err := loadLinuxSelectedAccount(ctx, *accountRef, *expected)
 		if err != nil {
 			return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
@@ -98,6 +101,9 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	}
 	if (*accountRef == "") != (*expected == 0) {
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "existing account setup requires both --account and --expected-revision"}, stdout, stderr)
+	}
+	if err := secretInput.capture(ctx); err != nil {
+		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	paths, before, err := loadLinuxSelectedAccount(ctx, *accountRef, *expected)
 	if err != nil {
@@ -155,6 +161,9 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 	}
 	if *ref == "" || !*confirm || (*unlock != -1 && *unlock < 3) {
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "account removal requires --account and --confirm and a valid unlock descriptor when supplied"}, stdout, stderr)
+	}
+	if err := captureLinuxCredentialInputs(ctx, *unlock); err != nil {
+		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	paths, before, err := loadLinuxSelectedAccount(ctx, *ref, *expected)
 	if err != nil {

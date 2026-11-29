@@ -48,6 +48,9 @@ func runLinuxDoctor(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 		accountID = ref.AccountID
 	}
+	if err := captureLinuxCredentialInputs(ctx, *unlock); err != nil {
+		return failCommand("doctor", *jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	started := time.Now()

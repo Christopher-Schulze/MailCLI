@@ -304,7 +304,12 @@ func TestLinuxAccountCLIProcess(t *testing.T) {
 	if index < 0 {
 		t.Fatal("fixture command delimiter missing")
 	}
-	os.Exit(Run(context.Background(), nil, os.Args[index+1:], os.Stdout, os.Stderr))
+	ctx, closeInputs := WithLinuxCredentialInputs(context.Background())
+	code := Run(ctx, nil, os.Args[index+1:], os.Stdout, os.Stderr)
+	if err := closeInputs(); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(code)
 }
 
 func assertLinuxFixtureVault(t *testing.T, root, ref, private, public, imapPassword string) {

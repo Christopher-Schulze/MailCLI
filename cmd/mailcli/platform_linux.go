@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -30,10 +31,15 @@ func run() int {
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 	}
+	ctx, closeInputs := cli.WithLinuxCredentialInputs(ctx)
 	service := mail.NewService(nil)
-	transport := &invocationTransport{}
+	transport := &invocationTransport{closeResource: closeInputs}
 	if cli.RequiresMailService(args) {
-		service, transport.closeResource = linuxReadService()
+		var closeService func() error
+		service, closeService = linuxReadService()
+		if closeService != nil {
+			transport.closeResource = func() error { return errors.Join(closeService(), closeInputs()) }
+		}
 	}
 	return runInvocation(withLinuxMirror(ctx), service, args, jsonOutput, transport, nil)
 }

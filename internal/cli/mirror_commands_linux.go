@@ -71,6 +71,9 @@ func openMirrorCommand(ctx context.Context, accountRef string, options mirrorCom
 	if options.unlockFD != -1 && (options.unlockFD < 3 || accountRef == "") {
 		return command, &commandError{code: "invalid_argument", message: "--unlock-fd requires a dedicated descriptor and one explicit --account"}
 	}
+	if err := captureLinuxCredentialInputs(ctx, options.unlockFD); err != nil {
+		return command, linuxAccountFailure(err)
+	}
 	paths, err := statepaths.Default()
 	if err != nil {
 		return command, linuxAccountFailure(err)
@@ -233,6 +236,9 @@ func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jso
 	}
 	if offline {
 		return mail.WithOfflineRead(ctx), -1
+	}
+	if err := captureLinuxCredentialInputs(ctx, access.unlock); err != nil {
+		return ctx, failCommand(id, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	access.interactive = !*jsonOutput
 	return context.WithValue(ctx, linuxReadAccessKey{}, access), -1

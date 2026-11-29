@@ -62,6 +62,9 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 		return failCommand(command, options.jsonOutput, &commandError{code: "invalid_argument",
 			message: "select --address or --account with --expected-revision, valid protocol and descriptors, and --show-challenge for JSON"}, stdout, stderr)
 	}
+	if err := captureLinuxCredentialInputs(ctx, options.unlock); err != nil {
+		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
 	paths, before, err := loadLinuxSelectedAccount(ctx, options.account, options.expected)
 	if err != nil {
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)

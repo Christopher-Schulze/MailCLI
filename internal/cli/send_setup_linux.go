@@ -38,6 +38,9 @@ func runPlatformSendSetup(ctx context.Context, _ *mail.Service, args []string, s
 	if err := secretInput.validate(); err != nil {
 		return failCommand(command, *options.jsonOutput, err, stdout, stderr)
 	}
+	if err := secretInput.capture(ctx); err != nil {
+		return failCommand(command, *options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+	}
 	paths, before, err := loadLinuxSelectedAccount(ctx, *options.accountRef, 0)
 	if err == nil && *options.accountRef == "" {
 		var catalog accounts.Catalog

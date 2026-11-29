@@ -173,7 +173,16 @@ func TestVaultOAuthRefreshProcess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	paths := fixtureOAuthPaths(root)
-	keys, err := ServiceKeysFromFD(ctx, 3, os.Getenv("MAILCLI_TEST_OAUTH_RECIPIENT"))
+	var inputs InheritedInputs
+	if err := inputs.Capture(3); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := inputs.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	keys, err := inputs.ServiceKeys(ctx, 3, os.Getenv("MAILCLI_TEST_OAUTH_RECIPIENT"))
 	if err != nil {
 		t.Fatal(err)
 	}

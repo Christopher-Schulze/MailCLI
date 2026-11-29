@@ -25,6 +25,34 @@ type linuxCredentialInput struct {
 	previousUnlock int
 }
 
+type linuxCredentialInputsKey struct{}
+
+// WithLinuxCredentialInputs ties the protected descriptor lifetime to the invocation.
+func WithLinuxCredentialInputs(ctx context.Context) (context.Context, func() error) {
+	inputs := &credentials.InheritedInputs{}
+	return context.WithValue(ctx, linuxCredentialInputsKey{}, inputs), inputs.Close
+}
+
+func captureLinuxCredentialInputs(ctx context.Context, descriptors ...int) error {
+	for _, fd := range descriptors {
+		if fd != -1 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			inputs, ok := ctx.Value(linuxCredentialInputsKey{}).(*credentials.InheritedInputs)
+			if !ok {
+				return credentials.ErrUnsafeUnlockSource
+			}
+			return inputs.Capture(descriptors...)
+		}
+	}
+	return nil
+}
+
+func (input linuxCredentialInput) capture(ctx context.Context) error {
+	return captureLinuxCredentialInputs(ctx, input.shared, input.imap, input.smtp, input.unlock, input.previousUnlock)
+}
+
 func (input linuxCredentialInput) validate() error {
 	if input.shared != -1 && (input.imap != -1 || input.smtp != -1) {
 		return &commandError{code: "invalid_argument", message: "use a shared provider descriptor or one descriptor per protocol"}
@@ -52,7 +80,11 @@ func openLinuxCredentialBackend(ctx context.Context, paths statepaths.Paths, pro
 		var err error
 		if settings := profile.Vault; settings != nil && settings.Mode == accounts.VaultService {
 			if unlock != -1 {
-				keys, err = credentials.ServiceKeysFromFD(ctx, unlock, settings.Recipient)
+				inputs, ok := ctx.Value(linuxCredentialInputsKey{}).(*credentials.InheritedInputs)
+				if !ok {
+					return nil, credentials.ErrUnsafeUnlockSource
+				}
+				keys, err = inputs.ServiceKeys(ctx, unlock, settings.Recipient)
 			} else if settings.CredentialName != "" {
 				keys, err = credentials.ServiceKeysFromDirectory(ctx, settings.CredentialName, settings.Recipient)
 			} else {
@@ -84,7 +116,11 @@ func sameLinuxCredentialBackend(left, right accounts.Account) bool {
 
 func readLinuxProviderPassword(ctx context.Context, descriptor int, description string, interactive bool) (string, error) {
 	if descriptor != -1 {
-		return credentials.ReadPasswordFromFD(ctx, descriptor)
+		inputs, ok := ctx.Value(linuxCredentialInputsKey{}).(*credentials.InheritedInputs)
+		if !ok {
+			return "", credentials.ErrUnsafeUnlockSource
+		}
+		return inputs.ReadPassword(ctx, descriptor)
 	}
 	if !interactive {
 		return "", credentials.ErrNotFound
