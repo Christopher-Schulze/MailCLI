@@ -25,7 +25,7 @@ sh -c 'installer=$(curl -q -fsSL --proto =https --proto-redir =https --max-time 
 
 The macOS installer installs the CLI and agent skill on Apple silicon using GitHub HTTPS and a checksum. Later `mailcli update` verifies the Ed25519 signature. [macOS installer details](docs/documentation.md#installer)
 
-The Linux installer selects amd64 or arm64 and verifies the signed manifest with OpenSSL 3. If the latest release has no matching archive, it builds from `main` using Git, Bash, the Go version in `go.mod`, and a native C compiler. [Linux installer details](docs/documentation.md#linux-installation-and-updates)
+The Linux installer selects amd64 or arm64 and verifies the signed release manifest with OpenSSL 3 against the pinned Ed25519 key. If that authenticated manifest omits a matching Linux archive, it checks source-build prerequisites (`git`, `bash`, `go`, `file`, and a native C compiler with cgo) before cloning GitHub `main` over GitHub HTTPS and reports the exact built and installed source commit; the release signature verifies the manifest only, not the GitHub checkout or its build output. A failed download, manifest, signature, or archive check stops without falling back to source. [Linux installer details](docs/documentation.md#linux-installation-and-updates)
 
 ### Build from source
 

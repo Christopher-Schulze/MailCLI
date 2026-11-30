@@ -107,12 +107,150 @@ DIGEST="$(awk -v selected="$ARCHIVE" -v prefix="mailcli_${VERSION}_" '
   }
   END { if (invalid || count == 0) exit 1; print digest }
 ' "$WORK/SHA256SUMS")" || fail 'Invalid signed manifest'
+executable_available() {
+  case "$1" in
+    */*) [ -f "$1" ] && [ -x "$1" ] ;;
+    *) command -v "$1" >/dev/null 2>&1 ;;
+  esac
+}
+
+extract_cc_executable() {
+  MAILCLI_CC_CHECK="$1" awk '
+    BEGIN {
+      s = ENVIRON["MAILCLI_CC_CHECK"]
+      n = length(s)
+      i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c != " " && c != "\t") break
+        i++
+      }
+      q = ""
+      tok = ""
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (q == "") {
+          if (c == " " || c == "\t") break
+          if (c == "\047" || c == "\"") { q = c; i++; continue }
+          if (c == "\\" && i < n) { i++; tok = tok substr(s, i, 1); i++; continue }
+          tok = tok c
+          i++
+        } else if (q == "\047") {
+          if (c == "\047") { q = ""; i++; continue }
+          tok = tok c
+          i++
+        } else {
+          if (c == "\"") { q = ""; i++; continue }
+          if (c == "\\" && i < n) {
+            nc = substr(s, i + 1, 1)
+            if (nc == "\"" || nc == "\\" || nc == "$" || nc == "`") { i++; tok = tok nc; i++; continue }
+          }
+          tok = tok c
+          i++
+        }
+      }
+      if (q != "" || tok == "") exit 1
+      print tok
+    }
+  '
+}
+
+probe_native_cgo() {
+  probe_dir="$WORK/cgo-probe"
+  mkdir -p "$probe_dir"
+  cat >"$probe_dir/go.mod" <<'EOF'
+module mailcli_cgo_probe
+EOF
+  cat >"$probe_dir/main.go" <<'EOF'
+package main
+
+/*
+int mailcli_cgo_probe(void) { return 0; }
+*/
+import "C"
+
+func main() { _ = C.mailcli_cgo_probe() }
+EOF
+  GOENV="$1" XDG_CONFIG_HOME="$2" \
+    go -C "$probe_dir" build -buildvcs=false -o "$probe_dir/probe" . >/dev/null 2>"$probe_dir/probe.err"
+}
+
+preflight_source_build() {
+  missing=''
+  add_missing() {
+    if [ -z "$missing" ]; then
+      missing="$1"
+    else
+      missing="$missing, $1"
+    fi
+  }
+  command -v git >/dev/null 2>&1 || add_missing 'git'
+  command -v bash >/dev/null 2>&1 || add_missing 'bash'
+  command -v file >/dev/null 2>&1 || add_missing 'file'
+  has_go=0
+  if command -v go >/dev/null 2>&1; then
+    has_go=1
+  else
+    add_missing 'go'
+  fi
+  if [ "$has_go" -eq 1 ]; then
+    probe_xdg="$WORK/go-xdg"
+    mkdir -p "$probe_xdg"
+    go_env_file="${GOENV:-${XDG_CONFIG_HOME:-$HOME/.config}/go/env}"
+    go_os="$(GOENV="$go_env_file" XDG_CONFIG_HOME="$probe_xdg" go env GOOS 2>/dev/null || true)"
+    go_host_os="$(GOENV="$go_env_file" XDG_CONFIG_HOME="$probe_xdg" go env GOHOSTOS 2>/dev/null || true)"
+    go_arch="$(GOENV="$go_env_file" XDG_CONFIG_HOME="$probe_xdg" go env GOARCH 2>/dev/null || true)"
+    go_host_arch="$(GOENV="$go_env_file" XDG_CONFIG_HOME="$probe_xdg" go env GOHOSTARCH 2>/dev/null || true)"
+    go_cgo="$(GOENV="$go_env_file" XDG_CONFIG_HOME="$probe_xdg" go env CGO_ENABLED 2>/dev/null || true)"
+    go_cc="$(GOENV="$go_env_file" XDG_CONFIG_HOME="$probe_xdg" go env CC 2>/dev/null || true)"
+    if [ "$go_os" != linux ] || [ "$go_host_os" != linux ] || [ "$go_arch" != "$go_host_arch" ]; then
+      add_missing "native Linux Go target (GOOS=${go_os:-unset} GOARCH=${go_arch:-unset} on ${go_host_os:-unknown}/${go_host_arch:-unknown})"
+    elif [ "$go_cgo" != 1 ]; then
+      add_missing "native cgo (CGO_ENABLED=${go_cgo:-0})"
+    elif [ -z "$go_cc" ] || ! probe_native_cgo "$go_env_file" "$probe_xdg"; then
+      add_missing "working native C compiler (${go_cc:-unset})"
+    fi
+  else
+    if [ "${CGO_ENABLED:-1}" = 0 ]; then
+      add_missing 'native cgo (CGO_ENABLED=0)'
+    elif [ -n "${CC:-}" ]; then
+      cc_bin="$(extract_cc_executable "$CC" 2>/dev/null || true)"
+      if [ -z "$cc_bin" ] || ! executable_available "$cc_bin"; then
+        add_missing "native C compiler ($CC)"
+      fi
+    elif ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
+      add_missing 'native C compiler'
+    fi
+  fi
+  if [ -n "$missing" ]; then
+    fail "Release v$VERSION has no signed Linux $ARCH archive, and the GitHub main source fallback cannot start before cloning; missing or unavailable: $missing"
+  fi
+}
+
 if [ -z "$DIGEST" ]; then
   [ "$LATEST" -eq 1 ] || fail 'The signed manifest does not list the native archive'
-  printf 'Release v%s has no signed Linux %s archive. Building the main branch with the pinned Go toolchain and a native C compiler.\n' "$VERSION" "$ARCH" >&2
-  git clone --quiet --depth 1 --branch main --single-branch --no-tags -- "$REPOSITORY.git" "$WORK/source"
+  preflight_source_build
+  printf 'Release v%s has no signed Linux %s archive in its Ed25519-verified manifest.\n' "$VERSION" "$ARCH" >&2
+  printf 'Building MailCLI from GitHub main over GitHub HTTPS (the v%s release signature verifies the manifest only, not the source checkout or build output).\n' "$VERSION" >&2
+  git clone --quiet --depth 1 --branch main --single-branch --no-tags -- "$REPOSITORY.git" "$WORK/source" ||
+    fail 'Could not clone the MailCLI main branch over GitHub HTTPS'
+  SOURCE_COMMIT="$(git -C "$WORK/source" rev-parse --verify HEAD 2>/dev/null)" ||
+    fail 'Could not resolve the exact source commit of the cloned checkout'
+  case "$SOURCE_COMMIT" in
+    ''|*[!0-9a-f]*) fail 'Cloned checkout returned an invalid source commit identifier' ;;
+  esac
+  [ "${#SOURCE_COMMIT}" -eq 40 ] || [ "${#SOURCE_COMMIT}" -eq 64 ] ||
+    fail 'Cloned checkout returned an unexpected source commit length'
+  git -C "$WORK/source" diff --quiet HEAD -- ||
+    fail 'Cloned checkout tracked files do not match HEAD'
+  [ -z "$(git -C "$WORK/source" status --porcelain --untracked-files=no 2>/dev/null)" ] ||
+    fail 'Cloned checkout tracked files are not clean at HEAD'
+  printf 'Building source commit %s (main branch; release tag v%s has no signed Linux %s archive).\n' \
+    "$SOURCE_COMMIT" "$VERSION" "$ARCH" >&2
   MAILCLI_BUILD_OUTPUT="$WORK/source-mailcli" bash "$WORK/source/scripts/build/install-local.sh"
-  exit
+  printf 'Installed MailCLI from source commit %s (main branch via GitHub HTTPS; not authenticated by the v%s release signature).\n' \
+    "$SOURCE_COMMIT" "$VERSION" >&2
+  exit 0
 fi
 stage_bounded "$ARCHIVE" 67108864 120
 printf '%s  %s\n' "$DIGEST" "$ARCHIVE" >"$WORK/archive.sha256"
