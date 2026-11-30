@@ -37,7 +37,7 @@ run_contract_checks() {
   local CONTRACTS='ErrorCatalog(IsPublishedWithOutputs|LeavesOnlyNamedResidueWithoutRecovery|RecoveryMatchesRuntime)'
   CONTRACTS+='|PublishedCommandSchemasAreComplete|CanonicalCommandSchemasMatchRuntimePayload|PartialUpdateSchemaRejectionsMatchParser'
   CONTRACTS+='|Linux(DiscoveryContract|CapabilityPlatformPolicy)|PlatformRecoveryAndWatchOutputContract'
-  CONTRACTS+='|CapabilitiesJSONContract|CapabilityDependenciesMatchAuditedInventory|ContractSHA256IdentifiesTheFullContract'
+  CONTRACTS+='|CapabilitiesJSONContract|CapabilityDependenciesMatchAuditedInventory|ContractSHA256IdentifiesTheFullContract|PlatformContractGoldens'
   CONTRACTS+='|CapabilityOutputSchemaViewPreservesReachableContracts|ReferenceRouteSchemasPublishCanonicalFlagAndOperand'
   CONTRACTS+='|SkillRouterMatchesCapabilityInventory|Manual(DocumentationStructure|CommandExamplesMatchPublishedSchemas)'
   CONTRACTS+='|PlatformHelpGoldens|PlatformUnavailableCommands|AttemptedCommandPlatformFamilies'
@@ -84,7 +84,8 @@ esac
 go build -mod=readonly ./...
 go vet -mod=readonly ./...
 run_go_tests -mod=readonly -count=1 ./internal/compose ./internal/accounts ./internal/privatefile ./internal/statepaths ./internal/credentials ./internal/mailoauth
-run_go_tests -mod=readonly -count=1 ./internal/cli -run '^Test(Linux|Vault|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
+run_go_tests -mod=readonly -count=1 ./internal/cli \
+  -run '^Test(Linux|Vault|ContractSHA256IdentifiesTheFullContract$|PlatformContractGoldens$|DraftEditor(TerminalIOAndRestoration|CancellationCleansOwnedDescendants))'
 run_go_tests -mod=readonly -count=1 ./internal/transport/imapclient ./internal/transport/smtpclient -run '^TestProbe'
 run_go_tests -mod=readonly -count=1 ./internal/transport/imapclient -run '^TestMirrorIMAP'
 run_contract_checks
