@@ -199,7 +199,7 @@ func TestComposerPreservesQuotedPairsAndWhitespace(t *testing.T) {
 func TestComposerAttachmentHeadersStayStructuredAndBounded(t *testing.T) {
 	for _, name := range []string{"résumé final.txt", strings.Repeat("界", 80) + ".txt", strings.Repeat("x", 1200) + ".txt"} {
 		t.Run(fmt.Sprint(len(name)), func(t *testing.T) {
-			headers, err := composerAttachmentHeaders(filepath.Join("/attachments", name))
+			headers, err := composerAttachmentHeaders(name, outboundAttachmentType{MediaType: "text/plain", Charset: "utf-8"})
 			if len(name) > 998 {
 				if errorCode(err) != "invalid_argument" || !strings.Contains(err.Error(), "Content-Disposition header") {
 					t.Fatalf("oversized MIME parameter: %v", err)

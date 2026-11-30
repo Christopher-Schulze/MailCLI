@@ -79,6 +79,7 @@ type ComposedMessage struct {
 	path            string
 	size            int64
 	messageID       string
+	attachmentMIME  []sendAttachmentMIME
 	file            *os.File
 	storage         *draftStorage
 	storageName     string
@@ -222,6 +223,7 @@ func composeMessageSpoolContext(
 		cleanup()
 		return nil, &ComposerError{Message: "write message headers", Err: err}
 	}
+	var attachmentMIME []sendAttachmentMIME
 	if len(draft.Attachments) == 0 {
 		if err := writeAlternativeMultipart(ctx, writer, alternativeBoundary, draft); err != nil {
 			cleanup()
@@ -237,16 +239,44 @@ func composeMessageSpoolContext(
 			cleanup()
 			return nil, &ComposerError{Message: "write multipart body", Err: err}
 		}
-		for _, attachment := range draft.Attachments {
+		attachmentMIME = make([]sendAttachmentMIME, 0, len(draft.Attachments))
+		for index, attachment := range draft.Attachments {
 			if err := ctx.Err(); err != nil {
 				cleanup()
 				return nil, err
+			}
+			filename := draftAttachmentFilename(attachment)
+			if attachment.Size < 0 || !validSendAttachmentFilename(filename) {
+				cleanup()
+				return nil, validationError("draft attachment " + filename + " has an invalid attachment identity")
+			}
+			digest := strings.ToLower(strings.TrimSpace(attachment.SHA256))
+			decodedDigest, digestErr := hex.DecodeString(digest)
+			if digestErr != nil || len(decodedDigest) != sha256.Size {
+				cleanup()
+				return nil, validationError("draft attachment " + filename + " has an invalid attachment fingerprint")
+			}
+			candidateBase := outboundAttachmentBaseType(filename)
+			var (
+				decision outboundAttachmentType
+				buffered []byte
+			)
+			if strings.HasPrefix(candidateBase, "text/") && attachment.Size <= maximumTextAttachmentUTF8Bytes {
+				data, readErr := readVerifiedAttachmentBytesContext(ctx, attachment, filename, openAttachment)
+				if readErr != nil {
+					cleanup()
+					return nil, readErr
+				}
+				buffered = data
+				decision = classifyOutboundAttachmentType(filename, attachment.Size, utf8.Valid(data))
+			} else {
+				decision = classifyOutboundAttachmentType(filename, attachment.Size, false)
 			}
 			if err := write("--" + mixedBoundary + composerCRLF); err != nil {
 				cleanup()
 				return nil, &ComposerError{Message: "write attachment boundary", Err: err}
 			}
-			headers, err := composerAttachmentHeaders(attachment.Path)
+			headers, err := composerAttachmentHeaders(filename, decision)
 			if err != nil {
 				cleanup()
 				return nil, err
@@ -259,14 +289,29 @@ func composeMessageSpoolContext(
 				cleanup()
 				return nil, &ComposerError{Message: "write attachment separator", Err: err}
 			}
-			if err := streamAttachmentBase64Context(ctx, writer, attachment, openAttachment); err != nil {
-				cleanup()
-				return nil, err
+			if buffered != nil {
+				if err := encodeAttachmentBytesBase64Context(ctx, writer, buffered, filename); err != nil {
+					cleanup()
+					return nil, err
+				}
+			} else {
+				if err := streamAttachmentBase64Context(ctx, writer, attachment, openAttachment); err != nil {
+					cleanup()
+					return nil, err
+				}
 			}
 			if err := write(composerCRLF); err != nil {
 				cleanup()
 				return nil, &ComposerError{Message: "write attachment terminator", Err: err}
 			}
+			attachmentMIME = append(attachmentMIME, sendAttachmentMIME{
+				Index:     index,
+				Filename:  filename,
+				Size:      attachment.Size,
+				SHA256:    digest,
+				MediaType: decision.MediaType,
+				Charset:   decision.Charset,
+			})
 		}
 		if err := write("--" + mixedBoundary + "--" + composerCRLF); err != nil {
 			cleanup()
@@ -287,7 +332,7 @@ func composeMessageSpoolContext(
 		return nil, &ComposerError{Message: "stat message spool", Err: errors.New("message spool identity changed while composing")}
 	}
 	return &ComposedMessage{
-		path: path, size: stat.Size(), messageID: messageID,
+		path: path, size: stat.Size(), messageID: messageID, attachmentMIME: attachmentMIME,
 		file: file, storage: storage, storageName: storageName, storageIdentity: identity,
 	}, nil
 }
@@ -368,8 +413,8 @@ func (m *ComposedMessage) closeOwnerLocked() error {
 	return err
 }
 
-func composerAttachmentHeaders(path string) (string, error) {
-	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
+func composerAttachmentHeaders(filename string, decision outboundAttachmentType) (string, error) {
+	contentType := decision.formatContentType()
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
@@ -377,13 +422,60 @@ func composerAttachmentHeaders(path string) (string, error) {
 	for _, header := range []struct{ name, value string }{
 		{"Content-Type", contentType},
 		{"Content-Transfer-Encoding", "base64"},
-		{"Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)})},
+		{"Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename})},
 	} {
 		if err := writeHeader(&buffer, header.name, header.value); err != nil {
 			return "", err
 		}
 	}
 	return buffer.String(), nil
+}
+
+func readVerifiedAttachmentBytesContext(
+	ctx context.Context,
+	attachment DraftAttachment,
+	filename string,
+	openAttachment attachmentOpener,
+) (data []byte, resultErr error) {
+	file, err := openAttachment(attachment.Path)
+	if err != nil {
+		return nil, &ComposerError{Message: "read draft attachment " + filename, Err: err}
+	}
+	defer func() {
+		if err := file.Close(); err != nil {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
+	hash := sha256.New()
+	limited := io.LimitReader(file, attachment.Size+1)
+	raw, readErr := io.ReadAll(io.TeeReader(contextReader{ctx: ctx, reader: limited}, hash))
+	if readErr != nil {
+		return nil, &ComposerError{Message: "read draft attachment " + filename, Err: readErr}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	actualHash := hex.EncodeToString(hash.Sum(nil))
+	if int64(len(raw)) != attachment.Size || !strings.EqualFold(actualHash, attachment.SHA256) {
+		return nil, validationError("draft attachment " + filename + " changed after review; update the draft before sending")
+	}
+	return raw, nil
+}
+
+func encodeAttachmentBytesBase64Context(ctx context.Context, writer io.Writer, data []byte, filename string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	encoder := base64.NewEncoder(base64.StdEncoding, &base64LineWriter{w: writer})
+	_, copyErr := io.Copy(encoder, contextReader{ctx: ctx, reader: bytes.NewReader(data)})
+	closeErr := encoder.Close()
+	if copyErr != nil {
+		return &ComposerError{Message: "encode draft attachment " + filename, Err: copyErr}
+	}
+	if closeErr != nil {
+		return &ComposerError{Message: "encode draft attachment " + filename, Err: closeErr}
+	}
+	return ctx.Err()
 }
 
 func streamAttachmentBase64Context(

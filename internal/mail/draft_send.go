@@ -168,7 +168,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		}
 		route.submit.Password, route.sent.Password = password, password
 	}
-	mimeFingerprint, err := draftMIMEFingerprint(draft)
+	mimeFingerprint, err := draftMIMEFingerprintForDecisions(draft, message.attachmentMIME)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -199,6 +199,8 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		MessageID:           messageID,
 		EnvelopeFingerprint: envelopeFingerprint(draft, messageID),
 		MIMEFingerprint:     mimeFingerprint,
+		MIMEPolicy:          semanticMIMEFingerprintVersionV2,
+		MIMEAttachments:     message.attachmentMIME,
 		RecoverySpool:       recoverySpool,
 		RecoveryIdentity:    route.recovery,
 	})

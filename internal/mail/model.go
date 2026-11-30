@@ -567,6 +567,15 @@ type SendRecoveryIdentity struct {
 	SentUIDValidity uint32 `json:"sent_uidvalidity,omitempty"`
 }
 
+type sendAttachmentMIME struct {
+	Index     int    `json:"index"`
+	Filename  string `json:"filename"`
+	Size      int64  `json:"size"`
+	SHA256    string `json:"sha256"`
+	MediaType string `json:"media_type"`
+	Charset   string `json:"charset,omitempty"`
+}
+
 type SendAttempt struct {
 	ID                  string                   `json:"id"`
 	DraftRevision       string                   `json:"draft_revision,omitempty"`
@@ -585,6 +594,9 @@ type SendAttempt struct {
 	ObservationBaseline *SendObservationBaseline `json:"observation_baseline,omitempty"`
 	Materialized        *SendMaterialization     `json:"materialized,omitempty"`
 	Transport           *TransportEvidence       `json:"transport,omitempty"`
+
+	mimePolicy      string
+	mimeAttachments []sendAttachmentMIME
 }
 
 // TransportEvidence records the deterministic proof of a direct SMTP

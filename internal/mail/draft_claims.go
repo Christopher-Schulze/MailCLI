@@ -65,8 +65,19 @@ type sendAttemptOptions struct {
 	MessageID           string
 	EnvelopeFingerprint string
 	MIMEFingerprint     string
+	MIMEPolicy          string
+	MIMEAttachments     []sendAttachmentMIME
 	RecoverySpool       *AcceptedMessageSpool
 	RecoveryIdentity    *SendRecoveryIdentity
+}
+
+func cloneSendAttachmentMIMEs(values []sendAttachmentMIME) []sendAttachmentMIME {
+	if len(values) == 0 {
+		return nil
+	}
+	clone := make([]sendAttachmentMIME, len(values))
+	copy(clone, values)
+	return clone
 }
 
 func beginSendAttempt(options sendAttemptOptions) (SendAttempt, error) {
@@ -84,6 +95,8 @@ func beginSendAttempt(options sendAttemptOptions) (SendAttempt, error) {
 		RecoverySpool:       cloneAcceptedMessageSpool(options.RecoverySpool),
 		RecoveryIdentity:    cloneSendRecoveryIdentity(options.RecoveryIdentity),
 		ObservationBaseline: cloneSendObservationBaseline(options.Baseline),
+		mimePolicy:          options.MIMEPolicy,
+		mimeAttachments:     cloneSendAttachmentMIMEs(options.MIMEAttachments),
 	}
 	state := options.Storage
 	if state == nil {
@@ -131,14 +144,20 @@ func newMirrorAttemptID() (string, error) {
 }
 
 type storedSendAttempt struct {
-	Version  int         `json:"version"`
-	DraftRef string      `json:"draft_ref"`
-	Attempt  SendAttempt `json:"attempt"`
+	Version         int                  `json:"version"`
+	DraftRef        string               `json:"draft_ref"`
+	Attempt         SendAttempt          `json:"attempt"`
+	MIMEPolicy      string               `json:"mime_policy,omitempty"`
+	MIMEAttachments []sendAttachmentMIME `json:"mime_attachments,omitempty"`
 }
 
 func encodeSendAttempt(ref string, attempt SendAttempt) ([]byte, error) {
 	payload, err := json.Marshal(storedSendAttempt{
-		Version: 1, DraftRef: ref, Attempt: attempt,
+		Version:         1,
+		DraftRef:        ref,
+		Attempt:         attempt,
+		MIMEPolicy:      attempt.mimePolicy,
+		MIMEAttachments: cloneSendAttachmentMIMEs(attempt.mimeAttachments),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode send claim: %w", err)
@@ -176,6 +195,8 @@ func readSendAttempt(root string, ref string, storage ...*draftStorage) (*SendAt
 	if !validSendAttempt(stored, ref) {
 		return nil, errors.New("send claim is invalid")
 	}
+	stored.Attempt.mimePolicy = stored.MIMEPolicy
+	stored.Attempt.mimeAttachments = cloneSendAttachmentMIMEs(stored.MIMEAttachments)
 	return &stored.Attempt, nil
 }
 
@@ -183,6 +204,9 @@ func validSendAttempt(stored storedSendAttempt, ref string) bool {
 	attempt := stored.Attempt
 	if stored.Version != 1 || stored.DraftRef != ref || attempt.ID == "" ||
 		attempt.StartedAt.IsZero() || attempt.UpdatedAt.IsZero() {
+		return false
+	}
+	if !validSendAttachmentMIMEs(stored.MIMEPolicy, attempt.MIMEFingerprint, stored.MIMEAttachments) {
 		return false
 	}
 	if !validObservationBaseline(attempt.ObservationBaseline) {

@@ -21,16 +21,171 @@ import (
 )
 
 const (
-	semanticMIMEFingerprintVersion = "mime-v1"
-	maximumMIMEIdentityDepth       = 32
-	maximumMIMEIdentityParts       = 512
+	semanticMIMEFingerprintVersion   = "mime-v1"
+	semanticMIMEFingerprintVersionV2 = "mime-v2"
+	maximumTextAttachmentUTF8Bytes   = int64(1 * 1024 * 1024)
+	maximumMIMEIdentityDepth         = 32
+	maximumMIMEIdentityParts         = 512
 )
 
+type outboundAttachmentType struct {
+	MediaType string
+	Charset   string
+}
+
+func (t outboundAttachmentType) formatContentType() string {
+	if t.Charset == "" {
+		return t.MediaType
+	}
+	return mime.FormatMediaType(t.MediaType, map[string]string{"charset": t.Charset})
+}
+
+// outboundAttachmentExtensionMediaTypes is the deterministic application-owned
+// outbound file-attachment table. Every entry is an IANA-registered media type.
+// .eml and unknown extensions deliberately fall back to application/octet-stream
+// so outbound Base64 attachments never violate RFC 2046 section 5.2.1.
+var outboundAttachmentExtensionMediaTypes = map[string]string{
+	".avif":     "image/avif",
+	".bmp":      "image/bmp",
+	".css":      "text/css",
+	".csv":      "text/csv",
+	".doc":      "application/msword",
+	".docx":     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".gif":      "image/gif",
+	".gz":       "application/gzip",
+	".htm":      "text/html",
+	".html":     "text/html",
+	".ics":      "text/calendar",
+	".jpeg":     "image/jpeg",
+	".jpg":      "image/jpeg",
+	".json":     "application/json",
+	".markdown": "text/markdown",
+	".md":       "text/markdown",
+	".odp":      "application/vnd.oasis.opendocument.presentation",
+	".ods":      "application/vnd.oasis.opendocument.spreadsheet",
+	".odt":      "application/vnd.oasis.opendocument.text",
+	".pdf":      "application/pdf",
+	".png":      "image/png",
+	".ppt":      "application/vnd.ms-powerpoint",
+	".pptx":     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".rtf":      "application/rtf",
+	".svg":      "image/svg+xml",
+	".tif":      "image/tiff",
+	".tiff":     "image/tiff",
+	".txt":      "text/plain",
+	".webp":     "image/webp",
+	".xls":      "application/vnd.ms-excel",
+	".xlsx":     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".xml":      "application/xml",
+	".zip":      "application/zip",
+}
+
+func draftAttachmentFilename(attachment DraftAttachment) string {
+	return filepath.Base(attachment.Path)
+}
+
+func outboundAttachmentBaseType(filename string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if mediaType, ok := outboundAttachmentExtensionMediaTypes[ext]; ok {
+		return mediaType
+	}
+	return "application/octet-stream"
+}
+
+func classifyOutboundAttachmentType(filename string, size int64, verifiedUTF8 bool) outboundAttachmentType {
+	baseType := outboundAttachmentBaseType(filename)
+	if strings.HasPrefix(baseType, "text/") {
+		if size >= 0 && size <= maximumTextAttachmentUTF8Bytes && verifiedUTF8 {
+			return outboundAttachmentType{MediaType: baseType, Charset: "utf-8"}
+		}
+		return outboundAttachmentType{MediaType: "application/octet-stream"}
+	}
+	return outboundAttachmentType{MediaType: baseType}
+}
+
+func validSendAttachmentMediaType(value string) bool {
+	if value == "" || value != strings.ToLower(strings.TrimSpace(value)) || strings.ContainsAny(value, "; \t\r\n") {
+		return false
+	}
+	base, params, err := mime.ParseMediaType(value)
+	if err != nil || len(params) != 0 || base != value || !strings.Contains(base, "/") {
+		return false
+	}
+	if strings.HasPrefix(base, "multipart/") || strings.HasPrefix(base, "message/") {
+		return false
+	}
+	return true
+}
+
+func validSendAttachmentCharset(value string) bool {
+	if value == "" {
+		return true
+	}
+	if value != strings.ToLower(strings.TrimSpace(value)) || strings.ContainsAny(value, "; \t\r\n\"\\") {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		ch := value[index]
+		if ch <= 0x20 || ch >= 0x7f {
+			return false
+		}
+	}
+	formatted := mime.FormatMediaType("text/plain", map[string]string{"charset": value})
+	if formatted == "" {
+		return false
+	}
+	_, params, err := mime.ParseMediaType(formatted)
+	return err == nil && params["charset"] == value
+}
+
+func validSendAttachmentFilename(name string) bool {
+	return name != "" && name != "." && name != ".." && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\\x00")
+}
+
+func validSendAttachmentMIMEs(policy string, fingerprint string, decisions []sendAttachmentMIME) bool {
+	switch policy {
+	case "":
+		return len(decisions) == 0
+	case semanticMIMEFingerprintVersionV2:
+		if strings.TrimSpace(fingerprint) == "" {
+			return false
+		}
+		if len(decisions) > MaximumDraftAttachments {
+			return false
+		}
+		var total int64
+		for index, decision := range decisions {
+			if decision.Index != index || !validSendAttachmentFilename(decision.Filename) {
+				return false
+			}
+			if decision.Size < 0 || decision.Size > MaximumDraftAttachmentBytes-total {
+				return false
+			}
+			total += decision.Size
+			if decision.SHA256 != strings.ToLower(strings.TrimSpace(decision.SHA256)) {
+				return false
+			}
+			decoded, err := hex.DecodeString(decision.SHA256)
+			if err != nil || len(decoded) != sha256.Size {
+				return false
+			}
+			if !validSendAttachmentMediaType(decision.MediaType) || !validSendAttachmentCharset(decision.Charset) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 type mimeIdentityAttachment struct {
-	mediaType string
-	name      string
-	size      int64
-	sha256    string
+	mediaType  string
+	charset    string
+	hasCharset bool
+	name       string
+	size       int64
+	sha256     string
 }
 
 type mimeIdentity struct {
@@ -83,7 +238,8 @@ func draftMIMEFingerprint(draft Draft) (string, error) {
 	}
 	identity.attachments = make([]mimeIdentityAttachment, 0, len(draft.Attachments))
 	for _, attachment := range draft.Attachments {
-		if attachment.Size < 0 || filepath.Base(attachment.Path) == "." || filepath.Base(attachment.Path) == "" {
+		name := draftAttachmentFilename(attachment)
+		if attachment.Size < 0 || !validSendAttachmentFilename(name) {
 			return "", &OperationError{Code: "send_identity_unverifiable", Message: "the draft has an invalid attachment identity"}
 		}
 		digest := strings.ToLower(strings.TrimSpace(attachment.SHA256))
@@ -92,8 +248,8 @@ func draftMIMEFingerprint(draft Draft) (string, error) {
 			return "", &OperationError{Code: "send_identity_unverifiable", Message: "the draft has an invalid attachment fingerprint"}
 		}
 		identity.attachments = append(identity.attachments, mimeIdentityAttachment{
-			mediaType: attachmentMIMEType(attachment.Path),
-			name:      filepath.Base(attachment.Path),
+			mediaType: legacyAttachmentMIMEType(attachment.Path),
+			name:      name,
 			size:      attachment.Size,
 			sha256:    digest,
 		})
@@ -101,7 +257,68 @@ func draftMIMEFingerprint(draft Draft) (string, error) {
 	return hashMIMEIdentity(identity), nil
 }
 
-func attachmentMIMEType(path string) string {
+func draftMIMEFingerprintForDecisions(draft Draft, decisions []sendAttachmentMIME) (string, error) {
+	if len(decisions) != len(draft.Attachments) {
+		return "", &OperationError{Code: "send_fingerprint_mismatch", Message: "the stored attachment MIME decisions do not match the draft attachments"}
+	}
+	identity := mimeIdentity{plain: normalizeMIMEText(draft.Body), hasPlain: true}
+	if draft.BodyHTML != "" {
+		identity.html = normalizeMIMEText(draft.BodyHTML)
+		identity.hasHTML = true
+	}
+	identity.attachments = make([]mimeIdentityAttachment, 0, len(draft.Attachments))
+	for index, attachment := range draft.Attachments {
+		name := draftAttachmentFilename(attachment)
+		if attachment.Size < 0 || !validSendAttachmentFilename(name) {
+			return "", &OperationError{Code: "send_identity_unverifiable", Message: "the draft has an invalid attachment identity"}
+		}
+		digest := strings.ToLower(strings.TrimSpace(attachment.SHA256))
+		decoded, err := hex.DecodeString(digest)
+		if err != nil || len(decoded) != sha256.Size {
+			return "", &OperationError{Code: "send_identity_unverifiable", Message: "the draft has an invalid attachment fingerprint"}
+		}
+		decision := decisions[index]
+		if !validSendAttachmentMediaType(decision.MediaType) || !validSendAttachmentCharset(decision.Charset) ||
+			!validSendAttachmentFilename(decision.Filename) || decision.Size < 0 {
+			return "", &OperationError{Code: "send_identity_unverifiable", Message: "the send claim has invalid attachment MIME evidence"}
+		}
+		if decision.Index != index || decision.Filename != name || decision.Size != attachment.Size ||
+			!strings.EqualFold(decision.SHA256, digest) {
+			return "", &OperationError{Code: "send_fingerprint_mismatch", Message: "the draft attachments no longer match the MIME evidence claimed for this send"}
+		}
+		identity.attachments = append(identity.attachments, mimeIdentityAttachment{
+			mediaType:  decision.MediaType,
+			charset:    decision.Charset,
+			hasCharset: decision.Charset != "",
+			name:       name,
+			size:       attachment.Size,
+			sha256:     digest,
+		})
+	}
+	return hashMIMEIdentityWithPolicy(identity, semanticMIMEFingerprintVersionV2), nil
+}
+
+func draftMIMEFingerprintForAttempt(draft Draft, attempt SendAttempt) (string, error) {
+	switch attempt.mimePolicy {
+	case "":
+		if len(attempt.mimeAttachments) != 0 {
+			return "", &OperationError{Code: "send_identity_unverifiable", Message: "a legacy send claim cannot carry v2 attachment MIME decisions"}
+		}
+		return draftMIMEFingerprint(draft)
+	case semanticMIMEFingerprintVersionV2:
+		if !validSendAttachmentMIMEs(attempt.mimePolicy, attempt.MIMEFingerprint, attempt.mimeAttachments) {
+			return "", &OperationError{Code: "send_identity_unverifiable", Message: "the send claim has incomplete or invalid attachment MIME evidence"}
+		}
+		return draftMIMEFingerprintForDecisions(draft, attempt.mimeAttachments)
+	default:
+		return "", &OperationError{Code: "send_identity_unverifiable", Message: fmt.Sprintf("the send claim uses unsupported MIME fingerprint policy %q", attempt.mimePolicy)}
+	}
+}
+
+// legacyAttachmentMIMEType preserves the pre-change mime-v1 host-table lookup
+// strictly for verifying historical retained mime-v1 claims. New sends never
+// call this function.
+func legacyAttachmentMIMEType(path string) string {
 	mediaType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
 	if mediaType == "" {
 		return "application/octet-stream"
@@ -113,7 +330,10 @@ func attachmentMIMEType(path string) string {
 	return strings.ToLower(baseType)
 }
 
-func rawMessageIdentities(source io.Reader) (string, string, error) {
+func rawMessageIdentitiesWithPolicy(source io.Reader, policy string) (string, string, error) {
+	if policy != "" && policy != semanticMIMEFingerprintVersionV2 {
+		return "", "", &OperationError{Code: "send_identity_unverifiable", Message: fmt.Sprintf("unsupported MIME fingerprint policy %q", policy)}
+	}
 	headers := &io.LimitedReader{R: source, N: MaximumRawSourceBytes}
 	message, err := stdmail.ReadMessage(headers)
 	if err != nil {
@@ -147,31 +367,42 @@ func rawMessageIdentities(source io.Reader) (string, string, error) {
 		decodeMessageHeader(message.Header.Get("Subject")),
 		normalizeMessageBody(identity.plain),
 	})
-	return envelope, hashMIMEIdentity(identity), nil
+	return envelope, hashMIMEIdentityWithPolicy(identity, policy), nil
 }
 
 func verifySentMessageIdentity(source io.Reader, draft Draft, messageID string, expectedMIMEFingerprint ...string) error {
-	if len(expectedMIMEFingerprint) == 0 || strings.TrimSpace(expectedMIMEFingerprint[0]) == "" {
+	fingerprint := ""
+	if len(expectedMIMEFingerprint) > 0 {
+		fingerprint = expectedMIMEFingerprint[0]
+	}
+	return verifySentMessageIdentityForAttempt(source, draft, SendAttempt{
+		MessageID:       messageID,
+		MIMEFingerprint: fingerprint,
+	})
+}
+
+func verifySentMessageIdentityForAttempt(source io.Reader, draft Draft, attempt SendAttempt) error {
+	if strings.TrimSpace(attempt.MIMEFingerprint) == "" {
 		return &OperationError{Code: "send_identity_unverifiable", Message: "the send claim has no versioned MIME fingerprint; the Sent candidate cannot be adopted safely"}
 	}
-	expectedDraftMIMEFingerprint, err := draftMIMEFingerprint(draft)
+	expectedDraftMIMEFingerprint, err := draftMIMEFingerprintForAttempt(draft, attempt)
 	if err != nil {
 		return err
 	}
-	if expectedDraftMIMEFingerprint != expectedMIMEFingerprint[0] {
+	if expectedDraftMIMEFingerprint != attempt.MIMEFingerprint {
 		return &OperationError{Code: "send_fingerprint_mismatch", Message: "the draft no longer matches the MIME content claimed for this send"}
 	}
-	actual, actualMIMEFingerprint, err := rawMessageIdentities(source)
+	actual, actualMIMEFingerprint, err := rawMessageIdentitiesWithPolicy(source, attempt.mimePolicy)
 	if err != nil {
 		return err
 	}
-	if actual != messageIdentityFingerprint(draft, messageID) {
+	if actual != messageIdentityFingerprint(draft, attempt.MessageID) {
 		return &OperationError{
 			Code:    "send_identity_mismatch",
 			Message: "the Sent candidate does not match the claimed Message-ID, sender, recipient roles, subject, or plain body",
 		}
 	}
-	if actualMIMEFingerprint != expectedMIMEFingerprint[0] {
+	if actualMIMEFingerprint != attempt.MIMEFingerprint {
 		return &OperationError{Code: "send_identity_mismatch", Message: "the Sent candidate MIME alternatives or attachments do not match the claimed content"}
 	}
 	return nil
@@ -186,7 +417,7 @@ func verifyFetchedSentIdentity(ctx context.Context, source io.ReadCloser, size i
 		return &OperationError{Code: "send_identity_unreadable", Message: "the Sent FETCH size exceeds the supported composed-message limit"}
 	}
 	bounded := &io.LimitedReader{R: contextReader{ctx: ctx, reader: source}, N: size + 1}
-	if err := verifySentMessageIdentity(bounded, draft, attempt.MessageID, attempt.MIMEFingerprint); err != nil {
+	if err := verifySentMessageIdentityForAttempt(bounded, draft, attempt); err != nil {
 		return err
 	}
 	if _, err := io.Copy(io.Discard, bounded); err != nil {
@@ -199,6 +430,25 @@ func verifyFetchedSentIdentity(ctx context.Context, source io.ReadCloser, size i
 }
 
 func hashMIMEIdentity(identity mimeIdentity) string {
+	return hashMIMEIdentityWithPolicy(identity, "")
+}
+
+func hashMIMEIdentityWithPolicy(identity mimeIdentity, policy string) string {
+	if policy == semanticMIMEFingerprintVersionV2 {
+		parts := []string{semanticMIMEFingerprintVersionV2, "plain", strconv.FormatBool(identity.hasPlain), normalizeMIMEText(identity.plain), "html", strconv.FormatBool(identity.hasHTML), normalizeMIMEText(identity.html), "attachments", strconv.Itoa(len(identity.attachments))}
+		for index, attachment := range identity.attachments {
+			parts = append(parts,
+				strconv.Itoa(index),
+				attachment.mediaType,
+				strconv.FormatBool(attachment.hasCharset),
+				attachment.charset,
+				attachment.name,
+				strconv.FormatInt(attachment.size, 10),
+				strings.ToLower(attachment.sha256),
+			)
+		}
+		return hashMessageIdentity(parts)
+	}
 	parts := []string{semanticMIMEFingerprintVersion, "plain", strconv.FormatBool(identity.hasPlain), normalizeMIMEText(identity.plain), "html", strconv.FormatBool(identity.hasHTML), normalizeMIMEText(identity.html), "attachments", strconv.Itoa(len(identity.attachments))}
 	for index, attachment := range identity.attachments {
 		parts = append(parts, strconv.Itoa(index), attachment.mediaType, attachment.name, strconv.FormatInt(attachment.size, 10), strings.ToLower(attachment.sha256))
@@ -283,8 +533,14 @@ func parseMIMEIdentityPart(header stdmail.Header, body io.Reader, identity *mime
 			return &OperationError{Code: "send_identity_unreadable", Message: "the Sent candidate exceeds the supported aggregate attachment bytes"}
 		}
 		identity.attachmentBytes += size
+		rawCharset, hasCharset := parameters["charset"]
+		charset := ""
+		if hasCharset {
+			charset = strings.ToLower(strings.TrimSpace(rawCharset))
+		}
 		identity.attachments = append(identity.attachments, mimeIdentityAttachment{
-			mediaType: mediaType, name: name, size: size, sha256: hex.EncodeToString(digest.Sum(nil)),
+			mediaType: mediaType, charset: charset, hasCharset: hasCharset,
+			name: name, size: size, sha256: hex.EncodeToString(digest.Sum(nil)),
 		})
 		return nil
 	}
