@@ -159,7 +159,7 @@ func verifyDraftAttachmentsContext(ctx context.Context, attachments []DraftAttac
 			return err
 		}
 		if actual.Size != expected.Size || actual.SHA256 != expected.SHA256 {
-			return validationError("draft attachment " + filepath.Base(expected.Path) + " changed after review; update the draft before sending")
+			return validationError("draft attachment " + expected.EffectiveFilename() + " changed after review; update the draft before sending")
 		}
 		remaining -= actual.Size
 	}
@@ -193,7 +193,7 @@ func preflightDraftAttachmentsContext(ctx context.Context, attachments []DraftAt
 			return fmt.Errorf("close draft attachment preflight: %w", closeErr)
 		}
 		if info.Size() != expected.Size {
-			return validationError("draft attachment " + filepath.Base(expected.Path) + " changed after review; update the draft before sending")
+			return validationError("draft attachment " + expected.EffectiveFilename() + " changed after review; update the draft before sending")
 		}
 		remaining -= info.Size()
 	}

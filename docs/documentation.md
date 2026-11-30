@@ -266,8 +266,8 @@ All commands share the [Output contract](#output-contract); the selected capabil
 - `messages.reply`: create a local reply or reply-all draft bound to the source message; main flags `--ref`, `--input`, `--all`, `--body-file`.
   Example: `mailcli messages reply --ref MESSAGE_REF --body-file /absolute/reply.txt --json`.
   Output: `draft`.
-- `messages.forward`: create a local forward draft bound to the source message; main flags `--ref`, `--input`, `--to`, `--body-file`.
-  Example: `mailcli messages forward --ref MESSAGE_REF --to recipient@example.com --body-file /absolute/forward.txt --json`.
+- `messages.forward`: create a local forward draft bound to the source message; main flags `--ref`, `--input`, `--to`, `--body-file`, `--include-original`, `--include-attachments`.
+  Example: `mailcli messages forward --ref MESSAGE_REF --to recipient@example.com --body "FYI" --include-original --include-attachments --json`.
   Output: `draft`.
 - `messages.mark`: change read, flagged or junk state over IMAP and read back the result; main flags `--ref`, `--read`, `--flagged`, `--junk`, `--allow-draft`.
   Example: `mailcli messages mark --ref MESSAGE_REF --read true --json`.
@@ -861,6 +861,20 @@ The draft stores a canonical source Message-ID and thread chain: valid entries i
 Sending emits that `In-Reply-To` and `References` chain; metadata and composition share the same msg-id parser, including comments, adjacent IDs, legacy comma separators and UTF-8 IDs. Malformed atoms/domains, incomplete chains and raw CR/LF are rejected before a draft is created ([RFC 5322 section 3.6.4](https://www.rfc-editor.org/rfc/rfc5322.html#section-3.6.4), [RFC 6532 section 3.2](https://www.rfc-editor.org/rfc/rfc6532.html#section-3.2)).
 Both commands require a fresh store-bound message ref and the Mail store.
 Sending a forward needs at least one explicit recipient, and SMTP success does not guarantee conversation grouping.
+
+`messages forward` accepts `--include-original` (`"include_original": true` in JSON input) to append a frozen quote of the source message and `--include-attachments` (`"include_attachments": true`) to copy verified source attachments into draft-owned storage. Both flags work separately or together, preserve an empty preface (`--body ''` or `"body": ""`), reject contradictory flag and JSON values, and keep legacy forward behavior unchanged when both are absent.
+For example, forwarding both body and attachments with a short preface produces a local draft that must be reviewed before a separate `drafts send`:
+
+```sh
+mailcli messages forward --ref MESSAGE_REF --to recipient@example.com --body "See attached." --include-original --include-attachments --json
+mailcli drafts preview --ref DRAFT_REF --json
+```
+
+Only the requested portions are fetched; unrequested missing parts do not fail the request. When targeted hydration is allowed and needed, MailCLI performs at most one full hydration per forward operation and reuses it across quote rendering and attachment extraction. On Linux, `--offline` reads only complete local mirror sources without network, keyring or OAuth access and returns `offline_source_unavailable` when a requested source is missing; incomplete requested content fails with `forward_source_incomplete` without publishing a draft.
+
+The quote snapshot copies decoded `From`, `Date`, `Subject`, `To` and optional `Cc` headers (never `Bcc` or private transport headers) in fixed order: plain drafts emit `---------- Forwarded message ----------` followed by those header lines, one blank line and normalized source text; rich drafts emit the same escaped header block in `<p>` with `<br>` separators followed by one `<blockquote>` containing sanitized source HTML or escaped text. Inline `cid:` `<img>` elements are replaced before sanitization with a single `[image: NAME]` text node when the verified source identifies a safe filename or `[image]` otherwise, dropping `alt` text and leaving remote URLs to the generic sanitizer allowlist. Updates, edits, previews and sends reuse the frozen quote snapshot without re-fetching the original.
+
+Forwarded attachments are copied through private staging into the flat `<draft_ref>.attachments/<index>-<safe>` layout and appended after explicit `--attach` paths in stable attachment-ID order. Caller-supplied `--attach` files stay caller-owned; combined limits remain 100 attachments and 512 MiB total. Each forwarded attachment stores its validated visible `filename` independently of its unique managed disk path, so equal visible names preserve distinct files even on case-insensitive filesystems. Previews, deterministic outbound MIME typing, MIME headers and review revisions use the effective filename (`filename` when present, else `filepath.Base(path)`). `drafts update` and `drafts edit` preserve `filename` only for unchanged verified draft-owned attachments; changing or replacing a file never inherits a previous visible name.
 
 ### Per-sender signatures
 

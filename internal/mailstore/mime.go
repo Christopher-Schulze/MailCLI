@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/emersion/go-message"
 	messageMail "github.com/emersion/go-message/mail"
@@ -21,26 +22,30 @@ type mimePart struct {
 }
 
 type mimeDocument struct {
-	MessageID    string
-	ReplyTo      string
-	To           []mail.Recipient
-	CC           []mail.Recipient
-	BCC          []mail.Recipient
-	Content      string
-	DraftHTML    string
-	DraftPlain   *string
-	Complete     bool
-	MissingParts []string
-	Parts        map[string]mimePart
+	MessageID        string
+	ReplyTo          string
+	To               []mail.Recipient
+	CC               []mail.Recipient
+	BCC              []mail.Recipient
+	Content          string
+	DraftHTML        string
+	DraftPlain       *string
+	InlineContentIDs map[string]string
+	Complete         bool
+	MissingParts     []string
+	Parts            map[string]mimePart
 	// skipNonTextBodies avoids decoding non-text part bodies (no base64/QP
 	// decode, no drain through the decoded stream). The walker still reads
 	// and discards the raw bytes, so I/O is unchanged. Search-only: names
 	// and counts stay exact, sizes stay unknown.
-	skipNonTextBodies bool
-	retainBodyText    bool
-	retainDraftHTML   bool
-	ctx               context.Context
-	budget            *mimeParseBudget
+	skipNonTextBodies   bool
+	retainBodyText      bool
+	retainDraftHTML     bool
+	bodyIncomplete      bool
+	hasBodyPart         bool
+	structureIncomplete bool
+	ctx                 context.Context
+	budget              *mimeParseBudget
 }
 
 type mimeTextRepresentation struct {
@@ -146,6 +151,8 @@ func parseMIMEDocumentWithLimitsAndRetention(
 	}
 	document.Complete = readErr == nil && !partial
 	if readErr != nil {
+		document.bodyIncomplete = true
+		document.structureIncomplete = true
 		markMissingPart(&document, "mime-decoding")
 	}
 	header := messageMail.Header{Header: entity.Header}
@@ -184,6 +191,8 @@ func parseMIMEDocumentWithLimitsAndRetention(
 			markMIMEBudgetExceeded(&document, budgetErr)
 			return document, nil
 		}
+		document.bodyIncomplete = true
+		document.structureIncomplete = true
 		markMissingPart(&document, "mime-structure")
 	}
 	if err := ctx.Err(); err != nil {
@@ -239,10 +248,61 @@ func markMIMEBudgetExceeded(document *mimeDocument, budgetErr *mimeResourceLimit
 		return
 	}
 	document.Complete = false
+	document.bodyIncomplete = true
+	document.structureIncomplete = true
 	appendMissingPart(document, mimeBudgetDiagnosticID+string(budgetErr.resource))
 }
 
 func markMIMECanceled(document *mimeDocument) {
 	document.Complete = false
+	document.bodyIncomplete = true
+	document.structureIncomplete = true
 	appendMissingPart(document, mimeCanceledDiagnosticID)
+}
+
+func (document *mimeDocument) recordInlineContentID(rawHeader string, filename string) {
+	if filename == "" {
+		return
+	}
+	cid := strings.TrimSpace(rawHeader)
+	cid = strings.TrimPrefix(cid, "<")
+	cid = strings.TrimSuffix(cid, ">")
+	cid = strings.TrimSpace(cid)
+	if cid == "" {
+		return
+	}
+	if !document.retainMetadata(int64(len(cid) + len(filename))) {
+		return
+	}
+	if document.InlineContentIDs == nil {
+		document.InlineContentIDs = make(map[string]string)
+	}
+	if _, exists := document.InlineContentIDs[cid]; !exists {
+		document.InlineContentIDs[cid] = filename
+	}
+}
+
+func (document mimeDocument) bodyComplete(partial bool) bool {
+	if document.bodyIncomplete || document.structureIncomplete {
+		return false
+	}
+	if partial && !document.hasBodyPart {
+		return false
+	}
+	return true
+}
+
+func (document mimeDocument) structureComplete() bool {
+	return !document.structureIncomplete
+}
+
+func cloneStringMap(source map[string]string) map[string]string {
+	if len(source) == 0 {
+		return nil
+	}
+	cloned := make(map[string]string, len(source))
+	for key, value := range source {
+		cloned[key] = value
+	}
+	return cloned
 }

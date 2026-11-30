@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -426,6 +427,7 @@ func messageFromRawReaderForDraft(ctx context.Context, base mail.Message, summar
 	base.Content = document.Content
 	base.DraftHTML = document.DraftHTML
 	base.DraftPlain = document.DraftPlain
+	base.InlineContentIDs = cloneStringMap(document.InlineContentIDs)
 	base.ContentSource = "imap_raw"
 	base.ContentComplete = document.Complete
 	base.MissingParts = append([]string(nil), document.MissingParts...)
@@ -874,7 +876,9 @@ func threadSourceFromHeaders(headers sourceHeaders) (mail.ThreadSource, error) {
 	}
 	return mail.ThreadSource{
 		Subject:             headers.Subject,
+		Date:                headers.Date,
 		From:                headers.From,
+		FromDisplay:         headers.FromDisplay,
 		FromParseError:      headers.FromError,
 		ReplyTo:             headers.ReplyTo,
 		ReplyToParseError:   headers.ReplyToError,
@@ -885,6 +889,273 @@ func threadSourceFromHeaders(headers sourceHeaders) (mail.ThreadSource, error) {
 		InReplyTo:           headers.InReplyTo,
 		RecipientParseError: errors.Join(headers.ToError, headers.CCError),
 	}, nil
+}
+
+// OpenForwardSource opens one source-bound forwarding session for ref. It uses
+// local content and locally materialized attachments first and performs at most
+// one targeted IMAP hydration reused across quote and attachment extraction.
+func (c *Client) OpenForwardSource(
+	ctx context.Context,
+	ref string,
+	includeOriginal bool,
+	includeAttachments bool,
+) (mail.ForwardSource, error) {
+	if mailref.IsServerRef(ref) {
+		return nil, &mail.ValidationError{
+			Code:    "invalid_reference",
+			Message: "reply and forward derivation requires a store-bound source message ref",
+		}
+	}
+	if err := c.unavailableMessageRefError(ref); err != nil {
+		return nil, err
+	}
+	if c.store == nil {
+		return nil, c.readUnavailableError()
+	}
+
+	var local localForwardMessage
+	hasLocal := false
+	var localErr error
+	localCtx, cancelLocal := localReadOrResolveContext(ctx)
+	local, localErr = c.store.readLocalForwardMessage(localCtx, ref, includeOriginal, includeAttachments)
+	cancelLocal()
+	if localErr == nil {
+		hasLocal = true
+		if (!includeOriginal || local.bodyComplete) && (!includeAttachments || local.attachmentsComplete) {
+			return &clientForwardSource{
+				client:              c,
+				ref:                 ref,
+				boundResolved:       &local.resolved,
+				thread:              local.thread,
+				message:             local.message,
+				bodyComplete:        local.bodyComplete,
+				attachmentsComplete: local.attachmentsComplete,
+			}, nil
+		}
+	} else if !safeTargetedFallback(localErr) {
+		return nil, localErr
+	}
+
+	if c.send.ImapClient() != nil {
+		rawSource, size, summary, remoteErr := c.hydrateMessageSource(ctx, ref)
+		if remoteErr == nil && size > 0 {
+			forwardSource, parseErr := c.buildHydratedForwardSource(
+				ctx, ref, local, hasLocal, summary, rawSource, includeOriginal, includeAttachments,
+			)
+			if parseErr != nil {
+				return nil, errors.Join(parseErr, rawSource.Close())
+			}
+			return forwardSource, nil
+		}
+		if remoteErr == nil {
+			remoteErr = errors.Join(
+				operationError("forward_source_incomplete", "IMAP hydration returned an empty message source"),
+				rawSource.Close(),
+			)
+		}
+		if hasLocal {
+			remoteCause := typedHydrationFailure(remoteErr)
+			local.message.Hydration = messageHydrationDiagnostic(ctx, local.message, remoteCause)
+			return nil, newHydrationError("forward message", incompleteMessageCause(local.message), remoteCause)
+		}
+		return nil, newHydrationError("forward message", localErr, remoteErr)
+	}
+
+	if hasLocal {
+		return &clientForwardSource{
+			client:              c,
+			ref:                 ref,
+			boundResolved:       &local.resolved,
+			thread:              local.thread,
+			message:             local.message,
+			bodyComplete:        local.bodyComplete,
+			attachmentsComplete: local.attachmentsComplete,
+		}, nil
+	}
+	return nil, localErr
+}
+
+func (c *Client) buildHydratedForwardSource(
+	ctx context.Context,
+	ref string,
+	local localForwardMessage,
+	hasLocal bool,
+	summary mail.MessageSummary,
+	rawSource io.ReadSeekCloser,
+	includeOriginal bool,
+	includeAttachments bool,
+) (*clientForwardSource, error) {
+	headers, err := sourceHeadersFromReader(mimeContextReader{ctx: ctx, reader: rawSource})
+	if err != nil {
+		return nil, err
+	}
+	if summary.MessageID != "" && strings.Trim(headers.MessageID, "<>") != strings.Trim(summary.MessageID, "<>") {
+		return nil, &transport.TransportError{
+			Code:    transport.CodeIMAPMessageUIDMismatch,
+			Message: "IMAP forward source Message-ID differs from the bound source",
+		}
+	}
+	thread, err := threadSourceFromHeaders(headers)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := rawSource.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	document, err := parseMIMEDocumentWithLimitsAndRetention(
+		ctx, mimeContextReader{ctx: ctx, reader: rawSource}, false, false, false,
+		defaultMIMEParseBudgetLimits(), includeOriginal, includeOriginal,
+	)
+	if err != nil {
+		return nil, err
+	}
+	attachments := attachmentsFromMIMEParts(document.Parts)
+	base := mail.Message{}
+	if hasLocal {
+		base = local.message
+	}
+	base.Summary = summary
+	base.Summary.MessageID = document.MessageID
+	if base.Summary.MessageID == "" {
+		base.Summary.MessageID = headers.MessageID
+	}
+	base.Summary.AttachmentCount = len(attachments)
+	base.ReplyTo = document.ReplyTo
+	base.To = document.To
+	base.CC = document.CC
+	base.BCC = document.BCC
+	base.Headers = headers.Raw
+	base.Content = document.Content
+	base.DraftHTML = document.DraftHTML
+	base.DraftPlain = document.DraftPlain
+	base.InlineContentIDs = cloneStringMap(document.InlineContentIDs)
+	base.ContentSource = "imap_raw"
+	base.ContentComplete = document.Complete
+	base.MissingParts = append([]string(nil), document.MissingParts...)
+	base.Attachments = attachments
+
+	bodyComplete := !includeOriginal || document.bodyComplete(false)
+	attachmentsComplete := !includeAttachments || (document.structureComplete() && allAttachmentsDownloaded(attachments))
+	var bound *resolvedMessage
+	if hasLocal {
+		copyResolved := local.resolved
+		bound = &copyResolved
+	} else {
+		resolveCtx, cancelResolve := localReadOrResolveContext(ctx)
+		resolved, resolveErr := c.store.resolveMessage(resolveCtx, ref)
+		cancelResolve()
+		if resolveErr == nil {
+			bound = &resolved
+		}
+	}
+	return &clientForwardSource{
+		client:              c,
+		ref:                 ref,
+		boundResolved:       bound,
+		thread:              thread,
+		message:             base,
+		bodyComplete:        bodyComplete,
+		attachmentsComplete: attachmentsComplete,
+		hydrated:            rawSource,
+	}, nil
+}
+
+func attachmentsFromMIMEParts(parts map[string]mimePart) []mail.Attachment {
+	identifiers := make([]string, 0, len(parts))
+	for identifier := range parts {
+		identifiers = append(identifiers, identifier)
+	}
+	sort.Strings(identifiers)
+	attachments := make([]mail.Attachment, 0, len(identifiers))
+	for _, identifier := range identifiers {
+		part := parts[identifier]
+		attachment := mail.Attachment{
+			ID:         identifier,
+			Name:       part.Name,
+			Size:       part.Size,
+			SizeKnown:  part.Complete,
+			Downloaded: part.Complete,
+		}
+		if part.MIMEType != "" {
+			mediaType := part.MIMEType
+			attachment.MIMEType = &mediaType
+		}
+		attachments = append(attachments, attachment)
+	}
+	return attachments
+}
+
+func allAttachmentsDownloaded(attachments []mail.Attachment) bool {
+	for _, attachment := range attachments {
+		if !attachment.Downloaded {
+			return false
+		}
+	}
+	return true
+}
+
+type clientForwardSource struct {
+	client              *Client
+	ref                 string
+	boundResolved       *resolvedMessage
+	thread              mail.ThreadSource
+	message             mail.Message
+	bodyComplete        bool
+	attachmentsComplete bool
+	hydrated            io.ReadSeekCloser
+}
+
+func (s *clientForwardSource) ThreadSource() mail.ThreadSource { return s.thread }
+func (s *clientForwardSource) Message() mail.Message           { return s.message }
+func (s *clientForwardSource) BodyComplete() bool              { return s.bodyComplete }
+func (s *clientForwardSource) AttachmentsComplete() bool       { return s.attachmentsComplete }
+
+func (s *clientForwardSource) SaveAttachmentTo(ctx context.Context, attachmentID string, outputPath string) error {
+	if err := s.VerifyIdentity(ctx); err != nil {
+		return err
+	}
+	if s.hydrated != nil {
+		if _, err := s.hydrated.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		_, err := extractMIMEAttachmentWithEvidence(ctx, s.hydrated, attachmentID, outputPath)
+		return err
+	}
+	localCtx, cancelLocal := localReadOrResolveContext(ctx)
+	defer cancelLocal()
+	_, err := s.client.store.saveAttachmentToWithEvidence(localCtx, s.ref, attachmentID, outputPath)
+	return err
+}
+
+func (s *clientForwardSource) VerifyIdentity(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.client == nil || s.client.store == nil || s.boundResolved == nil {
+		return nil
+	}
+	resolveCtx, cancelResolve := localReadOrResolveContext(ctx)
+	current, err := s.client.store.resolveMessage(resolveCtx, s.ref)
+	cancelResolve()
+	if err != nil {
+		return err
+	}
+	if current.Reference.AccountID != s.boundResolved.Reference.AccountID ||
+		!slices.Equal(current.Reference.MailboxPath, s.boundResolved.Reference.MailboxPath) ||
+		current.Record.RowID != s.boundResolved.Record.RowID ||
+		current.Record.RemoteID != s.boundResolved.Record.RemoteID {
+		return operationError("stale_reference", "source message identity changed before forward publication")
+	}
+	return nil
+}
+
+func (s *clientForwardSource) Close() error {
+	if s.hydrated == nil {
+		return nil
+	}
+	err := s.hydrated.Close()
+	s.hydrated = nil
+	return err
 }
 
 // unavailableMessageRefError reports a malformed message ref as caller input

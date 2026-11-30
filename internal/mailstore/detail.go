@@ -107,3 +107,96 @@ func sourceKind(partial bool) string {
 	}
 	return "emlx_full"
 }
+
+type localForwardMessage struct {
+	resolved            resolvedMessage
+	thread              mail.ThreadSource
+	message             mail.Message
+	bodyComplete        bool
+	attachmentsComplete bool
+}
+
+func (s *Store) readLocalForwardMessage(
+	ctx context.Context,
+	ref string,
+	includeOriginal bool,
+	includeAttachments bool,
+) (result localForwardMessage, resultErr error) {
+	resolved, source, err := s.openMessageSource(ctx, ref)
+	if err != nil {
+		return localForwardMessage{}, err
+	}
+	defer joinCloseError(&resultErr, source, "message source")
+
+	headers, err := sourceHeadersFromReader(mimeContextReader{ctx: ctx, reader: source.Reader()})
+	if err != nil {
+		return localForwardMessage{}, err
+	}
+	thread, err := threadSourceFromHeaders(headers)
+	if err != nil {
+		return localForwardMessage{}, err
+	}
+	document, err := parseMIMEDocumentWithLimitsAndRetention(
+		ctx, mimeContextReader{ctx: ctx, reader: source.Reader()}, source.partial, false, false,
+		defaultMIMEParseBudgetLimits(), includeOriginal, includeOriginal,
+	)
+	if err != nil {
+		return localForwardMessage{}, err
+	}
+	var attachments []mail.Attachment
+	if includeAttachments {
+		attachments, err = s.messageAttachments(ctx, resolved, source, document.Parts)
+		if err != nil {
+			return localForwardMessage{}, err
+		}
+	}
+	summary, err := s.messageSummary(resolved)
+	if err != nil {
+		return localForwardMessage{}, err
+	}
+	summary.MessageID = document.MessageID
+	if summary.MessageID == "" {
+		summary.MessageID = headers.MessageID
+	}
+	summary.AttachmentCount = len(attachments)
+
+	bodyComplete := !includeOriginal || document.bodyComplete(source.partial)
+	attachmentsComplete := true
+	if includeAttachments {
+		if !document.structureComplete() {
+			attachmentsComplete = false
+		} else if len(attachments) == 0 {
+			attachmentsComplete = !source.partial
+		} else {
+			for _, attachment := range attachments {
+				if !attachment.Downloaded {
+					attachmentsComplete = false
+					break
+				}
+			}
+		}
+	}
+
+	return localForwardMessage{
+		resolved: resolved,
+		thread:   thread,
+		message: mail.Message{
+			Summary:          summary,
+			ReplyTo:          document.ReplyTo,
+			To:               document.To,
+			CC:               document.CC,
+			BCC:              document.BCC,
+			Headers:          headers.Raw,
+			Content:          document.Content,
+			DraftHTML:        document.DraftHTML,
+			DraftPlain:       document.DraftPlain,
+			InlineContentIDs: cloneStringMap(document.InlineContentIDs),
+			ContentSource:    sourceKind(source.partial),
+			ContentComplete:  document.Complete,
+			MissingParts:     append([]string(nil), document.MissingParts...),
+			Attachments:      attachments,
+		},
+		bodyComplete:        bodyComplete,
+		attachmentsComplete: attachmentsComplete,
+	}, nil
+}

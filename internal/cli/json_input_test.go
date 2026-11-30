@@ -121,8 +121,10 @@ func TestInputJSONFieldsMatchPublishedContract(t *testing.T) {
 		}
 		shape := inputJSONDraft
 		switch command {
-		case "drafts.create", "messages.reply", "messages.forward":
+		case "drafts.create", "messages.reply":
 			shape = inputJSONDraftCreate
+		case "messages.forward":
+			shape = inputJSONForwardCreate
 		case "signatures.set":
 			shape = inputJSONSignatureSet
 		case "batch":

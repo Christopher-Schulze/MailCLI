@@ -701,12 +701,19 @@ var commandContracts = []commandContract{
 	},
 	{
 		ID: "messages.forward", handler: runMessageForward,
-		limitRefs:   []string{"maximum_draft_input_bytes", "maximum_draft_subject_bytes", "maximum_draft_body_bytes", "maximum_draft_recipients", "maximum_draft_attachments", "maximum_draft_attachment_bytes"},
+		limitRefs:   []string{"maximum_raw_source_bytes", "maximum_draft_input_bytes", "maximum_draft_subject_bytes", "maximum_draft_body_bytes", "maximum_draft_recipients", "maximum_draft_attachments", "maximum_draft_attachment_bytes"},
 		effectClass: "local-write", confirmation: "none",
 		storeDependency: "mail-store",
-		resultStates:    []string{"created"},
-		mailService:     mailServiceAlwaysRequired,
-		published:       true,
+		dependencies: []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetKeychain, Condition: dependencyConditionIfLocalSourceIncomplete},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfLocalSourceIncomplete},
+			{Kind: dependencyKindCredential, Target: dependencyTargetKeychain, Condition: dependencyConditionIfLocalAttachmentBytesUnavailable},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfLocalAttachmentBytesUnavailable},
+		},
+		resultStates:   []string{"created"},
+		mailService:    mailServiceAlwaysRequired,
+		published:      true,
+		requiresSignal: true,
 	},
 	{
 		ID: "messages.mark", handler: runMessageMark,

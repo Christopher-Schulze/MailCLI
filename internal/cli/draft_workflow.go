@@ -286,7 +286,11 @@ func writeHumanDraftPreview(writer io.Writer, preview draftPreview) {
 	if len(preview.Attachments) > 0 {
 		writeLine(writer, "\nAttachments:")
 		for _, attachment := range preview.Attachments {
-			writeFormat(writer, "  %s (%d bytes)\n", attachment.Path, attachment.Size)
+			if attachment.Filename != "" && attachment.Filename != filepath.Base(attachment.Path) {
+				writeFormat(writer, "  %s (%s, %d bytes)\n", attachment.Filename, attachment.Path, attachment.Size)
+			} else {
+				writeFormat(writer, "  %s (%d bytes)\n", attachment.Path, attachment.Size)
+			}
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"mailcli/internal/mailref"
 )
@@ -113,7 +114,11 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 			if err != nil || !adoptionPrivateFile(identity) {
 				return Draft{}, errors.Join(errors.New("downloaded adoption attachment is not a private regular file"), err)
 			}
-			stage.files = append(stage.files, adoptionStagedFile{name: name, identity: identity})
+			stage.files = append(stage.files, adoptionStagedFile{
+				name:       name,
+				identity:   identity,
+				draftIndex: index,
+			})
 			paths = append(paths, destination)
 		}
 	}
@@ -244,8 +249,10 @@ func finishDraftAdoption(stage *adoptionStaging, ref string, publicationStarted 
 }
 
 type adoptionStagedFile struct {
-	name     string
-	identity os.FileInfo
+	name        string
+	identity    os.FileInfo
+	draftIndex  int
+	visibleName string
 }
 
 type adoptionStaging struct {
@@ -390,19 +397,24 @@ func publishAdoptionAttachments(ctx context.Context, stage *adoptionStaging, sta
 	if err != nil || !os.SameFile(identity, pinned) {
 		return errors.Join(errors.New("adoption attachment directory changed while opening"), err)
 	}
-	for index, expected := range draft.Attachments {
+	for _, owned := range stage.files {
+		if owned.draftIndex < 0 || owned.draftIndex >= len(draft.Attachments) {
+			return errors.New("staged attachment index out of bounds")
+		}
 		if err := stage.verify(); err != nil {
 			return err
 		}
 		if err := verifyAdoptionDirectory(state.root, name, state.absolute(name), identity); err != nil {
 			return err
 		}
-		published, err := copyAdoptionAttachment(ctx, stage, target, index, expected)
+		expected := draft.Attachments[owned.draftIndex]
+		published, err := copyAdoptionAttachment(ctx, stage, target, owned, expected)
 		if err != nil {
 			return err
 		}
-		published.Path = filepath.Join(state.absolute(name), stage.files[index].name)
-		draft.Attachments[index] = published
+		published.Path = filepath.Join(state.absolute(name), owned.name)
+		published.Filename = owned.visibleName
+		draft.Attachments[owned.draftIndex] = published
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -420,8 +432,7 @@ func publishAdoptionAttachments(ctx context.Context, stage *adoptionStaging, sta
 	return state.apply(draftStorageSync, "", "", 0)
 }
 
-func copyAdoptionAttachment(ctx context.Context, stage *adoptionStaging, target *os.Root, index int, expected DraftAttachment) (result DraftAttachment, resultErr error) {
-	owned := stage.files[index]
+func copyAdoptionAttachment(ctx context.Context, stage *adoptionStaging, target *os.Root, owned adoptionStagedFile, expected DraftAttachment) (result DraftAttachment, resultErr error) {
 	current, err := stage.root.Lstat(owned.name)
 	if err != nil || !adoptionPrivateFile(current) || !os.SameFile(owned.identity, current) || current.Size() != expected.Size || current.ModTime().UnixNano() != expected.ModTimeNanos {
 		return DraftAttachment{}, errors.Join(errors.New("adoption source attachment changed"), err)
@@ -474,6 +485,88 @@ func adoptedAttachmentFileName(index int, name string) string {
 		base = "attachment"
 	}
 	return fmt.Sprintf("%d-%s", index, base)
+}
+
+func normalizeDraftAttachmentVisibleName(raw string, index int) string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned != "" {
+		// Replace path separators and drop control characters / invalid UTF-8
+		// so the visible name is safe for MIME headers, JSON, and previews.
+		var builder strings.Builder
+		builder.Grow(len(cleaned))
+		for _, r := range cleaned {
+			if r == utf8.RuneError && !utf8.ValidString(cleaned) {
+				continue
+			}
+			if r < 0x20 || r == 0x7f {
+				continue
+			}
+			if r == '/' || r == '\\' {
+				builder.WriteByte('_')
+				continue
+			}
+			builder.WriteRune(r)
+		}
+		cleaned = strings.TrimSpace(builder.String())
+		cleaned = strings.TrimLeft(cleaned, ".")
+		cleaned = strings.TrimSpace(cleaned)
+	}
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		cleaned = fmt.Sprintf("attachment-%d", index+1)
+	}
+	cleaned = truncateAttachmentNameBytes(cleaned, 255)
+	if !validDraftAttachmentFilename(cleaned) {
+		return fmt.Sprintf("attachment-%d", index+1)
+	}
+	return cleaned
+}
+
+func safeManagedAttachmentDiskName(index int, visibleName string) string {
+	var builder strings.Builder
+	builder.Grow(len(visibleName))
+	for _, r := range visibleName {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			builder.WriteRune(r)
+		} else {
+			builder.WriteByte('_')
+		}
+	}
+	safe := strings.Trim(builder.String(), ".")
+	if safe == "" || safe == "." || safe == ".." {
+		safe = "attachment"
+	}
+	safe = truncateAttachmentNameBytes(safe, 200)
+	return fmt.Sprintf("%d-%s", index, safe)
+}
+
+func truncateAttachmentNameBytes(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 0 && len(ext) < limit/2 && !strings.ContainsAny(ext, "/\\") {
+		stemLimit := limit - len(ext)
+		stem := strings.TrimSuffix(name, ext)
+		return truncateUTF8Bytes(stem, stemLimit) + ext
+	}
+	return truncateUTF8Bytes(name, limit)
+}
+
+func truncateUTF8Bytes(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	end := 0
+	for index := range value {
+		if index > limit {
+			break
+		}
+		end = index
+	}
+	if end == 0 {
+		return ""
+	}
+	return value[:end]
 }
 
 // removeDraftAttachmentDir deletes the draft-owned adopted-attachment

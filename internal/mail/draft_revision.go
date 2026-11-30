@@ -71,8 +71,12 @@ func refreshDraftRevision(draft *Draft) error {
 		}
 	}
 	parts = append(parts, strconv.Itoa(len(draft.Attachments)))
+	hasExplicitFilenames := false
 	for _, attachment := range draft.Attachments {
 		parts = append(parts, attachment.Path, strconv.FormatInt(attachment.Size, 10), attachment.SHA256)
+		if attachment.Filename != "" {
+			hasExplicitFilenames = true
+		}
 	}
 	if draft.quote != nil {
 		parts = append(parts, "quote-v1", draft.quote.From, draft.quote.Date, draft.quote.Subject,
@@ -81,6 +85,21 @@ func refreshDraftRevision(draft *Draft) error {
 	if draft.signature != nil {
 		parts = append(parts, "signature-v1", draft.signature.AccountID, draft.signature.From,
 			string(draft.signature.Format), draft.signature.Body)
+	}
+	if hasExplicitFilenames {
+		parts = append(parts, "attachment-filenames-v1")
+		for index, attachment := range draft.Attachments {
+			if attachment.Filename == "" {
+				continue
+			}
+			parts = append(parts,
+				strconv.Itoa(index),
+				attachment.Path,
+				strconv.FormatInt(attachment.Size, 10),
+				attachment.SHA256,
+				attachment.Filename,
+			)
+		}
 	}
 	hash := sha256.New()
 	if err := json.NewEncoder(hash).Encode(parts); err != nil {

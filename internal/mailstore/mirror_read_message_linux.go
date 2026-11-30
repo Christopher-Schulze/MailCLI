@@ -247,6 +247,149 @@ func (gateway *LinuxReadGateway) MessageThreadSource(ctx context.Context, ref st
 	return threadSourceFromHeaders(headers)
 }
 
+// OpenForwardSource opens one source-bound Linux forwarding session reusing a
+// single verified local or online RFC source for headers, quote body, and all
+// attachment extractions. Offline reads never dial or touch credentials.
+func (gateway *LinuxReadGateway) OpenForwardSource(
+	ctx context.Context,
+	ref string,
+	includeOriginal bool,
+	includeAttachments bool,
+) (mail.ForwardSource, error) {
+	if mailref.IsServerRef(ref) {
+		return nil, mirrorInvalidReference("reply and forward derivation requires a local Linux reference")
+	}
+	target, err := gateway.readTarget(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	summary, err := gateway.targetSummary(target)
+	if err != nil {
+		return nil, err
+	}
+	source, size, remote, err := gateway.openReadSource(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	closeOnErr := func(cause error) (mail.ForwardSource, error) {
+		return nil, errors.Join(cause, source.Close())
+	}
+
+	headers, err := sourceHeadersFromReader(mimeContextReader{ctx: ctx, reader: source})
+	if err != nil {
+		return closeOnErr(err)
+	}
+	thread, err := threadSourceFromHeaders(headers)
+	if err != nil {
+		return closeOnErr(err)
+	}
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return closeOnErr(err)
+	}
+	document, err := parseMIMEDocumentWithLimitsAndRetention(
+		ctx, mimeContextReader{ctx: ctx, reader: source}, false, false, false,
+		defaultMIMEParseBudgetLimits(), includeOriginal, includeOriginal,
+	)
+	if err != nil {
+		return closeOnErr(err)
+	}
+	if err := gateway.confirmReadTarget(ctx, target, remote); err != nil {
+		return closeOnErr(err)
+	}
+
+	attachments := attachmentsFromMIMEParts(document.Parts)
+	summary.Size = size
+	summary.MessageID = document.MessageID
+	if summary.MessageID == "" {
+		summary.MessageID = headers.MessageID
+	}
+	summary.AttachmentCount = len(attachments)
+	contentSource := "imap_raw"
+	if !remote {
+		contentSource = mirrorLocalContent
+	}
+	message := mail.Message{
+		Summary:          summary,
+		ReplyTo:          document.ReplyTo,
+		To:               document.To,
+		CC:               document.CC,
+		BCC:              document.BCC,
+		Headers:          headers.Raw,
+		Content:          document.Content,
+		DraftHTML:        document.DraftHTML,
+		DraftPlain:       document.DraftPlain,
+		InlineContentIDs: cloneStringMap(document.InlineContentIDs),
+		ContentSource:    contentSource,
+		ContentComplete:  document.Complete,
+		MissingParts:     append([]string(nil), document.MissingParts...),
+		Attachments:      attachments,
+	}
+	bodyComplete := !includeOriginal || document.bodyComplete(false)
+	attachmentsComplete := !includeAttachments || (document.structureComplete() && allAttachmentsDownloaded(attachments))
+	return &linuxForwardSource{
+		gateway:             gateway,
+		target:              target,
+		remote:              remote,
+		source:              source,
+		parts:               document.Parts,
+		thread:              thread,
+		message:             message,
+		bodyComplete:        bodyComplete,
+		attachmentsComplete: attachmentsComplete,
+	}, nil
+}
+
+type linuxForwardSource struct {
+	gateway             *LinuxReadGateway
+	target              mirrorReadTarget
+	remote              bool
+	source              io.ReadSeekCloser
+	parts               map[string]mimePart
+	thread              mail.ThreadSource
+	message             mail.Message
+	bodyComplete        bool
+	attachmentsComplete bool
+}
+
+func (s *linuxForwardSource) ThreadSource() mail.ThreadSource { return s.thread }
+func (s *linuxForwardSource) Message() mail.Message           { return s.message }
+func (s *linuxForwardSource) BodyComplete() bool              { return s.bodyComplete }
+func (s *linuxForwardSource) AttachmentsComplete() bool       { return s.attachmentsComplete }
+
+func (s *linuxForwardSource) SaveAttachmentTo(ctx context.Context, attachmentID string, outputPath string) error {
+	part, found := s.parts[attachmentID]
+	if !found {
+		return operationError("not_found", "the requested MIME attachment was not identified")
+	}
+	if !part.Complete {
+		return operationError("attachment_not_downloaded", "the requested MIME attachment is incomplete")
+	}
+	if _, err := s.source.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := s.gateway.confirmReadTarget(ctx, s.target, s.remote); err != nil {
+		return err
+	}
+	_, err := extractMIMEAttachmentWithEvidence(ctx, s.source, attachmentID, outputPath)
+	return mirrorReadSourceError(err)
+}
+
+func (s *linuxForwardSource) VerifyIdentity(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.gateway.confirmReadTarget(ctx, s.target, s.remote)
+}
+
+func (s *linuxForwardSource) Close() error {
+	if s.source == nil {
+		return nil
+	}
+	err := s.source.Close()
+	s.source = nil
+	return err
+}
+
 func (gateway *LinuxReadGateway) EnrichMessages(ctx context.Context, refs []string, request mail.MessageEnrichmentRequest) ([]mail.MessageSummary, error) {
 	rows := make([]mail.MessageSummary, len(refs))
 	remaining := request.ExcerptSourceBudget

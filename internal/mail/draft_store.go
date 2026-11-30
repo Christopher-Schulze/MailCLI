@@ -3,6 +3,8 @@ package mail
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 
 	"mailcli/internal/statepaths"
 )
@@ -279,6 +281,7 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 	replacement.Ref = current.Ref
 	replacement.CreatedAt = current.CreatedAt
 	replacement.restoreEpoch = current.restoreEpoch
+	preserveVerifiedOwnedAttachmentFilenames(root, current.Ref, current.Attachments, replacement.Attachments)
 	if current.adoptedPlainAlternative && !current.HasSnapshots() && !replacement.HasSnapshots() &&
 		replacement.BodyFormat == current.BodyFormat && replacement.BodySource == current.BodySource {
 		replacement.Body, replacement.adoptedPlainAlternative = current.Body, true
@@ -327,4 +330,42 @@ func (s *Service) DiscardDraftContext(ctx context.Context, ref string) error {
 		}
 	}
 	return errors.Join(discardDraftFiles(lease, root, ref), lease.release())
+}
+
+func isDraftOwnedAttachmentPath(root, ref, path string) bool {
+	if root == "" || ref == "" || path == "" {
+		return false
+	}
+	ownedDir := filepath.Clean(filepath.Join(root, adoptedAttachmentDirName(ref)))
+	cleanPath := filepath.Clean(path)
+	base := filepath.Base(cleanPath)
+	return cleanPath == path && filepath.Dir(cleanPath) == ownedDir && base != "" && base != "." && base != ".."
+}
+
+func preserveVerifiedOwnedAttachmentFilenames(root, ref string, previous []DraftAttachment, next []DraftAttachment) {
+	if len(previous) == 0 || len(next) == 0 {
+		return
+	}
+	owned := make(map[string]DraftAttachment, len(previous))
+	for _, item := range previous {
+		if item.Filename == "" || !validDraftAttachmentFilename(item.Filename) {
+			continue
+		}
+		if !isDraftOwnedAttachmentPath(root, ref, item.Path) {
+			continue
+		}
+		owned[item.Path] = item
+	}
+	if len(owned) == 0 {
+		return
+	}
+	for index := range next {
+		prev, ok := owned[next[index].Path]
+		if !ok {
+			continue
+		}
+		if next[index].Size == prev.Size && strings.EqualFold(next[index].SHA256, prev.SHA256) {
+			next[index].Filename = prev.Filename
+		}
+	}
 }

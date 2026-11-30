@@ -107,7 +107,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"editor_unavailable", "No editor is configured; pass --editor or set VISUAL or EDITOR.", errorScopeEditor},
 	{"environment_unhealthy", "doctor found a failing readiness check.", []string{"doctor"}},
 	{"finalization_failed", "Closing transports or the store failed after the command.", errorScopeStatefulRuntime},
-	{"forward_source_incomplete", "The forward source is partial, so its attachments cannot be proven.", []string{"messages.forward"}},
+	{"forward_source_incomplete", "The forward source is partial, so the requested content or attachments cannot be proven.", []string{"messages.forward"}},
 	{"handoff_attachment_changed", "An attachment changed after it was recorded; handoff was not dispatched.", errorScopeHandoff},
 	{"handoff_attachment_cleanup_failed", "Staged handoff attachments could not be removed.", errorScopeHandoff},
 	{"handoff_attachment_missing", "A recorded attachment is missing; handoff was not dispatched.", errorScopeHandoff},

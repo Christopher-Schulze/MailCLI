@@ -13,7 +13,9 @@ import (
 // source message's header block.
 type ThreadSource struct {
 	Subject             string
+	Date                string
 	From                string
+	FromDisplay         string
 	FromParseError      error
 	ReplyTo             []Recipient
 	ReplyToParseError   error

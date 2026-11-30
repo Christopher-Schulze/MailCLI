@@ -103,6 +103,18 @@
       "description": "create an unsigned draft without automatic signature insertion"
     },
     {
+      "name": "--include-original",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "append a formatted quote of the source message"
+    },
+    {
+      "name": "--include-attachments",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "include verified attachments from the source message"
+    },
+    {
       "name": "--json",
       "value_type": "boolean",
       "takes_value": false,
@@ -219,6 +231,16 @@
         "name": "no_signature",
         "value_type": "boolean",
         "description": "create an unsigned draft without automatic signature insertion"
+      },
+      {
+        "name": "include_original",
+        "value_type": "boolean",
+        "description": "append a formatted quote of the source message"
+      },
+      {
+        "name": "include_attachments",
+        "value_type": "boolean",
+        "description": "include verified attachments from the source message"
       }
     ],
     "constraints": [

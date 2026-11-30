@@ -41,6 +41,8 @@ func parseMIMEEntity(
 	if contentTypeErr != nil {
 		mediaType = "application/octet-stream"
 		document.Complete = false
+		document.bodyIncomplete = true
+		document.structureIncomplete = true
 	}
 	mediaType = strings.ToLower(mediaType)
 	if strings.HasPrefix(mediaType, "multipart/") {
@@ -49,6 +51,7 @@ func parseMIMEEntity(
 	disposition, dispositionParameters, dispositionErr := entity.Header.ContentDisposition()
 	if dispositionErr != nil && entity.Header.Get("Content-Disposition") != "" {
 		document.Complete = false
+		document.structureIncomplete = true
 	}
 	filename := dispositionParameters["filename"]
 	if filename == "" {
@@ -99,7 +102,11 @@ func parseMIMEEntity(
 			ID: partID, Name: filename, MIMEType: mediaType, Size: size,
 			SHA256: digest, Complete: complete,
 		}
-		if !complete {
+		if complete {
+			if cid := entity.Header.Get("Content-ID"); cid != "" && filename != "" {
+				document.recordInlineContentID(cid, filename)
+			}
+		} else {
 			markMissingPart(document, partID)
 		}
 		if budgetErr := mimeBudgetError(document, err); budgetErr != nil {
@@ -121,6 +128,7 @@ func parseMIMEEntity(
 		_, err := io.Copy(io.Discard, mimeContextReader{ctx: document.ctx, reader: entity.Body})
 		if err != nil {
 			document.Complete = false
+			document.structureIncomplete = true
 			if budgetErr := mimeBudgetError(document, err); budgetErr != nil {
 				markMIMEBudgetExceeded(document, budgetErr)
 				return mimeTextRepresentation{}, budgetErr
@@ -130,6 +138,10 @@ func parseMIMEEntity(
 			}
 		}
 		return mimeTextRepresentation{}, err
+	}
+	document.hasBodyPart = true
+	if partErr != nil {
+		document.bodyIncomplete = true
 	}
 	appleLength, hasAppleLength := parseAppleContentLength(entity.Header.Get("X-Apple-Content-Length"))
 	remainingText := document.budget.remainingTextBytes()
@@ -153,6 +165,7 @@ func parseMIMEEntity(
 	}
 	if err != nil || truncated {
 		document.Complete = false
+		document.bodyIncomplete = true
 	}
 	if truncated && aggregateLimited {
 		budgetErr := document.budget.exhaust(
@@ -162,6 +175,7 @@ func parseMIMEEntity(
 		err = budgetErr
 	}
 	if hasAppleLength && partial && appleLength > int64(len(body)) {
+		document.bodyIncomplete = true
 		markMissingPart(document, partID)
 		if budgetErr := mimeBudgetError(document, err); budgetErr != nil {
 			return mimeTextRepresentation{}, budgetErr
@@ -176,6 +190,7 @@ func parseMIMEEntity(
 	var draftHTML string
 	var draftPlain *string
 	if !utf8.Valid(body) {
+		document.bodyIncomplete = true
 		markMissingPart(document, "mime-decoding")
 	}
 	if mediaType == "text/html" {
@@ -189,6 +204,7 @@ func parseMIMEEntity(
 			if contextErr := document.contextErr(); contextErr != nil {
 				return mimeTextRepresentation{}, contextErr
 			}
+			document.bodyIncomplete = true
 			stage := "parse"
 			var htmlErr *mail.HTMLConversionError
 			if errors.As(conversionErr, &htmlErr) {
@@ -303,6 +319,7 @@ func parseMIMEMultipart(
 			}
 		}
 		if bodyParts > 1 && htmlParts > 0 {
+			document.bodyIncomplete = true
 			markMissingPart(document, "ambiguous-draft-alternatives")
 		}
 	}

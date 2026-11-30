@@ -3,8 +3,10 @@ package mail
 import (
 	"context"
 	stdmail "net/mail"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"mailcli/internal/mailref"
 )
@@ -161,9 +163,35 @@ func validateDraftLimits(input DraftInput) error {
 
 func validateStoredDraftLimits(draft Draft) error {
 	bodyBytes := max(len(draft.Body), len(draft.BodySource), len(draft.BodyHTML))
-	return validateDraftResourceLimits(
+	if err := validateDraftResourceLimits(
 		len(draft.Subject), bodyBytes, len(draft.To)+len(draft.CC)+len(draft.BCC), len(draft.Attachments),
-	)
+	); err != nil {
+		return err
+	}
+	for _, attachment := range draft.Attachments {
+		if attachment.Filename != "" && !validDraftAttachmentFilename(attachment.Filename) {
+			return validationError("stored draft has an invalid attachment filename")
+		}
+	}
+	return nil
+}
+
+func validDraftAttachmentFilename(name string) bool {
+	if name == "" || len(name) > 255 || !utf8.ValidString(name) {
+		return false
+	}
+	if name == "." || name == ".." || filepath.Base(name) != name {
+		return false
+	}
+	if strings.ContainsAny(name, "/\\") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func validateDraftResourceLimits(subjectBytes int, bodyBytes int, recipients int, attachments int) error {

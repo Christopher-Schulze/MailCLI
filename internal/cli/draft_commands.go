@@ -649,8 +649,14 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 	ref := flags.String("ref", "", "source message ref")
 	inputFlags := registerDraftInputFlags(flags)
 	replyAll := false
+	includeOriginal := false
+	includeAttachments := false
 	if kind == mail.DraftKindReply {
 		flags.BoolVar(&replyAll, "all", false, "promote other source recipients to CC; exclude own identities")
+	}
+	if kind == mail.DraftKindForward {
+		flags.BoolVar(&includeOriginal, "include-original", false, "append a formatted quote of the source message")
+		flags.BoolVar(&includeAttachments, "include-attachments", false, "include verified attachments from the source message")
 	}
 	noSignature := flags.Bool("no-signature", false, "create an unsigned draft without automatic signature insertion")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
@@ -664,6 +670,49 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 		return failCommand("messages."+string(kind), *jsonOutput, err, stdout, stderr)
 	}
 	output.stderr = stderr
+	if kind == mail.DraftKindForward {
+		noSignatureSet := false
+		includeOriginalSet := false
+		includeAttachmentsSet := false
+		flags.Visit(func(option *flag.Flag) {
+			switch option.Name {
+			case "no-signature":
+				noSignatureSet = true
+			case "include-original":
+				includeOriginalSet = true
+			case "include-attachments":
+				includeAttachmentsSet = true
+			}
+		})
+		input, jsonOptions, err := inputFlags.readForwardCreate(ctx)
+		if err != nil {
+			return failProjectedEmpty("messages.forward", *jsonOutput, output, err, stdout, stderr)
+		}
+		effectiveNoSignature, err := resolveForwardBoolOption("no_signature", *noSignature, noSignatureSet, jsonOptions.NoSignature, jsonOptions.NoSignatureSet)
+		if err != nil {
+			return failProjectedEmpty("messages.forward", *jsonOutput, output, err, stdout, stderr)
+		}
+		effectiveIncludeOriginal, err := resolveForwardBoolOption("include_original", includeOriginal, includeOriginalSet, jsonOptions.IncludeOriginal, jsonOptions.IncludeOriginalSet)
+		if err != nil {
+			return failProjectedEmpty("messages.forward", *jsonOutput, output, err, stdout, stderr)
+		}
+		effectiveIncludeAttachments, err := resolveForwardBoolOption("include_attachments", includeAttachments, includeAttachmentsSet, jsonOptions.IncludeAttachments, jsonOptions.IncludeAttachmentsSet)
+		if err != nil {
+			return failProjectedEmpty("messages.forward", *jsonOutput, output, err, stdout, stderr)
+		}
+		draft, err := service.CreateForwardDraft(ctx, mail.CreateForwardDraftRequest{
+			SourceRef:          *ref,
+			Input:              input,
+			NoSignature:        effectiveNoSignature,
+			IncludeOriginal:    effectiveIncludeOriginal,
+			IncludeAttachments: effectiveIncludeAttachments,
+		})
+		if err != nil {
+			return failProjectedEmpty("messages.forward", *jsonOutput, output, err, stdout, stderr)
+		}
+		output.draftMutationCompleted = true
+		return writeDraftResponse(ctx, stdout, "messages.forward", draft, *jsonOutput, output)
+	}
 	input, jsonNoSignature, err := inputFlags.readCreate(ctx)
 	if err != nil {
 		return failProjectedEmpty("messages."+string(kind), *jsonOutput, output, err, stdout, stderr)

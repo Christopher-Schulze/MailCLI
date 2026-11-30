@@ -95,6 +95,22 @@ type draftCreateJSONInput struct {
 	NoSignature bool `json:"no_signature,omitempty"`
 }
 
+type draftForwardJSONInput struct {
+	mailmodel.DraftInput
+	NoSignature        bool `json:"no_signature,omitempty"`
+	IncludeOriginal    bool `json:"include_original,omitempty"`
+	IncludeAttachments bool `json:"include_attachments,omitempty"`
+}
+
+type forwardInputOptions struct {
+	NoSignature           bool
+	NoSignatureSet        bool
+	IncludeOriginal       bool
+	IncludeOriginalSet    bool
+	IncludeAttachments    bool
+	IncludeAttachmentsSet bool
+}
+
 func (options *draftInputFlags) read(ctx context.Context) (mailmodel.DraftInput, error) {
 	return options.readMode(ctx, true)
 }
@@ -112,6 +128,21 @@ func (options *draftInputFlags) readCreate(ctx context.Context) (mailmodel.Draft
 	}
 	input, err := options.readMode(ctx, true)
 	return input, false, err
+}
+
+func (options *draftInputFlags) readForwardCreate(ctx context.Context) (mailmodel.DraftInput, forwardInputOptions, error) {
+	if err := ctx.Err(); err != nil {
+		return mailmodel.DraftInput{}, forwardInputOptions{}, err
+	}
+	if !options.nativeMode() {
+		path := "-"
+		if options.input.set {
+			path = options.input.value
+		}
+		return readDraftForwardCreateInput(ctx, path)
+	}
+	input, err := options.readMode(ctx, true)
+	return input, forwardInputOptions{}, err
 }
 
 // readUpdate reads partial input for `drafts update`: fields the caller did
@@ -375,6 +406,67 @@ func decodeDraftCreateInputPayload(payload []byte) (mailmodel.DraftInput, bool, 
 	input.BodyFormatSet = fields["body_format"]
 	input.AttachmentsSet = fields["attachments"]
 	return input.DraftInput, input.NoSignature, nil
+}
+
+func readDraftForwardCreateInput(ctx context.Context, path string) (mailmodel.DraftInput, forwardInputOptions, error) {
+	if path == "" {
+		return mailmodel.DraftInput{}, forwardInputOptions{}, &commandError{code: "invalid_argument", message: "input path is required"}
+	}
+	payload, err := readInvocationInput(ctx, path, maximumDraftInputBytes)
+	if err != nil {
+		return mailmodel.DraftInput{}, forwardInputOptions{}, fmt.Errorf("read draft input: %w", err)
+	}
+	return decodeDraftForwardCreateInputPayload(payload)
+}
+
+func decodeDraftForwardCreateInputPayload(payload []byte) (mailmodel.DraftInput, forwardInputOptions, error) {
+	if len(payload) == 0 {
+		return mailmodel.DraftInput{}, forwardInputOptions{}, invalidDraftInput(
+			"no input received on stdin; pipe JSON or use --input <path>")
+	}
+	if len(payload) > maximumDraftInputBytes {
+		return mailmodel.DraftInput{}, forwardInputOptions{}, invalidDraftInput("draft input exceeds 16 MiB")
+	}
+	fields, err := validateInputJSON(payload, inputJSONForwardCreate)
+	if err != nil {
+		return mailmodel.DraftInput{}, forwardInputOptions{}, err
+	}
+	if !fields["body"] {
+		return mailmodel.DraftInput{}, forwardInputOptions{}, invalidDraftInput("draft input requires an explicit body field")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var input draftForwardJSONInput
+	if err := decoder.Decode(&input); err != nil {
+		return mailmodel.DraftInput{}, forwardInputOptions{}, inputJSONDecodeError(err)
+	}
+	input.AccountRefSet = fields["account_ref"]
+	input.FromSet = fields["from"]
+	input.ToSet = fields["to"]
+	input.CCSet = fields["cc"]
+	input.BCCSet = fields["bcc"]
+	input.SubjectSet = fields["subject"]
+	input.BodySet = fields["body"]
+	input.BodyFormatSet = fields["body_format"]
+	input.AttachmentsSet = fields["attachments"]
+	return input.DraftInput, forwardInputOptions{
+		NoSignature:           input.NoSignature,
+		NoSignatureSet:        fields["no_signature"],
+		IncludeOriginal:       input.IncludeOriginal,
+		IncludeOriginalSet:    fields["include_original"],
+		IncludeAttachments:    input.IncludeAttachments,
+		IncludeAttachmentsSet: fields["include_attachments"],
+	}, nil
+}
+
+func resolveForwardBoolOption(name string, flagValue, flagSet, jsonValue, jsonSet bool) (bool, error) {
+	if flagSet && jsonSet && flagValue != jsonValue {
+		return false, invalidDraftInput(fmt.Sprintf("conflicting %s values between command flag and JSON input", name))
+	}
+	if flagSet {
+		return flagValue, nil
+	}
+	return jsonValue, nil
 }
 
 func invalidDraftInput(message string) error {

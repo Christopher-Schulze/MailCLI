@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"time"
 
 	"mailcli/internal/accounts"
@@ -250,9 +251,19 @@ type DraftInput struct {
 
 type DraftAttachment struct {
 	Path         string `json:"path"`
+	Filename     string `json:"filename,omitempty"`
 	Size         int64  `json:"size"`
 	SHA256       string `json:"sha256"`
 	ModTimeNanos int64  `json:"mod_time_nanos,omitempty"`
+}
+
+// EffectiveFilename returns the validated visible attachment name when present,
+// falling back to filepath.Base(Path) for caller-owned and legacy entries.
+func (a DraftAttachment) EffectiveFilename() string {
+	if a.Filename != "" {
+		return a.Filename
+	}
+	return filepath.Base(a.Path)
 }
 
 type DraftSignatureAction string
@@ -514,6 +525,34 @@ type CreateDraftRequest struct {
 	preassignedRef       string
 	allowEmptyRecipients bool
 	signature            *DraftSignatureSnapshot
+}
+
+type CreateForwardDraftRequest struct {
+	SourceRef          string
+	Input              DraftInput
+	NoSignature        bool
+	IncludeOriginal    bool
+	IncludeAttachments bool
+}
+
+// ForwardSource holds one verified, source-bound session for forwarding a
+// message's headers, optional quote body, and optional detected attachments
+// without performing duplicate full hydrations.
+type ForwardSource interface {
+	ThreadSource() ThreadSource
+	Message() Message
+	BodyComplete() bool
+	AttachmentsComplete() bool
+	SaveAttachmentTo(ctx context.Context, attachmentID string, outputPath string) error
+	VerifyIdentity(ctx context.Context) error
+	Close() error
+}
+
+// ForwardSourceProvider is an optional ReadGateway extension implemented by
+// store-backed gateways so quote and attachment forwarding share one verified
+// source and at most one full hydration per operation.
+type ForwardSourceProvider interface {
+	OpenForwardSource(ctx context.Context, ref string, includeOriginal bool, includeAttachments bool) (ForwardSource, error)
 }
 
 type UpdateDraftRequest struct {
@@ -1051,20 +1090,21 @@ type HydrationDiagnostic struct {
 }
 
 type Message struct {
-	Summary         MessageSummary       `json:"summary"`
-	ReplyTo         string               `json:"reply_to"`
-	To              []Recipient          `json:"to"`
-	CC              []Recipient          `json:"cc"`
-	BCC             []Recipient          `json:"bcc"`
-	Headers         string               `json:"headers"`
-	Content         string               `json:"content"`
-	DraftHTML       string               `json:"-"`
-	DraftPlain      *string              `json:"-"`
-	ContentSource   string               `json:"content_source"`
-	ContentComplete bool                 `json:"content_complete"`
-	MissingParts    []string             `json:"missing_parts"`
-	Hydration       *HydrationDiagnostic `json:"hydration,omitempty"`
-	Attachments     []Attachment         `json:"attachments"`
+	Summary          MessageSummary       `json:"summary"`
+	ReplyTo          string               `json:"reply_to"`
+	To               []Recipient          `json:"to"`
+	CC               []Recipient          `json:"cc"`
+	BCC              []Recipient          `json:"bcc"`
+	Headers          string               `json:"headers"`
+	Content          string               `json:"content"`
+	DraftHTML        string               `json:"-"`
+	DraftPlain       *string              `json:"-"`
+	InlineContentIDs map[string]string    `json:"-"`
+	ContentSource    string               `json:"content_source"`
+	ContentComplete  bool                 `json:"content_complete"`
+	MissingParts     []string             `json:"missing_parts"`
+	Hydration        *HydrationDiagnostic `json:"hydration,omitempty"`
+	Attachments      []Attachment         `json:"attachments"`
 }
 
 type MessagePage struct {

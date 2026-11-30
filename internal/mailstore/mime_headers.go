@@ -7,6 +7,7 @@ import (
 	"io"
 	stdmail "net/mail"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-message"
 	messageMail "github.com/emersion/go-message/mail"
@@ -19,9 +20,11 @@ type sourceHeaders struct {
 	MessageID    string
 	References   string
 	InReplyTo    string
+	Date         string
 	Subject      string
 	SubjectError error
 	From         string
+	FromDisplay  string
 	FromAuthor   mail.Recipient
 	FromError    error
 	ReplyToText  string
@@ -59,7 +62,13 @@ func sourceHeadersFromReader(reader io.Reader) (sourceHeaders, error) {
 	if subjectErr == nil {
 		out.Subject = subject
 	}
+	if parsedDate, err := header.Date(); err == nil && !parsedDate.IsZero() {
+		out.Date = parsedDate.UTC().Format(time.RFC1123Z)
+	} else if rawDate := strings.TrimSpace(header.Get("Date")); rawDate != "" {
+		out.Date = rawDate
+	}
 	out.From, _ = firstFormattedAddress(&header, "From")
+	out.FromDisplay = firstQuoteAddress(&header, "From")
 	fields, complete := mail.ParseHeaderFields(headers)
 	var authorComplete bool
 	out.FromAuthor, authorComplete = mail.ParseHeaderAuthor(fields)
@@ -192,4 +201,20 @@ func firstFormattedAddress(header *messageMail.Header, key string) (string, bool
 		return "", false
 	}
 	return (&stdmail.Address{Name: addresses[0].Name, Address: addresses[0].Address}).String(), true
+}
+
+func firstQuoteAddress(header *messageMail.Header, key string) string {
+	if strings.TrimSpace(header.Get(key)) == "" {
+		return ""
+	}
+	addresses, err := header.AddressList(key)
+	if err != nil || len(addresses) == 0 {
+		return ""
+	}
+	address := mail.MailboxAddrSpec(addresses[0].Address)
+	name := strings.TrimSpace(addresses[0].Name)
+	if name == "" {
+		return address
+	}
+	return name + " <" + address + ">"
 }

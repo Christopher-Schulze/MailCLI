@@ -81,7 +81,7 @@ var outboundAttachmentExtensionMediaTypes = map[string]string{
 }
 
 func draftAttachmentFilename(attachment DraftAttachment) string {
-	return filepath.Base(attachment.Path)
+	return attachment.EffectiveFilename()
 }
 
 func outboundAttachmentBaseType(filename string) string {
