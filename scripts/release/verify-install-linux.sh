@@ -238,6 +238,7 @@ ARCHIVE=''
 OPT_PREFIX=''
 OPT_PREFIX_SET=0
 OPT_WITH_SKILL=0
+OPT_NO_SKILL=0
 OPT_SKILL_ONLY=0
 
 while [ "$#" -gt 0 ]; do
@@ -266,6 +267,10 @@ while [ "$#" -gt 0 ]; do
       OPT_WITH_SKILL=1
       shift
       ;;
+    --no-skill)
+      OPT_NO_SKILL=1
+      shift
+      ;;
     --skill-only)
       OPT_SKILL_ONLY=1
       shift
@@ -275,7 +280,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     *)
       if [ "$LATEST" -eq 1 ]; then
-        fail_args 'Usage: sh verify-install-linux.sh [--public-key BASE64] --latest [--json] [--prefix ABSOLUTE_PATH] [--with-skill|--skill-only]'
+        fail_args 'Usage: sh verify-install-linux.sh [--public-key BASE64] --latest [--json] [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]'
       elif [ -z "$DOWNLOADS" ]; then
         DOWNLOADS="$1"
         shift
@@ -292,8 +297,15 @@ done
 if [ "$LATEST" -eq 0 ] && { [ -z "$DOWNLOADS" ] || [ -z "$ARCHIVE" ]; }; then
   fail_args 'Usage: sh verify-install-linux.sh [--public-key BASE64] DOWNLOAD_DIRECTORY ARCHIVE_NAME [install.sh options]'
 fi
+if [ "$OPT_NO_SKILL" -eq 1 ] && { [ "$OPT_WITH_SKILL" -eq 1 ] || [ "$OPT_SKILL_ONLY" -eq 1 ]; }; then
+  fail_args 'Cannot combine --no-skill with --with-skill or --skill-only'
+fi
 if [ "$OPT_WITH_SKILL" -eq 1 ] && [ "$OPT_SKILL_ONLY" -eq 1 ]; then
   fail_args 'Cannot combine --with-skill and --skill-only'
+fi
+if [ "$OPT_PREFIX_SET" -eq 1 ] && [ -n "${MAILCLI_BINARY_DESTINATION:-}" ] &&
+  [ "$MAILCLI_BINARY_DESTINATION" != "$OPT_PREFIX/bin/mailcli" ]; then
+  fail_args 'Cannot combine --prefix with a different MAILCLI_BINARY_DESTINATION'
 fi
 
 [ "$(uname -s)" = Linux ] || fail_install 'Run the native Linux installer on a Linux host'
@@ -532,15 +544,205 @@ parse_install_paths() {
     esac
   done <"$_out_file"
   if [ "$_want_skill" -eq 1 ] && [ "$_want_bin" -eq 1 ]; then
-    DATA_SKILL_PATH="$_line1"
-    DATA_BINARY_PATH="$_line2"
-    [ -z "$DATA_SKILL_PATH" ] || DATA_SKILL_STATUS=installed
+    if [ -n "$_line2" ]; then
+      DATA_SKILL_PATH="$_line1"
+      DATA_BINARY_PATH="$_line2"
+      DATA_SKILL_STATUS=installed
+    elif [ -n "$_line1" ]; then
+      DATA_BINARY_PATH="$_line1"
+    fi
   elif [ "$_want_skill" -eq 1 ]; then
     DATA_SKILL_PATH="$_line1"
     [ -z "$DATA_SKILL_PATH" ] || DATA_SKILL_STATUS=installed
   elif [ "$_want_bin" -eq 1 ]; then
     DATA_BINARY_PATH="$_line1"
+    DATA_SKILL_STATUS=not_installed
   fi
+}
+
+sha256_string() {
+  printf '%s' "$1" | sha256sum | awk '{print $1}'
+}
+
+resolve_trusted_path() {
+  _target="$1"
+  _create="$2"
+  _owner="$(id -u)"
+  case "$_target" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$_target" in
+    *[[:cntrl:]]*|*//*|*/./*|*/../*|*/.|*/..|*/) return 1 ;;
+  esac
+  _name="${_target##*/}"
+  _parent="${_target%/*}"
+  _remaining="${_parent#/}"
+  _current=''
+  _writable=0
+  _protected=0
+  _followed=0
+  _mode=755
+  _dir_owner=0
+  while [ -n "$_remaining" ]; do
+    _part="${_remaining%%/*}"
+    case "$_remaining" in
+      */*) _remaining="${_remaining#*/}" ;;
+      *) _remaining='' ;;
+    esac
+    case "$_part" in
+      '') return 1 ;;
+      .) continue ;;
+      ..)
+        _remaining="${_current%/*}${_remaining:+/$_remaining}"
+        _remaining="${_remaining#/}"
+        _current=''; _writable=0; _protected=0; _mode=755; _dir_owner=0
+        continue
+        ;;
+    esac
+    _next="$_current/$_part"
+    if [ -L "$_next" ]; then
+      _lo="$(stat -c '%u' -- "$_next")" || return 1
+      [ "$_lo" = 0 ] || [ "$_lo" = "$_owner" ] || return 1
+      _followed=$((_followed + 1))
+      [ "$_followed" -le 40 ] || return 1
+      _link="$(readlink -- "$_next")" || return 1
+      case "$_link" in ''|*[[:cntrl:]]*|*//*) return 1 ;; esac
+      case "$_link" in
+        /*) _current=''; _writable=0; _protected=0; _mode=755; _dir_owner=0; _link="${_link#/}" ;;
+        ./*) _link="${_link#./}" ;;
+      esac
+      _remaining="${_link%/}${_remaining:+/$_remaining}"
+      _remaining="${_remaining#/}"
+      continue
+    fi
+    if [ ! -e "$_next" ]; then
+      case "/$_remaining/" in */../*) return 1 ;; esac
+      [ "$_writable" -eq 0 ] || [ "$_protected" -eq 1 ] || return 1
+      if [ "$_create" = create ]; then
+        mkdir -m 0700 -- "$_next" || return 1
+      fi
+      _mode=700
+      _dir_owner="$_owner"
+    else
+      [ -d "$_next" ] || return 1
+      _meta="$(stat -c '%u:%a' -- "$_next")" || return 1
+      _dir_owner="${_meta%:*}"
+      _mode="${_meta#*:}"
+    fi
+    [ "$_dir_owner" = 0 ] || [ "$_dir_owner" = "$_owner" ] || return 1
+    _writable=$((0$_mode & 022))
+    if [ "$_writable" -ne 0 ] && [ "$_protected" -eq 0 ] && [ $((0$_mode & 01000)) -eq 0 ]; then
+      return 1
+    fi
+    if [ "$_dir_owner" = "$_owner" ] && [ $((0$_mode & 077)) -eq 0 ]; then
+      _protected=1
+    fi
+    _current="$_next"
+  done
+  [ "$_dir_owner" = "$_owner" ] && [ "$_writable" -eq 0 ] || return 1
+  [ -n "$_current" ] || return 1
+  RESOLVED_PATH="$_current/$_name"
+}
+
+legacy_state_dir() {
+  case "${XDG_STATE_HOME:-}" in
+    /*) _base="$XDG_STATE_HOME" ;;
+    *) _base="$HOME/.local/state" ;;
+  esac
+  resolve_trusted_path "$_base/mailcli/probe" "$1" || return 1
+  LEGACY_STATE_DIR="${RESOLVED_PATH%/*}"
+}
+
+selected_binary_raw() {
+  if [ "$OPT_PREFIX_SET" -eq 1 ]; then
+    printf '%s' "$OPT_PREFIX/bin/mailcli"
+  elif [ -n "${MAILCLI_BINARY_DESTINATION:-}" ]; then
+    printf '%s' "$MAILCLI_BINARY_DESTINATION"
+  else
+    printf '%s' "$HOME/.local/bin/mailcli"
+  fi
+}
+
+selected_skill_raw() {
+  printf '%s' "${MAILCLI_SKILL_DESTINATION:-$HOME/.agents/skills/mailcli}"
+}
+
+bind_legacy_v1_to_v2() {
+  _state_dir="$1"
+  _v1_file="$2"
+  _norm_bin="$3"
+  _norm_skill="$4"
+  _owner="$(id -u)"
+  [ -f "$_v1_file" ] && [ ! -L "$_v1_file" ] || return 0
+  _meta="$(stat -c '%u:%a' -- "$_v1_file")" || return 1
+  [ "${_meta%:*}" = "$_owner" ] && [ $((0${_meta#*:} & 022)) -eq 0 ] || return 1
+  _digest="$(MAILCLI_WANT="$_norm_skill" awk '
+    NR == 1 { v = $0 }
+    NR == 2 { s = $0 }
+    NR == 3 { d = $0 }
+    END {
+      if (NR == 3 && v == "1" && s == ENVIRON["MAILCLI_WANT"] && length(d) == 64 && d ~ /^[0-9a-f]+$/) {
+        print d
+      } else {
+        exit 1
+      }
+    }
+  ' "$_v1_file")" || return 1
+  _bkey="$(sha256_string "$_norm_bin")"
+  _skey="$(sha256_string "$_norm_skill")"
+  _v2_file="$_state_dir/linux-update-skill-$_bkey"
+  _owner_claim="$_state_dir/linux-update-skill-owner-$_skey"
+  if [ -e "$_v2_file" ] || [ -L "$_v2_file" ]; then
+    return 1
+  fi
+  for _cand in "$_state_dir"/linux-update-skill-*; do
+    [ -e "$_cand" ] || continue
+    _base="${_cand##*/}"
+    case "$_base" in
+      *-pending|linux-update-skill-owner-*|"linux-update-skill-$_bkey") continue ;;
+    esac
+    [ -f "$_cand" ] && [ ! -L "$_cand" ] || continue
+    if MAILCLI_WANT="$_norm_skill" awk '
+      NR == 1 { v = $0 }
+      NR == 2 { m = $0 }
+      NR == 4 { s = $0 }
+      END { exit !(NR == 5 && v == "2" && m == "managed" && s == ENVIRON["MAILCLI_WANT"]) }
+    ' "$_cand"; then
+      return 1
+    fi
+  done
+  _stage="$(mktemp -d "$_state_dir/.mailcli-legacy-bind.XXXXXXXX")" || return 1
+  printf '2\nmanaged\n%s\n%s\n%s\n' "$_norm_bin" "$_norm_skill" "$_digest" >"$_stage/receipt"
+  chmod 0600 -- "$_stage/receipt"
+  if ! mkdir -m 0700 -- "$_owner_claim" 2>/dev/null; then
+    rm -rf -- "$_stage"
+    return 1
+  fi
+  if ! ln -T -- "$_stage/receipt" "$_v2_file"; then
+    rm -rf -- "$_owner_claim" "$_stage"
+    return 1
+  fi
+  rm -rf -- "$_stage"
+  rm -f -- "$_v1_file"
+}
+
+write_legacy_opt_out_v2() {
+  _norm_bin="$1"
+  _norm_skill="$2"
+  legacy_state_dir create || return 1
+  [ "$(stat -c '%a' -- "$LEGACY_STATE_DIR")" = 700 ] || return 1
+  _bkey="$(sha256_string "$_norm_bin")"
+  _v2_file="$LEGACY_STATE_DIR/linux-update-skill-$_bkey"
+  [ ! -e "$_v2_file" ] && [ ! -L "$_v2_file" ] || return 1
+  _stage="$(mktemp -d "$LEGACY_STATE_DIR/.mailcli-legacy-optout.XXXXXXXX")" || return 1
+  printf '2\nopt_out\n%s\n%s\n\n' "$_norm_bin" "$_norm_skill" >"$_stage/receipt"
+  chmod 0600 -- "$_stage/receipt"
+  if ! ln -T -- "$_stage/receipt" "$_v2_file"; then
+    rm -rf -- "$_stage"
+    return 1
+  fi
+  rm -rf -- "$_stage"
 }
 
 emit_human_summary() {
@@ -560,6 +762,8 @@ emit_human_summary() {
     fi
     if [ -n "$DATA_BINARY_PATH" ] && [ -n "$DATA_SKILL_PATH" ]; then
       printf '    Skill: %s\n' "$DATA_SKILL_PATH"
+    elif [ -n "$DATA_BINARY_PATH" ] && [ "$DATA_SKILL_STATUS" = not_installed ]; then
+      printf '    Skill: not installed (--no-skill)\n'
     fi
     if [ -n "$DATA_BINARY_PATH" ]; then
       case ":${PATH}:" in
@@ -572,6 +776,8 @@ emit_human_summary() {
     printf '%s.\n' "$_summary"
     if [ -n "$DATA_BINARY_PATH" ] && [ -n "$DATA_SKILL_PATH" ]; then
       printf 'Installed %s\n' "$DATA_SKILL_PATH"
+    elif [ -n "$DATA_BINARY_PATH" ] && [ "$DATA_SKILL_STATUS" = not_installed ]; then
+      printf 'Skill not installed (--no-skill).\n'
     fi
     if [ -n "$DATA_BINARY_PATH" ]; then
       case ":${PATH}:" in
@@ -621,17 +827,21 @@ if [ -z "$DIGEST" ]; then
   fi
   step_begin "Building and installing from source commit $SOURCE_COMMIT"
   set --
-  [ "$OPT_WITH_SKILL" -eq 0 ] || set -- "$@" --with-skill
+  if [ "$OPT_NO_SKILL" -eq 1 ]; then
+    set -- "$@" --no-skill
+  elif [ "$OPT_WITH_SKILL" -eq 1 ]; then
+    set -- "$@" --with-skill
+  fi
   if [ "$OPT_PREFIX_SET" -eq 1 ]; then
-    set -- "$@" "$OPT_PREFIX/bin/mailcli"
-  elif [ -n "${MAILCLI_BINARY_DESTINATION:-}" ]; then
-    set -- "$@" "$MAILCLI_BINARY_DESTINATION"
+    set -- "$@" --prefix "$OPT_PREFIX"
   fi
   if ! bash "$WORK/source/scripts/build/install-local.sh" "$@" >"$WORK/source.out" 2>"$WORK/source.err"; then
     _detail="$(first_diagnostic_line "$WORK/source.err")"
     fail_install "${_detail:-Source build or installation failed}"
   fi
-  parse_install_paths "$WORK/source.out" 1 "$OPT_WITH_SKILL"
+  _want_src_skill=1
+  [ "$OPT_NO_SKILL" -eq 0 ] || _want_src_skill=0
+  parse_install_paths "$WORK/source.out" 1 "$_want_src_skill"
   if [ -z "$DATA_BINARY_PATH" ]; then
     if [ "$OPT_PREFIX_SET" -eq 1 ]; then
       _fallback_bin="$OPT_PREFIX/bin/mailcli"
@@ -715,19 +925,41 @@ DATA_VERSION="$VERSION"
 step_done "Validated mailcli $VERSION ($ARCH)"
 
 step_begin "Installing mailcli $VERSION ($ARCH)"
-set --
-[ "$OPT_PREFIX_SET" -eq 0 ] || set -- "$@" --prefix "$OPT_PREFIX"
-[ "$OPT_WITH_SKILL" -eq 0 ] || set -- "$@" --with-skill
-[ "$OPT_SKILL_ONLY" -eq 0 ] || set -- "$@" --skill-only
-if ! sh "$WORK/package/$ROOT/install.sh" "$@" >"$WORK/install.out" 2>"$WORK/install.err"; then
-  _detail="$(first_diagnostic_line "$WORK/install.err")"
-  fail_install "${_detail:-Installation failed}"
+PKG_IS_LEGACY=1
+if grep -Fq -- '--no-skill)' "$WORK/package/$ROOT/install.sh"; then
+  PKG_IS_LEGACY=0
 fi
 _want_bin=1
 [ "$OPT_SKILL_ONLY" -eq 0 ] || _want_bin=0
-_want_skill=0
-if [ "$OPT_WITH_SKILL" -eq 1 ] || [ "$OPT_SKILL_ONLY" -eq 1 ]; then
-  _want_skill=1
+_want_skill=1
+[ "$OPT_NO_SKILL" -eq 0 ] || _want_skill=0
+LEGACY_V1_FILE=''
+if [ "$PKG_IS_LEGACY" -eq 1 ]; then
+  if [ "$_want_skill" -eq 1 ]; then
+    if legacy_state_dir check; then
+      LEGACY_V1_FILE="$LEGACY_STATE_DIR/linux-update-skill"
+      if [ -e "$LEGACY_V1_FILE" ] || [ -L "$LEGACY_V1_FILE" ]; then
+        fail_install "An existing legacy Linux skill receipt occupies $LEGACY_V1_FILE; preserving it untouched. Rerun with --no-skill for a binary-only install or use a current MailCLI package."
+      fi
+    fi
+  fi
+  set --
+  [ "$OPT_PREFIX_SET" -eq 0 ] || set -- "$@" --prefix "$OPT_PREFIX"
+  if [ "$OPT_SKILL_ONLY" -eq 1 ]; then
+    set -- "$@" --skill-only
+  elif [ "$OPT_NO_SKILL" -eq 0 ]; then
+    set -- "$@" --with-skill
+  fi
+else
+  set --
+  [ "$OPT_PREFIX_SET" -eq 0 ] || set -- "$@" --prefix "$OPT_PREFIX"
+  [ "$OPT_NO_SKILL" -eq 0 ] || set -- "$@" --no-skill
+  [ "$OPT_WITH_SKILL" -eq 0 ] || set -- "$@" --with-skill
+  [ "$OPT_SKILL_ONLY" -eq 0 ] || set -- "$@" --skill-only
+fi
+if ! sh "$WORK/package/$ROOT/install.sh" "$@" >"$WORK/install.out" 2>"$WORK/install.err"; then
+  _detail="$(first_diagnostic_line "$WORK/install.err")"
+  fail_install "${_detail:-Installation failed}"
 fi
 parse_install_paths "$WORK/install.out" "$_want_bin" "$_want_skill"
 if [ "$_want_bin" -eq 1 ] && [ -z "$DATA_BINARY_PATH" ]; then
@@ -735,6 +967,23 @@ if [ "$_want_bin" -eq 1 ] && [ -z "$DATA_BINARY_PATH" ]; then
 fi
 if [ "$_want_skill" -eq 1 ] && [ -z "$DATA_SKILL_PATH" ]; then
   fail_install 'Package installer completed without reporting an installed skill path'
+fi
+if [ "$PKG_IS_LEGACY" -eq 1 ]; then
+  if [ "$_want_skill" -eq 1 ] && [ -n "$LEGACY_V1_FILE" ] && [ -e "$LEGACY_V1_FILE" ]; then
+    _bind_bin="$DATA_BINARY_PATH"
+    if [ -z "$_bind_bin" ]; then
+      resolve_trusted_path "$(selected_binary_raw)" check ||
+        fail_install 'Could not normalize selected binary destination for legacy skill receipt binding'
+      _bind_bin="$RESOLVED_PATH"
+    fi
+    bind_legacy_v1_to_v2 "$LEGACY_STATE_DIR" "$LEGACY_V1_FILE" "$_bind_bin" "$DATA_SKILL_PATH" ||
+      fail_install 'Could not bind newly created legacy skill receipt to scoped v2 state'
+  elif [ "$OPT_NO_SKILL" -eq 1 ]; then
+    resolve_trusted_path "$(selected_skill_raw)" check ||
+      fail_install 'Could not normalize skill destination for scoped opt-out policy'
+    write_legacy_opt_out_v2 "$DATA_BINARY_PATH" "$RESOLVED_PATH" ||
+      fail_install 'Could not record scoped --no-skill opt-out policy'
+  fi
 fi
 step_done "Installed mailcli $VERSION ($ARCH)"
 

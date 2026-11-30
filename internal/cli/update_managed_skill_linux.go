@@ -61,17 +61,24 @@ func installPortablePackage(ctx context.Context, source, target, home, version s
 func prepareManagedSkill(ctx context.Context, state, source, binary, home string) (
 	status string, pending *managedSkillUpdate, resultErr error,
 ) {
-	receipt, err := privatefile.Read(ctx, state, managedSkillReceipt, managedSkillBound)
+	receiptName := managedSkillReceiptName(binary)
+	receipt, err := privatefile.Read(ctx, state, receiptName, managedSkillBound)
 	if errors.Is(err, os.ErrNotExist) {
+		if _, legacyErr := privatefile.Read(ctx, state, managedSkillReceipt, managedSkillBound); !errors.Is(legacyErr, os.ErrNotExist) {
+			return "preserved_unmanaged", nil, nil
+		}
 		_, err = os.Lstat(filepath.Join(home, ".agents", "skills", "mailcli"))
 		if errors.Is(err, os.ErrNotExist) {
 			return "not_installed", nil, nil
 		}
 		return "preserved_unmanaged", nil, nil
 	}
-	target, oldSkill, parseErr := parseManagedSkillReceipt(receipt)
+	target, oldSkill, parseErr := parseScopedManagedSkillReceipt(receipt, binary)
 	if err != nil || parseErr != nil {
 		return "preserved_unmanaged", nil, nil
+	}
+	if oldSkill == "" {
+		return "not_installed", nil, nil
 	}
 	directory, err := openManagedSkillParent(target)
 	if err != nil {
@@ -124,7 +131,7 @@ func prepareManagedSkill(ctx context.Context, state, source, binary, home string
 	if err != nil {
 		return "", nil, err
 	}
-	err = privatefile.Update(ctx, state, managedSkillPending, managedSkillBound, func(before []byte) ([]byte, error) {
+	err = privatefile.Update(ctx, state, receiptName+"-pending", managedSkillBound, func(before []byte) ([]byte, error) {
 		if before != nil {
 			return nil, errors.New("an earlier managed Skill update requires recovery")
 		}
@@ -143,11 +150,17 @@ func recoverPortableSkill(ctx context.Context, home, binary string) (resultErr e
 	if err != nil {
 		return err
 	}
-	if _, err := privatefile.Read(ctx, paths.State, managedSkillPending, managedSkillBound); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	found := false
+	for _, name := range []string{managedSkillReceiptName(binary) + "-pending", managedSkillPending} {
+		if _, err := privatefile.Read(ctx, paths.State, name, managedSkillBound); err == nil {
+			found = true
+			break
+		} else if !errors.Is(err, os.ErrNotExist) && name != managedSkillPending {
+			return err
 		}
-		return err
+	}
+	if !found {
+		return nil
 	}
 	lock, err := acquirePortableUpdateLock(ctx, home)
 	if err != nil {
@@ -159,22 +172,41 @@ func recoverPortableSkill(ctx context.Context, home, binary string) (resultErr e
 }
 
 func settleManagedSkill(ctx context.Context, state, binary string) (_ string, resultErr error) {
-	payload, err := privatefile.Read(ctx, state, managedSkillPending, managedSkillBound)
+	receiptName := managedSkillReceiptName(binary)
+	pendingName := receiptName + "-pending"
+	payload, err := privatefile.Read(ctx, state, pendingName, managedSkillBound)
+	legacy := errors.Is(err, os.ErrNotExist)
+	if legacy {
+		receiptName, pendingName = managedSkillReceipt, managedSkillPending
+		payload, err = privatefile.Read(ctx, state, pendingName, managedSkillBound)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {
+		if legacy {
+			return "", nil
+		}
 		return "", err
 	}
 	var pending managedSkillUpdate
 	if err := json.Unmarshal(payload, &pending); err != nil {
+		if legacy {
+			return "", nil
+		}
 		return "", err
 	}
-	receipt, err := privatefile.Read(ctx, state, managedSkillReceipt, managedSkillBound)
+	if legacy && string(pending.Binary) != binary {
+		return "", nil
+	}
+	receipt, err := privatefile.Read(ctx, state, receiptName, managedSkillBound)
 	if err != nil {
 		return "", err
 	}
-	target, recorded, err := parseManagedSkillReceipt(receipt)
+	target, recorded, err := parseScopedManagedSkillReceipt(receipt, binary)
+	if legacy {
+		target, recorded, err = parseManagedSkillReceipt(receipt)
+	}
 	if err != nil || target != string(pending.Target) || string(pending.Binary) != binary ||
 		(recorded != pending.OldSkill && recorded != pending.NewSkill) || !strings.HasPrefix(pending.Stage, managedSkillStage) ||
 		filepath.Base(pending.Stage) != pending.Stage || !validChecksum(pending.OldBin) || !validChecksum(pending.NewBin) ||
@@ -236,11 +268,14 @@ func settleManagedSkill(ctx context.Context, state, binary string) (_ string, re
 	if err := directory.Sync(); err != nil {
 		return "recovery_required", err
 	}
-	err = privatefile.Update(ctx, state, managedSkillReceipt, managedSkillBound, func(before []byte) ([]byte, error) {
+	err = privatefile.Update(ctx, state, receiptName, managedSkillBound, func(before []byte) ([]byte, error) {
 		if !bytes.Equal(before, receipt) {
 			return nil, privatefile.ErrChanged
 		}
-		return []byte("1\n" + target + "\n" + wantedSkill + "\n"), nil
+		if legacy {
+			return []byte("1\n" + target + "\n" + wantedSkill + "\n"), nil
+		}
+		return []byte("2\nmanaged\n" + binary + "\n" + target + "\n" + wantedSkill + "\n"), nil
 	})
 	if err != nil {
 		return "recovery_required", err
@@ -272,7 +307,7 @@ func settleManagedSkill(ctx context.Context, state, binary string) (_ string, re
 			return "recovery_required", err
 		}
 	}
-	if err := privatefile.Remove(ctx, state, managedSkillPending, managedSkillBound, func(before []byte) error {
+	if err := privatefile.Remove(ctx, state, pendingName, managedSkillBound, func(before []byte) error {
 		if !bytes.Equal(before, payload) {
 			return privatefile.ErrChanged
 		}
@@ -306,6 +341,28 @@ func exchangeManagedSkill(pending managedSkillUpdate) (resultErr error) {
 		return err
 	}
 	return errors.Join(staged.Sync(), directory.Sync())
+}
+
+func managedSkillReceiptName(binary string) string {
+	return fmt.Sprintf("%s-%x", managedSkillReceipt, sha256.Sum256([]byte(binary)))
+}
+
+func parseScopedManagedSkillReceipt(payload []byte, binary string) (string, string, error) {
+	parts := strings.Split(string(payload), "\n")
+	if len(parts) != 6 || parts[0] != "2" || parts[2] != binary || parts[5] != "" ||
+		!validManagedSkillPath(parts[2]) || !validManagedSkillPath(parts[3]) {
+		return "", "", errors.New("invalid scoped Linux Skill receipt")
+	}
+	if parts[1] == "opt_out" && parts[4] == "" ||
+		parts[1] == "managed" && validChecksum(parts[4]) && strings.ToLower(parts[4]) == parts[4] {
+		return parts[3], parts[4], nil
+	}
+	return "", "", errors.New("invalid scoped Linux Skill policy or digest")
+}
+
+func validManagedSkillPath(path string) bool {
+	return filepath.IsAbs(path) && path != "/" && filepath.Clean(path) == path &&
+		strings.IndexFunc(path, func(value rune) bool { return value < 32 || value == 127 }) < 0
 }
 
 func parseManagedSkillReceipt(payload []byte) (string, string, error) {

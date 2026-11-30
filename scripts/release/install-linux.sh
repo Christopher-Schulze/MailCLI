@@ -5,18 +5,35 @@ export LC_ALL=C
 
 PACKAGE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 PREFIX="${HOME}/.local"
+PREFIX_SET=0
 SKILL="${MAILCLI_SKILL_DESTINATION:-${HOME}/.agents/skills/mailcli}"
 INSTALL_BINARY=1
-INSTALL_SKILL=0
+INSTALL_SKILL=1
+OPT_OUT_SKILL=0
+EXPLICIT_WITH_SKILL=0
+EXPLICIT_SKILL_ONLY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --prefix) [ "$#" -ge 2 ] || exit 2; PREFIX="$2"; shift ;;
-    --with-skill) INSTALL_SKILL=1 ;;
-    --skill-only) INSTALL_SKILL=1; INSTALL_BINARY=0 ;;
-    *) printf 'Usage: install.sh [--prefix ABSOLUTE_PATH] [--with-skill|--skill-only]\n' >&2; exit 2 ;;
+    --prefix) [ "$#" -ge 2 ] || exit 2; PREFIX="$2"; PREFIX_SET=1; shift ;;
+    --with-skill) EXPLICIT_WITH_SKILL=1 ;;
+    --no-skill) OPT_OUT_SKILL=1; INSTALL_SKILL=0 ;;
+    --skill-only) EXPLICIT_SKILL_ONLY=1; INSTALL_SKILL=1; INSTALL_BINARY=0 ;;
+    *) printf 'Usage: install.sh [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]\n' >&2; exit 2 ;;
   esac
   shift
 done
+if [ "$OPT_OUT_SKILL" -eq 1 ] && { [ "$EXPLICIT_WITH_SKILL" -eq 1 ] || [ "$EXPLICIT_SKILL_ONLY" -eq 1 ]; }; then
+  printf 'Cannot combine --no-skill with --with-skill or --skill-only\n' >&2
+  exit 2
+fi
+if [ "$EXPLICIT_WITH_SKILL" -eq 1 ] && [ "$EXPLICIT_SKILL_ONLY" -eq 1 ]; then
+  printf 'Cannot combine --with-skill and --skill-only\n' >&2
+  exit 2
+fi
+if [ "$PREFIX_SET" -eq 1 ] && [ -n "${MAILCLI_BINARY_DESTINATION:-}" ] && [ "$MAILCLI_BINARY_DESTINATION" != "${PREFIX}/bin/mailcli" ]; then
+  printf 'Cannot combine --prefix with a different MAILCLI_BINARY_DESTINATION\n' >&2
+  exit 2
+fi
 
 MACHINE="$(uname -m)"
 case "${MACHINE}" in
@@ -112,24 +129,103 @@ prepare_destination() {
   [ "$owner" = "$OWNER" ] && [ "$writable" -eq 0 ] || return 1
   [ -n "$current" ] || return 1
   resolved="$current/$name"
-  [ ! -e "$resolved" ] && [ ! -L "$resolved" ]
+  case "${3:-absent}" in
+    absent)
+      [ ! -e "$resolved" ] && [ ! -L "$resolved" ]
+      ;;
+    allow_existing_file)
+      if [ -L "$resolved" ]; then
+        return 1
+      fi
+      if [ -e "$resolved" ]; then
+        [ -f "$resolved" ] || return 1
+        _meta="$(stat -c '%u:%a' -- "$resolved")" || return 1
+        [ "${_meta%:*}" = "$OWNER" ] && [ $((0${_meta#*:} & 022)) -eq 0 ] || return 1
+      fi
+      ;;
+    allow_any)
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 destination() {
-  if ! prepare_destination "$1" "$2"; then
+  if ! prepare_destination "$1" "$2" "${3:-absent}"; then
     printf 'Choose a new path under a private directory (for example %s/.local): %s\n' "$HOME" "$1" >&2
     return 1
   fi
   printf '%s\n' "$resolved"
 }
 
+sha256_string() {
+  digest="$(printf '%s' "$1" | sha256sum)" || return 1
+  digest="${digest%% *}"
+  case "$digest" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#digest}" -eq 64 ] || return 1
+  printf '%s\n' "$digest"
+}
+
+check_conflicting_skill_owner() {
+  _state_dir="$1"
+  _own_receipt="$2"
+  _skill_target="$3"
+  [ -d "$_state_dir" ] || return 0
+  for _cand in "$_state_dir"/linux-update-skill-*; do
+    [ -e "$_cand" ] || continue
+    _base="${_cand##*/}"
+    case "$_base" in
+      *-pending|linux-update-skill-owner-*|"$_own_receipt") continue ;;
+    esac
+    [ -f "$_cand" ] && [ ! -L "$_cand" ] || continue
+    if MAILCLI_WANT="$_skill_target" awk '
+      NR == 1 { v = $0 }
+      NR == 2 { m = $0 }
+      NR == 4 { s = $0 }
+      END { exit !(NR == 5 && v == "2" && m == "managed" && s == ENVIRON["MAILCLI_WANT"]) }
+    ' "$_cand"; then
+      printf 'Another MailCLI installation already manages %s; pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$_skill_target" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+is_matching_opt_out_receipt() {
+  _path="$1"
+  _want_bin="$2"
+  _want_skill="$3"
+  [ -f "$_path" ] && [ ! -L "$_path" ] || return 1
+  _meta="$(stat -c '%u:%a:%h:%s' -- "$_path")" || return 1
+  [ "${_meta%:*}" = "$OWNER:600:1" ] && [ "${_meta##*:}" -le 16384 ] || return 1
+  MAILCLI_BINARY="$_want_bin" MAILCLI_SKILL="$_want_skill" awk '
+    NR == 1 { v = $0 }
+    NR == 2 { m = $0 }
+    NR == 3 { b = $0 }
+    NR == 4 { s = $0 }
+    NR == 5 { d = $0 }
+    END { exit !(NR == 5 && v == "2" && m == "opt_out" &&
+      b == ENVIRON["MAILCLI_BINARY"] && s == ENVIRON["MAILCLI_SKILL"] && d == "") }
+  ' "$_path"
+}
+
 BINARY_STAGE=''
 SKILL_STAGE=''
 RECEIPT_STAGE=''
 RECEIPT=''
+RECEIPT_ID=''
+OWNER_CLAIM=''
+OWNER_CLAIM_ID=''
+OWNER_CLAIM_PUBLISHED=0
 SKILL_PUBLISHED=0
+REPLACE_OPT_OUT_RECEIPT=0
 COMPLETE=0
 cleanup() {
+  if [ -n "$RECEIPT_ID" ] && [ -f "$RECEIPT" ] && [ ! -L "$RECEIPT" ] &&
+    [ "$(stat -c '%d:%i' -- "$RECEIPT")" = "$RECEIPT_ID" ]; then
+    COMPLETE=1
+  fi
   if [ "$COMPLETE" -eq 0 ]; then
     if [ -n "$BINARY_STAGE" ] && [ "$BINARY" -ef "$BINARY_STAGE/mailcli" ]; then
       rm -- "$BINARY"
@@ -138,8 +234,9 @@ cleanup() {
       [ "$(stat -c '%d:%i' -- "$SKILL")" = "$SKILL_ID" ]; then
       rm -rf -- "$SKILL"
     fi
-    if [ -n "$RECEIPT_STAGE" ] && [ "$RECEIPT" -ef "$RECEIPT_STAGE/receipt" ]; then
-      rm -- "$RECEIPT"
+    if [ "$OWNER_CLAIM_PUBLISHED" -eq 1 ] && [ ! -L "$OWNER_CLAIM" ] &&
+      [ "$(stat -c '%d:%i' -- "$OWNER_CLAIM")" = "$OWNER_CLAIM_ID" ]; then
+      rmdir -- "$OWNER_CLAIM"
     fi
   fi
   [ -z "$BINARY_STAGE" ] || rm -rf -- "$BINARY_STAGE"
@@ -149,15 +246,56 @@ cleanup() {
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
-[ "$INSTALL_BINARY" -eq 0 ] || BINARY="$(destination "$BINARY" check)"
-if [ "$INSTALL_SKILL" -eq 1 ]; then
-  SKILL="$(destination "$SKILL" check)"
-  case "${XDG_STATE_HOME:-}" in
-    /*) state_base="$XDG_STATE_HOME" ;;
-    *) state_base="$HOME/.local/state" ;;
-  esac
-  RECEIPT="$(destination "$state_base/mailcli/linux-update-skill" check)"
+if [ "$INSTALL_BINARY" -eq 1 ]; then
+  BINARY="$(destination "$BINARY" check absent)"
+else
+  BINARY="$(destination "$BINARY" check allow_existing_file)"
 fi
+if [ "$INSTALL_SKILL" -eq 1 ]; then
+  if ! prepare_destination "$SKILL" check absent; then
+    printf 'Skill destination is occupied or unsafe (%s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$SKILL" >&2
+    exit 1
+  fi
+  SKILL="$resolved"
+else
+  SKILL="$(destination "$SKILL" check allow_any)"
+fi
+case "${XDG_STATE_HOME:-}" in
+  /*) state_base="$XDG_STATE_HOME" ;;
+  *) state_base="$HOME/.local/state" ;;
+esac
+BINARY_KEY="$(sha256_string "$BINARY")"
+SKILL_KEY="$(sha256_string "$SKILL")"
+RECEIPT_NAME="linux-update-skill-$BINARY_KEY"
+PENDING_NAME="linux-update-skill-$BINARY_KEY-pending"
+OWNER_CLAIM_NAME="linux-update-skill-owner-$SKILL_KEY"
+STATE_CHECK="$(destination "$state_base/mailcli/$RECEIPT_NAME" check allow_any)"
+STATE_DIR="${STATE_CHECK%/*}"
+RECEIPT="$STATE_DIR/$RECEIPT_NAME"
+PENDING="$STATE_DIR/$PENDING_NAME"
+OWNER_CLAIM="$STATE_DIR/$OWNER_CLAIM_NAME"
+if [ -e "$PENDING" ] || [ -L "$PENDING" ]; then
+  printf 'An earlier MailCLI skill update for %s requires recovery; preserving %s\n' "$BINARY" "$PENDING" >&2
+  exit 1
+fi
+if [ "$EXPLICIT_SKILL_ONLY" -eq 1 ] && { [ -e "$RECEIPT" ] || [ -L "$RECEIPT" ]; }; then
+  if ! is_matching_opt_out_receipt "$RECEIPT" "$BINARY" "$SKILL"; then
+    printf 'Existing skill policy at %s cannot be replaced by --skill-only\n' "$RECEIPT" >&2
+    exit 1
+  fi
+  REPLACE_OPT_OUT_RECEIPT=1
+elif [ -e "$RECEIPT" ] || [ -L "$RECEIPT" ]; then
+  printf 'Existing skill policy already occupies %s\n' "$RECEIPT" >&2
+  exit 1
+fi
+if [ "$INSTALL_SKILL" -eq 1 ]; then
+  check_conflicting_skill_owner "$STATE_DIR" "$RECEIPT_NAME" "$SKILL"
+  if [ -e "$OWNER_CLAIM" ] || [ -L "$OWNER_CLAIM" ]; then
+    printf 'Another MailCLI installation already manages %s; pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$SKILL" >&2
+    exit 1
+  fi
+fi
+
 source="$PACKAGE/bin/mailcli"
 if [ ! -f "$source" ] || [ -L "$source" ] ||
   [ "$(od -An -tu1 -N20 "$source" | awk '{for (i=1; i<=NF; i++) b[++n]=$i} END {print b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[17],b[18],b[19],b[20]}')" != "127 69 76 70 2 1 1 2 0 $ELF_MACHINE 0" ] ||
@@ -166,22 +304,25 @@ if [ ! -f "$source" ] || [ -L "$source" ] ||
   exit 1
 fi
 if [ "$INSTALL_BINARY" -eq 1 ]; then
-  BINARY="$(destination "$BINARY" create)"
+  BINARY="$(destination "$BINARY" create absent)"
   BINARY_STAGE="$(mktemp -d "${BINARY%/*}/.mailcli-install.XXXXXXXX")"
   install -m 0755 -- "$source" "$BINARY_STAGE/mailcli"
   cmp -s -- "$source" "$BINARY_STAGE/mailcli"
 fi
+STATE_CREATED="$(destination "$STATE_DIR/$RECEIPT_NAME" create allow_any)"
+STATE_DIR="${STATE_CREATED%/*}"
+RECEIPT="$STATE_DIR/$RECEIPT_NAME"
+OWNER_CLAIM="$STATE_DIR/$OWNER_CLAIM_NAME"
+[ "$(stat -c '%a' -- "$STATE_DIR")" = 700 ] || {
+  printf 'The MailCLI state directory must have mode 0700: %s\n' "$STATE_DIR" >&2
+  exit 1
+}
+RECEIPT_STAGE="$(mktemp -d "$STATE_DIR/.mailcli-skill-receipt.XXXXXXXX")"
 if [ "$INSTALL_SKILL" -eq 1 ]; then
-  SKILL="$(destination "$SKILL" create)"
+  SKILL="$(destination "$SKILL" create absent)"
   SKILL_STAGE="$(mktemp -d "${SKILL%/*}/.mailcli-skill.XXXXXXXX")"
   [ -f "$PACKAGE/skills/mailcli/SKILL.md" ]
   cp -R -- "$PACKAGE/skills/mailcli/." "$SKILL_STAGE/"
-  RECEIPT="$(destination "$RECEIPT" create)"
-  [ "$(stat -c '%a' -- "${RECEIPT%/*}")" = 700 ] || {
-    printf 'The MailCLI state directory must have mode 0700: %s\n' "${RECEIPT%/*}" >&2
-    exit 1
-  }
-  RECEIPT_STAGE="$(mktemp -d "${RECEIPT%/*}/.mailcli-skill-receipt.XXXXXXXX")"
   (
     cd "$SKILL_STAGE"
     find . -mindepth 1 -print >"$RECEIPT_STAGE/entries"
@@ -199,15 +340,28 @@ if [ "$INSTALL_SKILL" -eq 1 ]; then
     done <"$RECEIPT_STAGE/sorted"
   ) >"$RECEIPT_STAGE/payload"
   skill_digest="$(sha256sum "$RECEIPT_STAGE/payload")"
-  printf '1\n%s\n%s\n' "$SKILL" "${skill_digest%% *}" >"$RECEIPT_STAGE/receipt"
+  printf '2\nmanaged\n%s\n%s\n%s\n' "$BINARY" "$SKILL" "${skill_digest%% *}" >"$RECEIPT_STAGE/receipt"
+  chmod 0600 -- "$RECEIPT_STAGE/receipt"
+  mkdir -m 0700 -- "$RECEIPT_STAGE/owner"
+  OWNER_CLAIM_ID="$(stat -c '%d:%i' -- "$RECEIPT_STAGE/owner")"
+  OWNER_CLAIM_PUBLISHED=1
+  mv -T -n -- "$RECEIPT_STAGE/owner" "$OWNER_CLAIM"
+  if [ -d "$RECEIPT_STAGE/owner" ]; then
+    printf 'Another MailCLI installation already manages %s; pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$SKILL" >&2
+    exit 1
+  fi
+  check_conflicting_skill_owner "$STATE_DIR" "$RECEIPT_NAME" "$SKILL"
   SKILL_ID="$(stat -c '%d:%i' -- "$SKILL_STAGE")"
   SKILL_PUBLISHED=1
   mv -T -n -- "$SKILL_STAGE" "$SKILL"
   if [ -d "$SKILL_STAGE" ]; then
-    printf 'Another installation owns %s\n' "$SKILL" >&2
+    printf 'Another installation owns %s; pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$SKILL" >&2
     exit 1
   fi
   SKILL_STAGE=''
+else
+  printf '2\nopt_out\n%s\n%s\n\n' "$BINARY" "$SKILL" >"$RECEIPT_STAGE/receipt"
+  chmod 0600 -- "$RECEIPT_STAGE/receipt"
 fi
 if [ "$INSTALL_BINARY" -eq 1 ]; then
   if ! ln -T -- "$BINARY_STAGE/mailcli" "$BINARY"; then
@@ -215,7 +369,13 @@ if [ "$INSTALL_BINARY" -eq 1 ]; then
     exit 1
   fi
 fi
-[ "$INSTALL_SKILL" -eq 0 ] || ln -T -- "$RECEIPT_STAGE/receipt" "$RECEIPT"
+RECEIPT_ID="$(stat -c '%d:%i' -- "$RECEIPT_STAGE/receipt")"
+if [ "$REPLACE_OPT_OUT_RECEIPT" -eq 1 ]; then
+  is_matching_opt_out_receipt "$RECEIPT" "$BINARY" "$SKILL"
+  mv -T -- "$RECEIPT_STAGE/receipt" "$RECEIPT"
+else
+  ln -T -- "$RECEIPT_STAGE/receipt" "$RECEIPT"
+fi
 COMPLETE=1
 [ "$INSTALL_SKILL" -eq 0 ] || printf 'Installed %s\n' "$SKILL"
 if [ "$INSTALL_BINARY" -eq 1 ]; then

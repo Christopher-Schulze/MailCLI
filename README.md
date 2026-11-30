@@ -39,7 +39,7 @@ cd MailCLI
 
 The source installer accepts a custom binary path as its first argument. On macOS, `MAILCLI_SKILL_DESTINATION` selects the skill destination. Every new macOS binary asks once for Keychain access. Choose Always Allow. If Gatekeeper blocks the verified ad-hoc signed release binary, remove its quarantine attribute with `xattr -d com.apple.quarantine ~/.local/bin/mailcli`.
 
-On Linux, add `--with-skill` before the optional binary path to install the agent skill.
+Linux source installation includes the agent skill. Pass `--no-skill` for a binary-only installation, or `--prefix /absolute/user/path` to choose a different binary prefix.
 
 ## First commands
 
@@ -131,7 +131,7 @@ The macOS release uses the Keychain for credentials, Apple's Envelope Index and 
 
 ## After installation
 
-The macOS installers put the binary at `~/.local/bin/mailcli` and the skill at `~/.agents/skills/mailcli` by default, staged, verified, and committed with rollback. Linux uses the same default binary path and installs the skill when requested. Add `~/.local/bin` to your `PATH` if needed. Start a new agent session after installing the skill so it is discovered.
+The macOS installers put the binary at `~/.local/bin/mailcli` and the skill at `~/.agents/skills/mailcli` by default, staged, verified, and committed with rollback. Linux uses the same default paths. Pass `--no-skill` to the [Linux installer](docs/documentation.md#linux-installation-and-updates) to keep that installation binary-only. Add `~/.local/bin` to your `PATH` if needed. Start a new agent session after installing the skill so it is discovered.
 
 ### macOS configuration
 
@@ -358,7 +358,7 @@ A failure keeps any retained evidence in `data` and adds typed guidance plus one
 
 ## Agent skill
 
-The [macOS skill](skills/mailcli/SKILL.md) covers Apple Mail and Keychain workflows. The [Linux skill](skills/mailcli-linux/SKILL.md) covers the standalone mirror, account setup and reviewed SMTP sending. Both route intents through scoped capabilities and use `next.do` for recovery. The installers use `~/.agents/skills/mailcli` for the matching platform package. Linux installs its skill when selected.
+The [macOS skill](skills/mailcli/SKILL.md) covers Apple Mail and Keychain workflows. The [Linux skill](skills/mailcli-linux/SKILL.md) covers the standalone mirror, account setup and reviewed SMTP sending. Both route intents through scoped capabilities and use `next.do` for recovery. The installers use `~/.agents/skills/mailcli` for the matching platform package. Set `MAILCLI_SKILL_DESTINATION` to choose a different private path.
 
 | Local host | Personal skill location | Setup |
 |---|---|---|

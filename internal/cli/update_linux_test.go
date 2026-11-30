@@ -172,11 +172,12 @@ func TestLinuxDistributionManagedSkillSharesBinaryOutcome(t *testing.T) {
 	if archivePath == "" {
 		t.Skip("requires the native signed package fixture")
 	}
-	data, err := privatefile.Read(t.Context(), os.Getenv("MAILCLI_TEST_MANAGED_SKILL_STATE"), managedSkillReceipt, managedSkillBound)
+	installedBinary := os.Getenv("MAILCLI_TEST_SKILL_BINARY")
+	data, err := privatefile.Read(t.Context(), os.Getenv("MAILCLI_TEST_MANAGED_SKILL_STATE"), managedSkillReceiptName(installedBinary), managedSkillBound)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectedSkill, expectedDigest, err := parseManagedSkillReceipt(data)
+	expectedSkill, expectedDigest, err := parseScopedManagedSkillReceipt(data, installedBinary)
 	if err != nil || expectedSkill != os.Getenv("MAILCLI_TEST_SKILL_DIRECTORY") {
 		t.Fatalf("first install registered the wrong Skill identity: %v", err)
 	}
@@ -191,13 +192,15 @@ func TestLinuxDistributionManagedSkillSharesBinaryOutcome(t *testing.T) {
 	checksums := fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(archive), artifact)
 	server := newLinuxDistributionServer(t, artifact, archive, checksums, false)
 	for _, test := range []struct {
-		name, status string
-		installSkill bool
-		editSkill    bool
+		name, status, policy string
+		installSkill         bool
+		editSkill            bool
 	}{
-		{"identified package", "updated", true, false},
-		{"user edit", "preserved_modified", true, true},
-		{"binary only", "not_installed", false, false},
+		{"identified package", "updated", "managed", true, false},
+		{"user edit", "preserved_modified", "managed", true, true},
+		{"previous binary only", "not_installed", "", false, false},
+		{"explicit opt-out", "not_installed", "opt_out", false, false},
+		{"unbound legacy receipt", "preserved_unmanaged", "legacy", true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			environment := linuxDistributionEnvironment(t, server)
@@ -215,8 +218,17 @@ func TestLinuxDistributionManagedSkillSharesBinaryOutcome(t *testing.T) {
 			}
 			target := filepath.Join(environment.homeDirectory, ".agents", "skills", "mailcli")
 			state := filepath.Join(stateBase, "mailcli")
-			if test.installSkill {
-				recordLinuxSkillFixture(t, state, target)
+			switch test.policy {
+			case "managed":
+				recordLinuxSkillFixture(t, state, environment.executablePath, target)
+			case "legacy":
+				recordLinuxSkillFixture(t, state, "", target)
+			case "opt_out":
+				if err := privatefile.Update(t.Context(), state, managedSkillReceiptName(environment.executablePath), managedSkillBound, func([]byte) ([]byte, error) {
+					return []byte("2\nopt_out\n" + environment.executablePath + "\n" + target + "\n\n"), nil
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if test.editSkill {
 				if err := os.WriteFile(filepath.Join(target, "SKILL.md"), []byte("operator edit\n"), 0o600); err != nil {
@@ -245,17 +257,17 @@ func TestLinuxDistributionManagedSkillSharesBinaryOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if test.editSkill {
+			if test.editSkill || test.policy == "legacy" {
 				if current != previous {
-					t.Fatal("an edited Skill was overwritten")
+					t.Fatal("a preserved Skill was overwritten")
 				}
 				return
 			}
 			if current != expectedDigest || current == previous {
 				t.Fatalf("installed Skill does not match the verified Linux package: %s, want %s", current, expectedDigest)
 			}
-			payload, err := privatefile.Read(t.Context(), state, managedSkillReceipt, managedSkillBound)
-			if err != nil || string(payload) != "1\n"+target+"\n"+current+"\n" {
+			payload, err := privatefile.Read(t.Context(), state, managedSkillReceiptName(environment.executablePath), managedSkillBound)
+			if err != nil || string(payload) != "2\nmanaged\n"+environment.executablePath+"\n"+target+"\n"+current+"\n" {
 				t.Fatal("managed Skill fingerprint was not advanced")
 			}
 		})
@@ -272,6 +284,7 @@ func TestLinuxDistributionManagedSkillRecoversInterruptedPair(t *testing.T) {
 		{"binary activated and backup removed", "removed", true, false},
 		{"binary activated and backup partly removed", "retiring", true, false},
 		{"binary activated at a non-UTF-8 path", "", true, true},
+		{"previous global journal", "legacy", true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -287,7 +300,10 @@ func TestLinuxDistributionManagedSkillRecoversInterruptedPair(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", stateBase)
 			target := filepath.Join(root, ".agents", "skills", "mailcli")
 			state := filepath.Join(stateBase, "mailcli")
-			recordLinuxSkillFixture(t, state, target)
+			binary := environment.executablePath
+			receiptName := managedSkillReceiptName(binary)
+			pendingName := receiptName + "-pending"
+			recordLinuxSkillFixture(t, state, binary, target)
 			pkg := filepath.Join(root, "package")
 			source := filepath.Join(pkg, "bin", "mailcli")
 			pkgSkill := filepath.Join(pkg, "skills", "mailcli")
@@ -307,6 +323,16 @@ func TestLinuxDistributionManagedSkillRecoversInterruptedPair(t *testing.T) {
 			if err != nil || pending == nil {
 				t.Fatalf("managed preparation failed: %+v, %v", pending, err)
 			}
+			if test.interruptedCleanup == "legacy" {
+				recordLinuxSkillFixture(t, state, "", target)
+				if err := os.Rename(filepath.Join(state, pendingName), filepath.Join(state, managedSkillPending)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(state, receiptName)); err != nil {
+					t.Fatal(err)
+				}
+				pendingName = managedSkillPending
+			}
 			if err := exchangeManagedSkill(*pending); err != nil {
 				t.Fatal(err)
 			}
@@ -320,12 +346,12 @@ func TestLinuxDistributionManagedSkillRecoversInterruptedPair(t *testing.T) {
 			stage := filepath.Join(filepath.Dir(target), pending.Stage)
 			switch test.interruptedCleanup {
 			case "removed":
-				recordLinuxSkillFixture(t, state, target)
+				recordLinuxSkillFixture(t, state, binary, target)
 				if err := os.RemoveAll(stage); err != nil {
 					t.Fatal(err)
 				}
 			case "retiring":
-				recordLinuxSkillFixture(t, state, target)
+				recordLinuxSkillFixture(t, state, binary, target)
 				retired := filepath.Join(stage, "retired")
 				if err := os.Rename(filepath.Join(stage, "skill"), retired); err != nil {
 					t.Fatal(err)
@@ -333,6 +359,16 @@ func TestLinuxDistributionManagedSkillRecoversInterruptedPair(t *testing.T) {
 				if err := os.Remove(filepath.Join(retired, "SKILL.md")); err != nil {
 					t.Fatal(err)
 				}
+			}
+			before, err := os.ReadFile(filepath.Join(state, pendingName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := recoverPortableSkill(t.Context(), root, filepath.Join(root, "independent", "bin", "mailcli")); err != nil {
+				t.Fatalf("another prefix could not proceed while the original recovery was pending: %v", err)
+			}
+			if after, err := os.ReadFile(filepath.Join(state, pendingName)); err != nil || string(after) != string(before) {
+				t.Fatalf("another prefix changed the pending recovery: %v", err)
 			}
 			if err := recoverPortableSkill(t.Context(), root, environment.executablePath); err != nil {
 				t.Fatal(err)
@@ -344,7 +380,7 @@ func TestLinuxDistributionManagedSkillRecoversInterruptedPair(t *testing.T) {
 			if installed, err := readInstalledBinaryVersion(t.Context(), environment.executablePath); err != nil || installed != expectedBinary {
 				t.Fatalf("recovery changed the executable: %q, %v", installed, err)
 			}
-			if _, err := os.Lstat(filepath.Join(state, managedSkillPending)); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Lstat(filepath.Join(state, pendingName)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("settled Skill transaction retained pending state")
 			}
 			if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
@@ -354,14 +390,18 @@ func TestLinuxDistributionManagedSkillRecoversInterruptedPair(t *testing.T) {
 	}
 }
 
-func recordLinuxSkillFixture(t *testing.T, state, target string) {
+func recordLinuxSkillFixture(t *testing.T, state, binary, target string) {
 	t.Helper()
 	digest, err := managedSkillDigest(target, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := privatefile.Update(t.Context(), state, managedSkillReceipt, managedSkillBound, func([]byte) ([]byte, error) {
-		return []byte("1\n" + target + "\n" + digest + "\n"), nil
+	name, content := managedSkillReceiptName(binary), "2\nmanaged\n"+binary+"\n"+target+"\n"+digest+"\n"
+	if binary == "" {
+		name, content = managedSkillReceipt, "1\n"+target+"\n"+digest+"\n"
+	}
+	if err := privatefile.Update(t.Context(), state, name, managedSkillBound, func([]byte) ([]byte, error) {
+		return []byte(content), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

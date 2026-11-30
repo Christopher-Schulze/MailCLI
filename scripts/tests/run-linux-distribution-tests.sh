@@ -36,7 +36,7 @@ tar -xzf "${ARCHIVE}" -C "${WORK}/unpacked"
 PACKAGE="${WORK}/unpacked/${PACKAGE_NAME}"
 BIN="${WORK}/home/.local/bin/mailcli"
 HOME="${WORK}/home" sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" "${WORK}/assets" "${PACKAGE_NAME}.tar.gz"
-test ! -e "${WORK}/home/.agents/skills/mailcli"
+diff -qr "${PACKAGE}/skills/mailcli" "${WORK}/home/.agents/skills/mailcli"
 HOME="${WORK}/home-with-skill" XDG_STATE_HOME="${WORK}/home-with-skill/.local/state" \
   sh "${PACKAGE}/install.sh" --prefix "${WORK}/home-with-skill/local" --with-skill
 INSTALLED_SKILL="${WORK}/home-with-skill/.agents/skills/mailcli"
@@ -87,12 +87,14 @@ if HOME="${WORK}/rejected" sh scripts/release/verify-install-linux.sh --public-k
   exit 1
 fi
 ln -s "${WORK}/home" "${WORK}/aliased-home"
-HOME="${WORK}/aliased-home" sh "${PACKAGE}/install.sh" --prefix "${WORK}/aliased-home/alias-install"
+HOME="${WORK}/aliased-home" sh "${PACKAGE}/install.sh" --prefix "${WORK}/aliased-home/alias-install" --no-skill
 cmp "${BIN}" "${WORK}/home/alias-install/bin/mailcli"
 mkdir -m 0700 "${WORK}/relative-alias"
 ln -s ../home "${WORK}/relative-alias/home"
-HOME="${WORK}/relative-alias/home" sh "${PACKAGE}/install.sh" --prefix "${WORK}/relative-alias/home/relative-install"
+HOME="${WORK}/relative-alias/home" sh "${PACKAGE}/install.sh" --prefix "${WORK}/relative-alias/home/relative-install" --no-skill
 cmp "${BIN}" "${WORK}/home/relative-install/bin/mailcli"
+alias_key="$(printf '%s' "${WORK}/home/relative-install/bin/mailcli" | sha256sum)"
+grep -Fxq opt_out "${WORK}/home/.local/state/mailcli/linux-update-skill-${alias_key%% *}"
 if HOME="${WORK}/home" "${PACKAGE}/install.sh"; then
   printf 'A second installation was allowed to replace an existing executable\n' >&2
   exit 1
@@ -205,7 +207,7 @@ mkdir -m 0700 "${VERIFIER_TEST}" "${VERIFIER_TEST}/minpath" "${VERIFIER_TEST}/la
   "${VERIFIER_TEST}/latest-bad-sig" "${VERIFIER_TEST}/latest-bad-archive" \
   "${VERIFIER_TEST}/latest-dl-fail"
 
-for cmd in sh uname mktemp rm mkfifo head wc base64 cat openssl awk sha256sum gzip tar mkdir grep cp chmod ln mv dirname basename id stat readlink find tr sed expr od cmp install sort true false; do
+for cmd in sh uname mktemp rm rmdir mkfifo head wc base64 cat openssl awk sha256sum gzip tar mkdir grep cp chmod ln mv dirname basename id stat readlink find tr sed expr od cmp install sort true false; do
   if resolved="$(command -v "${cmd}" 2>/dev/null)"; then
     ln -sf "${resolved}" "${VERIFIER_TEST}/minpath/${cmd}"
   fi
@@ -248,6 +250,13 @@ env -i HOME="${VERIFIER_TEST}/home-latest-notools" PATH="${VERIFIER_TEST}/minpat
   TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-signed" \
   sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest
 cmp "${BIN}" "${VERIFIER_TEST}/home-latest-notools/.local/bin/mailcli"
+diff -qr "${PACKAGE}/skills/mailcli" "${VERIFIER_TEST}/home-latest-notools/.agents/skills/mailcli"
+mkdir -m 0700 "${VERIFIER_TEST}/home-latest-optout"
+env -i HOME="${VERIFIER_TEST}/home-latest-optout" PATH="${VERIFIER_TEST}/minpath" \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-signed" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest --no-skill
+cmp "${BIN}" "${VERIFIER_TEST}/home-latest-optout/.local/bin/mailcli"
+test ! -e "${VERIFIER_TEST}/home-latest-optout/.agents"
 
 # Local source fixture bare repo with deterministic HEAD commit and controllable install-local.sh.
 cat >"${VERIFIER_TEST}/fixture-install-local.sh" <<'EOF'
@@ -661,16 +670,69 @@ env -i HOME="${VERIFIER_827}/home-pty-cancel" PATH="${VERIFIER_827}/path-slow-cu
 # JSON mode: package success (binary only, --with-skill, --skill-only).
 mkdir -m 0700 "${VERIFIER_827}/home-json-bin" "${VERIFIER_827}/home-json-skill" "${VERIFIER_827}/home-json-skillonly"
 env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-sleep" \
-  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --no-skill \
   >"${VERIFIER_827}/json-bin.out" 2>"${VERIFIER_827}/json-bin.err"
 test ! -s "${VERIFIER_827}/json-bin.err"
 jq -e --arg arch "${ARCH}" --arg version "${VERSION}" --arg bin "${VERIFIER_827}/home-json-bin/.local/bin/mailcli" \
   '.schema_version == 1 and .command == "install" and .ok == true and .error == null and
    .data.arch == $arch and .data.route == "package" and .data.release_version == $version and
    .data.version == $version and .data.binary_path == $bin and
-   (.data | has("source_commit") | not) and (.data | has("skill_path") | not) and (.data | has("skill_status") | not)' \
+   (.data | has("source_commit") | not) and (.data | has("skill_path") | not) and .data.skill_status == "not_installed"' \
   "${VERIFIER_827}/json-bin.out"
 cmp "${BIN}" "${VERIFIER_827}/home-json-bin/.local/bin/mailcli"
+test ! -e "${VERIFIER_827}/home-json-bin/.agents"
+OPT_OUT_BINARY="${VERIFIER_827}/home-json-bin/.local/bin/mailcli"
+OPT_OUT_KEY="$(printf '%s' "${OPT_OUT_BINARY}" | sha256sum)"
+OPT_OUT_RECEIPT="${VERIFIER_827}/home-json-bin/.local/state/mailcli/linux-update-skill-${OPT_OUT_KEY%% *}"
+grep -Fxq opt_out "${OPT_OUT_RECEIPT}"
+OPT_OUT_STAT="$(stat -c '%d:%i' "${OPT_OUT_BINARY}")"
+HOME="${VERIFIER_827}/home-json-bin" sh "${PACKAGE}/install.sh" --skill-only
+grep -Fxq managed "${OPT_OUT_RECEIPT}"
+test "$(stat -c '%d:%i' "${OPT_OUT_BINARY}")" == "${OPT_OUT_STAT}"
+cmp "${BIN}" "${OPT_OUT_BINARY}"
+diff -qr "${PACKAGE}/skills/mailcli" "${VERIFIER_827}/home-json-bin/.agents/skills/mailcli"
+
+mkdir -m 0700 "${VERIFIER_827}/home-conflicting-options" "${VERIFIER_827}/home-racing-prefixes"
+for first in --no-skill --with-skill; do
+  second=--no-skill
+  [[ "${first}" != --no-skill ]] || second=--with-skill
+  CONFLICT=0
+  HOME="${VERIFIER_827}/home-conflicting-options" sh "${PACKAGE}/install.sh" "${first}" "${second}" || CONFLICT=$?
+  test "${CONFLICT}" == 2
+done
+[[ -z "$(find "${VERIFIER_827}/home-conflicting-options" -mindepth 1 -print -quit)" ]]
+
+RACE_HOME="${VERIFIER_827}/home-racing-prefixes"
+mkdir -m 0700 "${RACE_HOME}/a" "${RACE_HOME}/b" "${RACE_HOME}/.agents" "${RACE_HOME}/.agents/skills" \
+  "${RACE_HOME}/.local" "${RACE_HOME}/.local/state" "${RACE_HOME}/.local/state/mailcli"
+HOME="${RACE_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_HOME}/a" >"${VERIFIER_827}/race-a.log" 2>&1 &
+RACE_A=$!
+HOME="${RACE_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_HOME}/b" >"${VERIFIER_827}/race-b.log" 2>&1 &
+RACE_B=$!
+RACE_A_STATUS=0
+RACE_B_STATUS=0
+wait "${RACE_A}" || RACE_A_STATUS=$?
+wait "${RACE_B}" || RACE_B_STATUS=$?
+if [[ "${RACE_A_STATUS}" == 0 && "${RACE_B_STATUS}" == 1 ]]; then
+  RACE_WINNER=a
+  RACE_LOSER=b
+elif [[ "${RACE_A_STATUS}" == 1 && "${RACE_B_STATUS}" == 0 ]]; then
+  RACE_WINNER=b
+  RACE_LOSER=a
+else
+  cat "${VERIFIER_827}/race-a.log" "${VERIFIER_827}/race-b.log" >&2
+  printf 'Expected exactly one successful owner of the default skill path\n' >&2
+  exit 1
+fi
+cmp "${BIN}" "${RACE_HOME}/${RACE_WINNER}/bin/mailcli"
+test ! -e "${RACE_HOME}/${RACE_LOSER}/bin/mailcli"
+diff -qr "${PACKAGE}/skills/mailcli" "${RACE_HOME}/.agents/skills/mailcli"
+mv "${RACE_HOME}/.agents/skills/mailcli" "${RACE_HOME}/removed-skill"
+if HOME="${RACE_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_HOME}/${RACE_LOSER}"; then
+  printf 'A second prefix claimed the first installation’s skill path after it was removed\n' >&2
+  exit 1
+fi
+test ! -e "${RACE_HOME}/${RACE_LOSER}/bin/mailcli"
 
 env -i HOME="${VERIFIER_827}/home-json-skill" XDG_STATE_HOME="${VERIFIER_827}/home-json-skill/.local/state" \
   PATH="${VERIFIER_827}/path-sleep" \
