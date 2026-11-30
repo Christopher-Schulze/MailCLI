@@ -159,7 +159,9 @@ The live probe never launches Mail and never creates, saves, or sends a message;
 
 ### Linux configuration
 
-Run `mailcli doctor --json` to inspect local setup. Use [Linux account setup](docs/documentation.md#linux-account-setup) for IMAP and SMTP endpoints and [Linux OAuth authorization](docs/documentation.md#linux-oauth-authorization) for binaries with a qualified provider registration. Run `mailcli accounts list --json` to obtain the account reference. The encrypted service vault supports standalone use from SSH and foreground synchronization.
+Run `mailcli doctor --json` to inspect local setup. Use [Linux account setup](docs/documentation.md#linux-account-setup) for IMAP and SMTP endpoints and run `mailcli accounts list --json` to obtain the account reference. The encrypted service vault supports standalone use from SSH and foreground synchronization.
+
+To authorize Google or Microsoft with OAuth, run `mailcli accounts authorize`. The default Linux source build ships without bundled provider client registrations and reads a user-supplied, project-qualified registration from `oauth-registrations.json`; a build that includes a qualified packaged registration can use that registration unless overridden locally. Outlook.com publishes OAuth2 for IMAP and SMTP, so an Outlook.com user on the default source build needs their own Microsoft public-client registration before authorizing, and Microsoft organizational policies can allow one protocol while blocking another. For Gmail, app passwords are available only where the service and account policy allow them. See [Linux OAuth authorization](docs/documentation.md#linux-oauth-authorization) for the registration file layout, flows, and protocol rules ([Microsoft Outlook.com settings](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com), [Google app passwords](https://support.google.com/accounts/answer/185833)).
 
 ## Usage
 
@@ -310,7 +312,7 @@ printf '%s' '{"operation":"read","items":[{"id":"a","ref":"MESSAGE_REF"},{"id":"
 
 ### Linux
 
-- The native mirror release targets Linux amd64 and arm64. OAuth authorization needs a build with a qualified Google or Microsoft registration.
+- The native mirror release targets Linux amd64 and arm64. OAuth authorization needs a local `oauth-registrations.json` registration or a build with a qualified Google or Microsoft registration.
 - IMAP and SMTP use the verified TLS mode configured for each endpoint. Sync and search report the recorded local inventory and source coverage.
 
 SMTP acceptance, recipient delivery and conversation grouping are separate observations on both platforms.
