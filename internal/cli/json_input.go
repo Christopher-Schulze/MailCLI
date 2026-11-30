@@ -16,6 +16,8 @@ const (
 	inputJSONNumber
 	inputJSONBoolean
 	inputJSONDraft
+	inputJSONDraftCreate
+	inputJSONSignatureSet
 	inputJSONRecipient
 	inputJSONBatch
 	inputJSONBatchDefaults
@@ -44,6 +46,19 @@ func inputJSONFields(shape inputJSONShape) []inputJSONField {
 			{"bcc", inputJSONRecipients, false}, {"subject", inputJSONString, true},
 			{"body", inputJSONString, true}, {"body_format", inputJSONString, false},
 			{"attachments", inputJSONAttachments, false},
+		}
+	case inputJSONDraftCreate:
+		return []inputJSONField{
+			{"account_ref", inputJSONString, false}, {"from", inputJSONString, false},
+			{"to", inputJSONRecipients, true}, {"cc", inputJSONRecipients, true},
+			{"bcc", inputJSONRecipients, false}, {"subject", inputJSONString, true},
+			{"body", inputJSONString, true}, {"body_format", inputJSONString, false},
+			{"attachments", inputJSONAttachments, false}, {"no_signature", inputJSONBoolean, false},
+		}
+	case inputJSONSignatureSet:
+		return []inputJSONField{
+			{"account_ref", inputJSONString, true}, {"from", inputJSONString, true},
+			{"format", inputJSONString, false}, {"body", inputJSONString, true},
 		}
 	case inputJSONRecipient:
 		return []inputJSONField{{"name", inputJSONString, false}, {"address", inputJSONString, false}}

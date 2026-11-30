@@ -90,8 +90,28 @@ func registerDraftInputFlags(flags *flag.FlagSet) *draftInputFlags {
 	return options
 }
 
+type draftCreateJSONInput struct {
+	mailmodel.DraftInput
+	NoSignature bool `json:"no_signature,omitempty"`
+}
+
 func (options *draftInputFlags) read(ctx context.Context) (mailmodel.DraftInput, error) {
 	return options.readMode(ctx, true)
+}
+
+func (options *draftInputFlags) readCreate(ctx context.Context) (mailmodel.DraftInput, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return mailmodel.DraftInput{}, false, err
+	}
+	if !options.nativeMode() {
+		path := "-"
+		if options.input.set {
+			path = options.input.value
+		}
+		return readDraftCreateInput(ctx, path)
+	}
+	input, err := options.readMode(ctx, true)
+	return input, false, err
 }
 
 // readUpdate reads partial input for `drafts update`: fields the caller did
@@ -206,10 +226,7 @@ func mergeDraftUpdateInput(current mailmodel.Draft, input mailmodel.DraftInput) 
 			return mailmodel.DraftInput{}, invalidDraftInput(
 				"changing body format requires a new body; supply --body/--body-file or a JSON body field")
 		}
-		input.Body = current.BodySource
-		if input.Body == "" {
-			input.Body = current.Body
-		}
+		input.Body = current.EditableBodySource()
 	}
 	return input, nil
 }
@@ -314,6 +331,50 @@ func decodeDraftInputPayload(payload []byte, requireBody bool) (mailmodel.DraftI
 	input.BodyFormatSet = fields["body_format"]
 	input.AttachmentsSet = fields["attachments"]
 	return input, nil
+}
+
+func readDraftCreateInput(ctx context.Context, path string) (mailmodel.DraftInput, bool, error) {
+	if path == "" {
+		return mailmodel.DraftInput{}, false, &commandError{code: "invalid_argument", message: "input path is required"}
+	}
+	payload, err := readInvocationInput(ctx, path, maximumDraftInputBytes)
+	if err != nil {
+		return mailmodel.DraftInput{}, false, fmt.Errorf("read draft input: %w", err)
+	}
+	return decodeDraftCreateInputPayload(payload)
+}
+
+func decodeDraftCreateInputPayload(payload []byte) (mailmodel.DraftInput, bool, error) {
+	if len(payload) == 0 {
+		return mailmodel.DraftInput{}, false, invalidDraftInput(
+			"no input received on stdin; pipe JSON or use --input <path>")
+	}
+	if len(payload) > maximumDraftInputBytes {
+		return mailmodel.DraftInput{}, false, invalidDraftInput("draft input exceeds 16 MiB")
+	}
+	fields, err := validateInputJSON(payload, inputJSONDraftCreate)
+	if err != nil {
+		return mailmodel.DraftInput{}, false, err
+	}
+	if !fields["body"] {
+		return mailmodel.DraftInput{}, false, invalidDraftInput("draft input requires an explicit body field")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var input draftCreateJSONInput
+	if err := decoder.Decode(&input); err != nil {
+		return mailmodel.DraftInput{}, false, inputJSONDecodeError(err)
+	}
+	input.AccountRefSet = fields["account_ref"]
+	input.FromSet = fields["from"]
+	input.ToSet = fields["to"]
+	input.CCSet = fields["cc"]
+	input.BCCSet = fields["bcc"]
+	input.SubjectSet = fields["subject"]
+	input.BodySet = fields["body"]
+	input.BodyFormatSet = fields["body_format"]
+	input.AttachmentsSet = fields["attachments"]
+	return input.DraftInput, input.NoSignature, nil
 }
 
 func invalidDraftInput(message string) error {

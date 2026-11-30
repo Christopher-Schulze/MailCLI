@@ -19,6 +19,13 @@ func (s *Service) CreateDraftContext(ctx context.Context, request CreateDraftReq
 	// budget scales with the input sizes instead of a flat limit.
 	ctx, cancel := context.WithTimeout(ctx, draftOperationBudget(draftAttachmentPathBytes(request.Input.Attachments)))
 	defer cancel()
+	if !request.NoSignature && request.preassignedRef == "" && request.signature == nil {
+		signature, err := s.resolveSignatureForDraft(ctx, request.Input.AccountRef, request.Input.From, false)
+		if err != nil {
+			return Draft{}, classifyDraftContextError(ctx, err, "create")
+		}
+		request.signature = signature
+	}
 	draft, err := prepareDraftWithAttachmentsObserverContext(ctx, request, nil, s.contentObserver)
 	if err != nil {
 		return Draft{}, classifyDraftContextError(ctx, err, "create")
@@ -242,10 +249,26 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 	if err := rejectClaimedDraft(current); err != nil {
 		return Draft{}, err
 	}
+	nextSignature := cloneDraftSignatureSnapshot(current.signature)
+	switch request.SignatureAction {
+	case DraftSignatureActionKeep:
+	case DraftSignatureActionRemove:
+		nextSignature = nil
+	case DraftSignatureActionApply:
+		resolved, err := s.resolveSignatureForDraft(ctx, request.Input.AccountRef, request.Input.From, true)
+		if err != nil {
+			return Draft{}, classifyDraftContextError(ctx, err, "update")
+		}
+		nextSignature = resolved
+	default:
+		return Draft{}, validationError("unsupported draft signature action")
+	}
 	replacement, err := prepareDraftWithAttachmentsObserverContext(ctx, CreateDraftRequest{
 		Kind: current.Kind, SourceRef: current.SourceRef,
 		ReplyAll: current.ReplyAll, SourceMessageID: current.SourceMessageID,
 		SourceReferences: current.SourceReferences, Input: request.Input,
+		Quote:     cloneDraftQuoteSnapshot(current.quote),
+		signature: nextSignature,
 	}, current.Attachments, s.contentObserver)
 	if err != nil {
 		return Draft{}, classifyDraftContextError(ctx, err, "update")
@@ -256,7 +279,8 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 	replacement.Ref = current.Ref
 	replacement.CreatedAt = current.CreatedAt
 	replacement.restoreEpoch = current.restoreEpoch
-	if current.adoptedPlainAlternative && replacement.BodyFormat == current.BodyFormat && replacement.BodySource == current.BodySource {
+	if current.adoptedPlainAlternative && !current.HasSnapshots() && !replacement.HasSnapshots() &&
+		replacement.BodyFormat == current.BodyFormat && replacement.BodySource == current.BodySource {
 		replacement.Body, replacement.adoptedPlainAlternative = current.Body, true
 	}
 	if err := refreshDraftRevision(&replacement); err != nil {

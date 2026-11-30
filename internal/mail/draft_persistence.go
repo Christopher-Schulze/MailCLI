@@ -17,8 +17,10 @@ const maximumDraftStateBytes = int64(20 * 1024 * 1024)
 
 type storedDraftDocument struct {
 	Draft
-	RestoreEpoch            string `json:"restore_epoch,omitempty"`
-	AdoptedPlainAlternative bool   `json:"adopted_plain_alternative,omitempty"`
+	RestoreEpoch            string                  `json:"restore_epoch,omitempty"`
+	AdoptedPlainAlternative bool                    `json:"adopted_plain_alternative,omitempty"`
+	Quote                   *DraftQuoteSnapshot     `json:"quote,omitempty"`
+	Signature               *DraftSignatureSnapshot `json:"signature,omitempty"`
 }
 
 func writeDraftFile(root string, draft Draft, storage ...*draftStorage) error {
@@ -48,7 +50,11 @@ func writeDraftFileContext(ctx context.Context, root string, draft Draft, storag
 	draft.SaveAttempt = nil
 	draft.HandoffAttempt = nil
 	payload, err := json.Marshal(storedDraftDocument{
-		Draft: draft, RestoreEpoch: draft.restoreEpoch, AdoptedPlainAlternative: draft.adoptedPlainAlternative,
+		Draft:                   draft,
+		RestoreEpoch:            draft.restoreEpoch,
+		AdoptedPlainAlternative: draft.adoptedPlainAlternative,
+		Quote:                   cloneDraftQuoteSnapshot(draft.quote),
+		Signature:               cloneDraftSignatureSnapshot(draft.signature),
 	})
 	if err != nil {
 		return fmt.Errorf("encode draft: %w", err)
@@ -156,6 +162,8 @@ func loadDraftDocument(root string, ref string, storage ...*draftStorage) (Draft
 	}
 	draft.restoreEpoch = document.RestoreEpoch
 	draft.adoptedPlainAlternative = document.AdoptedPlainAlternative
+	draft.quote = cloneDraftQuoteSnapshot(document.Quote)
+	draft.signature = cloneDraftSignatureSnapshot(document.Signature)
 	if draft.Ref != ref {
 		return Draft{}, errors.New("draft reference does not match its file")
 	}

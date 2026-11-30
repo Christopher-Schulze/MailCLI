@@ -255,6 +255,48 @@ type DraftAttachment struct {
 	ModTimeNanos int64  `json:"mod_time_nanos,omitempty"`
 }
 
+type DraftSignatureAction string
+
+const (
+	DraftSignatureActionKeep   DraftSignatureAction = ""
+	DraftSignatureActionApply  DraftSignatureAction = "apply"
+	DraftSignatureActionRemove DraftSignatureAction = "remove"
+)
+
+// Signature configures one per-account, per-sender MailCLI draft signature.
+type Signature struct {
+	AccountID string          `json:"account_id"`
+	From      string          `json:"from"`
+	Format    DraftBodyFormat `json:"format"`
+	Body      string          `json:"body"`
+}
+
+// SignatureDocument is the versioned owner-private signatures.json payload.
+type SignatureDocument struct {
+	SchemaVersion int         `json:"schema_version"`
+	Signatures    []Signature `json:"signatures"`
+}
+
+// DraftSignatureSnapshot stores the frozen signature applied to a draft revision.
+// Later changes to signatures.json never alter an existing draft's snapshot.
+type DraftSignatureSnapshot struct {
+	AccountID string          `json:"account_id"`
+	From      string          `json:"from"`
+	Format    DraftBodyFormat `json:"format"`
+	Body      string          `json:"body"`
+}
+
+// DraftQuoteSnapshot stores the frozen forwarded-message quote for a draft revision.
+type DraftQuoteSnapshot struct {
+	From    string          `json:"from,omitempty"`
+	Date    string          `json:"date,omitempty"`
+	Subject string          `json:"subject,omitempty"`
+	To      string          `json:"to,omitempty"`
+	CC      string          `json:"cc,omitempty"`
+	Format  DraftBodyFormat `json:"format"`
+	Body    string          `json:"body"`
+}
+
 type Draft struct {
 	Ref                           string                   `json:"ref"`
 	Revision                      string                   `json:"revision"`
@@ -287,6 +329,49 @@ type Draft struct {
 	ExpectedBody                  *string                  `json:"-"`
 	restoreEpoch                  string
 	adoptedPlainAlternative       bool
+	quote                         *DraftQuoteSnapshot
+	signature                     *DraftSignatureSnapshot
+}
+
+// HasSnapshots reports whether the draft carries frozen quote or signature snapshots.
+func (d Draft) HasSnapshots() bool {
+	return d.quote != nil || d.signature != nil
+}
+
+// EditableBodySource returns the authored source for editing and update merges.
+// Snapshot presence distinguishes an intentionally empty authored body from
+// legacy plain storage where BodySource is omitted.
+func (d Draft) EditableBodySource() string {
+	if d.BodyFormat != DraftBodyPlain || d.HasSnapshots() {
+		return d.BodySource
+	}
+	return d.Body
+}
+
+// SignatureSnapshot returns a defensive copy of the draft's frozen signature, if any.
+func (d Draft) SignatureSnapshot() *DraftSignatureSnapshot {
+	return cloneDraftSignatureSnapshot(d.signature)
+}
+
+// QuoteSnapshot returns a defensive copy of the draft's frozen quote, if any.
+func (d Draft) QuoteSnapshot() *DraftQuoteSnapshot {
+	return cloneDraftQuoteSnapshot(d.quote)
+}
+
+func cloneDraftSignatureSnapshot(value *DraftSignatureSnapshot) *DraftSignatureSnapshot {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	return &clone
+}
+
+func cloneDraftQuoteSnapshot(value *DraftQuoteSnapshot) *DraftQuoteSnapshot {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	return &clone
 }
 
 type SavedDraft struct {
@@ -419,6 +504,8 @@ type CreateDraftRequest struct {
 	SourceMessageID  string
 	SourceReferences string
 	Input            DraftInput
+	NoSignature      bool
+	Quote            *DraftQuoteSnapshot
 	// preassignedRef and allowEmptyRecipients are internal-only options used by
 	// store-draft adoption: adopted attachment files live under a ref-derived
 	// name inside the draft root, so the ref must exist before the draft is
@@ -426,12 +513,14 @@ type CreateDraftRequest struct {
 	// recipients yet. Neither field is reachable through JSON input.
 	preassignedRef       string
 	allowEmptyRecipients bool
+	signature            *DraftSignatureSnapshot
 }
 
 type UpdateDraftRequest struct {
 	Ref              string
 	ExpectedRevision string
 	Input            DraftInput
+	SignatureAction  DraftSignatureAction
 }
 
 type SendDraftRequest struct {

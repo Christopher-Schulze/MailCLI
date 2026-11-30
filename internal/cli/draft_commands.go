@@ -208,6 +208,7 @@ func runDraftAdopt(ctx context.Context, service *mail.Service, args []string, st
 func runDraftCreateContext(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("drafts create", stderr)
 	inputFlags := registerDraftInputFlags(flags)
+	noSignature := flags.Bool("no-signature", false, "create an unsigned draft without automatic signature insertion")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetDraft, defaultDraftOutputView, false)
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
@@ -218,11 +219,15 @@ func runDraftCreateContext(ctx context.Context, service *mail.Service, args []st
 		return failCommand("drafts.create", *jsonOutput, err, stdout, stderr)
 	}
 	output.stderr = stderr
-	input, err := inputFlags.read(ctx)
+	input, jsonNoSignature, err := inputFlags.readCreate(ctx)
 	if err != nil {
 		return failProjectedEmpty("drafts.create", *jsonOutput, output, err, stdout, stderr)
 	}
-	draft, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{Kind: mail.DraftKindNew, Input: input})
+	draft, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{
+		Kind:        mail.DraftKindNew,
+		Input:       input,
+		NoSignature: *noSignature || jsonNoSignature,
+	})
 	if err != nil {
 		return failProjectedEmpty("drafts.create", *jsonOutput, output, err, stdout, stderr)
 	}
@@ -508,6 +513,8 @@ func runDraftUpdate(ctx context.Context, service *mail.Service, args []string, s
 	ref := flags.String("ref", "", "draft ref")
 	expectedRevision := flags.String("expected-revision", "", "required revision from the inspected draft; rejects concurrent changes")
 	inputFlags := registerDraftInputFlags(flags)
+	applySignature := flags.Bool("apply-signature", false, "resolve and apply the configured signature for the candidate account and sender")
+	removeSignature := flags.Bool("remove-signature", false, "remove any stored signature snapshot from the draft")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetDraft, defaultDraftOutputView, false)
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
@@ -526,9 +533,22 @@ func runDraftUpdate(ctx context.Context, service *mail.Service, args []string, s
 		return failProjectedEmpty("drafts.update", *jsonOutput, output,
 			invalidDraftInput("missing required --expected-revision; inspect the draft before updating"), stdout, stderr)
 	}
-	input, err := inputFlags.readUpdate(ctx)
-	if err != nil {
-		return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
+	if *applySignature && *removeSignature {
+		return failProjectedEmpty("drafts.update", *jsonOutput, output,
+			invalidDraftInput("--apply-signature and --remove-signature cannot be combined"), stdout, stderr)
+	}
+	signatureAction := mail.DraftSignatureActionKeep
+	if *applySignature {
+		signatureAction = mail.DraftSignatureActionApply
+	} else if *removeSignature {
+		signatureAction = mail.DraftSignatureActionRemove
+	}
+	var input mail.DraftInput
+	if signatureAction == mail.DraftSignatureActionKeep || inputFlags.nativeMode() || inputFlags.input.set {
+		input, err = inputFlags.readUpdate(ctx)
+		if err != nil {
+			return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
+		}
 	}
 	current, err := service.GetDraft(*ref)
 	if err != nil {
@@ -538,7 +558,9 @@ func runDraftUpdate(ctx context.Context, service *mail.Service, args []string, s
 	if err != nil {
 		return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
 	}
-	draft, err := service.UpdateDraftContext(ctx, mail.UpdateDraftRequest{Ref: *ref, ExpectedRevision: *expectedRevision, Input: input})
+	draft, err := service.UpdateDraftContext(ctx, mail.UpdateDraftRequest{
+		Ref: *ref, ExpectedRevision: *expectedRevision, Input: input, SignatureAction: signatureAction,
+	})
 	if err != nil {
 		return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
 	}
@@ -630,6 +652,7 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 	if kind == mail.DraftKindReply {
 		flags.BoolVar(&replyAll, "all", false, "promote other source recipients to CC; exclude own identities")
 	}
+	noSignature := flags.Bool("no-signature", false, "create an unsigned draft without automatic signature insertion")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	outputFlags := addOutputFlags(flags, projectionTargetDraft, defaultDraftOutputView, false)
 	ctx, code := parseReadFlags(ctx, flags, args, jsonOutput, stdout, stderr)
@@ -641,7 +664,7 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 		return failCommand("messages."+string(kind), *jsonOutput, err, stdout, stderr)
 	}
 	output.stderr = stderr
-	input, err := inputFlags.read(ctx)
+	input, jsonNoSignature, err := inputFlags.readCreate(ctx)
 	if err != nil {
 		return failProjectedEmpty("messages."+string(kind), *jsonOutput, output, err, stdout, stderr)
 	}
@@ -665,6 +688,7 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 	}
 	draft, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{
 		Kind: kind, SourceRef: *ref, ReplyAll: replyAll, Input: derived,
+		NoSignature:     *noSignature || jsonNoSignature,
 		SourceMessageID: sourceMessageID, SourceReferences: references,
 	})
 	if err != nil {

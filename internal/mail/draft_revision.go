@@ -74,6 +74,14 @@ func refreshDraftRevision(draft *Draft) error {
 	for _, attachment := range draft.Attachments {
 		parts = append(parts, attachment.Path, strconv.FormatInt(attachment.Size, 10), attachment.SHA256)
 	}
+	if draft.quote != nil {
+		parts = append(parts, "quote-v1", draft.quote.From, draft.quote.Date, draft.quote.Subject,
+			draft.quote.To, draft.quote.CC, string(draft.quote.Format), draft.quote.Body)
+	}
+	if draft.signature != nil {
+		parts = append(parts, "signature-v1", draft.signature.AccountID, draft.signature.From,
+			string(draft.signature.Format), draft.signature.Body)
+	}
 	hash := sha256.New()
 	if err := json.NewEncoder(hash).Encode(parts); err != nil {
 		return fmt.Errorf("encode draft revision: %w", err)

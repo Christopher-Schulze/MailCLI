@@ -1,0 +1,129 @@
+{
+  "id": "signatures.set@v1",
+  "version": 1,
+  "flags": [
+    {
+      "name": "--input",
+      "value_type": "path",
+      "takes_value": true,
+      "value_required": true,
+      "description": "JSON input file or - for standard input"
+    },
+    {
+      "name": "--account",
+      "value_type": "ref",
+      "takes_value": true,
+      "value_required": true,
+      "description": "account reference"
+    },
+    {
+      "name": "--from",
+      "value_type": "email",
+      "takes_value": true,
+      "value_required": true,
+      "description": "sender address"
+    },
+    {
+      "name": "--format",
+      "value_type": "enum",
+      "takes_value": true,
+      "value_required": true,
+      "values": [
+        "plain",
+        "markdown",
+        "html"
+      ],
+      "description": "signature format"
+    },
+    {
+      "name": "--body",
+      "value_type": "text",
+      "takes_value": true,
+      "value_required": true,
+      "description": "signature body"
+    },
+    {
+      "name": "--body-file",
+      "value_type": "path",
+      "takes_value": true,
+      "value_required": true,
+      "description": "signature body file or - for standard input"
+    },
+    {
+      "name": "--json",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "emit JSON"
+    }
+  ],
+  "positional_arguments": [],
+  "json_input": {
+    "flag": "--input",
+    "value_type": "signature_set_input",
+    "maximum_bytes": 16777216,
+    "additional_properties": false,
+    "fields": [
+      {
+        "name": "account_ref",
+        "value_type": "ref",
+        "required": true,
+        "description": "account reference for the signature identity"
+      },
+      {
+        "name": "from",
+        "value_type": "email",
+        "required": true,
+        "description": "sender address"
+      },
+      {
+        "name": "format",
+        "value_type": "enum",
+        "values": [
+          "plain",
+          "markdown",
+          "html"
+        ],
+        "description": "signature format"
+      },
+      {
+        "name": "body",
+        "value_type": "string",
+        "required": true,
+        "description": "signature body"
+      }
+    ],
+    "constraints": [
+      {
+        "kind": "required",
+        "fields": [
+          "account_ref",
+          "from",
+          "body"
+        ],
+        "description": "account_ref, from and body are required"
+      }
+    ]
+  },
+  "constraints": [
+    {
+      "kind": "mutually_exclusive",
+      "flags": [
+        "--input",
+        "--account",
+        "--from",
+        "--format",
+        "--body",
+        "--body-file"
+      ],
+      "description": "--input cannot be combined with terminal-native signature flags"
+    },
+    {
+      "kind": "one_of",
+      "flags": [
+        "--body",
+        "--body-file"
+      ],
+      "description": "terminal-native signature input requires exactly one of --body or --body-file"
+    }
+  ]
+}

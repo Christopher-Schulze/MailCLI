@@ -16,6 +16,7 @@ func TestInputJSONFieldSetsMatchModelsAndRejectEveryAmbiguousKey(t *testing.T) {
 		model reflect.Type
 	}{
 		{inputJSONDraft, reflect.TypeFor[mail.DraftInput]()},
+		{inputJSONSignatureSet, reflect.TypeFor[signatureSetJSONInput]()},
 		{inputJSONRecipient, reflect.TypeFor[mail.Recipient]()},
 		{inputJSONBatch, reflect.TypeFor[mail.BatchRequest]()},
 		{inputJSONBatchDefaults, reflect.TypeFor[mail.BatchReadDefaults]()},
@@ -113,13 +114,18 @@ func jsonInputShapeForField(t *testing.T, field reflect.StructField) inputJSONSh
 }
 
 func TestInputJSONFieldsMatchPublishedContract(t *testing.T) {
-	for _, command := range []string{"drafts.create", "drafts.update", "messages.reply", "messages.forward", "batch"} {
+	for _, command := range []string{"drafts.create", "drafts.update", "messages.reply", "messages.forward", "signatures.set", "batch"} {
 		schema := decodeTestCommandSchema(t, schemaForCommand(command)).JSONInput
 		if schema == nil {
 			t.Fatalf("missing JSON schema for %s", command)
 		}
 		shape := inputJSONDraft
-		if command == "batch" {
+		switch command {
+		case "drafts.create", "messages.reply", "messages.forward":
+			shape = inputJSONDraftCreate
+		case "signatures.set":
+			shape = inputJSONSignatureSet
+		case "batch":
 			shape = inputJSONBatch
 			assertInputJSONPublishedFields(t, inputJSONFields(inputJSONBatchItem), schema.ItemFields)
 			assertInputJSONPublishedFields(t, inputJSONFields(inputJSONBatchDefaults), schema.DefaultsFields)

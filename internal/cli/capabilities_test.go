@@ -136,6 +136,7 @@ func expectedCapabilityCommandIDs() []string {
 		"attachments.list", "attachments.save", "drafts.create", "drafts.list", "drafts.inspect",
 		"drafts.preview", "drafts.edit", "drafts.handoff", "drafts.update", "drafts.open",
 		"drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "drafts.prune",
+		"signatures.set", "signatures.show", "signatures.remove",
 		"messages.reply", "messages.forward", "messages.mark", "messages.move", "messages.copy",
 		"messages.delete", "sync", "drafts.handoff-reconcile",
 	}
@@ -147,12 +148,14 @@ func expectedLinuxCapabilityCommandIDs(mirror bool) []string {
 			"vault.unlock", "vault.lock", "vault.generate-service-key",
 			"mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.effect", "messages.thread", "messages.new",
 			"attachments.list", "attachments.save", "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update",
-			"drafts.open", "drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "drafts.prune", "messages.reply", "messages.forward",
+			"drafts.open", "drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "drafts.prune",
+			"signatures.set", "signatures.show", "signatures.remove", "messages.reply", "messages.forward",
 			"messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "restore.begin"}
 	}
 	return []string{"capabilities", "version", "accounts.list", "accounts.setup", "accounts.authorize", "accounts.remove",
 		"vault.unlock", "vault.lock", "vault.generate-service-key",
-		"drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "send.setup", "drafts.discard", "drafts.prune"}
+		"drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "send.setup", "drafts.discard", "drafts.prune",
+		"signatures.set", "signatures.show", "signatures.remove"}
 }
 
 func TestCapabilityCommandInventory(t *testing.T) {
@@ -376,6 +379,9 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 			{Kind: dependencyKindApp, Target: dependencyTargetMailApp, Condition: dependencyConditionIfSyncDefault},
 		},
 		"drafts.handoff-reconcile": {},
+		"signatures.set":           {},
+		"signatures.show":          {},
+		"signatures.remove":        {},
 	}
 	if runtime.GOOS == "linux" {
 		want = expectedLinuxCapabilityDependencies(linuxMirrorAvailable)

@@ -17,7 +17,7 @@ Use `--json` for structured calls. Check the exit status, `ok`, `next.do` and re
 | --- | --- | --- |
 | Discover | `accounts.list`,`mailboxes.list`,`mailboxes.resolve` | [Reading](references/reading.md) |
 | Read | `messages.list`,`messages.filter`,`messages.search`,`messages.get`,`messages.raw`,`messages.thread`,`messages.new`,`attachments.list`,`attachments.save` | [Reading](references/reading.md) |
-| Draft | `drafts.create`,`drafts.list`,`drafts.inspect`,`drafts.preview`,`drafts.edit`,`drafts.update`,`drafts.open`,`drafts.adopt`,`drafts.discard`,`drafts.prune`,`messages.reply`,`messages.forward` | [Drafts](references/drafts.md) |
+| Draft | `drafts.create`,`drafts.list`,`drafts.inspect`,`drafts.preview`,`drafts.edit`,`drafts.update`,`drafts.open`,`drafts.adopt`,`drafts.discard`,`drafts.prune`,`signatures.set`,`signatures.show`,`signatures.remove`,`messages.reply`,`messages.forward` | [Drafts](references/drafts.md) |
 | Send | `drafts.send`,`drafts.reconcile` | [Sending](references/sending.md) |
 | Mutate, observe or sync | `messages.state`,`messages.effect`,`messages.mark`,`messages.move`,`messages.copy`,`messages.delete`,`sync` | [Mutations and sync](references/mutations.md) |
 | Setup or recover | `version`,`update`,`doctor`,`accounts.setup`,`accounts.authorize`,`accounts.remove`,`send.setup`,`vault.unlock`,`vault.lock`,`vault.generate-service-key`,`restore.begin` | [Setup](references/setup.md) |

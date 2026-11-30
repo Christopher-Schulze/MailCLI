@@ -105,6 +105,18 @@
       "repeatable": true
     },
     {
+      "name": "--apply-signature",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "resolve and apply the configured signature for the candidate account and sender"
+    },
+    {
+      "name": "--remove-signature",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "remove any stored signature snapshot from the draft"
+    },
+    {
       "name": "--json",
       "value_type": "boolean",
       "takes_value": false,
@@ -278,6 +290,14 @@
         "--body-file"
       ],
       "description": "Changing the stored format requires --body or --body-file; repeating the stored format preserves the body."
+    },
+    {
+      "kind": "mutually_exclusive",
+      "flags": [
+        "--apply-signature",
+        "--remove-signature"
+      ],
+      "description": "--apply-signature and --remove-signature cannot be combined"
     },
     {
       "kind": "mutually_exclusive",

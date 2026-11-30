@@ -21,6 +21,7 @@ type SendTransport struct {
 	Mirror          transport.SentMirror
 	Credentials     transport.CredentialStore
 	AccountBindings AccountBindingStore
+	Signatures      SignatureStore
 	Imap            transport.ImapOperator
 	ResolveProfile  func(context.Context, Draft, *SendRecoveryIdentity) (ProfileSendRoute, error)
 }
@@ -137,6 +138,20 @@ func (s *Service) InvalidateCredentials(account string) {
 // to command setup code without exposing the transport internals.
 func (s *Service) AccountBindingStore() AccountBindingStore {
 	return s.send.AccountBindings
+}
+
+// SignatureStore returns the configured private signature store. Production
+// services with no explicit test draft root fall back to the platform default
+// configuration directory; isolated draft-root test services keep signatures
+// disabled unless explicitly supplied.
+func (s *Service) SignatureStore() SignatureStore {
+	if s != nil && s.send.Signatures != nil {
+		return s.send.Signatures
+	}
+	if s == nil || s.draftRoot == "" {
+		return DefaultSignatureStore()
+	}
+	return nil
 }
 
 func (e *ValidationError) Error() string {

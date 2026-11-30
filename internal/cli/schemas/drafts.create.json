@@ -89,6 +89,12 @@
       "repeatable": true
     },
     {
+      "name": "--no-signature",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "create an unsigned draft without automatic signature insertion"
+    },
+    {
       "name": "--json",
       "value_type": "boolean",
       "takes_value": false,
@@ -182,6 +188,11 @@
         "name": "attachments",
         "value_type": "array\u003cpath\u003e",
         "description": "absolute attachment paths"
+      },
+      {
+        "name": "no_signature",
+        "value_type": "boolean",
+        "description": "create an unsigned draft without automatic signature insertion"
       }
     ],
     "constraints": [

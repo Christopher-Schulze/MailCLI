@@ -238,6 +238,14 @@ All commands share the [Output contract](#output-contract); the selected capabil
   Output: no command-specific data field.
 - `drafts.prune`: list stale never-sent drafts, expired send receipts and orphaned claim, spool and snapshot artifacts, then optionally delete them; main flags `--older-than`, `--confirm`.
   Example: `mailcli drafts prune --older-than 30 --json`. Output: `prune`.
+- `signatures.set`: create or replace one per-account, per-sender draft signature in `signatures.json`; main flags `--input`, `--account`, `--from`, `--format`, `--body`, `--body-file`.
+  Example: `mailcli signatures set --account ACCOUNT_REF --from sender@example.com --format plain --body-file /absolute/signature.txt --json`.
+  Output: `signature`.
+- `signatures.show`: inspect configured per-sender draft signatures, optionally filtered by account or sender; main flags `--account`, `--from`.
+  Example: `mailcli signatures show --account ACCOUNT_REF --json`. Output: `signatures`.
+- `signatures.remove`: remove one normalized per-account, per-sender signature entry from `signatures.json`; main flags `--account`, `--from`.
+  Example: `mailcli signatures remove --account ACCOUNT_REF --from sender@example.com --json`.
+  Output: `signature`.
 
 ### Delivery and visible handoff
 
@@ -853,6 +861,36 @@ The draft stores a canonical source Message-ID and thread chain: valid entries i
 Sending emits that `In-Reply-To` and `References` chain; metadata and composition share the same msg-id parser, including comments, adjacent IDs, legacy comma separators and UTF-8 IDs. Malformed atoms/domains, incomplete chains and raw CR/LF are rejected before a draft is created ([RFC 5322 section 3.6.4](https://www.rfc-editor.org/rfc/rfc5322.html#section-3.6.4), [RFC 6532 section 3.2](https://www.rfc-editor.org/rfc/rfc6532.html#section-3.2)).
 Both commands require a fresh store-bound message ref and the Mail store.
 Sending a forward needs at least one explicit recipient, and SMTP success does not guarantee conversation grouping.
+
+### Per-sender signatures
+
+MailCLI supports one optional automatic signature per account (`account_id`, decoded from `ACCOUNT_REF`) and normalized sender address (`from`) on both macOS and Linux.
+Signatures are stored in `signatures.json` inside the platform's owner-private MailCLI configuration directory: `~/Library/Application Support/MailCLI/signatures.json` on macOS (`os.UserConfigDir()/MailCLI`) and `$XDG_CONFIG_HOME/mailcli/signatures.json` (default `~/.config/mailcli/signatures.json`) on Linux.
+The directory must be an owner-owned mode `0700` real directory without symlink components, and `signatures.json` must be an owner-owned mode `0600` regular file with a single link.
+Manage entries with `mailcli signatures set|show|remove`, or hand-edit the same schema-version-1 file:
+
+```json
+{
+  "schema_version": 1,
+  "signatures": [
+    {
+      "account_id": "ACCOUNT_ID",
+      "from": "alice@example.com",
+      "format": "markdown",
+      "body": "Best regards,\nAlice"
+    }
+  ]
+}
+```
+
+Supported signature formats are `plain`, `markdown` and `html`.
+When creating a new draft, reply or forward (`drafts create`, `messages reply`, `messages forward`), MailCLI inserts the matching signature once as a frozen snapshot inside the draft.
+Pass `--no-signature` (or `"no_signature": true` in JSON input) to create an unsigned draft; an absent `signatures.json`, an unresolved account/sender identity or an absent match also creates an unsigned draft without contacting providers, Keychain or Mail.app.
+Plain drafts remain plain (no HTML alternative); markdown and HTML drafts sanitize each fragment independently and emit the signature inside the single final MailCLI-generated `<div class="mailcli-signature">` block, while plain representations separate the signature with the RFC 3676 `-- ` delimiter line ([RFC 3676 section 4.3](https://www.rfc-editor.org/rfc/rfc3676#section-4.3)).
+In both formats, a forwarded quote precedes the signature.
+Existing drafts keep their frozen signature snapshot across edits, previews, reloads, handoff, sends and later changes to `signatures.json`.
+To apply or remove a signature on an existing draft, run `mailcli drafts update --ref DRAFT_REF --expected-revision REV --apply-signature` or `--remove-signature`, which produces a new reviewed revision.
+`mailcli doctor` reports malformed or unsafe `signatures.json` files without printing signature contents.
 
 ### Editor
 

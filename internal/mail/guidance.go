@@ -651,6 +651,7 @@ func effectfulCommand(command string) bool {
 		"vault.unlock", "vault.lock", "vault.generate-service-key", "restore.begin",
 		"drafts.create", "drafts.edit", "drafts.handoff", "drafts.update", "drafts.adopt",
 		"drafts.send", "drafts.reconcile", "drafts.handoff-reconcile", "drafts.discard", "drafts.prune",
+		"signatures.set", "signatures.remove",
 		"messages.reply", "messages.forward", "messages.effect":
 		return true
 	default:

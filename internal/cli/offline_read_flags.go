@@ -20,7 +20,8 @@ func linuxMailboxMutation(id string) bool {
 
 func linuxLocalDraftCommand(id string) bool {
 	switch id {
-	case "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "drafts.discard", "drafts.prune":
+	case "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "drafts.discard", "drafts.prune",
+		"signatures.set", "signatures.show", "signatures.remove":
 		return true
 	}
 	return false

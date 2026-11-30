@@ -147,6 +147,9 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	if check := inspectLinuxSendClaims(ctx, paths); check.Name != "" {
 		checks = append(checks, check)
 	}
+	if check := inspectSignatureConfigCheck(ctx, mail.NewSignatureStore(paths.Config)); check.Name != "" {
+		checks = append(checks, check)
+	}
 	if !bound || binding.open == nil {
 		return append(checks, mail.Check{Name: "mirror", Status: "skip", Detail: "The local SQLite diagnostic adapter is unavailable."}), paths, profiles
 	}

@@ -31,7 +31,7 @@ func TestResponseDataFieldOrderPinned(t *testing.T) {
 		"mailbox", "page", "message", "message_state", "mailbox_effect", "state", "thread",
 		"raw_source", "attachments", "projection", "content_export",
 		"content_source", "content_complete", "missing_parts",
-		"saved_attachment", "draft", "draft_preview", "draft_handoff",
+		"saved_attachment", "draft", "draft_preview", "signature", "signatures", "draft_handoff",
 		"handoff_reconcile", "drafts", "prune", "saved_draft", "send_result",
 		"send_receipt", "send_setup", "partial_effects", "delete_result", "sync_result",
 		"sync_check", "restore_begin", "new_messages", "batch_result", "store_profile", "finalization",

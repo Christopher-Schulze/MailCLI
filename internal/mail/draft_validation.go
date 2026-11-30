@@ -95,7 +95,9 @@ func prepareDraftWithAttachmentsObserverContext(
 	if err := validateDraftAddresses(request.Input); err != nil {
 		return Draft{}, err
 	}
-	content, err := prepareDraftContentWithObserver(ctx, request.Input.BodyFormat, request.Input.Body, observer)
+	quote := cloneDraftQuoteSnapshot(request.Quote)
+	signature := cloneDraftSignatureSnapshot(request.signature)
+	content, err := prepareComposedDraftContentWithObserver(ctx, request.Input.BodyFormat, request.Input.Body, quote, signature, observer)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -132,6 +134,8 @@ func prepareDraftWithAttachmentsObserverContext(
 		BodySource: content.Source, BodyHTML: content.HTML, Attachments: attachments,
 		ContentDiagnostics: content.Diagnostics,
 		CreatedAt:          now, UpdatedAt: now,
+		quote:     quote,
+		signature: signature,
 	}, nil
 }
 

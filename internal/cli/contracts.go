@@ -250,7 +250,7 @@ var enrichmentDependencies = []commandDependency{
 
 var commandContracts = []commandContract{
 	{
-		ID: "capabilities", helpDescription: "Print the machine-readable command contract",
+		ID: "capabilities", helpDescription: "Print command contract",
 		effectClass: "read", confirmation: "none",
 		storeDependency: "none",
 		resultStates:    []string{"available"},
@@ -266,7 +266,7 @@ var commandContracts = []commandContract{
 		published:       true,
 	},
 	{
-		ID: "update", handler: runUpdateCommand, helpDescription: "Check GitHub and install the latest verified release",
+		ID: "update", handler: runUpdateCommand, helpDescription: "Check and install latest release",
 		effectClass: "local-write", confirmation: "none",
 		storeDependency: "none",
 		dependencies:    []commandDependency{{Kind: dependencyKindNetwork, Target: dependencyTargetGitHubRelease, Condition: dependencyConditionAlways}},
@@ -373,7 +373,7 @@ var commandContracts = []commandContract{
 		published:       true,
 	},
 	{
-		ID: "messages.list", handler: runMessagesList, helpDescription: "List, search, read, reply, forward, and organize messages",
+		ID: "messages.list", handler: runMessagesList, helpDescription: "List, search, read, reply, forward, organize",
 		limitRefs:   []string{"maximum_page_size"},
 		effectClass: "read", confirmation: "none",
 		storeDependency: "mail-store",
@@ -663,6 +663,34 @@ var commandContracts = []commandContract{
 		published:       true,
 	},
 	{
+		ID: "signatures.set", handler: runSignaturesSet, helpDescription: "Manage draft signatures",
+		limitRefs:       []string{"maximum_draft_body_bytes"},
+		emptyFamilyHelp: true,
+		effectClass:     "local-write", confirmation: "none",
+		storeDependency: "signature-config",
+		resultStates:    []string{"saved"},
+		mailService:     mailServiceNotRequired,
+		published:       true,
+		requiresSignal:  true,
+	},
+	{
+		ID: "signatures.show", handler: runSignaturesShow,
+		effectClass: "read", confirmation: "none",
+		storeDependency: "signature-config",
+		resultStates:    []string{"complete"},
+		mailService:     mailServiceNotRequired,
+		published:       true,
+	},
+	{
+		ID: "signatures.remove", handler: runSignaturesRemove,
+		effectClass: "local-write", confirmation: "none",
+		storeDependency: "signature-config",
+		resultStates:    []string{"removed"},
+		mailService:     mailServiceNotRequired,
+		published:       true,
+		requiresSignal:  true,
+	},
+	{
 		ID: "messages.reply", handler: runMessageReply,
 		limitRefs:   []string{"maximum_draft_input_bytes", "maximum_draft_subject_bytes", "maximum_draft_body_bytes", "maximum_draft_recipients", "maximum_draft_attachments", "maximum_draft_attachment_bytes"},
 		effectClass: "local-write", confirmation: "none",
@@ -734,7 +762,7 @@ var commandContracts = []commandContract{
 	},
 	{
 		ID: "sync", handler: runSync, helpDescription: "Sync Mail.app; --check observes IMAP",
-		linuxHelp:   "Synchronize local mail over IMAP; --check compares current coverage",
+		linuxHelp:   "Sync local mail over IMAP; --check compares",
 		limitRefs:   []string{"imap_connections_per_account", "maximum_imap_connections_per_account"},
 		effectClass: "mail-write", confirmation: "none",
 		storeDependency: "mail-store",
@@ -791,6 +819,8 @@ func init() {
 			commandContracts[index].familyHandler = runAttachments
 		case "drafts.create":
 			commandContracts[index].familyHandler = runDrafts
+		case "signatures.set":
+			commandContracts[index].familyHandler = runSignatures
 		case "send.setup":
 			commandContracts[index].familyHandler = runSendCommandFamily
 		case "restore.begin":

@@ -229,9 +229,7 @@ func makeDraftPreview(draft mail.Draft, view string) (draftPreview, error) {
 	switch view {
 	case "plain":
 	case "source":
-		if draft.BodyFormat != mail.DraftBodyPlain {
-			body = draft.BodySource
-		}
+		body = draft.EditableBodySource()
 	case "html":
 		body = draft.BodyHTML
 		if draft.BodyFormat == mail.DraftBodyPlain {
@@ -490,10 +488,7 @@ func splitEditorCommand(value string) ([]string, error) {
 }
 
 func draftInputFromStored(draft mail.Draft) mail.DraftInput {
-	body := draft.Body
-	if draft.BodyFormat != mail.DraftBodyPlain {
-		body = draft.BodySource
-	}
+	body := draft.EditableBodySource()
 	attachments := make([]string, 0, len(draft.Attachments))
 	for _, attachment := range draft.Attachments {
 		attachments = append(attachments, attachment.Path)

@@ -15,6 +15,7 @@ import (
 
 	"mailcli/internal/compose"
 	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
 	"mailcli/internal/transport"
 )
 
@@ -398,6 +399,20 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 		validateDarwinHandoffOutputFixtures(t, boundaryService, localDraft.Ref, validate)
 	}
 	validate(captureOutputFixture(t, boundaryService, "drafts", "discard", "--ref", localDraft.Ref, "--confirm"))
+	sigBase, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigAcctRef, err := mailref.EncodeAccount("11111111-1111-4111-8111-111111111111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigService := mail.NewServiceWithTransport(nil, filepath.Join(sigBase, "drafts"), mail.SendTransport{
+		Signatures: mail.NewSignatureStore(filepath.Join(sigBase, "config")),
+	})
+	validate(captureOutputFixture(t, sigService, "signatures", "set", "--account", sigAcctRef, "--from", "sender@example.com", "--format", "plain", "--body", "Best,\nSender"))
+	validate(captureOutputFixture(t, sigService, "signatures", "show", "--account", sigAcctRef))
+	validate(captureOutputFixture(t, sigService, "signatures", "remove", "--account", sigAcctRef, "--from", "sender@example.com"))
 	if !linuxMirrorAvailable {
 		credentials := newStubSetupCredentials()
 		previousCredentials, previousInput := sendSetupCredentials, sendSetupStdin

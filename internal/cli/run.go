@@ -103,6 +103,8 @@ type responseData struct {
 	SavedAttachment          *mail.SavedAttachment        `json:"saved_attachment,omitempty"`
 	Draft                    *mail.Draft                  `json:"draft,omitempty"`
 	DraftPreview             *draftPreview                `json:"draft_preview,omitempty"`
+	Signature                *mail.Signature              `json:"signature,omitempty"`
+	Signatures               *[]mail.Signature            `json:"signatures,omitempty"`
 	DraftHandoff             *draftHandoffResult          `json:"draft_handoff,omitempty"`
 	HandoffReconcile         *mail.HandoffReconcileResult `json:"handoff_reconcile,omitempty"`
 	Drafts                   *[]draftListEntry            `json:"drafts,omitempty"`
@@ -1166,6 +1168,9 @@ func runDoctor(ctx context.Context, service *mail.Service, args []string, stdout
 	} else {
 		report = service.Probe(operationCtx, flags["--live"])
 	}
+	if check := inspectSignatureConfigCheck(operationCtx, service.SignatureStore()); check.Name != "" {
+		report.Checks = append(report.Checks, check)
+	}
 	cancel()
 	return writeDoctorReport(report, timings, flags["--json"], stdout)
 }
@@ -1277,7 +1282,7 @@ func (platform platformContract) attemptedCommand(args []string) string {
 	command := strings.TrimLeft(args[0], "-")
 	if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
 		switch command {
-		case "accounts", "attachments", "batch", "drafts", "mailboxes", "messages", "send":
+		case "accounts", "attachments", "batch", "drafts", "mailboxes", "messages", "send", "signatures":
 			return command + "." + args[1]
 		case "vault":
 			if platform.isLinux() {

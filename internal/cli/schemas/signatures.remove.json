@@ -1,0 +1,39 @@
+{
+  "id": "signatures.remove@v1",
+  "version": 1,
+  "flags": [
+    {
+      "name": "--account",
+      "value_type": "ref",
+      "takes_value": true,
+      "value_required": true,
+      "required": true,
+      "description": "account reference"
+    },
+    {
+      "name": "--from",
+      "value_type": "email",
+      "takes_value": true,
+      "value_required": true,
+      "required": true,
+      "description": "sender address"
+    },
+    {
+      "name": "--json",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "emit JSON"
+    }
+  ],
+  "positional_arguments": [],
+  "constraints": [
+    {
+      "kind": "required",
+      "flags": [
+        "--account",
+        "--from"
+      ],
+      "description": "both --account and --from are required to remove one normalized signature entry"
+    }
+  ]
+}
