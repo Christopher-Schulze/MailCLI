@@ -148,11 +148,29 @@ if [[ "${MAILCLI_TEST_ALPINE_ROOTFS:-0}" == 1 ]]; then
   mkdir -m 0755 "${ROOTFS}"
   tar -xzf "${WORK}/${ROOT_NAME}" --no-same-owner -C "${ROOTFS}"
   cp -R "${PACKAGE}" "${ROOTFS}/${PACKAGE_NAME}"
+  cp scripts/release/verify-install-linux.sh "${ROOTFS}/verify-install-linux.sh"
+  mkdir -m 0755 "${ROOTFS}/assets"
+  cp "${WORK}/assets/SHA256SUMS" "${WORK}/assets/SHA256SUMS.sig" "${ARCHIVE}" "${ROOTFS}/assets/"
   cmp "${BIN}" "${ROOTFS}/${PACKAGE_NAME}/bin/mailcli"
   mkdir -m 0700 "${ROOTFS}/home/operator"
   mkdir -m 0777 "${ROOTFS}/home/shared"
   printf 'protected fixture\n' >"${ROOTFS}/home/shared/keep"
   HOST_USER="$(id -u):$(id -g)"
+  ALPINE_MISSING_SSL_STATUS=0
+  sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -c \
+    "HOME=/home/operator /bin/sh /verify-install-linux.sh --json /assets '${PACKAGE_NAME}.tar.gz'" \
+    >"${WORK}/alpine-verify-missing-ssl.json" || ALPINE_MISSING_SSL_STATUS=$?
+  [[ "${ALPINE_MISSING_SSL_STATUS}" == 1 ]]
+  jq -e --arg arch "${ARCH}" --arg version "${VERSION}" \
+    '.schema_version == 1 and .command == "install" and .ok == false and .data.arch == $arch and .data.release_version == $version and (.data | has("binary_path") | not) and .error.code == "install_failed" and (.error.message | contains("OpenSSL 3"))' \
+    "${WORK}/alpine-verify-missing-ssl.json"
+  ALPINE_BAD_ARGS_STATUS=0
+  sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -c \
+    'HOME=/home/operator /bin/sh /verify-install-linux.sh --json --unknown' \
+    >"${WORK}/alpine-verify-bad-args.json" || ALPINE_BAD_ARGS_STATUS=$?
+  [[ "${ALPINE_BAD_ARGS_STATUS}" == 2 ]]
+  jq -e '.schema_version == 1 and .command == "install" and .ok == false and (.data | length == 0) and .error.code == "invalid_arguments"' \
+    "${WORK}/alpine-verify-bad-args.json"
   sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -ec '
     test ! -d /proc/1 && test ! -d /run/systemd/system
     test ! -e /usr/bin/sqlite3 && test ! -e /usr/bin/go && test ! -e /bin/bash && test ! -e /usr/bin/openssl
@@ -239,14 +257,22 @@ if [[ "${MAILCLI_TEST_FAIL_INSTALL:-0}" == 1 ]]; then
   printf 'simulated build failure\n' >&2
   exit 1
 fi
-mkdir -p "${HOME}/.local/bin"
-dest="${HOME}/.local/bin/mailcli"
+if [[ "${1:-}" == --with-skill ]]; then
+  shift
+fi
+dest="${1:-${HOME}/.local/bin/mailcli}"
+mkdir -p "$(dirname "${dest}")"
 if [[ -e "${dest}" ]]; then
   printf 'occupied destination: %s\n' "${dest}" >&2
   exit 1
 fi
-printf '#!/bin/sh\necho mailcli-fixture\n' >"${dest}"
+if [[ -n "${MAILCLI_TEST_SOURCE_VERSION:-}" ]]; then
+  printf '#!/bin/sh\nif [ "${1:-}" = version ]; then echo "mailcli %s"; exit 0; fi\necho mailcli-fixture\n' "${MAILCLI_TEST_SOURCE_VERSION}" >"${dest}"
+else
+  printf '#!/bin/sh\necho mailcli-fixture\n' >"${dest}"
+fi
 chmod 0755 "${dest}"
+printf 'Installed %s\n' "${dest}"
 EOF
 git init --quiet --bare -b main "${VERIFIER_TEST}/fixture.git"
 BLOB_SHA="$(git --git-dir="${VERIFIER_TEST}/fixture.git" hash-object -w "${VERIFIER_TEST}/fixture-install-local.sh")"
@@ -417,6 +443,455 @@ for bad_case in latest-bad-manifest latest-bad-sig latest-bad-archive latest-dl-
   test ! -e "${git_log}"
   [[ -z "$(find "${home_dir}" -mindepth 1 -print -quit)" ]]
 done
+
+# TASK 827: Verify POSIX step UI (PTY, NO_COLOR, TERM=dumb, redirected, whole-second
+# sleep fallback, spinner reaping on failure/cancellation), --json envelope & exit
+# codes, verification-before-execution, legacy package compatibility, and BusyBox.
+VERIFIER_827="${WORK}/verifier-827"
+mkdir -m 0700 "${VERIFIER_827}" "${VERIFIER_827}/path-sleep" "${VERIFIER_827}/path-int-sleep" \
+  "${VERIFIER_827}/path-no-openssl" "${VERIFIER_827}/path-slow-curl"
+cp -a "${VERIFIER_TEST}/minpath/." "${VERIFIER_827}/path-sleep/"
+ln -sf "$(command -v sleep)" "${VERIFIER_827}/path-sleep/sleep"
+
+cp -a "${VERIFIER_TEST}/minpath/." "${VERIFIER_827}/path-int-sleep/"
+cat >"${VERIFIER_827}/path-int-sleep/sleep" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+  ''|*[!0-9]*) printf 'sleep: invalid time interval: %s\n' "${1:-}" >&2; exit 1 ;;
+esac
+exit 0
+EOF
+chmod 0755 "${VERIFIER_827}/path-int-sleep/sleep"
+
+cp -a "${VERIFIER_827}/path-sleep/." "${VERIFIER_827}/path-no-openssl/"
+rm -f "${VERIFIER_827}/path-no-openssl/openssl"
+
+cp -a "${VERIFIER_827}/path-sleep/." "${VERIFIER_827}/path-slow-curl/"
+cat >"${VERIFIER_827}/path-slow-curl/curl" <<'EOF'
+#!/bin/sh
+set -eu
+is_head=0
+url=''
+for arg in "$@"; do
+  case "$arg" in
+    --head) is_head=1 ;;
+    https://*) url="$arg" ;;
+  esac
+done
+if [ "${TEST_CURL_SLEEP:-0}" != 0 ]; then
+  sleep "${TEST_CURL_SLEEP}"
+fi
+if [ "$is_head" -eq 1 ]; then
+  printf '%s' "https://github.com/Christopher-Schulze/MailCLI/releases/tag/v${TEST_RELEASE_VERSION}"
+  exit 0
+fi
+asset="${url##*/}"
+[ -f "${TEST_ASSET_DIR}/${asset}" ] || exit 22
+cat "${TEST_ASSET_DIR}/${asset}"
+EOF
+chmod 0755 "${VERIFIER_827}/path-slow-curl/curl"
+
+# Redirected stdout produces plain step lines (no ANSI escapes or carriage returns).
+mkdir -m 0700 "${VERIFIER_827}/home-piped"
+env -i HOME="${VERIFIER_827}/home-piped" PATH="${VERIFIER_827}/path-sleep" TERM=xterm-256color \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+  >"${VERIFIER_827}/piped.out" 2>"${VERIFIER_827}/piped.err"
+cmp "${BIN}" "${VERIFIER_827}/home-piped/.local/bin/mailcli"
+grep -Fq "Verifying release manifest for v${VERSION} (${ARCH})..." "${VERIFIER_827}/piped.out"
+grep -Fq "Validating native executable for v${VERSION} (${ARCH})..." "${VERIFIER_827}/piped.out"
+grep -Fq "Installing mailcli ${VERSION} (${ARCH})..." "${VERIFIER_827}/piped.out"
+grep -Fq "Installed mailcli ${VERSION} (${ARCH}) at ${VERIFIER_827}/home-piped/.local/bin/mailcli." "${VERIFIER_827}/piped.out"
+python3 -c '
+import sys
+data = open(sys.argv[1], "rb").read()
+assert b"\x1b" not in data, f"unexpected ANSI escape in piped output: {data!r}"
+assert b"\r" not in data, f"unexpected CR in piped output: {data!r}"
+' "${VERIFIER_827}/piped.out"
+
+# PTY helper for animated/NO_COLOR/TERM=dumb/whole-second-sleep/failure/cancellation checks.
+cat >"${VERIFIER_827}/run-pty.py" <<'EOF'
+import errno, os, pty, select, signal, subprocess, sys, time
+
+mode = sys.argv[1]
+out_path = sys.argv[2]
+cmd = sys.argv[3:]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    cmd,
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    start_new_session=True,
+    close_fds=True,
+)
+os.close(slave)
+buf = bytearray()
+sent_sigint = False
+deadline = time.monotonic() + 30.0
+while True:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError as exc:
+            if exc.errno == errno.EIO:
+                chunk = b""
+            else:
+                raise
+        if chunk:
+            buf.extend(chunk)
+            if mode == "cancel" and not sent_sigint and ("⠋".encode("utf-8") in buf or b"Checking latest MailCLI release" in buf):
+                os.killpg(proc.pid, signal.SIGINT)
+                sent_sigint = True
+        else:
+            break
+    if proc.poll() is not None:
+        while True:
+            r2, _, _ = select.select([master], [], [], 0.05)
+            if not r2:
+                break
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+        break
+    if time.monotonic() > deadline:
+        os.killpg(proc.pid, signal.SIGKILL)
+        raise SystemExit("PTY test timed out")
+os.close(master)
+rc = proc.wait()
+# Verify no process remains alive in the installer's process group (spinner + sleep reaped).
+reaped = False
+for _ in range(40):
+    try:
+        os.killpg(proc.pid, 0)
+        time.sleep(0.02)
+    except ProcessLookupError:
+        reaped = True
+        break
+assert reaped, f"orphan process remained in installer process group {proc.pid}"
+with open(out_path, "wb") as f:
+    f.write(buf)
+sys.exit(rc)
+EOF
+
+# PTY colored animated output.
+PYTHON3_BIN="$(command -v python3)"
+mkdir -m 0700 "${VERIFIER_827}/home-pty-color"
+env -i HOME="${VERIFIER_827}/home-pty-color" PATH="${VERIFIER_827}/path-sleep" TERM=xterm-256color \
+  "${PYTHON3_BIN}" "${VERIFIER_827}/run-pty.py" normal "${VERIFIER_827}/pty-color.out" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" "${WORK}/assets" "${PACKAGE_NAME}.tar.gz"
+cmp "${BIN}" "${VERIFIER_827}/home-pty-color/.local/bin/mailcli"
+python3 -c '
+import sys
+text = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+assert "\x1b[32m✓\x1b[0m" in text, f"missing green checkmark: {text!r}"
+assert "Verified Ed25519 release manifest" in text, f"missing manifest step: {text!r}"
+assert "Validated mailcli" in text, f"missing validate step: {text!r}"
+assert "Installed mailcli" in text, f"missing install summary: {text!r}"
+' "${VERIFIER_827}/pty-color.out"
+
+# PTY with NO_COLOR=1 keeps checkmarks and omits ANSI colors.
+mkdir -m 0700 "${VERIFIER_827}/home-pty-nocolor"
+env -i HOME="${VERIFIER_827}/home-pty-nocolor" PATH="${VERIFIER_827}/path-sleep" TERM=xterm-256color NO_COLOR=1 \
+  "${PYTHON3_BIN}" "${VERIFIER_827}/run-pty.py" normal "${VERIFIER_827}/pty-nocolor.out" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" "${WORK}/assets" "${PACKAGE_NAME}.tar.gz"
+cmp "${BIN}" "${VERIFIER_827}/home-pty-nocolor/.local/bin/mailcli"
+python3 -c '
+import sys
+text = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+assert "✓" in text, f"missing checkmark: {text!r}"
+assert "\x1b[3" not in text, f"unexpected ANSI color with NO_COLOR=1: {text!r}"
+' "${VERIFIER_827}/pty-nocolor.out"
+
+# PTY with TERM=dumb degrades to plain step lines without ANSI escapes.
+mkdir -m 0700 "${VERIFIER_827}/home-pty-dumb"
+env -i HOME="${VERIFIER_827}/home-pty-dumb" PATH="${VERIFIER_827}/path-sleep" TERM=dumb \
+  "${PYTHON3_BIN}" "${VERIFIER_827}/run-pty.py" normal "${VERIFIER_827}/pty-dumb.out" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" "${WORK}/assets" "${PACKAGE_NAME}.tar.gz"
+cmp "${BIN}" "${VERIFIER_827}/home-pty-dumb/.local/bin/mailcli"
+python3 -c '
+import sys
+text = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+assert "Verifying release manifest" in text and "\x1b[" not in text, f"unexpected ANSI with TERM=dumb: {text!r}"
+' "${VERIFIER_827}/pty-dumb.out"
+
+# PTY with whole-second-only sleep stub degrades cleanly under set -eu without failing.
+mkdir -m 0700 "${VERIFIER_827}/home-pty-intsleep"
+env -i HOME="${VERIFIER_827}/home-pty-intsleep" PATH="${VERIFIER_827}/path-int-sleep" TERM=xterm-256color \
+  "${PYTHON3_BIN}" "${VERIFIER_827}/run-pty.py" normal "${VERIFIER_827}/pty-intsleep.out" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" "${WORK}/assets" "${PACKAGE_NAME}.tar.gz"
+cmp "${BIN}" "${VERIFIER_827}/home-pty-intsleep/.local/bin/mailcli"
+python3 -c '
+import sys
+text = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+assert "Verifying release manifest" in text and "\x1b[" not in text, f"unexpected ANSI with int-only sleep: {text!r}"
+assert "invalid time interval" not in text, f"sleep probe stderr leaked: {text!r}"
+' "${VERIFIER_827}/pty-intsleep.out"
+
+# PTY failure reaps spinner cleanly before printing failure mark and diagnostic.
+mkdir -m 0700 "${VERIFIER_827}/home-pty-fail"
+PTY_FAIL_STATUS=0
+env -i HOME="${VERIFIER_827}/home-pty-fail" PATH="${VERIFIER_827}/path-slow-curl" TERM=xterm-256color \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-bad-sig" TEST_CURL_SLEEP=0.25 \
+  "${PYTHON3_BIN}" "${VERIFIER_827}/run-pty.py" normal "${VERIFIER_827}/pty-fail.out" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest || PTY_FAIL_STATUS=$?
+[[ "${PTY_FAIL_STATUS}" == 1 ]]
+[[ -z "$(find "${VERIFIER_827}/home-pty-fail" -mindepth 1 -print -quit)" ]]
+python3 -c '
+import sys
+text = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+assert "✗" in text and "Invalid base64 release signature" in text, f"missing failure mark/diagnostic: {text!r}"
+assert text.index("✗") < text.index("Invalid base64 release signature"), f"diagnostic preceded failure mark: {text!r}"
+' "${VERIFIER_827}/pty-fail.out"
+
+# PTY SIGINT cancellation reaps spinner and leaves destination untouched.
+mkdir -m 0700 "${VERIFIER_827}/home-pty-cancel"
+PTY_CANCEL_STATUS=0
+env -i HOME="${VERIFIER_827}/home-pty-cancel" PATH="${VERIFIER_827}/path-slow-curl" TERM=xterm-256color \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-signed" TEST_CURL_SLEEP=5 \
+  "${PYTHON3_BIN}" "${VERIFIER_827}/run-pty.py" cancel "${VERIFIER_827}/pty-cancel.out" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest || PTY_CANCEL_STATUS=$?
+[[ "${PTY_CANCEL_STATUS}" -ne 0 ]]
+[[ -z "$(find "${VERIFIER_827}/home-pty-cancel" -mindepth 1 -print -quit)" ]]
+
+# JSON mode: package success (binary only, --with-skill, --skill-only).
+mkdir -m 0700 "${VERIFIER_827}/home-json-bin" "${VERIFIER_827}/home-json-skill" "${VERIFIER_827}/home-json-skillonly"
+env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+  >"${VERIFIER_827}/json-bin.out" 2>"${VERIFIER_827}/json-bin.err"
+test ! -s "${VERIFIER_827}/json-bin.err"
+jq -e --arg arch "${ARCH}" --arg version "${VERSION}" --arg bin "${VERIFIER_827}/home-json-bin/.local/bin/mailcli" \
+  '.schema_version == 1 and .command == "install" and .ok == true and .error == null and
+   .data.arch == $arch and .data.route == "package" and .data.release_version == $version and
+   .data.version == $version and .data.binary_path == $bin and
+   (.data | has("source_commit") | not) and (.data | has("skill_path") | not) and (.data | has("skill_status") | not)' \
+  "${VERIFIER_827}/json-bin.out"
+cmp "${BIN}" "${VERIFIER_827}/home-json-bin/.local/bin/mailcli"
+
+env -i HOME="${VERIFIER_827}/home-json-skill" XDG_STATE_HOME="${VERIFIER_827}/home-json-skill/.local/state" \
+  PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --with-skill \
+  >"${VERIFIER_827}/json-skill.out" 2>"${VERIFIER_827}/json-skill.err"
+test ! -s "${VERIFIER_827}/json-skill.err"
+jq -e --arg bin "${VERIFIER_827}/home-json-skill/.local/bin/mailcli" \
+  --arg skill "${VERIFIER_827}/home-json-skill/.agents/skills/mailcli" \
+  '.ok == true and .data.binary_path == $bin and .data.skill_path == $skill and .data.skill_status == "installed"' \
+  "${VERIFIER_827}/json-skill.out"
+
+env -i HOME="${VERIFIER_827}/home-json-skillonly" XDG_STATE_HOME="${VERIFIER_827}/home-json-skillonly/.local/state" \
+  PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --skill-only \
+  >"${VERIFIER_827}/json-skillonly.out" 2>"${VERIFIER_827}/json-skillonly.err"
+test ! -s "${VERIFIER_827}/json-skillonly.err"
+jq -e --arg skill "${VERIFIER_827}/home-json-skillonly/.agents/skills/mailcli" \
+  '.ok == true and (.data | has("binary_path") | not) and .data.skill_path == $skill and .data.skill_status == "installed"' \
+  "${VERIFIER_827}/json-skillonly.out"
+
+# JSON mode: quotes and backslashes in --prefix path (success + occupied destination failure).
+QUOTED_PREFIX="${VERIFIER_827}/dir \"q\"\\b"
+mkdir -m 0700 "${VERIFIER_827}/home-json-quoted"
+env -i HOME="${VERIFIER_827}/home-json-quoted" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --prefix "${QUOTED_PREFIX}" \
+  >"${VERIFIER_827}/json-quoted-ok.out" 2>"${VERIFIER_827}/json-quoted-ok.err"
+test ! -s "${VERIFIER_827}/json-quoted-ok.err"
+jq -e --arg bin "${QUOTED_PREFIX}/bin/mailcli" '.ok == true and .data.binary_path == $bin' "${VERIFIER_827}/json-quoted-ok.out"
+cmp "${BIN}" "${QUOTED_PREFIX}/bin/mailcli"
+
+OCCUPIED_STATUS=0
+env -i HOME="${VERIFIER_827}/home-json-quoted" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --prefix "${QUOTED_PREFIX}" \
+  >"${VERIFIER_827}/json-quoted-fail.out" 2>"${VERIFIER_827}/json-quoted-fail.err" || OCCUPIED_STATUS=$?
+[[ "${OCCUPIED_STATUS}" == 1 ]]
+test ! -s "${VERIFIER_827}/json-quoted-fail.err"
+jq -e --arg path "${QUOTED_PREFIX}/bin/mailcli" \
+  '.ok == false and .data.route == "package" and (.data | has("binary_path") | not) and .error.code == "install_failed" and (.error.message | contains($path))' \
+  "${VERIFIER_827}/json-quoted-fail.out"
+
+# JSON mode: source fallback with distinct native version (9.8.7) vs release_version.
+mkdir -m 0700 "${VERIFIER_827}/home-json-source"
+env -i HOME="${VERIFIER_827}/home-json-source" PATH="${VERIFIER_TEST}/p-all" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-missing" \
+  TEST_GIT_LOG="${VERIFIER_827}/git-json-source.log" MAILCLI_TEST_SOURCE_VERSION=9.8.7 \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest --json \
+  >"${VERIFIER_827}/json-source.out" 2>"${VERIFIER_827}/json-source.err"
+test ! -s "${VERIFIER_827}/json-source.err"
+jq -e --arg arch "${ARCH}" --arg rel "${VERSION}" --arg commit "${FIXTURE_COMMIT}" \
+  --arg bin "${VERIFIER_827}/home-json-source/.local/bin/mailcli" \
+  '.schema_version == 1 and .command == "install" and .ok == true and .error == null and
+   .data.arch == $arch and .data.route == "source" and .data.release_version == $rel and
+   .data.version == "9.8.7" and .data.source_commit == $commit and .data.binary_path == $bin' \
+  "${VERIFIER_827}/json-source.out"
+
+# JSON mode: invalid arguments (exit 2), early missing OpenSSL 3 (exit 1), missing source tools (exit 1), signature failure (exit 1).
+BAD_ARG_STATUS=0
+env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --json --unknown >"${VERIFIER_827}/json-badarg.out" 2>"${VERIFIER_827}/json-badarg.err" || BAD_ARG_STATUS=$?
+[[ "${BAD_ARG_STATUS}" == 2 ]]
+test ! -s "${VERIFIER_827}/json-badarg.err"
+jq -e '.schema_version == 1 and .command == "install" and .ok == false and (.data | length == 0) and .error.code == "invalid_arguments"' \
+  "${VERIFIER_827}/json-badarg.out"
+
+CONFLICT_ARG_STATUS=0
+env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --latest --json --with-skill --skill-only >"${VERIFIER_827}/json-conflict.out" 2>&1 || CONFLICT_ARG_STATUS=$?
+[[ "${CONFLICT_ARG_STATUS}" == 2 ]]
+jq -e '.ok == false and (.data | length == 0) and .error.code == "invalid_arguments"' "${VERIFIER_827}/json-conflict.out"
+
+NOSSL_STATUS=0
+env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-no-openssl" \
+  sh scripts/release/verify-install-linux.sh --latest --json >"${VERIFIER_827}/json-nossl.out" 2>"${VERIFIER_827}/json-nossl.err" || NOSSL_STATUS=$?
+[[ "${NOSSL_STATUS}" == 1 ]]
+test ! -s "${VERIFIER_827}/json-nossl.err"
+jq -e --arg arch "${ARCH}" \
+  '.ok == false and .data == {"arch": $arch} and .error.code == "install_failed" and (.error.message | contains("OpenSSL 3"))' \
+  "${VERIFIER_827}/json-nossl.out"
+
+MISSING_TOOLS_STATUS=0
+env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_TEST}/p-none" \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-missing" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest --json \
+  >"${VERIFIER_827}/json-missing-tools.out" 2>"${VERIFIER_827}/json-missing-tools.err" || MISSING_TOOLS_STATUS=$?
+[[ "${MISSING_TOOLS_STATUS}" == 1 ]]
+test ! -s "${VERIFIER_827}/json-missing-tools.err"
+jq -e --arg arch "${ARCH}" --arg rel "${VERSION}" \
+  '.ok == false and .data.arch == $arch and .data.route == "source" and .data.release_version == $rel and
+   (.data | has("source_commit") | not) and (.data | has("binary_path") | not) and
+   .error.code == "install_failed" and (.error.message | contains("git, bash, file, go"))' \
+  "${VERIFIER_827}/json-missing-tools.out"
+
+BAD_SIG_STATUS=0
+env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-sleep" \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-bad-sig" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest --json \
+  >"${VERIFIER_827}/json-badsig.out" 2>"${VERIFIER_827}/json-badsig.err" || BAD_SIG_STATUS=$?
+[[ "${BAD_SIG_STATUS}" == 1 ]]
+test ! -s "${VERIFIER_827}/json-badsig.err"
+jq -e --arg arch "${ARCH}" --arg rel "${VERSION}" \
+  '.ok == false and .data.arch == $arch and .data.release_version == $rel and (.data | has("binary_path") | not) and .error.code == "verification_failed"' \
+  "${VERIFIER_827}/json-badsig.out"
+
+# Verification-before-execution:
+# 1) Signed archive with a non-ELF executable script at bin/mailcli must NEVER execute it.
+mkdir -p "${VERIFIER_827}/bad-elf/${PACKAGE_NAME}/bin" "${VERIFIER_827}/home-bad-elf"
+chmod 0700 "${VERIFIER_827}/bad-elf" "${VERIFIER_827}/home-bad-elf"
+cp "${PACKAGE}/install.sh" "${VERIFIER_827}/bad-elf/${PACKAGE_NAME}/install.sh"
+cat >"${VERIFIER_827}/bad-elf/${PACKAGE_NAME}/bin/mailcli" <<EOF
+#!/bin/sh
+printf 'executed\n' >"${VERIFIER_827}/non-elf-executed"
+printf 'mailcli ${VERSION}\n'
+EOF
+chmod 0755 "${VERIFIER_827}/bad-elf/${PACKAGE_NAME}/bin/mailcli"
+tar -czf "${VERIFIER_827}/bad-elf/${PACKAGE_NAME}.tar.gz" -C "${VERIFIER_827}/bad-elf" "${PACKAGE_NAME}"
+(cd "${VERIFIER_827}/bad-elf" && sha256sum "${PACKAGE_NAME}.tar.gz" >SHA256SUMS)
+go run -mod=readonly ./cmd/mailcli-release-sign sign --expected-public "${PUBLIC_KEY}" \
+  --private "${WORK}/test-signing-key" --input "${VERIFIER_827}/bad-elf/SHA256SUMS" \
+  --output "${VERIFIER_827}/bad-elf/SHA256SUMS.sig"
+BAD_ELF_STATUS=0
+env -i HOME="${VERIFIER_827}/home-bad-elf" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json \
+  "${VERIFIER_827}/bad-elf" "${PACKAGE_NAME}.tar.gz" >"${VERIFIER_827}/json-badelf.out" 2>"${VERIFIER_827}/json-badelf.err" || BAD_ELF_STATUS=$?
+[[ "${BAD_ELF_STATUS}" == 1 ]]
+test ! -e "${VERIFIER_827}/non-elf-executed"
+[[ -z "$(find "${VERIFIER_827}/home-bad-elf" -mindepth 1 -print -quit)" ]]
+jq -e '.ok == false and .error.code == "verification_failed" and (.data | has("version") | not) and (.data | has("binary_path") | not)' \
+  "${VERIFIER_827}/json-badelf.out"
+
+# 2) Signed archive with a native ELF binary reporting the wrong version must NOT run install.sh or publish.
+mkdir -p "${VERIFIER_827}/wrong-ver/${PACKAGE_NAME}/bin" "${VERIFIER_827}/home-wrong-ver"
+chmod 0700 "${VERIFIER_827}/wrong-ver" "${VERIFIER_827}/home-wrong-ver"
+cat >"${VERIFIER_827}/wrong-ver/fake.c" <<'EOF'
+#include <stdio.h>
+int main(void) { puts("mailcli 0.0.1"); return 0; }
+EOF
+cc -O2 -no-pie -o "${VERIFIER_827}/wrong-ver/${PACKAGE_NAME}/bin/mailcli" "${VERIFIER_827}/wrong-ver/fake.c"
+cat >"${VERIFIER_827}/wrong-ver/${PACKAGE_NAME}/install.sh" <<EOF
+#!/bin/sh
+printf 'published\n' >"${VERIFIER_827}/wrong-ver-install-ran"
+exit 0
+EOF
+chmod 0755 "${VERIFIER_827}/wrong-ver/${PACKAGE_NAME}/install.sh"
+tar -czf "${VERIFIER_827}/wrong-ver/${PACKAGE_NAME}.tar.gz" -C "${VERIFIER_827}/wrong-ver" "${PACKAGE_NAME}"
+(cd "${VERIFIER_827}/wrong-ver" && sha256sum "${PACKAGE_NAME}.tar.gz" >SHA256SUMS)
+go run -mod=readonly ./cmd/mailcli-release-sign sign --expected-public "${PUBLIC_KEY}" \
+  --private "${WORK}/test-signing-key" --input "${VERIFIER_827}/wrong-ver/SHA256SUMS" \
+  --output "${VERIFIER_827}/wrong-ver/SHA256SUMS.sig"
+WRONG_VER_STATUS=0
+env -i HOME="${VERIFIER_827}/home-wrong-ver" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json \
+  "${VERIFIER_827}/wrong-ver" "${PACKAGE_NAME}.tar.gz" >"${VERIFIER_827}/json-wrongver.out" 2>"${VERIFIER_827}/json-wrongver.err" || WRONG_VER_STATUS=$?
+[[ "${WRONG_VER_STATUS}" == 1 ]]
+test ! -e "${VERIFIER_827}/wrong-ver-install-ran"
+[[ -z "$(find "${VERIFIER_827}/home-wrong-ver" -mindepth 1 -print -quit)" ]]
+jq -e '.ok == false and .error.code == "verification_failed" and (.error.message | contains("0.0.1")) and (.data | has("version") | not)' \
+  "${VERIFIER_827}/json-wrongver.out"
+
+# Previously signed legacy package compatibility (pre-827 install.sh interface).
+mkdir -p "${VERIFIER_827}/legacy-pkg/${PACKAGE_NAME}/bin" \
+  "${VERIFIER_827}/legacy-pkg/${PACKAGE_NAME}/skills/mailcli" "${VERIFIER_827}/home-legacy"
+chmod 0700 "${VERIFIER_827}/legacy-pkg" "${VERIFIER_827}/home-legacy"
+cp "${PACKAGE}/bin/mailcli" "${VERIFIER_827}/legacy-pkg/${PACKAGE_NAME}/bin/mailcli"
+cp -R "${PACKAGE}/skills/mailcli/." "${VERIFIER_827}/legacy-pkg/${PACKAGE_NAME}/skills/mailcli/"
+cat >"${VERIFIER_827}/legacy-pkg/${PACKAGE_NAME}/install.sh" <<'EOF'
+#!/bin/sh
+set -eu
+PKG="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+PREFIX="${HOME}/.local"
+WITH_SKILL=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --prefix) PREFIX="$2"; shift ;;
+    --with-skill) WITH_SKILL=1 ;;
+    *) exit 2 ;;
+  esac
+  shift
+done
+mkdir -p "${PREFIX}/bin"
+cp "${PKG}/bin/mailcli" "${PREFIX}/bin/mailcli"
+chmod 0755 "${PREFIX}/bin/mailcli"
+if [ "$WITH_SKILL" -eq 1 ]; then
+  mkdir -p "${HOME}/.agents/skills/mailcli"
+  cp -R "${PKG}/skills/mailcli/." "${HOME}/.agents/skills/mailcli/"
+  printf 'Installed %s\n' "${HOME}/.agents/skills/mailcli"
+fi
+printf 'Installed %s\n' "${PREFIX}/bin/mailcli"
+EOF
+chmod 0755 "${VERIFIER_827}/legacy-pkg/${PACKAGE_NAME}/install.sh"
+tar -czf "${VERIFIER_827}/legacy-pkg/${PACKAGE_NAME}.tar.gz" -C "${VERIFIER_827}/legacy-pkg" "${PACKAGE_NAME}"
+(cd "${VERIFIER_827}/legacy-pkg" && sha256sum "${PACKAGE_NAME}.tar.gz" >SHA256SUMS)
+go run -mod=readonly ./cmd/mailcli-release-sign sign --expected-public "${PUBLIC_KEY}" \
+  --private "${WORK}/test-signing-key" --input "${VERIFIER_827}/legacy-pkg/SHA256SUMS" \
+  --output "${VERIFIER_827}/legacy-pkg/SHA256SUMS.sig"
+env -i HOME="${VERIFIER_827}/home-legacy" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json \
+  "${VERIFIER_827}/legacy-pkg" "${PACKAGE_NAME}.tar.gz" --prefix "${VERIFIER_827}/home-legacy/custom" --with-skill \
+  >"${VERIFIER_827}/json-legacy.out" 2>"${VERIFIER_827}/json-legacy.err"
+test ! -s "${VERIFIER_827}/json-legacy.err"
+jq -e --arg bin "${VERIFIER_827}/home-legacy/custom/bin/mailcli" \
+  --arg skill "${VERIFIER_827}/home-legacy/.agents/skills/mailcli" \
+  '.ok == true and .data.binary_path == $bin and .data.skill_path == $skill and .data.skill_status == "installed"' \
+  "${VERIFIER_827}/json-legacy.out"
+cmp "${BIN}" "${VERIFIER_827}/home-legacy/custom/bin/mailcli"
+
+# BusyBox sh + BusyBox awk signed-package verification when busybox is available.
+if command -v busybox >/dev/null 2>&1; then
+  BUSYBOX_BIN="$(command -v busybox)"
+  mkdir -m 0700 "${VERIFIER_827}/path-busybox" "${VERIFIER_827}/home-busybox"
+  cp -a "${VERIFIER_827}/path-sleep/." "${VERIFIER_827}/path-busybox/"
+  ln -sf "${BUSYBOX_BIN}" "${VERIFIER_827}/path-busybox/sh"
+  ln -sf "${BUSYBOX_BIN}" "${VERIFIER_827}/path-busybox/awk"
+  env -i HOME="${VERIFIER_827}/home-busybox" PATH="${VERIFIER_827}/path-busybox" \
+    "${BUSYBOX_BIN}" sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json \
+    "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" >"${VERIFIER_827}/json-busybox.out" 2>"${VERIFIER_827}/json-busybox.err"
+  test ! -s "${VERIFIER_827}/json-busybox.err"
+  jq -e --arg bin "${VERIFIER_827}/home-busybox/.local/bin/mailcli" \
+    '.ok == true and .data.route == "package" and .data.binary_path == $bin' \
+    "${VERIFIER_827}/json-busybox.out"
+  cmp "${BIN}" "${VERIFIER_827}/home-busybox/.local/bin/mailcli"
+fi
 
 uname -smr
 sha256sum "${ARCHIVE}" "${BIN}"

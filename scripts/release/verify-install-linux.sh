@@ -4,34 +4,307 @@ set -eu
 umask 077
 export LC_ALL=C
 
-fail() {
-  printf '%s\n' "$1" >&2
-  exit 1
+JSON_MODE=0
+_skip=0
+for _arg in "$@"; do
+  if [ "$_skip" -eq 1 ]; then
+    _skip=0
+    continue
+  fi
+  case "$_arg" in
+    --public-key|--prefix) _skip=1 ;;
+    --json) JSON_MODE=1 ;;
+  esac
+done
+
+ANIMATED=0
+COLORED=0
+SPINNER_PID=''
+SPINNER_STOP=''
+CURRENT_STEP=''
+WORK=''
+EMITTED_JSON=0
+
+DATA_ARCH=''
+DATA_ROUTE=''
+DATA_RELEASE_VERSION=''
+DATA_VERSION=''
+DATA_SOURCE_COMMIT=''
+DATA_BINARY_PATH=''
+DATA_SKILL_PATH=''
+DATA_SKILL_STATUS=''
+
+init_ui() {
+  ANIMATED=0
+  COLORED=0
+  if [ "$JSON_MODE" -eq 0 ] && [ -t 1 ] && [ "${TERM:-}" != dumb ]; then
+    if sleep 0.01 >/dev/null 2>&1; then
+      ANIMATED=1
+      if [ -z "${NO_COLOR+x}" ]; then
+        COLORED=1
+      fi
+    fi
+  fi
 }
 
+stop_spinner() {
+  if [ -n "${SPINNER_PID:-}" ]; then
+    if [ -n "${SPINNER_STOP:-}" ]; then
+      : >"$SPINNER_STOP" 2>/dev/null || true
+    fi
+    kill "$SPINNER_PID" 2>/dev/null || true
+    wait "$SPINNER_PID" 2>/dev/null || true
+    SPINNER_PID=''
+  fi
+}
+
+cleanup_all() {
+  stop_spinner
+  [ -z "${WORK:-}" ] || rm -rf -- "$WORK"
+}
+trap cleanup_all 0
+trap 'step_fail; exit 130' INT
+trap 'step_fail; exit 143' TERM
+trap 'step_fail; exit 129' HUP
+
+step_begin() {
+  stop_spinner
+  CURRENT_STEP="$1"
+  if [ "$JSON_MODE" -eq 1 ]; then
+    return 0
+  fi
+  if [ "$ANIMATED" -eq 1 ] && [ -n "${WORK:-}" ]; then
+    SPINNER_STOP="$WORK/spinner.stop"
+    rm -f -- "$SPINNER_STOP"
+    if [ "$COLORED" -eq 1 ]; then
+      printf '\r  \033[36m⠋\033[0m %s...' "$CURRENT_STEP"
+    else
+      printf '\r  ⠋ %s...' "$CURRENT_STEP"
+    fi
+    (
+      _sp=''
+      trap '[ -z "$_sp" ] || kill "$_sp" 2>/dev/null || true; exit 0' HUP INT TERM
+      _i=1
+      while [ ! -f "$SPINNER_STOP" ]; do
+        sleep 0.08 >/dev/null 2>&1 &
+        _sp=$!
+        wait "$_sp" 2>/dev/null || exit 0
+        _sp=''
+        [ ! -f "$SPINNER_STOP" ] || exit 0
+        case "$_i" in
+          0) _f='⠋' ;; 1) _f='⠙' ;; 2) _f='⠹' ;; 3) _f='⠸' ;; 4) _f='⠼' ;;
+          5) _f='⠴' ;; 6) _f='⠦' ;; 7) _f='⠧' ;; 8) _f='⠇' ;; *) _f='⠏' ;;
+        esac
+        if [ "$COLORED" -eq 1 ]; then
+          printf '\r  \033[36m%s\033[0m %s...' "$_f" "$CURRENT_STEP"
+        else
+          printf '\r  %s %s...' "$_f" "$CURRENT_STEP"
+        fi
+        _i=$(( (_i + 1) % 10 ))
+      done
+    ) &
+    SPINNER_PID=$!
+  else
+    printf '%s...\n' "$CURRENT_STEP"
+  fi
+}
+
+step_done() {
+  _label="${1:-$CURRENT_STEP}"
+  stop_spinner
+  if [ "$JSON_MODE" -eq 0 ] && [ "$ANIMATED" -eq 1 ] && [ -n "$_label" ]; then
+    if [ "$COLORED" -eq 1 ]; then
+      printf '\r\033[2K  \033[32m✓\033[0m %s.\n' "$_label"
+    else
+      printf '\r\033[2K  ✓ %s.\n' "$_label"
+    fi
+  fi
+  CURRENT_STEP=''
+}
+
+step_fail() {
+  stop_spinner
+  if [ "$JSON_MODE" -eq 0 ] && [ "$ANIMATED" -eq 1 ] && [ -n "$CURRENT_STEP" ]; then
+    if [ "$COLORED" -eq 1 ]; then
+      printf '\r\033[2K  \033[31m✗\033[0m %s failed.\n' "$CURRENT_STEP"
+    else
+      printf '\r\033[2K  ✗ %s failed.\n' "$CURRENT_STEP"
+    fi
+  fi
+  CURRENT_STEP=''
+}
+
+emit_json() {
+  [ "$EMITTED_JSON" -eq 0 ] || return 0
+  EMITTED_JSON=1
+  MAILCLI_J_OK="$1" \
+  MAILCLI_J_ERR_CODE="${2:-}" \
+  MAILCLI_J_ERR_MSG="${3:-}" \
+  MAILCLI_J_ARCH="$DATA_ARCH" \
+  MAILCLI_J_ROUTE="$DATA_ROUTE" \
+  MAILCLI_J_REL_VER="$DATA_RELEASE_VERSION" \
+  MAILCLI_J_VER="$DATA_VERSION" \
+  MAILCLI_J_COMMIT="$DATA_SOURCE_COMMIT" \
+  MAILCLI_J_BIN="$DATA_BINARY_PATH" \
+  MAILCLI_J_SKILL="$DATA_SKILL_PATH" \
+  MAILCLI_J_SKILL_ST="$DATA_SKILL_STATUS" \
+  awk '
+    function esc(s,    out, i, n, c, idx, hex) {
+      out = ""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") out = out "\\\\"
+        else if (c == "\"") out = out "\\\""
+        else if (c == "\b") out = out "\\b"
+        else if (c == "\f") out = out "\\f"
+        else if (c == "\n") out = out "\\n"
+        else if (c == "\r") out = out "\\r"
+        else if (c == "\t") out = out "\\t"
+        else {
+          idx = index(ctrl, c)
+          if (idx > 0) {
+            hex = sprintf("\\u%04x", idx)
+            out = out hex
+          } else {
+            out = out c
+          }
+        }
+      }
+      return "\"" out "\""
+    }
+    function add_field(k, v) {
+      if (v == "") return
+      if (data_fields != "") data_fields = data_fields ","
+      data_fields = data_fields "\"" k "\":" esc(v)
+    }
+    BEGIN {
+      ctrl = ""
+      for (ci = 1; ci <= 31; ci++) ctrl = ctrl sprintf("%c", ci)
+      data_fields = ""
+      add_field("arch", ENVIRON["MAILCLI_J_ARCH"])
+      add_field("route", ENVIRON["MAILCLI_J_ROUTE"])
+      add_field("release_version", ENVIRON["MAILCLI_J_REL_VER"])
+      add_field("version", ENVIRON["MAILCLI_J_VER"])
+      add_field("source_commit", ENVIRON["MAILCLI_J_COMMIT"])
+      add_field("binary_path", ENVIRON["MAILCLI_J_BIN"])
+      add_field("skill_path", ENVIRON["MAILCLI_J_SKILL"])
+      add_field("skill_status", ENVIRON["MAILCLI_J_SKILL_ST"])
+      ok = ENVIRON["MAILCLI_J_OK"]
+      if (ok == "true") {
+        printf "{\"schema_version\":1,\"command\":\"install\",\"ok\":true,\"data\":{%s},\"error\":null}\n", data_fields
+      } else {
+        printf "{\"schema_version\":1,\"command\":\"install\",\"ok\":false,\"data\":{%s},\"error\":{\"code\":%s,\"message\":%s}}\n", \
+          data_fields, esc(ENVIRON["MAILCLI_J_ERR_CODE"]), esc(ENVIRON["MAILCLI_J_ERR_MSG"])
+      }
+    }
+  '
+}
+
+fail_with() {
+  _code="$1"
+  _exit_code="$2"
+  _msg="$3"
+  step_fail
+  if [ "$JSON_MODE" -eq 1 ]; then
+    emit_json false "$_code" "$_msg"
+    exit "$_exit_code"
+  fi
+  printf '%s\n' "$_msg" >&2
+  exit "$_exit_code"
+}
+
+fail_args() {
+  if [ "$JSON_MODE" -eq 1 ]; then
+    fail_with invalid_arguments 2 "$1"
+  fi
+  fail_with invalid_arguments 1 "$1"
+}
+
+fail_verify() {
+  fail_with verification_failed 1 "$1"
+}
+
+fail_install() {
+  fail_with install_failed 1 "$1"
+}
+
+init_ui
+
 PUBLIC_KEY='VjVSufeZlmmMshZYeMB9u1xKoMvRavstpFqByv8Vzqg='
-if [ "${1:-}" = --public-key ]; then
-  [ "$#" -ge 2 ] || fail 'An independently trusted base64 Ed25519 public key is required'
-  PUBLIC_KEY="$2"
-  shift 2
-fi
 LATEST=0
-if [ "${1:-}" = --latest ]; then
-  [ "$#" -eq 1 ] || fail 'Usage: sh verify-install-linux.sh [--public-key BASE64] --latest'
-  LATEST=1
-  shift
-else
-  [ "$#" -ge 2 ] || fail 'Usage: sh verify-install-linux.sh [--public-key BASE64] DOWNLOAD_DIRECTORY ARCHIVE_NAME [install.sh options]'
-  DOWNLOADS="$1"
-  ARCHIVE="$2"
-  shift 2
+DOWNLOADS=''
+ARCHIVE=''
+OPT_PREFIX=''
+OPT_PREFIX_SET=0
+OPT_WITH_SKILL=0
+OPT_SKILL_ONLY=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json)
+      JSON_MODE=1
+      shift
+      ;;
+    --public-key)
+      [ "$#" -ge 2 ] || fail_args 'An independently trusted base64 Ed25519 public key is required'
+      PUBLIC_KEY="$2"
+      shift 2
+      ;;
+    --latest)
+      [ -z "$DOWNLOADS" ] || fail_args 'Cannot combine --latest with offline download arguments'
+      LATEST=1
+      shift
+      ;;
+    --prefix)
+      [ "$#" -ge 2 ] || fail_args '--prefix requires an absolute path'
+      OPT_PREFIX="$2"
+      OPT_PREFIX_SET=1
+      shift 2
+      ;;
+    --with-skill)
+      OPT_WITH_SKILL=1
+      shift
+      ;;
+    --skill-only)
+      OPT_SKILL_ONLY=1
+      shift
+      ;;
+    -*)
+      fail_args "Unknown option: $1"
+      ;;
+    *)
+      if [ "$LATEST" -eq 1 ]; then
+        fail_args 'Usage: sh verify-install-linux.sh [--public-key BASE64] --latest [--json] [--prefix ABSOLUTE_PATH] [--with-skill|--skill-only]'
+      elif [ -z "$DOWNLOADS" ]; then
+        DOWNLOADS="$1"
+        shift
+      elif [ -z "$ARCHIVE" ]; then
+        ARCHIVE="$1"
+        shift
+      else
+        fail_args 'Usage: sh verify-install-linux.sh [--public-key BASE64] [--json] DOWNLOAD_DIRECTORY ARCHIVE_NAME [install.sh options]'
+      fi
+      ;;
+  esac
+done
+
+if [ "$LATEST" -eq 0 ] && { [ -z "$DOWNLOADS" ] || [ -z "$ARCHIVE" ]; }; then
+  fail_args 'Usage: sh verify-install-linux.sh [--public-key BASE64] DOWNLOAD_DIRECTORY ARCHIVE_NAME [install.sh options]'
 fi
-[ "$(uname -s)" = Linux ] || fail 'Run the native Linux installer on a Linux host'
+if [ "$OPT_WITH_SKILL" -eq 1 ] && [ "$OPT_SKILL_ONLY" -eq 1 ]; then
+  fail_args 'Cannot combine --with-skill and --skill-only'
+fi
+
+[ "$(uname -s)" = Linux ] || fail_install 'Run the native Linux installer on a Linux host'
 case "$(uname -m)" in
-  x86_64) ARCH=amd64 ;;
-  aarch64) ARCH=arm64 ;;
-  *) fail 'Supported Linux architectures are x86-64 and AArch64' ;;
+  x86_64) ARCH=amd64; ELF_MACHINE=62 ;;
+  aarch64) ARCH=arm64; ELF_MACHINE=183 ;;
+  *) fail_install 'Supported Linux architectures are x86-64 and AArch64' ;;
 esac
+DATA_ARCH="$ARCH"
+
+WORK="$(mktemp -d /tmp/mailcli-first-install.XXXXXXXX)" || fail_install 'Could not create private installer workspace'
 
 github_curl() {
   curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
@@ -39,29 +312,39 @@ github_curl() {
 }
 
 if [ "$LATEST" -eq 1 ]; then
+  command -v curl >/dev/null 2>&1 || fail_install 'curl is required to download MailCLI releases'
+  case "$(openssl version 2>/dev/null)" in
+    'OpenSSL 3.'*) ;;
+    *) fail_install 'OpenSSL 3 is required for local signature verification. Verify on a trusted workstation and transfer the verified package or executable.' ;;
+  esac
+  step_begin "Checking latest MailCLI release ($ARCH)"
   REPOSITORY=https://github.com/Christopher-Schulze/MailCLI
   TAG_PREFIX="$REPOSITORY/releases/tag/v"
-  PAGE="$(github_curl --head --max-time 30 --output /dev/null --write-out '%{url_effective}' -- "$REPOSITORY/releases/latest")" ||
-    fail 'Could not resolve the latest MailCLI release'
+  PAGE="$(github_curl --head --max-time 30 --output /dev/null --write-out '%{url_effective}' -- "$REPOSITORY/releases/latest" 2>"$WORK/step.err")" ||
+    fail_install 'Could not resolve the latest MailCLI release'
   VERSION="${PAGE#"$TAG_PREFIX"}"
-  [ "$PAGE" = "$TAG_PREFIX$VERSION" ] || fail 'Latest release did not resolve to a MailCLI tag'
+  [ "$PAGE" = "$TAG_PREFIX$VERSION" ] || fail_verify 'Latest release did not resolve to a MailCLI tag'
+  printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail_verify 'Latest release did not resolve to a valid MailCLI version'
   RELEASE_BASE="$REPOSITORY/releases/download/v$VERSION"
   ARCHIVE="mailcli_${VERSION}_linux_${ARCH}.tar.gz"
+  DATA_RELEASE_VERSION="$VERSION"
+  step_done "Resolved MailCLI v$VERSION ($ARCH)"
 fi
+
 ROOT="${ARCHIVE%.tar.gz}"
 VERSION="${ROOT#mailcli_}"
 VERSION="${VERSION%"_linux_$ARCH"}"
-case "$VERSION" in ''|*[!0-9.]*) fail 'Choose the exact archive for this Linux CPU' ;; esac
-[ "$ARCHIVE" = "mailcli_${VERSION}_linux_${ARCH}.tar.gz" ] || fail 'Choose the exact archive for this Linux CPU'
-printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Choose the exact archive for this Linux CPU'
-case "$(openssl version 2>/dev/null)" in
-  'OpenSSL 3.'*) ;;
-  *) fail 'OpenSSL 3 is required for local signature verification. Verify on a trusted workstation and transfer the verified package or executable.' ;;
-esac
+case "$VERSION" in ''|*[!0-9.]*) fail_verify 'Choose the exact archive for this Linux CPU' ;; esac
+[ "$ARCHIVE" = "mailcli_${VERSION}_linux_${ARCH}.tar.gz" ] || fail_verify 'Choose the exact archive for this Linux CPU'
+printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail_verify 'Choose the exact archive for this Linux CPU'
+DATA_RELEASE_VERSION="$VERSION"
 
-WORK="$(mktemp -d /tmp/mailcli-first-install.XXXXXXXX)"
-trap 'rm -rf -- "$WORK"' 0
-trap 'exit 1' HUP INT TERM
+if [ "$LATEST" -eq 0 ]; then
+  case "$(openssl version 2>/dev/null)" in
+    'OpenSSL 3.'*) ;;
+    *) fail_install 'OpenSSL 3 is required for local signature verification. Verify on a trusted workstation and transfer the verified package or executable.' ;;
+  esac
+fi
 
 if [ "$LATEST" -eq 1 ]; then
   mkfifo "$WORK/download"
@@ -69,31 +352,32 @@ fi
 
 stage_bounded() {
   if [ "$LATEST" -eq 1 ]; then
-    github_curl --max-time "$3" --max-filesize "$2" -- "$RELEASE_BASE/$1" >"$WORK/download" &
+    github_curl --max-time "$3" --max-filesize "$2" -- "$RELEASE_BASE/$1" 2>"$WORK/curl.err" >"$WORK/download" &
     downloader=$!
     head -c "$(($2 + 1))" "$WORK/download" >"$WORK/$1"
-    wait "$downloader" || fail "Download failed or exceeded its bounds: $1"
+    wait "$downloader" || fail_verify "Download failed or exceeded its bounds: $1"
   else
     source="$DOWNLOADS/$1"
-    [ -f "$source" ] && [ ! -L "$source" ] || fail "Missing regular release file: $1"
+    [ -f "$source" ] && [ ! -L "$source" ] || fail_verify "Missing regular release file: $1"
     head -c "$(($2 + 1))" -- "$source" >"$WORK/$1"
   fi
   size="$(wc -c <"$WORK/$1")"
-  [ "$size" -gt 0 ] && [ "$size" -le "$2" ] || fail "Release file exceeds its bounds: $1"
+  [ "$size" -gt 0 ] && [ "$size" -le "$2" ] || fail_verify "Release file exceeds its bounds: $1"
 }
 
+step_begin "Verifying release manifest for v$VERSION ($ARCH)"
 stage_bounded SHA256SUMS 1048576 30
 stage_bounded SHA256SUMS.sig 1024 30
-printf '%s' "$PUBLIC_KEY" | base64 -d >"$WORK/key.raw"
-[ "$(wc -c <"$WORK/key.raw")" -eq 32 ] || fail 'Invalid Ed25519 public key'
+printf '%s' "$PUBLIC_KEY" | base64 -d >"$WORK/key.raw" 2>/dev/null || fail_verify 'Invalid Ed25519 public key'
+[ "$(wc -c <"$WORK/key.raw")" -eq 32 ] || fail_verify 'Invalid Ed25519 public key'
 # RFC 8410 SubjectPublicKeyInfo prefix for the 32-byte Ed25519 key.
 printf '\060\052\060\005\006\003\053\145\160\003\041\000' >"$WORK/key.der"
 cat "$WORK/key.raw" >>"$WORK/key.der"
-base64 -d "$WORK/SHA256SUMS.sig" >"$WORK/signature" || fail 'Invalid base64 release signature'
-[ "$(wc -c <"$WORK/signature")" -eq 64 ] || fail 'Invalid Ed25519 release signature'
+base64 -d "$WORK/SHA256SUMS.sig" >"$WORK/signature" 2>/dev/null || fail_verify 'Invalid base64 release signature'
+[ "$(wc -c <"$WORK/signature")" -eq 64 ] || fail_verify 'Invalid Ed25519 release signature'
 openssl pkeyutl -verify -pubin -inkey "$WORK/key.der" -keyform DER -rawin \
-  -in "$WORK/SHA256SUMS" -sigfile "$WORK/signature" >/dev/null ||
-  fail 'SHA256SUMS signature does not match the trusted Ed25519 key'
+  -in "$WORK/SHA256SUMS" -sigfile "$WORK/signature" >/dev/null 2>&1 ||
+  fail_verify 'SHA256SUMS signature does not match the trusted Ed25519 key'
 
 DIGEST="$(awk -v selected="$ARCHIVE" -v prefix="mailcli_${VERSION}_" '
   NF != 2 || length($1) != 64 || $1 ~ /[^[:xdigit:]]/ { invalid=1; exit }
@@ -106,7 +390,9 @@ DIGEST="$(awk -v selected="$ARCHIVE" -v prefix="mailcli_${VERSION}_" '
     if (asset == selected) digest=tolower($1)
   }
   END { if (invalid || count == 0) exit 1; print digest }
-' "$WORK/SHA256SUMS")" || fail 'Invalid signed manifest'
+' "$WORK/SHA256SUMS")" || fail_verify 'Invalid signed manifest'
+step_done "Verified Ed25519 release manifest for v$VERSION"
+
 executable_available() {
   case "$1" in
     */*) [ -f "$1" ] && [ -x "$1" ] ;;
@@ -223,48 +509,182 @@ preflight_source_build() {
     fi
   fi
   if [ -n "$missing" ]; then
-    fail "Release v$VERSION has no signed Linux $ARCH archive, and the GitHub main source fallback cannot start before cloning; missing or unavailable: $missing"
+    fail_install "Release v$VERSION has no signed Linux $ARCH archive, and the GitHub main source fallback cannot start before cloning; missing or unavailable: $missing"
+  fi
+}
+
+parse_install_paths() {
+  _out_file="$1"
+  _want_bin="$2"
+  _want_skill="$3"
+  _line1=''
+  _line2=''
+  while IFS= read -r _line; do
+    case "$_line" in
+      'Installed '*)
+        _p="${_line#'Installed '}"
+        if [ -z "$_line1" ]; then
+          _line1="$_p"
+        elif [ -z "$_line2" ]; then
+          _line2="$_p"
+        fi
+        ;;
+    esac
+  done <"$_out_file"
+  if [ "$_want_skill" -eq 1 ] && [ "$_want_bin" -eq 1 ]; then
+    DATA_SKILL_PATH="$_line1"
+    DATA_BINARY_PATH="$_line2"
+    [ -z "$DATA_SKILL_PATH" ] || DATA_SKILL_STATUS=installed
+  elif [ "$_want_skill" -eq 1 ]; then
+    DATA_SKILL_PATH="$_line1"
+    [ -z "$DATA_SKILL_PATH" ] || DATA_SKILL_STATUS=installed
+  elif [ "$_want_bin" -eq 1 ]; then
+    DATA_BINARY_PATH="$_line1"
+  fi
+}
+
+emit_human_summary() {
+  _summary="Installed mailcli"
+  [ -z "$DATA_VERSION" ] || _summary="$_summary $DATA_VERSION"
+  _summary="$_summary ($ARCH)"
+  if [ -n "$DATA_BINARY_PATH" ]; then
+    _summary="$_summary at $DATA_BINARY_PATH"
+  elif [ -n "$DATA_SKILL_PATH" ]; then
+    _summary="Installed MailCLI Linux Skill at $DATA_SKILL_PATH"
+  fi
+  if [ "$ANIMATED" -eq 1 ]; then
+    if [ "$COLORED" -eq 1 ]; then
+      printf '\n  \033[32m✓\033[0m %s\n' "$_summary"
+    else
+      printf '\n  ✓ %s\n' "$_summary"
+    fi
+    if [ -n "$DATA_BINARY_PATH" ] && [ -n "$DATA_SKILL_PATH" ]; then
+      printf '    Skill: %s\n' "$DATA_SKILL_PATH"
+    fi
+    if [ -n "$DATA_BINARY_PATH" ]; then
+      case ":${PATH}:" in
+        *":${DATA_BINARY_PATH%/*}:"*) ;;
+        *) printf '    Add %s to PATH or run %s directly.\n' "${DATA_BINARY_PATH%/*}" "$DATA_BINARY_PATH" ;;
+      esac
+    fi
+    printf '\n'
+  else
+    printf '%s.\n' "$_summary"
+    if [ -n "$DATA_BINARY_PATH" ] && [ -n "$DATA_SKILL_PATH" ]; then
+      printf 'Installed %s\n' "$DATA_SKILL_PATH"
+    fi
+    if [ -n "$DATA_BINARY_PATH" ]; then
+      case ":${PATH}:" in
+        *":${DATA_BINARY_PATH%/*}:"*) ;;
+        *) printf 'Run %s or add %s to PATH\n' "$DATA_BINARY_PATH" "${DATA_BINARY_PATH%/*}" ;;
+      esac
+    fi
+  fi
+}
+
+first_diagnostic_line() {
+  if [ -s "$1" ]; then
+    awk 'NF { line=$0 } END { print line }' "$1"
   fi
 }
 
 if [ -z "$DIGEST" ]; then
-  [ "$LATEST" -eq 1 ] || fail 'The signed manifest does not list the native archive'
+  [ "$LATEST" -eq 1 ] || fail_verify 'The signed manifest does not list the native archive'
+  [ "$OPT_SKILL_ONLY" -eq 0 ] || fail_args '--skill-only is only supported for verified release packages'
+  DATA_ROUTE=source
+  step_begin "Checking source build prerequisites ($ARCH)"
   preflight_source_build
-  printf 'Release v%s has no signed Linux %s archive in its Ed25519-verified manifest.\n' "$VERSION" "$ARCH" >&2
-  printf 'Building MailCLI from GitHub main over GitHub HTTPS (the v%s release signature verifies the manifest only, not the source checkout or build output).\n' "$VERSION" >&2
-  git clone --quiet --depth 1 --branch main --single-branch --no-tags -- "$REPOSITORY.git" "$WORK/source" ||
-    fail 'Could not clone the MailCLI main branch over GitHub HTTPS'
+  step_done "Verified source build prerequisites ($ARCH)"
+  if [ "$JSON_MODE" -eq 0 ]; then
+    printf 'Release v%s has no signed Linux %s archive in its Ed25519-verified manifest.\n' "$VERSION" "$ARCH" >&2
+    printf 'Building MailCLI from GitHub main over GitHub HTTPS (the v%s release signature verifies the manifest only, not the source checkout or build output).\n' "$VERSION" >&2
+  fi
+  step_begin 'Cloning MailCLI main branch over GitHub HTTPS'
+  git clone --quiet --depth 1 --branch main --single-branch --no-tags -- "$REPOSITORY.git" "$WORK/source" >/dev/null 2>"$WORK/clone.err" ||
+    fail_install 'Could not clone the MailCLI main branch over GitHub HTTPS'
   SOURCE_COMMIT="$(git -C "$WORK/source" rev-parse --verify HEAD 2>/dev/null)" ||
-    fail 'Could not resolve the exact source commit of the cloned checkout'
+    fail_install 'Could not resolve the exact source commit of the cloned checkout'
   case "$SOURCE_COMMIT" in
-    ''|*[!0-9a-f]*) fail 'Cloned checkout returned an invalid source commit identifier' ;;
+    ''|*[!0-9a-f]*) fail_install 'Cloned checkout returned an invalid source commit identifier' ;;
   esac
   [ "${#SOURCE_COMMIT}" -eq 40 ] || [ "${#SOURCE_COMMIT}" -eq 64 ] ||
-    fail 'Cloned checkout returned an unexpected source commit length'
+    fail_install 'Cloned checkout returned an unexpected source commit length'
   git -C "$WORK/source" diff --quiet HEAD -- ||
-    fail 'Cloned checkout tracked files do not match HEAD'
+    fail_install 'Cloned checkout tracked files do not match HEAD'
   [ -z "$(git -C "$WORK/source" status --porcelain --untracked-files=no 2>/dev/null)" ] ||
-    fail 'Cloned checkout tracked files are not clean at HEAD'
-  printf 'Building source commit %s (main branch; release tag v%s has no signed Linux %s archive).\n' \
-    "$SOURCE_COMMIT" "$VERSION" "$ARCH" >&2
-  MAILCLI_BUILD_OUTPUT="$WORK/source-mailcli" bash "$WORK/source/scripts/build/install-local.sh"
+    fail_install 'Cloned checkout tracked files are not clean at HEAD'
+  DATA_SOURCE_COMMIT="$SOURCE_COMMIT"
+  step_done "Checked out source commit $SOURCE_COMMIT"
+  if [ "$JSON_MODE" -eq 0 ]; then
+    printf 'Building source commit %s (main branch; release tag v%s has no signed Linux %s archive).\n' \
+      "$SOURCE_COMMIT" "$VERSION" "$ARCH" >&2
+  fi
+  step_begin "Building and installing from source commit $SOURCE_COMMIT"
+  set --
+  [ "$OPT_WITH_SKILL" -eq 0 ] || set -- "$@" --with-skill
+  if [ "$OPT_PREFIX_SET" -eq 1 ]; then
+    set -- "$@" "$OPT_PREFIX/bin/mailcli"
+  elif [ -n "${MAILCLI_BINARY_DESTINATION:-}" ]; then
+    set -- "$@" "$MAILCLI_BINARY_DESTINATION"
+  fi
+  if ! bash "$WORK/source/scripts/build/install-local.sh" "$@" >"$WORK/source.out" 2>"$WORK/source.err"; then
+    _detail="$(first_diagnostic_line "$WORK/source.err")"
+    fail_install "${_detail:-Source build or installation failed}"
+  fi
+  parse_install_paths "$WORK/source.out" 1 "$OPT_WITH_SKILL"
+  if [ -z "$DATA_BINARY_PATH" ]; then
+    if [ "$OPT_PREFIX_SET" -eq 1 ]; then
+      _fallback_bin="$OPT_PREFIX/bin/mailcli"
+    elif [ -n "${MAILCLI_BINARY_DESTINATION:-}" ]; then
+      _fallback_bin="$MAILCLI_BINARY_DESTINATION"
+    else
+      _fallback_bin="$HOME/.local/bin/mailcli"
+    fi
+    if [ -x "$_fallback_bin" ]; then
+      DATA_BINARY_PATH="$_fallback_bin"
+    else
+      fail_install 'Source installer completed without placing a mailcli executable'
+    fi
+  fi
+  if [ -x "$DATA_BINARY_PATH" ]; then
+    _ver_out="$(MAILCLI_OUTPUT=human "$DATA_BINARY_PATH" version 2>/dev/null || true)"
+    case "$_ver_out" in
+      'mailcli '*)
+        _ver_num="${_ver_out#'mailcli '}"
+        if printf '%s\n' "$_ver_num" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+          DATA_VERSION="$_ver_num"
+        fi
+        ;;
+    esac
+  fi
+  step_done "Built and installed source commit $SOURCE_COMMIT"
+  if [ "$JSON_MODE" -eq 1 ]; then
+    emit_json true
+    exit 0
+  fi
   printf 'Installed MailCLI from source commit %s (main branch via GitHub HTTPS; not authenticated by the v%s release signature).\n' \
     "$SOURCE_COMMIT" "$VERSION" >&2
+  emit_human_summary
   exit 0
 fi
+
+DATA_ROUTE=package
+step_begin "Downloading and verifying mailcli v$VERSION ($ARCH)"
 stage_bounded "$ARCHIVE" 67108864 120
 printf '%s  %s\n' "$DIGEST" "$ARCHIVE" >"$WORK/archive.sha256"
-(cd "$WORK" && sha256sum -c archive.sha256) || fail 'Archive checksum mismatch'
+(cd "$WORK" && sha256sum -c archive.sha256 >/dev/null 2>&1) || fail_verify 'Archive checksum mismatch'
+step_done "Verified archive checksum for v$VERSION ($ARCH)"
 
+step_begin "Inspecting and extracting release package"
 # Use a private pipe so that a decompression failure cannot be masked by head.
 mkfifo "$WORK/compressed"
-gzip -dc "$WORK/$ARCHIVE" >"$WORK/compressed" &
+gzip -dc "$WORK/$ARCHIVE" 2>"$WORK/gzip.err" >"$WORK/compressed" &
 decoder=$!
 head -c 201326593 "$WORK/compressed" >"$WORK/package.tar"
-wait "$decoder" || fail 'Invalid or oversized release archive'
-[ "$(wc -c <"$WORK/package.tar")" -le 201326592 ] || fail 'Release archive exceeds the extraction limit'
-tar -tf "$WORK/package.tar" >"$WORK/members"
-tar -tvf "$WORK/package.tar" >"$WORK/types"
+wait "$decoder" || fail_verify 'Invalid or oversized release archive'
+[ "$(wc -c <"$WORK/package.tar")" -le 201326592 ] || fail_verify 'Release archive exceeds the extraction limit'
+tar -tf "$WORK/package.tar" >"$WORK/members" 2>"$WORK/tar.err" || fail_verify 'Could not list release archive members'
+tar -tvf "$WORK/package.tar" >"$WORK/types" 2>"$WORK/tar.err" || fail_verify 'Could not inspect release archive entries'
 awk -v root="$ROOT" '
   {
     name=$0
@@ -273,10 +693,54 @@ awk -v root="$ROOT" '
         (name != root && index(name, root "/") != 1) || seen[name]++ || ++count > 256) exit 1
   }
   END { if (!seen[root "/install.sh"] || !seen[root "/bin/mailcli"]) exit 1 }
-' "$WORK/members" || fail 'The archive contains missing, duplicate or unsafe package paths'
+' "$WORK/members" || fail_verify 'The archive contains missing, duplicate or unsafe package paths'
 awk '
   $1 !~ /^[-d][rwxstST-]{9}$/ { exit 1 }
-' "$WORK/types" || fail 'The archive contains unsupported entries'
+' "$WORK/types" || fail_verify 'The archive contains unsupported entries'
 mkdir "$WORK/package"
-tar -xf "$WORK/package.tar" -C "$WORK/package"
-sh "$WORK/package/$ROOT/install.sh" "$@"
+tar -xf "$WORK/package.tar" -C "$WORK/package" 2>"$WORK/tar.err" || fail_verify 'Could not extract verified release archive'
+step_done "Extracted verified release package"
+
+step_begin "Validating native executable for v$VERSION ($ARCH)"
+CANDIDATE="$WORK/package/$ROOT/bin/mailcli"
+if [ ! -f "$CANDIDATE" ] || [ -L "$CANDIDATE" ] ||
+  [ "$(od -An -tu1 -N20 "$CANDIDATE" | awk '{for (i=1; i<=NF; i++) b[++n]=$i} END {print b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[17],b[18],b[19],b[20]}')" != "127 69 76 70 2 1 1 2 0 $ELF_MACHINE 0" ]; then
+  fail_verify "The verified package must contain a native MailCLI $VERSION executable for $ARCH"
+fi
+CANDIDATE_VERSION="$(MAILCLI_OUTPUT=human "$CANDIDATE" version 2>/dev/null)" ||
+  fail_verify "The verified package executable failed its version probe for $VERSION ($ARCH)"
+[ "$CANDIDATE_VERSION" = "mailcli $VERSION" ] ||
+  fail_verify "The verified package reported unexpected version (${CANDIDATE_VERSION:-empty}); expected mailcli $VERSION"
+DATA_VERSION="$VERSION"
+step_done "Validated mailcli $VERSION ($ARCH)"
+
+step_begin "Installing mailcli $VERSION ($ARCH)"
+set --
+[ "$OPT_PREFIX_SET" -eq 0 ] || set -- "$@" --prefix "$OPT_PREFIX"
+[ "$OPT_WITH_SKILL" -eq 0 ] || set -- "$@" --with-skill
+[ "$OPT_SKILL_ONLY" -eq 0 ] || set -- "$@" --skill-only
+if ! sh "$WORK/package/$ROOT/install.sh" "$@" >"$WORK/install.out" 2>"$WORK/install.err"; then
+  _detail="$(first_diagnostic_line "$WORK/install.err")"
+  fail_install "${_detail:-Installation failed}"
+fi
+_want_bin=1
+[ "$OPT_SKILL_ONLY" -eq 0 ] || _want_bin=0
+_want_skill=0
+if [ "$OPT_WITH_SKILL" -eq 1 ] || [ "$OPT_SKILL_ONLY" -eq 1 ]; then
+  _want_skill=1
+fi
+parse_install_paths "$WORK/install.out" "$_want_bin" "$_want_skill"
+if [ "$_want_bin" -eq 1 ] && [ -z "$DATA_BINARY_PATH" ]; then
+  fail_install 'Package installer completed without reporting an installed binary path'
+fi
+if [ "$_want_skill" -eq 1 ] && [ -z "$DATA_SKILL_PATH" ]; then
+  fail_install 'Package installer completed without reporting an installed skill path'
+fi
+step_done "Installed mailcli $VERSION ($ARCH)"
+
+if [ "$JSON_MODE" -eq 1 ]; then
+  emit_json true
+  exit 0
+fi
+emit_human_summary
+exit 0
