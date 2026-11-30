@@ -354,8 +354,10 @@ func TestLinuxMirrorCollectionCannotAttachAnUnlinkedOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := mirrorFixtureKey(mailbox, 3)
-	if err := publisher.attachPublishedMirrorSource(ctx, key, mailbox.Revision, published, length, 0); !errors.Is(err, ErrLinuxMirrorStale) {
-		t.Fatalf("publisher attached an object removed before its transaction: %v", err)
+	for _, reuseOnly := range []bool{false, true} {
+		if err := publisher.attachPublishedMirrorSource(ctx, key, mailbox.Revision, published, length, 0, reuseOnly); !errors.Is(err, ErrLinuxMirrorStale) {
+			t.Fatalf("publisher attached an object removed before its transaction (reuse only %t): %v", reuseOnly, err)
+		}
 	}
 	assertMirrorCollectionBytes(t, publisher, int64(len(mirrorPreviousSource)))
 	if _, err := publisher.RawSource(ctx, key); !errors.Is(err, ErrLinuxMirrorSourceMissing) {
@@ -718,6 +720,97 @@ func TestLinuxMirrorKeepsRawAndCoverageOnRejectedPublication(t *testing.T) {
 	}
 	if contents, err := os.ReadFile(path); err != nil || string(contents) != string(tampered) {
 		t.Fatalf("collision rewrote the retained object: %v", err)
+	}
+}
+
+func TestLinuxMirrorReusesVerifiedSourceAtAccountQuota(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenLinuxMirror(ctx, statepaths.Paths{Data: filepath.Join(t.TempDir(), "data")}, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	inbox := mirrorFixtureMailbox(t, store, mirrorFixtureAccountA, "INBOX", 41)
+	archive := mirrorFixtureMailbox(t, store, mirrorFixtureAccountA, "Archive", 51)
+	other := mirrorFixtureMailbox(t, store, mirrorFixtureAccountB, "Archive", 61)
+	for _, mailbox := range []LinuxMirrorMailbox{inbox, archive, other} {
+		if err := store.CommitInventory(ctx, mailbox, []LinuxMirrorHeader{{UID: 1}, {UID: 2}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	length := int64(len(mirrorFixtureSource))
+	digest, err := store.CommitSource(ctx, mirrorFixtureKey(inbox, 1), inbox.Revision, strings.NewReader(mirrorFixtureSource), length, length)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.directory, "objects", inbox.AccountID, digest[:2], digest)
+	original, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, payload string
+		mailbox       LinuxMirrorMailbox
+		length, quota int64
+		unread        bool
+		want          error
+	}{
+		{"different length", mirrorFixtureSource + "x", archive, length + 1, length, true, ErrLinuxMirrorSourceQuota},
+		{"different bytes", "x" + mirrorFixtureSource[1:], archive, length, length, false, ErrLinuxMirrorSourceQuota},
+		{"short stream", mirrorFixtureSource[:length-1], archive, length, length, false, privatefile.ErrBlobLength},
+		{"long stream", mirrorFixtureSource + "x", archive, length, length, false, privatefile.ErrBlobLength},
+		{"different account", mirrorFixtureSource, other, length, length - 1, true, ErrLinuxMirrorSourceQuota},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			key := mirrorFixtureKey(test.mailbox, 1)
+			source := strings.NewReader(test.payload)
+			if _, err := store.CommitSource(t.Context(), key, test.mailbox.Revision, source, test.length, test.quota); !errors.Is(err, test.want) {
+				t.Fatalf("source result: %v, want %v", err, test.want)
+			}
+			if test.unread && source.Len() != len(test.payload) {
+				t.Fatal("an ineligible object caused a body read")
+			}
+			membership, err := store.Membership(t.Context(), key)
+			if err != nil || membership.SourceHash != "" || membership.RawState != LinuxMirrorRawMissing {
+				t.Fatalf("rejected reuse changed coverage: %+v, %v", membership, err)
+			}
+		})
+	}
+	key := mirrorFixtureKey(archive, 1)
+	reused, err := store.CommitSource(ctx, key, archive.Revision, strings.NewReader(mirrorFixtureSource), length, length)
+	if err != nil || reused != digest {
+		t.Fatalf("same-account reuse: %q, %v", reused, err)
+	}
+	raw, err := store.RawSource(ctx, key)
+	if err != nil || string(raw) != mirrorFixtureSource {
+		t.Fatalf("offline raw source: %v", err)
+	}
+	current, err := os.Stat(path)
+	if err != nil || !os.SameFile(original, current) {
+		t.Fatalf("reuse replaced the original object: %v", err)
+	}
+	accountObjects, err := os.ReadDir(filepath.Dir(filepath.Dir(path)))
+	if err != nil || len(accountObjects) != 1 || accountObjects[0].Name() != digest[:2] {
+		t.Fatalf("quota attempts created unexpected staging or shard entries: %v, %v", accountObjects, err)
+	}
+	objects, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(objects) != 1 || objects[0].Name() != digest {
+		t.Fatalf("quota attempts created an additional object: %v, %v", objects, err)
+	}
+	var used, count int64
+	if err := store.database.QueryRowContext(ctx, `SELECT source_bytes, (SELECT count(*) FROM mirror_sources)
+FROM mirror_accounts WHERE id = ?`, inbox.AccountID).Scan(&used, &count); err != nil || used != length || count != 1 {
+		t.Fatalf("reuse charged bytes or added an object: %d bytes, %d sources, %v", used, count, err)
+	}
+	if err := os.WriteFile(path, []byte("x"+mirrorFixtureSource[1:]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitSource(ctx, mirrorFixtureKey(archive, 2), archive.Revision, strings.NewReader(mirrorFixtureSource), length, length); !errors.Is(err, privatefile.ErrBlobHash) {
+		t.Fatalf("corrupt source reuse: %v", err)
 	}
 }
 

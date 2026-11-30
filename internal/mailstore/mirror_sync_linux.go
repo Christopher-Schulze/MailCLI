@@ -383,6 +383,7 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 		if err != nil || len(jobs) == 0 {
 			return processed, gap, err
 		}
+		stopForDisk := false
 		err = client.WithMirrorMailbox(ctx, config, mailbox.ServerName, imapclient.MirrorObserveForPublication,
 			imapclient.MirrorCheckpoint{}, func(remote *imapclient.MirrorMailbox) error {
 				if remote.Selection().UIDValidity != mailbox.UIDValidity {
@@ -399,9 +400,10 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 						if gap == nil {
 							gap = deferral
 						}
-						// Retries are ordered by size. A larger deferred source
-						// cannot fit under the same admission budget.
-						if deferred {
+						// A larger source cannot satisfy the same disk reserve,
+						// but it may reuse an object at the account quota.
+						if deferred && errors.Is(err, ErrLinuxMirrorSpace) {
+							stopForDisk = true
 							break
 						}
 					} else if err != nil {
@@ -413,7 +415,7 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 		if err != nil {
 			return processed, gap, err
 		}
-		if deferred && gap != nil {
+		if stopForDisk {
 			break
 		}
 		cursor = jobs[len(jobs)-1]

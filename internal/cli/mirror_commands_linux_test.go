@@ -306,7 +306,8 @@ func testLinuxMirrorDeferredDoesNotStarveSmaller(t *testing.T, fixture *linuxMir
 		t.Fatal(err)
 	}
 	profile.MailboxPolicy.MaximumStoredBytes = retained + uint64(len(small.source))
-	if _, err := accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision); err != nil {
+	profile, err = accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision)
+	if err != nil {
 		t.Fatal(err)
 	}
 	before := fixture.rawReadCount()
@@ -332,6 +333,45 @@ func testLinuxMirrorDeferredDoesNotStarveSmaller(t *testing.T, fixture *linuxMir
 	if report.RawDeferred != 1 || fixture.rawReadCount() != before+1 {
 		t.Fatalf("retry spent a raw read on an unaffordable source: %+v", report)
 	}
+
+	fixture.mu.Lock()
+	inbox := fixture.boxes["INBOX"]
+	inbox.modseq++
+	unique := mirrorFixtureMail("INBOX", inbox.next, inbox.modseq)
+	unique.header = "From: peer@example.invalid\r\nSubject: Other\r\n\r\n"
+	unique.source = unique.header + "short\r\n"
+	duplicate := small
+	duplicate.uid, duplicate.modseq = inbox.next+1, inbox.modseq
+	inbox.messages = append(inbox.messages, unique, duplicate)
+	inbox.next += 2
+	fixture.mu.Unlock()
+	before = fixture.rawReadCount()
+	largeReserve := uint64(1 << 50)
+	profile.MailboxPolicy.FreeSpaceReserveBytes = &largeReserve
+	profile, err = accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report := fixtureMailboxReport(t, invoke(0, "sync"), "INBOX"); report.RawDeferred != 2 || fixture.rawReadCount() != before {
+		t.Fatalf("disk reserve did not defer both fixture memberships: %+v", report)
+	}
+	profile.MailboxPolicy.FreeSpaceReserveBytes = nil
+	if _, err := accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if report := fixtureMailboxReport(t, invoke(0, "sync"), "INBOX"); report.Gap != "account_source_budget" || report.RawDeferred != 1 || fixture.rawReadCount() != before+1 {
+		t.Fatalf("quota retry failed to reuse the duplicate with one read: %+v, reads=%d", report, fixture.rawReadCount()-before)
+	}
+	readMirror(func(store *mailstore.LinuxMirror) {
+		mailbox, err := store.Mailbox(t.Context(), account, "INBOX")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.RawSource(t.Context(), fixtureMirrorKey(mailbox, uint32(duplicate.uid)))
+		if err != nil || string(got) != small.source {
+			t.Fatalf("quota-reused source unavailable offline: %v", err)
+		}
+	})
 }
 
 func testLinuxMirrorVerificationRestart(t *testing.T, fixture *linuxMirrorFixture, account string,
@@ -493,7 +533,9 @@ func testLinuxMirrorSourceLimitsAndHealth(t *testing.T, fixture *linuxMirrorFixt
 	fixture.mu.Lock()
 	box := fixture.boxes["Sent"]
 	box.modseq++
-	box.messages = append(box.messages, mirrorFixtureMail("Sent", box.next, box.modseq))
+	unmatched := mirrorFixtureMail("Sent", box.next, box.modseq)
+	unmatched.source += strings.Repeat("This source has no local object of the same size.\r\n", 16)
+	box.messages = append(box.messages, unmatched)
 	box.next++
 	fixture.mu.Unlock()
 	before := fixture.rawReadCount()

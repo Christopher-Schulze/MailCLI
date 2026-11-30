@@ -4,7 +4,9 @@ package mailstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -64,21 +66,60 @@ func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessa
 	if err != nil {
 		return "", err
 	}
-	if before.hash == "" && byteCeiling > 0 && length > byteCeiling-before.accountBytes {
-		return "", ErrLinuxMirrorSourceQuota
+	reuseOnly := before.hash == "" && byteCeiling > 0 && length > byteCeiling-before.accountBytes
+	var published privatefile.BlobPublication
+	if reuseOnly {
+		published, err = store.reusableMirrorSource(ctx, key.AccountID, source, length)
+	} else {
+		published, err = privatefile.PublishBlob(ctx, store.root, key.AccountID, source, length)
 	}
-	published, err := privatefile.PublishBlob(ctx, store.root, key.AccountID, source, length)
 	if err != nil {
 		return "", classifyMirrorError(err)
 	}
-	if err := store.attachPublishedMirrorSource(ctx, key, revision, published, length, byteCeiling); err != nil {
+	if err := store.attachPublishedMirrorSource(ctx, key, revision, published, length, byteCeiling, reuseOnly); err != nil {
 		return "", err
 	}
 	return published.Digest, nil
 }
 
+// reusableMirrorSource proves an already accounted content address without
+// staging bytes. A size miss leaves even a lazy remote source unread.
+func (store *LinuxMirror) reusableMirrorSource(ctx context.Context, account string, source io.Reader, length int64) (privatefile.BlobPublication, error) {
+	var possible bool
+	if err := store.database.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror_sources
+WHERE account_id = ? AND octet_length = ? AND health = 'verified')`, account, length).Scan(&possible); err != nil {
+		return privatefile.BlobPublication{}, err
+	}
+	if !possible {
+		return privatefile.BlobPublication{}, ErrLinuxMirrorSourceQuota
+	}
+	hash := sha256.New()
+	count, err := io.Copy(hash, io.LimitReader(mimeContextReader{ctx: ctx, reader: source}, length+1))
+	if err != nil {
+		return privatefile.BlobPublication{}, err
+	}
+	if count != length {
+		return privatefile.BlobPublication{}, privatefile.ErrBlobLength
+	}
+	digest := hex.EncodeToString(hash.Sum(nil))
+	var verifiedStamp string
+	err = store.database.QueryRowContext(ctx, `SELECT file_stamp FROM mirror_sources
+WHERE account_id = ? AND sha256 = ? AND octet_length = ? AND health = 'verified'`, account, digest, length).Scan(&verifiedStamp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return privatefile.BlobPublication{}, ErrLinuxMirrorSourceQuota
+	}
+	if err != nil {
+		return privatefile.BlobPublication{}, err
+	}
+	stamp, err := privatefile.VerifyBlob(ctx, store.root, account, digest, length, verifiedStamp)
+	if err != nil {
+		return privatefile.BlobPublication{}, err
+	}
+	return privatefile.BlobPublication{Digest: digest, Stamp: stamp}, nil
+}
+
 func (store *LinuxMirror) attachPublishedMirrorSource(ctx context.Context, key LinuxMirrorMessageKey, revision int64,
-	published privatefile.BlobPublication, length, byteCeiling int64) error {
+	published privatefile.BlobPublication, length, byteCeiling int64, reuseOnly bool) error {
 	return store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
 		current, err := sourceSnapshot(ctx, transaction, key, revision)
 		if err != nil {
@@ -102,7 +143,7 @@ WHERE account_id = ? AND sha256 = ?`, published.Stamp, key.AccountID, published.
 		err = transaction.QueryRowContext(ctx, `SELECT octet_length FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,
 			key.AccountID, published.Digest).Scan(&sourceLength)
 		if errors.Is(err, sql.ErrNoRows) {
-			if byteCeiling > 0 && length > byteCeiling-current.accountBytes {
+			if reuseOnly || byteCeiling > 0 && length > byteCeiling-current.accountBytes {
 				return ErrLinuxMirrorSourceQuota
 			}
 			if _, err := transaction.ExecContext(ctx, `INSERT INTO mirror_sources (account_id, sha256, octet_length, file_stamp)
