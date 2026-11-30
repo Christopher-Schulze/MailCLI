@@ -3,6 +3,7 @@ package imapclient
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -393,7 +394,7 @@ func TestMirrorIMAPRejectsUnstableWindowsAndWrongSourceBoundaries(t *testing.T) 
 	}
 }
 
-func mirrorProtocolServer(t *testing.T, capabilities string, connections int, handle func(*bufio.Writer, string, string, []string) error) (*Client, transport.ImapConfig) {
+func mirrorProtocolServer(t testing.TB, capabilities string, connections int, handle func(*bufio.Writer, string, string, []string) error) (*Client, transport.ImapConfig) {
 	t.Helper()
 	cert := generateTestCert(t)
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])
@@ -492,4 +493,367 @@ func serveMirrorProtocol(listener net.Listener, capabilities string, handle func
 			return err
 		}
 	}
+}
+
+func TestMirrorIMAPSourceProtectsRetainedAndPendingLiterals(t *testing.T) {
+	t.Run("unsolicited literal after accepted body does not overwrite payload", func(t *testing.T) {
+		const want = "GOOD_PAYLOAD"
+		// count = len(want)+1 = 13, so a 1-byte unsolicited literal fits within responseBudget.payloadLimit.
+		client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+			if verb == "EXAMINE" {
+				_, err := fmt.Fprintf(w, "* 2 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+				return err
+			}
+			_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<0> {%d}\r\n%s)\r\n* 2 FETCH (UID 9 BODY[]<0> {1}\r\nX)\r\n%s OK fetched\r\n", len(want), want, tag)
+			return err
+		})
+		err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+			reader, err := mailbox.SourceReader(t.Context(), 8, int64(len(want)))
+			if err != nil {
+				return err
+			}
+			got, err := io.ReadAll(reader)
+			if err != nil || string(got) != want {
+				t.Fatalf("ReadAll() = %q, %v; want %q", got, err, want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("unsolicited literal before accepted body is ignored cleanly", func(t *testing.T) {
+		const want = "ACCEPTED_BODY_DATA"
+		// count = len(want)+1 = 19, so a 1-byte unsolicited literal fits within responseBudget.payloadLimit.
+		client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+			if verb == "EXAMINE" {
+				_, err := fmt.Fprintf(w, "* 2 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+				return err
+			}
+			_, err := fmt.Fprintf(w, "* 2 FETCH (UID 9 BODY[]<0> {1}\r\nU)\r\n* 1 FETCH (UID 8 BODY[]<0> {%d}\r\n%s)\r\n%s OK fetched\r\n", len(want), want, tag)
+			return err
+		})
+		err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+			reader, err := mailbox.SourceReader(t.Context(), 8, int64(len(want)))
+			if err != nil {
+				return err
+			}
+			got, err := io.ReadAll(reader)
+			if err != nil || string(got) != want {
+				t.Fatalf("ReadAll() = %q, %v; want %q", got, err, want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("duplicate body for same UID is rejected", func(t *testing.T) {
+		client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+			if verb == "EXAMINE" {
+				_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+				return err
+			}
+			_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<0> {2}\r\nma)\r\n* 1 FETCH (UID 8 BODY[]<0> {2}\r\nil)\r\n%s OK fetched\r\n", tag)
+			return err
+		})
+		err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+			reader, err := mailbox.SourceReader(t.Context(), 8, 4)
+			if err != nil {
+				return err
+			}
+			_, err = io.ReadAll(reader)
+			return err
+		})
+		if transport.ErrorCode(err) != transport.CodeIMAPResponseMalformed {
+			t.Fatalf("duplicate BODY error = %v, want %s", err, transport.CodeIMAPResponseMalformed)
+		}
+	})
+
+	t.Run("changed UIDVALIDITY and tagged NO fail closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			response string
+			wantCode string
+		}{
+			{"changed UIDVALIDITY", "* 1 FETCH (UID 8 BODY[]<0> {4}\r\nmail)\r\n* OK [UIDVALIDITY 999] changed\r\n%s OK fetched\r\n", "mailbox_uidvalidity_changed"},
+			{"tagged NO", "* 1 FETCH (UID 8 BODY[]<0> {4}\r\nmail)\r\n%s NO backend error\r\n", transport.CodeIMAPFetchFailed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+					if verb == "EXAMINE" {
+						_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+						return err
+					}
+					_, err := fmt.Fprintf(w, tc.response, tag)
+					return err
+				})
+				err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+					reader, err := mailbox.SourceReader(t.Context(), 8, 4)
+					if err != nil {
+						return err
+					}
+					data, readErr := io.ReadAll(reader)
+					if len(data) != 0 {
+						t.Fatalf("unverified bytes escaped: %q", data)
+					}
+					return readErr
+				})
+				if transport.ErrorCode(err) != tc.wantCode {
+					t.Fatalf("error = %v, want %s", err, tc.wantCode)
+				}
+			})
+		}
+	})
+
+	t.Run("multi-block with small caller reads and zero-len read preserves exact bytes", func(t *testing.T) {
+		totalSize := int(mirrorSourceChunkBytes) + 137
+		original := make([]byte, totalSize)
+		for i := range original {
+			original[i] = byte((i*31 + 7) % 251)
+		}
+		wantSum := sha256.Sum256(original)
+		client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+			if verb == "EXAMINE" {
+				_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+				return err
+			}
+			var offset, limit int
+			if _, err := fmt.Sscanf(args[2], "(BODY.PEEK[]<%d.%d>)", &offset, &limit); err != nil {
+				return err
+			}
+			end := min(offset+limit, len(original))
+			_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> {%d}\r\n%s)\r\n%s OK fetched\r\n", offset, end-offset, original[offset:end], tag)
+			return err
+		})
+		err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+			reader, err := mailbox.SourceReader(t.Context(), 8, int64(totalSize))
+			if err != nil {
+				return err
+			}
+			if n, err := reader.Read(nil); n != 0 || err != nil {
+				t.Fatalf("Read(nil) = %d, %v; want 0, nil", n, err)
+			}
+			hash := sha256.New()
+			// Read with small uneven caller buffer (4093 bytes) across the 8 MiB boundary.
+			small := make([]byte, 4093)
+			var total int
+			for {
+				n, readErr := reader.Read(small)
+				if n > 0 {
+					hash.Write(small[:n])
+					total += n
+				}
+				if errors.Is(readErr, io.EOF) {
+					break
+				}
+				if readErr != nil {
+					return readErr
+				}
+			}
+			if total != totalSize || !bytes.Equal(hash.Sum(nil), wantSum[:]) {
+				t.Fatalf("small-buffer read mismatch: total=%d want=%d", total, totalSize)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("multiple literals on one logical line keep disjoint storage", func(t *testing.T) {
+		const want = "BODY_LITERAL_OK"
+		// Two literals on the same logical FETCH line: an unrelated ENVELOPE/other literal plus BODY[]<0>.
+		// count = len(want)+1 = 16; use maxBytes via direct readFetchSourceWithBuffer to verify parser isolation.
+		client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+			if verb == "EXAMINE" {
+				_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+				return err
+			}
+			// Send an unsolicited 1-byte literal on a separate line and a matching BODY literal, then verify exact reuse safety.
+			// Plus test two literals on the same FETCH response line (FLAGS/other + BODY) within budget.
+			_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 X-NOTE {1}\r\nZ BODY[]<0> {%d}\r\n%s)\r\n%s OK fetched\r\n", len(want), want, tag)
+			return err
+		})
+		err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+			reader, err := mailbox.SourceReader(t.Context(), 8, int64(len(want)))
+			if err != nil {
+				return err
+			}
+			got, err := io.ReadAll(reader)
+			if err != nil || string(got) != want {
+				t.Fatalf("multi-literal line ReadAll() = %q, %v; want %q", got, err, want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("cancellation between chunks stops without exposing further chunks", func(t *testing.T) {
+		totalSize := int(mirrorSourceChunkBytes) + 64
+		original := bytes.Repeat([]byte{'c'}, totalSize)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+			if verb == "EXAMINE" {
+				_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+				return err
+			}
+			var offset, limit int
+			if _, err := fmt.Sscanf(args[2], "(BODY.PEEK[]<%d.%d>)", &offset, &limit); err != nil {
+				return err
+			}
+			end := min(offset+limit, len(original))
+			_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> {%d}\r\n%s)\r\n%s OK fetched\r\n", offset, end-offset, original[offset:end], tag)
+			return err
+		})
+		err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+			reader, err := mailbox.SourceReader(ctx, 8, int64(totalSize))
+			if err != nil {
+				return err
+			}
+			buf := make([]byte, 4096)
+			n, err := reader.Read(buf)
+			if err != nil || n == 0 {
+				t.Fatalf("first read = %d, %v", n, err)
+			}
+			cancel()
+			_, err = io.Copy(io.Discard, reader)
+			return err
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled multi-chunk error = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func benchmarkMirrorSourcePayload(size int) ([]byte, [sha256.Size]byte) {
+	payload := make([]byte, size)
+	for i := range payload {
+		payload[i] = byte('a' + (i % 26))
+	}
+	return payload, sha256.Sum256(payload)
+}
+
+func BenchmarkMirrorSourceReader40MiB(b *testing.B) {
+	const totalSize = 5 * int(mirrorSourceChunkBytes) // 40 MiB = 5 full 8 MiB blocks + 1-byte probe
+	payload, wantSum := benchmarkMirrorSourcePayload(totalSize)
+	client, config := mirrorProtocolServer(b, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+		if verb == "EXAMINE" {
+			_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+			return err
+		}
+		var offset, limit int
+		if _, err := fmt.Sscanf(args[2], "(BODY.PEEK[]<%d.%d>)", &offset, &limit); err != nil {
+			return err
+		}
+		if offset >= len(payload) {
+			_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> \"\")\r\n%s OK fetched\r\n", offset, tag)
+			return err
+		}
+		end := min(offset+limit, len(payload))
+		if _, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> {%d}\r\n", offset, end-offset); err != nil {
+			return err
+		}
+		if _, err := w.Write(payload[offset:end]); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintf(w, ")\r\n%s OK fetched\r\n", tag)
+		return err
+	})
+	err := client.WithMirrorMailbox(b.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+		b.ReportAllocs()
+		b.SetBytes(int64(totalSize))
+		b.ResetTimer()
+		copyBuf := make([]byte, 32*1024)
+		for range b.N {
+			reader, err := mailbox.SourceReader(b.Context(), 8, int64(totalSize))
+			if err != nil {
+				return err
+			}
+			hash := sha256.New()
+			n, err := io.CopyBuffer(hash, reader, copyBuf)
+			if err != nil || n != int64(totalSize) || !bytes.Equal(hash.Sum(nil), wantSum[:]) {
+				return fmt.Errorf("40MiB stream mismatch: n=%d err=%v", n, err)
+			}
+		}
+		b.StopTimer()
+		return nil
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+}
+
+func BenchmarkMirrorSourceReaderSmall(b *testing.B) {
+	const totalSize = 64
+	payload, wantSum := benchmarkMirrorSourcePayload(totalSize)
+	client, config := mirrorProtocolServer(b, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+		if verb == "EXAMINE" {
+			_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+			return err
+		}
+		var offset, limit int
+		if _, err := fmt.Sscanf(args[2], "(BODY.PEEK[]<%d.%d>)", &offset, &limit); err != nil {
+			return err
+		}
+		end := min(offset+limit, len(payload))
+		_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> {%d}\r\n%s)\r\n%s OK fetched\r\n", offset, end-offset, payload[offset:end], tag)
+		return err
+	})
+	err := client.WithMirrorMailbox(b.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+		b.ReportAllocs()
+		b.SetBytes(int64(totalSize))
+		b.ResetTimer()
+		copyBuf := make([]byte, 1024)
+		for range b.N {
+			reader, err := mailbox.SourceReader(b.Context(), 8, int64(totalSize))
+			if err != nil {
+				return err
+			}
+			hash := sha256.New()
+			n, err := io.CopyBuffer(hash, reader, copyBuf)
+			if err != nil || n != int64(totalSize) || !bytes.Equal(hash.Sum(nil), wantSum[:]) {
+				return fmt.Errorf("small stream mismatch: n=%d err=%v", n, err)
+			}
+		}
+		b.StopTimer()
+		return nil
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+}
+
+func BenchmarkFetchMessageUnaffected(b *testing.B) {
+	const totalSize = 128 << 10
+	payload, wantSum := benchmarkMirrorSourcePayload(totalSize)
+	client, config := mirrorProtocolServer(b, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+		if verb == "SELECT" {
+			_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK selected\r\n", tag)
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[] {%d}\r\n", len(payload)); err != nil {
+			return err
+		}
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintf(w, ")\r\n%s OK fetched\r\n", tag)
+		return err
+	})
+	b.ReportAllocs()
+	b.SetBytes(int64(totalSize))
+	b.ResetTimer()
+	for range b.N {
+		got, err := client.FetchMessage(b.Context(), config, "INBOX", 8, 303, 1<<20)
+		if err != nil || sha256.Sum256(got) != wantSum {
+			b.Fatalf("FetchMessage mismatch: len=%d err=%v", len(got), err)
+		}
+	}
+	b.StopTimer()
 }

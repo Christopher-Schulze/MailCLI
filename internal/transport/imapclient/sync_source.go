@@ -24,6 +24,7 @@ func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, leng
 	}
 	var offset int64
 	var chunk []byte
+	var payloadBuffer []byte
 	complete := false
 	return mirrorSourceRead(func(buffer []byte) (int, error) {
 		if len(buffer) == 0 {
@@ -41,7 +42,7 @@ func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, leng
 			if count < mirrorSourceChunkBytes {
 				count++
 			}
-			data, err := mailbox.fetchSourceChunk(ctx, uid, offset, count)
+			data, err := mailbox.fetchSourceChunk(ctx, uid, offset, count, &payloadBuffer)
 			if err != nil {
 				return 0, err
 			}
@@ -60,7 +61,7 @@ func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, leng
 	}), nil
 }
 
-func (mailbox *MirrorMailbox) fetchSourceChunk(ctx context.Context, uid uint32, offset, count int64) ([]byte, error) {
+func (mailbox *MirrorMailbox) fetchSourceChunk(ctx context.Context, uid uint32, offset, count int64, reuse *[]byte) ([]byte, error) {
 	mailbox.previousFirstUID = 0
 	sess, client := mailbox.session, mailbox.client
 	if sess == nil {
@@ -75,7 +76,7 @@ func (mailbox *MirrorMailbox) fetchSourceChunk(ctx context.Context, uid uint32, 
 		return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP source chunk write")
 	}
 	section := fmt.Sprintf("BODY[]<%d>", offset)
-	source, err := client.readFetchSource(ctx, sess, tag, uid, mailbox.selection.UIDValidity, count, false, section)
+	source, err := client.readFetchSourceWithBuffer(ctx, sess, tag, uid, mailbox.selection.UIDValidity, count, false, section, reuse)
 	if err != nil {
 		return nil, err
 	}

@@ -59,32 +59,50 @@ func closeFetchSources(sources []*fetchSource) error {
 }
 
 func readFetchSourceLiteral(ctx context.Context, reader io.Reader, size int, spool bool) (*fetchSource, error) {
+	source, _, err := readFetchSourceLiteralInto(ctx, reader, size, spool, nil)
+	return source, err
+}
+
+func readFetchSourceLiteralInto(ctx context.Context, reader io.Reader, size int, spool bool, reuse *[]byte) (*fetchSource, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !spool {
-		data := make([]byte, size)
-		if _, err := io.ReadFull(reader, data); err != nil {
-			return nil, err
+		if size == 0 {
+			return fetchedBytes([]byte{}), false, nil
 		}
-		return fetchedBytes(data), nil
+		var data []byte
+		usedReuse := false
+		if reuse != nil {
+			if cap(*reuse) < size {
+				*reuse = make([]byte, size)
+			}
+			data = (*reuse)[:size]
+			usedReuse = true
+		} else {
+			data = make([]byte, size)
+		}
+		if _, err := io.ReadFull(reader, data); err != nil {
+			return nil, false, err
+		}
+		return fetchedBytes(data), usedReuse, nil
 	}
 	file, err := os.CreateTemp("", "mailcli-fetch-*")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// Unlink before writing any message content. Only the open descriptor can
 	// access the source; cancellation and process exit cannot leave mail behind.
 	if err := os.Remove(file.Name()); err != nil {
-		return nil, errors.Join(err, file.Close())
+		return nil, false, errors.Join(err, file.Close())
 	}
 	if err := copyFetchLiteral(ctx, file, reader, int64(size)); err != nil {
-		return nil, errors.Join(err, file.Close())
+		return nil, false, errors.Join(err, file.Close())
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return nil, errors.Join(err, file.Close())
+		return nil, false, errors.Join(err, file.Close())
 	}
-	return &fetchSource{ReadSeeker: file, file: file, size: int64(size)}, nil
+	return &fetchSource{ReadSeeker: file, file: file, size: int64(size)}, false, nil
 }
 
 func copyFetchLiteral(ctx context.Context, writer io.Writer, reader io.Reader, size int64) error {

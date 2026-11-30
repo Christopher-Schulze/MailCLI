@@ -141,7 +141,11 @@ func (c *Client) readFetchLiteral(ctx context.Context, sess *session, tag string
 	return source.data, nil
 }
 
-func (c *Client) readFetchSource(ctx context.Context, sess *session, tag string, requestedUID, expectedUIDValidity uint32, maxBytes int64, spool bool, bodySection string) (result *fetchSource, resultErr error) {
+func (c *Client) readFetchSource(ctx context.Context, sess *session, tag string, requestedUID, expectedUIDValidity uint32, maxBytes int64, spool bool, bodySection string) (*fetchSource, error) {
+	return c.readFetchSourceWithBuffer(ctx, sess, tag, requestedUID, expectedUIDValidity, maxBytes, spool, bodySection, nil)
+}
+
+func (c *Client) readFetchSourceWithBuffer(ctx context.Context, sess *session, tag string, requestedUID, expectedUIDValidity uint32, maxBytes int64, spool bool, bodySection string, reuse *[]byte) (result *fetchSource, resultErr error) {
 	if err := validateFetchLimit(maxBytes); err != nil {
 		return nil, err
 	}
@@ -159,6 +163,7 @@ func (c *Client) readFetchSource(ctx context.Context, sess *session, tag string,
 	}()
 	found := false
 	bodyReady := false
+	payloadInReuse := false
 	var mismatchedUID uint32
 	mismatchSeen := false
 	budget := responseBudget{payloadLimit: maxBytes}
@@ -171,12 +176,20 @@ func (c *Client) readFetchSource(ctx context.Context, sess *session, tag string,
 			return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP FETCH read")
 		}
 		var memoryBytes int64
+		lineReuseIndex := -1
 		line, literals, _, err := c.readLogicalLineWithLiteralReaderCounted(
 			sess, maxBytes, responseLimit, maxFetchLiteralCount,
 			func(size int) ([]byte, error) {
-				source, err := readFetchSourceLiteral(ctx, sess.br, size, spool && int64(size)+memoryBytes >= fetchMemoryThreshold)
+				var dst *[]byte
+				if reuse != nil && !spool && !payloadInReuse && lineReuseIndex < 0 && int64(size) <= mirrorSourceChunkBytes {
+					dst = reuse
+				}
+				source, usedReuse, err := readFetchSourceLiteralInto(ctx, sess.br, size, spool && int64(size)+memoryBytes >= fetchMemoryThreshold, dst)
 				if err != nil {
 					return nil, err
+				}
+				if usedReuse {
+					lineReuseIndex = len(pending)
 				}
 				pending = append(pending, source)
 				if source.file == nil {
@@ -273,6 +286,9 @@ func (c *Client) readFetchSource(ctx context.Context, sess *session, tag string,
 			if parsed.bodyIndex >= 0 {
 				payload = pending[parsed.bodyIndex]
 				pending[parsed.bodyIndex] = nil
+				if parsed.bodyIndex == lineReuseIndex {
+					payloadInReuse = true
+				}
 			} else {
 				payload = fetchedBytes(parsed.body)
 			}
