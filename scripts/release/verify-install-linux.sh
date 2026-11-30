@@ -33,6 +33,8 @@ DATA_SOURCE_COMMIT=''
 DATA_BINARY_PATH=''
 DATA_SKILL_PATH=''
 DATA_SKILL_STATUS=''
+DATA_MISSING_TOOLS=''
+DATA_SUGGESTED_COMMAND=''
 
 init_ui() {
   ANIMATED=0
@@ -148,8 +150,26 @@ emit_json() {
   MAILCLI_J_BIN="$DATA_BINARY_PATH" \
   MAILCLI_J_SKILL="$DATA_SKILL_PATH" \
   MAILCLI_J_SKILL_ST="$DATA_SKILL_STATUS" \
+  MAILCLI_J_MISSING="$DATA_MISSING_TOOLS" \
+  MAILCLI_J_SUGGESTED="$DATA_SUGGESTED_COMMAND" \
   awk '
-    function esc(s,    out, i, n, c, idx, hex) {
+    function utf8_size(s, i,    lead, second, n, j, byte) {
+      lead = bytes[substr(s, i, 1)]
+      second = bytes[substr(s, i+1, 1)]
+      if (lead >= 194 && lead <= 223) n = 2
+      else if (lead >= 224 && lead <= 239) n = 3
+      else if (lead >= 240 && lead <= 244) n = 4
+      else return 0
+      if (i+n-1 > length(s) ||
+          (lead == 224 && second < 160) || (lead == 237 && second > 159) ||
+          (lead == 240 && second < 144) || (lead == 244 && second > 143)) return 0
+      for (j = 1; j < n; j++) {
+        byte = bytes[substr(s, i+j, 1)]
+        if (byte < 128 || byte > 191) return 0
+      }
+      return n
+    }
+    function esc(s,    out, i, n, c, size) {
       out = ""
       n = length(s)
       for (i = 1; i <= n; i++) {
@@ -161,15 +181,13 @@ emit_json() {
         else if (c == "\n") out = out "\\n"
         else if (c == "\r") out = out "\\r"
         else if (c == "\t") out = out "\\t"
-        else {
-          idx = index(ctrl, c)
-          if (idx > 0) {
-            hex = sprintf("\\u%04x", idx)
-            out = out hex
-          } else {
-            out = out c
-          }
+        else if (bytes[c] < 32) out = out sprintf("\\u%04x", bytes[c])
+        else if (bytes[c] < 128) out = out c
+        else if ((size = utf8_size(s, i)) > 0) {
+          out = out substr(s, i, size)
+          i += size-1
         }
+        else out = out "\\ufffd"
       }
       return "\"" out "\""
     }
@@ -178,9 +196,16 @@ emit_json() {
       if (data_fields != "") data_fields = data_fields ","
       data_fields = data_fields "\"" k "\":" esc(v)
     }
+    function add_list(k, v,    values, n, i) {
+      if (v == "") return
+      if (data_fields != "") data_fields = data_fields ","
+      data_fields = data_fields "\"" k "\":["
+      n = split(v, values, "\n")
+      for (i = 1; i <= n; i++) data_fields = data_fields (i == 1 ? "" : ",") esc(values[i])
+      data_fields = data_fields "]"
+    }
     BEGIN {
-      ctrl = ""
-      for (ci = 1; ci <= 31; ci++) ctrl = ctrl sprintf("%c", ci)
+      for (ci = 1; ci <= 255; ci++) bytes[sprintf("%c", ci)] = ci
       data_fields = ""
       add_field("arch", ENVIRON["MAILCLI_J_ARCH"])
       add_field("route", ENVIRON["MAILCLI_J_ROUTE"])
@@ -190,6 +215,8 @@ emit_json() {
       add_field("binary_path", ENVIRON["MAILCLI_J_BIN"])
       add_field("skill_path", ENVIRON["MAILCLI_J_SKILL"])
       add_field("skill_status", ENVIRON["MAILCLI_J_SKILL_ST"])
+      add_list("missing_tools", ENVIRON["MAILCLI_J_MISSING"])
+      add_list("suggested_command", ENVIRON["MAILCLI_J_SUGGESTED"])
       ok = ENVIRON["MAILCLI_J_OK"]
       if (ok == "true") {
         printf "{\"schema_version\":1,\"command\":\"install\",\"ok\":true,\"data\":{%s},\"error\":null}\n", data_fields
@@ -227,6 +254,112 @@ fail_verify() {
 
 fail_install() {
   fail_with install_failed 1 "$1"
+}
+
+require_tools() {
+  for _tool do
+    if ! command -v "$_tool" >/dev/null 2>&1; then
+      DATA_MISSING_TOOLS="${DATA_MISSING_TOOLS:+$DATA_MISSING_TOOLS
+}$_tool"
+    fi
+  done
+  if [ -n "$DATA_MISSING_TOOLS" ]; then
+    _missing_list="$(printf '%s' "$DATA_MISSING_TOOLS" | awk 'BEGIN { ORS="" } { printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
+    fail_with needs_dependencies 4 "Missing required tools: $_missing_list. Install them with your distribution's package manager and rerun the installer."
+  fi
+}
+
+linux_release() {
+  _release=/etc/os-release
+  if [ ! -e "$_release" ] && [ ! -L "$_release" ]; then
+    _release=/usr/lib/os-release
+  fi
+  [ -r "$_release" ] || return 1
+  awk '
+    /^(ID|VERSION_ID)=/ {
+      key = substr($0, 1, index($0, "=")-1)
+      value = substr($0, length(key)+2)
+      if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) value = substr(value, 2, length(value)-2)
+      fields[key] = value
+    }
+    END {
+      if (fields["ID"] !~ /^[a-z0-9._-]+$/ || fields["VERSION_ID"] !~ /^[0-9]+(\.[0-9]+)*$/) exit 1
+      print fields["ID"] ":" fields["VERSION_ID"]
+    }
+  ' "$_release"
+}
+
+openssl3_available() {
+  _openssl_version="$(openssl version 2>/dev/null)" || return 1
+  case "$_openssl_version" in
+    'OpenSSL 3.'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+approve_openssl_install() (
+  printf 'OpenSSL 3 is required to verify the MailCLI release signature.\n\n' >&3
+  printf '  sudo' >&3
+  printf ' %s' "$@" >&3
+  printf '\n\nInstall OpenSSL 3 and continue? [y/N] ' >&3
+  IFS= read -r _answer <&3 || exit 1
+  case "$_answer" in
+    [yY]|[yY][eE][sS]) exit 0 ;;
+    *) exit 1 ;;
+  esac
+)
+
+require_openssl3() {
+  openssl3_available && return 0
+  DATA_MISSING_TOOLS=openssl
+  _manual="OpenSSL 3 is required for local signature verification. Install it using your distribution's package manager, or verify on a trusted workstation and transfer the verified package or executable."
+  case "$(linux_release || true)" in
+    ubuntu:24.04)
+      _policy="$(apt-cache policy openssl 2>/dev/null)" || _policy=''
+      if ! printf '%s\n' "$_policy" | awk '
+        $1 == "Candidate:" { candidate = $2; next }
+        $1 == "***" { selected = ($2 == candidate); next }
+        NF == 2 && $2 ~ /^-?[0-9]+$/ { selected = ($1 == candidate); next }
+        selected && $NF == "Packages" { from_repository = 1 }
+        END { exit !(from_repository && candidate ~ /^([0-9]+:)?3\.[0-9]+\.[0-9]+/) }
+      '; then
+        fail_with needs_dependencies 4 "OpenSSL 3 is required. No compatible candidate was found in the local APT index. Have an administrator run apt-get update, then rerun the installer."
+      fi
+      command -v apt-get >/dev/null 2>&1 || fail_with needs_dependencies 4 "$_manual"
+      set -- apt-get install openssl
+      ;;
+    alpine:3.24|alpine:3.24.*)
+      _candidate="$(apk search --no-cache --timeout 10 -x openssl 2>/dev/null)" || _candidate=''
+      printf '%s\n' "$_candidate" | grep -Eq '^openssl-3\.[0-9]+\.[0-9]+-r[0-9]+$' ||
+        fail_with needs_dependencies 4 "$_manual"
+      set -- apk add --no-cache openssl
+      ;;
+    *) fail_with needs_dependencies 4 "$_manual" ;;
+  esac
+
+  case "$(id -u 2>/dev/null)" in
+    ''|0|*[!0-9]*) fail_with needs_dependencies 4 "$_manual Rerun the MailCLI installer as the target user." ;;
+  esac
+  command -v sudo >/dev/null 2>&1 || fail_with needs_dependencies 4 "$_manual Ask an administrator to install OpenSSL 3."
+
+  DATA_SUGGESTED_COMMAND="$(printf '%s\n' sudo "$@")"
+  if [ "$JSON_MODE" -eq 1 ] || [ ! -t 0 ] || [ ! -t 1 ]; then
+    fail_with needs_dependencies 4 "OpenSSL 3 is required. Run sudo $* and rerun the installer."
+  fi
+  stop_spinner
+  if ! approve_openssl_install "$@" 2>/dev/null 3<>/dev/tty; then
+    fail_with needs_dependencies 4 "OpenSSL 3 is still required. Run sudo $* and rerun the installer."
+  fi
+  printf 'Installing OpenSSL 3...\n'
+  if ! sudo "$@"; then
+    fail_with needs_dependencies 4 'OpenSSL 3 package installation failed. Resolve the package manager error and rerun the installer.'
+  fi
+  if ! openssl3_available; then
+    fail_with needs_dependencies 4 'The OpenSSL command still does not report version 3. Check PATH and the installed package, then rerun the installer.'
+  fi
+  DATA_MISSING_TOOLS=''
+  DATA_SUGGESTED_COMMAND=''
+  step_done 'OpenSSL 3 is ready'
 }
 
 init_ui
@@ -324,11 +457,8 @@ github_curl() {
 }
 
 if [ "$LATEST" -eq 1 ]; then
-  command -v curl >/dev/null 2>&1 || fail_install 'curl is required to download MailCLI releases'
-  case "$(openssl version 2>/dev/null)" in
-    'OpenSSL 3.'*) ;;
-    *) fail_install 'OpenSSL 3 is required for local signature verification. Verify on a trusted workstation and transfer the verified package or executable.' ;;
-  esac
+  require_tools curl
+  require_openssl3
   step_begin "Checking latest MailCLI release ($ARCH)"
   REPOSITORY=https://github.com/Christopher-Schulze/MailCLI
   TAG_PREFIX="$REPOSITORY/releases/tag/v"
@@ -352,10 +482,7 @@ printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail_verify 'C
 DATA_RELEASE_VERSION="$VERSION"
 
 if [ "$LATEST" -eq 0 ]; then
-  case "$(openssl version 2>/dev/null)" in
-    'OpenSSL 3.'*) ;;
-    *) fail_install 'OpenSSL 3 is required for local signature verification. Verify on a trusted workstation and transfer the verified package or executable.' ;;
-  esac
+  require_openssl3
 fi
 
 if [ "$LATEST" -eq 1 ]; then
@@ -800,6 +927,7 @@ if [ -z "$DIGEST" ]; then
   DATA_ROUTE=source
   step_begin "Checking source build prerequisites ($ARCH)"
   preflight_source_build
+  require_tools sha256sum
   step_done "Verified source build prerequisites ($ARCH)"
   if [ "$JSON_MODE" -eq 0 ]; then
     printf 'Release v%s has no signed Linux %s archive in its Ed25519-verified manifest.\n' "$VERSION" "$ARCH" >&2
@@ -879,6 +1007,7 @@ if [ -z "$DIGEST" ]; then
 fi
 
 DATA_ROUTE=package
+require_tools tar gzip sha256sum
 step_begin "Downloading and verifying mailcli v$VERSION ($ARCH)"
 stage_bounded "$ARCHIVE" 67108864 120
 printf '%s  %s\n' "$DIGEST" "$ARCHIVE" >"$WORK/archive.sha256"

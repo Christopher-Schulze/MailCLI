@@ -27,6 +27,8 @@ The macOS installer installs the CLI and agent skill on Apple silicon using GitH
 
 The Linux installer selects amd64 or arm64 and verifies the signed release manifest with OpenSSL 3 against the pinned Ed25519 key. If that authenticated manifest omits a matching Linux archive, it checks source-build prerequisites (`git`, `bash`, `go`, `file`, and a native C compiler with cgo) before cloning GitHub `main` over GitHub HTTPS and reports the exact built and installed source commit; the release signature verifies the manifest only, not the GitHub checkout or its build output. A failed download, manifest, signature, or archive check stops without falling back to source. [Linux installer details](docs/documentation.md#linux-installation-and-updates)
 
+The Linux command needs `curl`. Run it as your user. On Ubuntu 24.04 and Alpine 3.24, the interactive installer can offer to install OpenSSL 3 from your configured repositories. The default answer is No. You can also install OpenSSL 3 yourself or [verify a package on another machine](docs/documentation.md#linux-installation-and-updates).
+
 ### Build from source
 
 Install the exact Go version declared in `go.mod` and the Xcode Command Line Tools on macOS or a native C compiler on Linux.

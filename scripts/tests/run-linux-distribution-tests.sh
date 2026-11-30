@@ -162,9 +162,9 @@ if [[ "${MAILCLI_TEST_ALPINE_ROOTFS:-0}" == 1 ]]; then
   sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -c \
     "HOME=/home/operator /bin/sh /verify-install-linux.sh --json /assets '${PACKAGE_NAME}.tar.gz'" \
     >"${WORK}/alpine-verify-missing-ssl.json" || ALPINE_MISSING_SSL_STATUS=$?
-  [[ "${ALPINE_MISSING_SSL_STATUS}" == 1 ]]
+  [[ "${ALPINE_MISSING_SSL_STATUS}" == 4 ]]
   jq -e --arg arch "${ARCH}" --arg version "${VERSION}" \
-    '.schema_version == 1 and .command == "install" and .ok == false and .data.arch == $arch and .data.release_version == $version and (.data | has("binary_path") | not) and .error.code == "install_failed" and (.error.message | contains("OpenSSL 3"))' \
+    '.schema_version == 1 and .command == "install" and .ok == false and .data.arch == $arch and .data.release_version == $version and .data.missing_tools == ["openssl"] and (.data | has("binary_path") | not) and .error.code == "needs_dependencies" and (.error.message | contains("OpenSSL 3"))' \
     "${WORK}/alpine-verify-missing-ssl.json"
   ALPINE_BAD_ARGS_STATUS=0
   sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -c \
@@ -517,14 +517,17 @@ assert b"\x1b" not in data, f"unexpected ANSI escape in piped output: {data!r}"
 assert b"\r" not in data, f"unexpected CR in piped output: {data!r}"
 ' "${VERIFIER_827}/piped.out"
 
-# PTY helper for animated/NO_COLOR/TERM=dumb/whole-second-sleep/failure/cancellation checks.
+# PTY helper for step rendering, cancellation and dependency approval.
 cat >"${VERIFIER_827}/run-pty.py" <<'EOF'
-import errno, os, pty, select, signal, subprocess, sys, time
+import errno, fcntl, os, pty, select, signal, subprocess, sys, termios, time
 
 mode = sys.argv[1]
 out_path = sys.argv[2]
 cmd = sys.argv[3:]
 master, slave = pty.openpty()
+def acquire_terminal():
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
 proc = subprocess.Popen(
     cmd,
     stdin=slave,
@@ -532,10 +535,13 @@ proc = subprocess.Popen(
     stderr=slave,
     start_new_session=True,
     close_fds=True,
+    preexec_fn=acquire_terminal if mode.startswith("dependency-") else None,
 )
 os.close(slave)
 buf = bytearray()
 sent_sigint = False
+answer = {"dependency-yes": b"yes\n", "dependency-no": b"n\n",
+          "dependency-empty": b"\n", "dependency-eof": b"\x04"}.get(mode)
 deadline = time.monotonic() + 30.0
 while True:
     r, _, _ = select.select([master], [], [], 0.05)
@@ -549,6 +555,9 @@ while True:
                 raise
         if chunk:
             buf.extend(chunk)
+            if answer is not None and b"Install OpenSSL 3 and continue? [y/N]" in buf:
+                os.write(master, answer)
+                answer = None
             if mode == "cancel" and not sent_sigint and ("⠋".encode("utf-8") in buf or b"Checking latest MailCLI release" in buf):
                 os.killpg(proc.pid, signal.SIGINT)
                 sent_sigint = True
@@ -729,7 +738,7 @@ test ! -e "${RACE_HOME}/${RACE_LOSER}/bin/mailcli"
 diff -qr "${PACKAGE}/skills/mailcli" "${RACE_HOME}/.agents/skills/mailcli"
 mv "${RACE_HOME}/.agents/skills/mailcli" "${RACE_HOME}/removed-skill"
 if HOME="${RACE_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_HOME}/${RACE_LOSER}"; then
-  printf 'A second prefix claimed the first installation’s skill path after it was removed\n' >&2
+  printf 'A second prefix claimed the removed skill path of the first installation\n' >&2
   exit 1
 fi
 test ! -e "${RACE_HOME}/${RACE_LOSER}/bin/mailcli"
@@ -788,7 +797,7 @@ jq -e --arg arch "${ARCH}" --arg rel "${VERSION}" --arg commit "${FIXTURE_COMMIT
    .data.version == "9.8.7" and .data.source_commit == $commit and .data.binary_path == $bin' \
   "${VERIFIER_827}/json-source.out"
 
-# JSON mode: invalid arguments (exit 2), early missing OpenSSL 3 (exit 1), missing source tools (exit 1), signature failure (exit 1).
+# JSON mode: invalid arguments (exit 2), missing OpenSSL 3 (exit 4), missing source tools (exit 1), signature failure (exit 1).
 BAD_ARG_STATUS=0
 env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-sleep" \
   sh scripts/release/verify-install-linux.sh --json --unknown >"${VERIFIER_827}/json-badarg.out" 2>"${VERIFIER_827}/json-badarg.err" || BAD_ARG_STATUS=$?
@@ -796,6 +805,20 @@ env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-sleep" \
 test ! -s "${VERIFIER_827}/json-badarg.err"
 jq -e '.schema_version == 1 and .command == "install" and .ok == false and (.data | length == 0) and .error.code == "invalid_arguments"' \
   "${VERIFIER_827}/json-badarg.out"
+
+"${PYTHON3_BIN}" - "${VERIFIER_827}/path-sleep" <<'EOF'
+import json, subprocess, sys
+
+arg = "--München-€-📎".encode() + b"\xff\xc0\xaf\xed\xa0\x80\xf4\x90\x80\x80"
+result = subprocess.run(
+    [b"sh", b"scripts/release/verify-install-linux.sh", b"--json", arg],
+    env={"PATH": sys.argv[1]}, capture_output=True, check=False,
+)
+assert result.returncode == 2 and result.stderr == b"", result
+assert json.loads(result.stdout.decode("utf-8"))["error"]["message"] == (
+    "Unknown option: --München-€-📎" + "\ufffd" * 10
+)
+EOF
 
 CONFLICT_ARG_STATUS=0
 env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-sleep" \
@@ -806,11 +829,139 @@ jq -e '.ok == false and (.data | length == 0) and .error.code == "invalid_argume
 NOSSL_STATUS=0
 env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_827}/path-no-openssl" \
   sh scripts/release/verify-install-linux.sh --latest --json >"${VERIFIER_827}/json-nossl.out" 2>"${VERIFIER_827}/json-nossl.err" || NOSSL_STATUS=$?
-[[ "${NOSSL_STATUS}" == 1 ]]
+[[ "${NOSSL_STATUS}" == 4 ]]
 test ! -s "${VERIFIER_827}/json-nossl.err"
 jq -e --arg arch "${ARCH}" \
-  '.ok == false and .data == {"arch": $arch} and .error.code == "install_failed" and (.error.message | contains("OpenSSL 3"))' \
+  '.ok == false and .data == {"arch": $arch, "missing_tools": ["openssl"]} and .error.code == "needs_dependencies" and (.error.message | contains("OpenSSL 3"))' \
   "${VERIFIER_827}/json-nossl.out"
+
+# The APT fixture intercepts elevation. The success path still verifies a real
+# signature and installs the real native binary. No machine packages change.
+if grep -Eq '^ID="?ubuntu"?$' /etc/os-release && grep -Eq '^VERSION_ID="?24\.04"?$' /etc/os-release; then
+  DEP_PATH="${VERIFIER_827}/path-dependencies"
+  DEP_BAD_SIGNATURE="${VERIFIER_827}/dependency-signature-mismatch"
+  mkdir -m 0700 "${DEP_BAD_SIGNATURE}"
+  cp "${WORK}/assets/SHA256SUMS" "${DEP_BAD_SIGNATURE}/"
+  head -c 64 /dev/zero | base64 >"${DEP_BAD_SIGNATURE}/SHA256SUMS.sig"
+  cp -a "${VERIFIER_827}/path-no-openssl" "${DEP_PATH}"
+  test -L "${DEP_PATH}/id"
+  rm -- "${DEP_PATH}/id"
+  ln -s "$(command -v tee)" "${DEP_PATH}/tee"
+  cat >"${DEP_PATH}/apt-cache" <<'EOF'
+#!/bin/sh
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = policy ] && [ "$2" = openssl ] || exit 99
+case "$TEST_CANDIDATE" in
+  missing) printf 'openssl:\n  Candidate: (none)\n'; exit ;;
+  incompatible) version=1.1.1-1 ;;
+  *) version=3.0.13-0ubuntu3.16 ;;
+esac
+printf 'openssl:\n  Candidate: %s\n  Version table:\n     %s 500\n        500 https://mirror.invalid noble/main Packages\n' "$version" "$version"
+EOF
+  cat >"${DEP_PATH}/apt-get" <<'EOF'
+#!/bin/sh
+printf 'Unexpected unprivileged apt-get call\n' >&2
+exit 99
+EOF
+  cat >"${DEP_PATH}/id" <<'EOF'
+#!/bin/sh
+if [ "${TEST_DEP_UID:-}" = 0 ] && [ "$*" = -u ]; then
+  printf '0\n'
+else
+  exec "$TEST_REAL_ID" "$@"
+fi
+EOF
+  cat >"${DEP_PATH}/openssl" <<'EOF'
+#!/bin/sh
+set -eu
+[ -f "$TEST_DEP_LOG" ] || exit 127
+if [ "${TEST_DEP_RESULT:-}" = wrong ]; then
+  printf 'OpenSSL 1.1.1\n'
+else
+  exec "$TEST_REAL_OPENSSL" "$@"
+fi
+EOF
+  cat >"${DEP_PATH}/sudo" <<'EOF'
+#!/bin/sh
+set -eu
+printf '%s\n' "$@" >>"$TEST_DEP_LOG"
+[ "$#" -eq 3 ] && [ "$1" = apt-get ] && [ "$2" = install ] && [ "$3" = openssl ] || exit 99
+[ "${TEST_DEP_RESULT:-}" != fail ]
+EOF
+  chmod 0755 "${DEP_PATH}/apt-cache" "${DEP_PATH}/apt-get" "${DEP_PATH}/id" "${DEP_PATH}/openssl" "${DEP_PATH}/sudo"
+  DEP_INSTALLER="$(<scripts/release/verify-install-linux.sh)"
+  for dep_case in yes no empty eof null pipe json json-tty no-sudo root missing incompatible failed wrong bad-signature detached; do
+    dep_home="${VERIFIER_827}/home-dep-${dep_case}"
+    dep_out="${VERIFIER_827}/dep-${dep_case}.out"
+    dep_err="${VERIFIER_827}/dep-${dep_case}.err"
+    dep_log="${VERIFIER_827}/dep-${dep_case}.sudo"
+    dep_mode=dependency-yes
+    dep_result=''
+    dep_uid=''
+    dep_candidate=compatible
+    dep_assets="${VERIFIER_TEST}/latest-signed"
+    command=(sh -c "${DEP_INSTALLER}" mailcli-install --public-key "${PUBLIC_KEY}" --latest)
+    mkdir -m 0700 "${dep_home}"
+    case "${dep_case}" in
+      no|empty|eof) dep_mode="dependency-${dep_case}" ;;
+      json) dep_mode=none; command+=(--json) ;;
+      json-tty) dep_mode=dependency-none; command+=(--json) ;;
+      null) command=(sh -c 'exec "$@" </dev/null' -- "${command[@]}") ;;
+      pipe) command=("${BASH}" -o pipefail -c '"$@" | tee "$TEST_DEP_PIPE"' -- "${command[@]}") ;;
+      no-sudo) mv "${DEP_PATH}/sudo" "${DEP_PATH}/sudo-disabled" ;;
+      root) dep_uid=0 ;;
+      missing|incompatible) dep_candidate="${dep_case}" ;;
+      failed) dep_result=fail ;;
+      wrong) dep_result=wrong ;;
+      bad-signature) dep_assets="${DEP_BAD_SIGNATURE}" ;;
+      detached) dep_mode=normal ;;
+    esac
+    if [[ "${dep_mode}" != none ]]; then
+      command=("${PYTHON3_BIN}" "${VERIFIER_827}/run-pty.py" "${dep_mode}" "${dep_out}" "${command[@]}")
+    fi
+    dep_status=0
+    env -i HOME="${dep_home}" PATH="${DEP_PATH}" TERM=xterm-256color \
+      TEST_DEP_UID="${dep_uid}" TEST_DEP_LOG="${dep_log}" TEST_DEP_RESULT="${dep_result}" \
+      TEST_DEP_PIPE="${VERIFIER_827}/dep-pipe.log" TEST_CANDIDATE="${dep_candidate}" \
+      TEST_REAL_ID="$(command -v id)" TEST_REAL_OPENSSL="$(command -v openssl)" \
+      TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${dep_assets}" \
+      "${command[@]}" >"${dep_out}.stdout" 2>"${dep_err}" || dep_status=$?
+    if [[ "${dep_mode}" == none ]]; then mv "${dep_out}.stdout" "${dep_out}"; fi
+    test ! -s "${dep_err}"
+    case "${dep_case}" in
+      yes) test "${dep_status}" = 0; cmp "${BIN}" "${dep_home}/.local/bin/mailcli" ;;
+      bad-signature) test "${dep_status}" = 1; grep -Fq 'signature does not match' "${dep_out}" ;;
+      *) test "${dep_status}" = 4 ;;
+    esac
+    case "${dep_case}" in
+      yes|failed|wrong|bad-signature) diff -u <(printf '%s\n' apt-get install openssl) "${dep_log}" ;;
+      *) test ! -e "${dep_log}" ;;
+    esac
+    case "${dep_case}" in
+      yes|no|empty|eof|failed|wrong|bad-signature)
+        grep -Fq '  sudo apt-get install openssl' "${dep_out}"
+        grep -Fq 'Install OpenSSL 3 and continue? [y/N]' "${dep_out}" ;;
+      *)
+        if grep -Fq 'Install OpenSSL 3 and continue? [y/N]' "${dep_out}"; then
+          printf 'Unexpected dependency prompt in case %s\n' "${dep_case}" >&2
+          exit 1
+        fi
+        ;;
+    esac
+    case "${dep_case}" in
+      no-sudo) mv "${DEP_PATH}/sudo-disabled" "${DEP_PATH}/sudo" ;;
+      json|json-tty)
+        test "$(wc -l <"${dep_out}")" = 1
+        jq -e '.ok == false and .error.code == "needs_dependencies" and .data.missing_tools == ["openssl"]
+          and .data.suggested_command == ["sudo", "apt-get", "install", "openssl"]' "${dep_out}" ;;
+      missing|incompatible) grep -Fq 'run apt-get update' "${dep_out}" ;;
+      wrong) grep -Fq 'still does not report version 3' "${dep_out}" ;;
+      failed) grep -Fq 'package installation failed' "${dep_out}" ;;
+    esac
+    if [[ "${dep_case}" != yes ]]; then test -z "$(find "${dep_home}" -mindepth 1 -print -quit)"; fi
+    printf 'dependency_dialog_%s=passed\n' "${dep_case}"
+  done
+fi
 
 MISSING_TOOLS_STATUS=0
 env -i HOME="${VERIFIER_827}/home-json-bin" PATH="${VERIFIER_TEST}/p-none" \
