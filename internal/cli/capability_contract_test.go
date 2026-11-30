@@ -15,8 +15,8 @@ func TestPlatformContractGoldens(t *testing.T) {
 		platform platformContract
 		digest   string
 	}{
-		{platformContract{operatingSystem: "darwin", architecture: "arm64"}, "ec63c151c7cc0fc8375b581be2a7f00e49aa5cd5c6d48ade7b1cf54d59da187b"},
-		{platformContract{operatingSystem: "linux", architecture: "arm64", mirror: true}, "0bfcaacab33d3949abbb2b173da92a39e5e3d83eff407b00711274bdd814a37f"},
+		{platformContract{operatingSystem: "darwin", architecture: "arm64"}, "7e14cdcbc702373a80a1da651385385e7382ef55fbfe07f8de6a5ccb004fdf0d"},
+		{platformContract{operatingSystem: "linux", architecture: "arm64", mirror: true}, "8d32e6710d71a811bfc953fd66aae4c6aa210b3d6add2054f383189e65490a96"},
 	} {
 		t.Run(fixture.platform.operatingSystem, func(t *testing.T) {
 			schemas, err := fixture.platform.loadCommandSchemas(commandSchemaFiles, publishedCommandSchemaIDs())

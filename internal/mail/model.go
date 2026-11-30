@@ -533,6 +533,7 @@ type CreateForwardDraftRequest struct {
 	NoSignature        bool
 	IncludeOriginal    bool
 	IncludeAttachments bool
+	AsAttachment       bool
 }
 
 // ForwardSource holds one verified, source-bound session for forwarding a

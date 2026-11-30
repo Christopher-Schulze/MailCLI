@@ -231,6 +231,106 @@ func TestLinuxMirrorForwardOnlineSingleHydrationAcrossQuoteAndAttachments(t *tes
 	}
 }
 
+func TestLinuxMirrorForwardAsAttachmentOfflineCompleteMissingAndOnline(t *testing.T) {
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 77)
+	date := int64(1790670900)
+	rawEML := "Message-ID: <linux-eml-1@example.invalid>\r\n" +
+		"From: =?UTF-8?B?TcOkcnogTGludXg=?= <orig@example.invalid>\r\n" +
+		"To: Reader <reader@example.invalid>\r\n" +
+		"Date: Tue, 29 Sep 2026 10:15:00 +0200\r\n" +
+		"Subject: =?UTF-8?B?QW5nZWJvdCAvIE3DpHJ6?=\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+		"Exact Linux RFC bytes.\r\n"
+	headerEnd := strings.Index(rawEML, "\r\n\r\n") + 4
+	completeHeader := LinuxMirrorHeader{
+		UID: 30, InternalDate: &date, MessageID: "<linux-eml-1@example.invalid>",
+		Headers: []byte(rawEML[:headerEnd]),
+	}
+	missingHeader := LinuxMirrorHeader{
+		UID: 31, InternalDate: &date, MessageID: "<linux-eml-missing@example.invalid>",
+		Headers: []byte("From: orig@example.invalid\r\nTo: reader@example.invalid\r\nSubject: Missing\r\nMessage-ID: <linux-eml-missing@example.invalid>\r\n\r\n"),
+	}
+	if err := store.CommitInventory(t.Context(), box, []LinuxMirrorHeader{completeHeader, missingHeader}, nil); err != nil {
+		t.Fatal(err)
+	}
+	commitThreadFixtureSource(t, store, box, 30, rawEML)
+
+	offlineCtx := mail.WithOfflineRead(t.Context())
+	page, err := reader.ListMessages(offlineCtx, mail.ListMessagesRequest{Limit: 10})
+	if err != nil || len(page.Messages) != 2 {
+		t.Fatalf("ListMessages = (%+v, %v)", page, err)
+	}
+	var completeRef, missingRef string
+	for _, msg := range page.Messages {
+		if msg.Subject == "Angebot / März" {
+			completeRef = msg.Ref
+		} else {
+			missingRef = msg.Ref
+		}
+	}
+
+	// 1. Offline complete Linux source attaches exact raw bytes with 0 dials, 0 keyring, 0 OAuth.
+	service := mail.NewServiceWithReads(reader)
+	draft, err := service.CreateForwardDraft(offlineCtx, mail.CreateForwardDraftRequest{
+		SourceRef:    completeRef,
+		AsAttachment: true,
+		NoSignature:  true,
+		Input:        mail.DraftInput{To: []mail.Recipient{{Address: "bob@example.invalid"}}, Body: "Offline EML."},
+	})
+	if err != nil {
+		t.Fatalf("CreateForwardDraft(Linux offline EML): %v", err)
+	}
+	if len(draft.Attachments) != 1 || draft.Attachments[0].Filename != "Angebot - März.eml" {
+		t.Fatalf("Linux offline EML attachments = %+v", draft.Attachments)
+	}
+	gotBytes, err := os.ReadFile(draft.Attachments[0].Path)
+	if err != nil || string(gotBytes) != rawEML {
+		t.Fatalf("Linux offline EML bytes mismatch: err=%v got=%q", err, gotBytes)
+	}
+
+	// 2. Offline missing raw source fails offline_source_unavailable with 0 network/credentials.
+	_, err = service.CreateForwardDraft(offlineCtx, mail.CreateForwardDraftRequest{
+		SourceRef:    missingRef,
+		AsAttachment: true,
+		NoSignature:  true,
+		Input:        mail.DraftInput{To: []mail.Recipient{{Address: "bob@example.invalid"}}, Body: ""},
+	})
+	requireMirrorReadCode(t, err, "offline_source_unavailable")
+
+	// 3. Online fallback fetches exact raw bytes over TLS IMAP and produces byte-exact EML.
+	var fetchCount atomic.Int32
+	onlineRaw := strings.ReplaceAll(rawEML, "<linux-eml-1@example.invalid>", "<linux-eml-missing@example.invalid>")
+	onlineRaw = strings.ReplaceAll(onlineRaw, "=?UTF-8?B?QW5nZWJvdCAvIE3DpHJ6?=", "Missing")
+	port, tlsConfig := startSingleHydrationIMAPServer(t, 77, 31, onlineRaw, &fetchCount)
+	onlineReader := NewLinuxReadGateway(func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error) {
+		return transport.ImapConfig{Host: "127.0.0.1", Port: port, Username: "reader", Password: "secret"}, nil
+	})
+	t.Cleanup(func() { _ = onlineReader.Close() })
+	if _, err := onlineReader.ListMessages(offlineCtx, mail.ListMessagesRequest{Limit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	onlineReader.client.TLSConfig = tlsConfig
+	onlineService := mail.NewServiceWithReads(onlineReader)
+	onlineDraft, err := onlineService.CreateForwardDraft(t.Context(), mail.CreateForwardDraftRequest{
+		SourceRef:    missingRef,
+		AsAttachment: true,
+		NoSignature:  true,
+		Input:        mail.DraftInput{To: []mail.Recipient{{Address: "bob@example.invalid"}}, Body: "Online EML."},
+	})
+	if err != nil {
+		t.Fatalf("CreateForwardDraft(Linux online EML): %v", err)
+	}
+	if got := fetchCount.Load(); got != 1 {
+		t.Fatalf("online EML IMAP FETCH count = %d, want 1", got)
+	}
+	onlineBytes, err := os.ReadFile(onlineDraft.Attachments[0].Path)
+	if err != nil || string(onlineBytes) != onlineRaw {
+		t.Fatalf("online EML bytes mismatch: err=%v got=%q", err, onlineBytes)
+	}
+}
+
 func startSingleHydrationIMAPServer(t *testing.T, uidValidity uint32, uid uint32, raw string, fetchCount *atomic.Int32) (int, *tls.Config) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

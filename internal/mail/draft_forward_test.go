@@ -4,19 +4,23 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"mime/multipart"
 	stdmail "net/mail"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"mailcli/internal/mailref"
+	"mailcli/internal/transport"
 )
 
 type stubForwardSource struct {
@@ -68,8 +72,12 @@ type forwardTestGateway struct {
 	accounts       []Account
 	thread         ThreadSource
 	source         *stubForwardSource
+	rawSource      []byte
+	rawSourceErr   error
+	writeRawFn     func(ctx context.Context, ref string, w io.Writer) error
 	openCalls      int
 	threadCalls    int
+	rawCalls       int
 	lastIncludeOrg bool
 	lastIncludeAtt bool
 }
@@ -81,6 +89,18 @@ func (g *forwardTestGateway) ListAccounts(context.Context) ([]Account, error) {
 func (g *forwardTestGateway) MessageThreadSource(context.Context, string) (ThreadSource, error) {
 	g.threadCalls++
 	return g.thread, nil
+}
+
+func (g *forwardTestGateway) WriteRawSource(ctx context.Context, ref string, w io.Writer) error {
+	g.rawCalls++
+	if g.writeRawFn != nil {
+		return g.writeRawFn(ctx, ref, w)
+	}
+	if g.rawSourceErr != nil {
+		return g.rawSourceErr
+	}
+	_, err := w.Write(g.rawSource)
+	return err
 }
 
 func (g *forwardTestGateway) OpenForwardSource(_ context.Context, _ string, includeOriginal, includeAttachments bool) (ForwardSource, error) {
@@ -866,6 +886,422 @@ func TestCreateForwardDraftFailureCasesCleanUpAndNeverPublish(t *testing.T) {
 		}
 		if _, statErr := os.Stat(adoptErr.StagingPath); statErr != nil {
 			t.Fatalf("staging path was removed despite interrupted publication: %v", statErr)
+		}
+	})
+}
+
+func TestForwardEMLFilenameSanitization(t *testing.T) {
+	tests := []struct {
+		subject string
+		want    string
+	}{
+		{"Angebot / März", "Angebot - März.eml"},
+		{"Angebot / Ma\u0308rz", "Angebot - März.eml"}, // NFD -> NFC
+		{"", "forwarded-message.eml"},
+		{"   \t\r\n  ", "forwarded-message.eml"},
+		{"/ \\ : * ? \" < > |", "forwarded-message.eml"},
+		{"...", "forwarded-message.eml"},
+		{"...Re: Q3\tReport:  Final...", "Re- Q3 Report- Final.eml"},
+	}
+	for _, tc := range tests {
+		if got := forwardEMLFilename(tc.subject); got != tc.want {
+			t.Errorf("forwardEMLFilename(%q) = %q, want %q", tc.subject, got, tc.want)
+		}
+	}
+	// Long multibyte UTF-8 subject truncates cleanly on a UTF-8 boundary.
+	longSubject := strings.Repeat("ü", 100) // 200 bytes
+	gotLong := forwardEMLFilename(longSubject)
+	if !strings.HasSuffix(gotLong, ".eml") || len(gotLong) > maximumForwardEMLStemBytes+4 || !validDraftAttachmentFilename(gotLong) {
+		t.Fatalf("long multibyte filename invalid: len=%d val=%q", len(gotLong), gotLong)
+	}
+}
+
+func buildComplexBitExactOriginalRFC() []byte {
+	nested := "From: inner@example.com\r\nSubject: Inner RFC822\r\nMessage-ID: <inner@example.com>\r\n\r\nInner body\r\n"
+	binPayload := base64.StdEncoding.EncodeToString([]byte{0x00, 0x01, 0xff, 0xfe, 0x42, 0x0a, 0x0d})
+	return []byte(
+		"Message-ID: <eml-orig-1@example.com>\r\n" +
+			"From: =?UTF-8?B?TcOkcnogVGVhbQ==?= <orig@example.com>\r\n" +
+			"To: Alice <sender@example.com>\r\n" +
+			"Date: Tue, 29 Sep 2026 10:15:00 +0200\r\n" +
+			"Subject: =?UTF-8?B?QW5nZWJvdCAvIE3DpHJ6?=\r\n" +
+			"X-Custom-Transport: keep-exact-header\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/mixed; boundary=outer-eml\r\n\r\n" +
+			"--outer-eml\r\n" +
+			"Content-Type: multipart/alternative; boundary=alt-eml\r\n\r\n" +
+			"--alt-eml\r\n" +
+			"Content-Type: text/plain; charset=utf-8\r\n" +
+			"Content-Transfer-Encoding: quoted-printable\r\n\r\n" +
+			"Gr=C3=BC=C3=9Fe mit CRLF\r\nund bare LF\nZeile 3\r\n" +
+			"--alt-eml\r\n" +
+			"Content-Type: text/html; charset=utf-8\r\n\r\n" +
+			"<p>HTML <b>original</b></p>\r\n" +
+			"--alt-eml--\r\n" +
+			"--outer-eml\r\n" +
+			"Content-Type: application/octet-stream; name=\"=?UTF-8?B?w5xiZXJzaWNodC5iaW4=?=\"\r\n" +
+			"Content-Disposition: attachment; filename*=utf-8''%C3%9Cbersicht.bin\r\n" +
+			"Content-Transfer-Encoding: base64\r\n\r\n" + binPayload + "\r\n" +
+			"--outer-eml\r\n" +
+			"Content-Type: message/rfc822\r\n" +
+			"Content-Disposition: attachment; filename=\"nested.eml\"\r\n\r\n" + nested + "\r\n" +
+			"--outer-eml--\r\n",
+	)
+}
+
+func TestCreateForwardAsAttachmentByteExactRoundTripAndControlledSend(t *testing.T) {
+	ctx := context.Background()
+	base := canonicalTempDir(t)
+	draftRoot := filepath.Join(base, "drafts")
+	accountRef, sourceRef := forwardTestSourceRef(t)
+	originalRaw := buildComplexBitExactOriginalRFC()
+	wantSum := sha256.Sum256(originalRaw)
+	wantHex := hex.EncodeToString(wantSum[:])
+
+	explicitPath := filepath.Join(base, "extra.txt")
+	if err := os.WriteFile(explicitPath, []byte("manual note\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	thread := ThreadSource{
+		Subject:     "Angebot / März",
+		Date:        "Tue, 29 Sep 2026 08:15:00 +0000",
+		From:        "Orig <orig@example.com>",
+		FromDisplay: "Orig <orig@example.com>",
+		To:          []Recipient{{Address: "sender@gmail.com"}},
+		MessageID:   "<eml-orig-1@example.com>",
+	}
+	gateway := &forwardTestGateway{
+		accounts:  []Account{{Ref: accountRef, EmailAddresses: []string{"sender@gmail.com"}}},
+		thread:    thread,
+		rawSource: originalRaw,
+	}
+	var observedPendingClaim *SendAttempt
+	var draftRefForHook string
+	submitter := &stubSubmitter{
+		evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
+		submitHook: func(context.Context) {
+			claim, err := readSendAttempt(draftRoot, draftRefForHook)
+			if err == nil && claim != nil {
+				observedPendingClaim = claim
+			}
+		},
+	}
+	mirror := &stubMirror{
+		evidence: transport.AppendEvidence{Mailbox: "Sent", UIDValidity: 7, UID: 101, Appended: true},
+	}
+	service := NewServiceWithTransport(gateway, draftRoot, SendTransport{
+		Submitter:   submitter,
+		Mirror:      mirror,
+		Credentials: &stubCredentials{password: "app-pass"},
+		AccountBindings: &memoryAccountBindingStore{document: AccountBindingFile{
+			Version: AccountBindingVersion,
+			Bindings: []AccountBinding{{
+				AccountID:         "acct-fwd",
+				SenderAliases:     []string{"sender@gmail.com"},
+				CredentialAccount: "sender@gmail.com",
+			}},
+		}},
+	})
+
+	draft, err := service.CreateForwardDraft(ctx, CreateForwardDraftRequest{
+		SourceRef:    sourceRef,
+		AsAttachment: true,
+		NoSignature:  true,
+		Input: DraftInput{
+			To:          []Recipient{{Name: "Bob", Address: "bob@example.com"}},
+			BCC:         []Recipient{{Address: "blind@example.com"}},
+			Body:        "Attached is the exact original message.",
+			BodyFormat:  DraftBodyPlain,
+			Attachments: []string{explicitPath},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateForwardDraft(AsAttachment): %v", err)
+	}
+	if gateway.rawCalls != 1 || len(draft.Attachments) != 2 {
+		t.Fatalf("rawCalls=%d attachments=%+v", gateway.rawCalls, draft.Attachments)
+	}
+	emlAtt := draft.Attachments[1]
+	if emlAtt.Filename != "Angebot - März.eml" || emlAtt.Size != int64(len(originalRaw)) || emlAtt.SHA256 != wantHex {
+		t.Fatalf("eml attachment = %+v, want filename=%q size=%d sha=%s", emlAtt, "Angebot - März.eml", len(originalRaw), wantHex)
+	}
+	ownedDir := filepath.Join(draftRoot, draft.Ref+".attachments")
+	if filepath.Dir(emlAtt.Path) != ownedDir || !strings.HasPrefix(filepath.Base(emlAtt.Path), "1-") {
+		t.Fatalf("eml path = %q, want flat indexed path in %q", emlAtt.Path, ownedDir)
+	}
+	storedBytes, err := os.ReadFile(emlAtt.Path)
+	if err != nil || !bytes.Equal(storedBytes, originalRaw) {
+		t.Fatalf("stored EML bytes differ from original RFC source: err=%v len=%d/%d", err, len(storedBytes), len(originalRaw))
+	}
+
+	// Update preserves the exact visible filename on the unchanged verified draft-owned file.
+	updated, err := service.UpdateDraftContext(ctx, UpdateDraftRequest{
+		Ref:              draft.Ref,
+		ExpectedRevision: draft.Revision,
+		Input: DraftInput{
+			AccountRef:  draft.AccountRef,
+			From:        draft.From,
+			To:          draft.To,
+			BCC:         draft.BCC,
+			Subject:     draft.Subject,
+			Body:        "Updated preface for exact original.",
+			BodyFormat:  DraftBodyPlain,
+			Attachments: []string{explicitPath, emlAtt.Path},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateDraftContext: %v", err)
+	}
+	if updated.Attachments[1].Filename != "Angebot - März.eml" {
+		t.Fatalf("update lost EML visible filename: %+v", updated.Attachments[1])
+	}
+
+	// Controlled send: verify pending mime-v2 evidence + byte-for-byte decoded EML attachment!
+	draftRefForHook = updated.Ref
+	sendResult, err := service.SendDraft(ctx, SendDraftRequest{
+		Ref:              updated.Ref,
+		ExpectedRevision: updated.Revision,
+	})
+	if err != nil || !sendResult.SubmissionAccepted || !sendResult.SentCopyObserved {
+		t.Fatalf("SendDraftContext: result=%+v err=%v", sendResult, err)
+	}
+	if observedPendingClaim == nil || observedPendingClaim.mimePolicy != semanticMIMEFingerprintVersionV2 ||
+		len(observedPendingClaim.mimeAttachments) != 2 ||
+		observedPendingClaim.mimeAttachments[1].Filename != "Angebot - März.eml" ||
+		observedPendingClaim.mimeAttachments[1].MediaType != "application/octet-stream" ||
+		observedPendingClaim.mimeAttachments[1].Charset != "" ||
+		observedPendingClaim.mimeAttachments[1].SHA256 != wantHex {
+		t.Fatalf("pending send claim mime-v2 evidence = %+v", observedPendingClaim)
+	}
+	if submitter.calls != 1 || len(submitter.lastMessage) == 0 {
+		t.Fatalf("submitter calls=%d rawLen=%d", submitter.calls, len(submitter.lastMessage))
+	}
+
+	// Parse submitted RFC 5322 message, verify outer headers, decode EML Base64 part, compare byte-for-byte & SHA-256!
+	parsedMsg, err := stdmail.ReadMessage(bytes.NewReader(submitter.lastMessage))
+	if err != nil {
+		t.Fatalf("ReadMessage(submitted): %v", err)
+	}
+	if parsedMsg.Header.Get("Bcc") != "" || !strings.Contains(parsedMsg.Header.Get("In-Reply-To"), "<eml-orig-1@example.com>") {
+		t.Fatalf("outer headers unexpected: Bcc=%q In-Reply-To=%q", parsedMsg.Header.Get("Bcc"), parsedMsg.Header.Get("In-Reply-To"))
+	}
+	_, params, err := mime.ParseMediaType(parsedMsg.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr := multipart.NewReader(parsedMsg.Body, params["boundary"])
+	foundEML := false
+	for {
+		part, nextErr := mr.NextRawPart()
+		if errors.Is(nextErr, io.EOF) {
+			break
+		}
+		if nextErr != nil {
+			t.Fatal(nextErr)
+		}
+		_, dispParams, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		if dispParams["filename"] != "Angebot - März.eml" {
+			continue
+		}
+		foundEML = true
+		mediaType, _, parseErr := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		if parseErr != nil || mediaType != "application/octet-stream" {
+			t.Fatalf("EML part Content-Type = %q (%v), want application/octet-stream", part.Header.Get("Content-Type"), parseErr)
+		}
+		if !strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
+			t.Fatalf("EML part CTE = %q, want base64", part.Header.Get("Content-Transfer-Encoding"))
+		}
+		decoded, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
+		if err != nil {
+			t.Fatalf("decode Base64 EML part: %v", err)
+		}
+		gotSum := sha256.Sum256(decoded)
+		if !bytes.Equal(decoded, originalRaw) || hex.EncodeToString(gotSum[:]) != wantHex {
+			t.Fatalf("decoded sent EML differs from original: gotLen=%d wantLen=%d gotSHA=%x wantSHA=%s",
+				len(decoded), len(originalRaw), gotSum, wantHex)
+		}
+	}
+	if !foundEML {
+		t.Fatal("submitted message did not contain EML attachment with filename \"Angebot - März.eml\"")
+	}
+}
+
+func TestCreateForwardAsAttachmentConflictsFailuresLimitsAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	accountRef, sourceRef := forwardTestSourceRef(t)
+	thread := ThreadSource{
+		Subject:   "Subject",
+		From:      "orig@example.com",
+		To:        []Recipient{{Address: "sender@example.com"}},
+		MessageID: "<orig-fail@example.com>",
+	}
+
+	t.Run("conflicts with include_original and include_attachments before fetching", func(t *testing.T) {
+		base := canonicalTempDir(t)
+		gw := &forwardTestGateway{
+			accounts:  []Account{{Ref: accountRef, EmailAddresses: []string{"sender@example.com"}}},
+			thread:    thread,
+			rawSource: []byte("Message-ID: <orig-fail@example.com>\r\n\r\nhi"),
+		}
+		svc := NewServiceWithDraftRoot(gw, filepath.Join(base, "drafts"))
+		for _, req := range []CreateForwardDraftRequest{
+			{SourceRef: sourceRef, AsAttachment: true, IncludeOriginal: true, Input: DraftInput{To: []Recipient{{Address: "bob@example.com"}}, Body: "x"}},
+			{SourceRef: sourceRef, AsAttachment: true, IncludeAttachments: true, Input: DraftInput{To: []Recipient{{Address: "bob@example.com"}}, Body: "x"}},
+		} {
+			if _, err := svc.CreateForwardDraft(ctx, req); err == nil {
+				t.Fatalf("expected conflict error for %+v", req)
+			}
+		}
+		if gw.threadCalls != 0 || gw.openCalls != 0 || gw.rawCalls != 0 {
+			t.Fatalf("conflict fetched source: thread=%d open=%d raw=%d", gw.threadCalls, gw.openCalls, gw.rawCalls)
+		}
+	})
+
+	t.Run("empty, oversized, mismatched Message-ID, and invalid raw stream clean staging", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			writeFn  func(context.Context, string, io.Writer) error
+			wantCode string
+		}{
+			{
+				name:     "empty raw source",
+				writeFn:  func(context.Context, string, io.Writer) error { return nil },
+				wantCode: "forward_source_incomplete",
+			},
+			{
+				name: "exceeds 64 MiB raw ceiling",
+				writeFn: func(_ context.Context, _ string, w io.Writer) error {
+					chunk := bytes.Repeat([]byte("A"), 1024*1024)
+					for i := 0; i < 65; i++ {
+						if _, err := w.Write(chunk); err != nil {
+							return err
+						}
+					}
+					return nil
+				},
+				wantCode: "raw_source_too_large",
+			},
+			{
+				name: "missing Message-ID",
+				writeFn: func(_ context.Context, _ string, w io.Writer) error {
+					_, err := w.Write([]byte("From: a@example.com\r\nSubject: No ID\r\n\r\nhi"))
+					return err
+				},
+				wantCode: "invalid_message_source",
+			},
+			{
+				name: "stale reference from raw reader",
+				writeFn: func(_ context.Context, _ string, _ io.Writer) error {
+					return &OperationError{Code: "stale_reference", Message: "source moved"}
+				},
+				wantCode: "stale_reference",
+			},
+			{
+				name: "unreadable truncated raw stream",
+				writeFn: func(_ context.Context, _ string, w io.Writer) error {
+					_, err := w.Write([]byte("not-a-valid-rfc-message-without-headers"))
+					return err
+				},
+				wantCode: "invalid_message_source",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				base := canonicalTempDir(t)
+				draftRoot := filepath.Join(base, "drafts")
+				gw := &forwardTestGateway{
+					accounts:   []Account{{Ref: accountRef, EmailAddresses: []string{"sender@example.com"}}},
+					thread:     thread,
+					writeRawFn: tc.writeFn,
+				}
+				svc := NewServiceWithDraftRoot(gw, draftRoot)
+				_, err := svc.CreateForwardDraft(ctx, CreateForwardDraftRequest{
+					SourceRef:    sourceRef,
+					AsAttachment: true,
+					NoSignature:  true,
+					Input:        DraftInput{To: []Recipient{{Address: "bob@example.com"}}, Body: "hi"},
+				})
+				if err == nil || errorCodeOf(err) != tc.wantCode {
+					t.Fatalf("err = %v, want code %s", err, tc.wantCode)
+				}
+				if entries, readErr := os.ReadDir(base); readErr == nil {
+					for _, e := range entries {
+						if strings.HasPrefix(e.Name(), ".mailcli-adopt-") {
+							t.Fatalf("staging dir left behind: %s", e.Name())
+						}
+					}
+				}
+				if entries, readErr := os.ReadDir(draftRoot); readErr == nil {
+					for _, e := range entries {
+						if strings.HasPrefix(e.Name(), "draft_") {
+							t.Fatalf("unexpected draft published: %s", e.Name())
+						}
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("concurrent staging creates distinct valid drafts", func(t *testing.T) {
+		base := canonicalTempDir(t)
+		draftRoot := filepath.Join(base, "drafts")
+		raw := bytes.ReplaceAll(buildComplexBitExactOriginalRFC(), []byte("Subject: =?UTF-8?B?QW5nZWJvdCAvIE3DpHJ6?="), []byte("Subject:   "))
+		wantSum := sha256.Sum256(raw)
+		wantHex := hex.EncodeToString(wantSum[:])
+		gw := &forwardTestGateway{
+			accounts:  []Account{{Ref: accountRef, EmailAddresses: []string{"sender@example.com"}}},
+			thread:    ThreadSource{Subject: "   ", From: "orig@example.com", To: []Recipient{{Address: "sender@example.com"}}, MessageID: "<eml-orig-1@example.com>"},
+			rawSource: raw,
+		}
+		svc := NewServiceWithDraftRoot(gw, draftRoot)
+		const workers = 4
+		var wg sync.WaitGroup
+		errs := make(chan error, workers)
+		refs := make(chan string, workers)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				draft, err := svc.CreateForwardDraft(ctx, CreateForwardDraftRequest{
+					SourceRef:    sourceRef,
+					AsAttachment: true,
+					NoSignature:  true,
+					Input:        DraftInput{To: []Recipient{{Address: "bob@example.com"}}, Body: ""},
+				})
+				if err != nil {
+					errs <- err
+					return
+				}
+				if len(draft.Attachments) != 1 || draft.Attachments[0].Filename != "forwarded-message.eml" ||
+					draft.Attachments[0].SHA256 != wantHex {
+					errs <- fmt.Errorf("unexpected concurrent draft attachment: %+v", draft.Attachments)
+					return
+				}
+				refs <- draft.Ref
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		close(refs)
+		for err := range errs {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for ref := range refs {
+			if seen[ref] {
+				t.Fatalf("duplicate draft ref %s", ref)
+			}
+			seen[ref] = true
+		}
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".mailcli-adopt-") {
+				t.Fatalf("staging dir left behind after concurrent forwards: %s", e.Name())
+			}
 		}
 	})
 }

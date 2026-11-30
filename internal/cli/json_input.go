@@ -64,6 +64,7 @@ func inputJSONFields(shape inputJSONShape) []inputJSONField {
 			{"body", inputJSONString, true}, {"body_format", inputJSONString, false},
 			{"attachments", inputJSONAttachments, false}, {"no_signature", inputJSONBoolean, false},
 			{"include_original", inputJSONBoolean, false}, {"include_attachments", inputJSONBoolean, false},
+			{"as_attachment", inputJSONBoolean, false},
 		}
 	case inputJSONSignatureSet:
 		return []inputJSONField{

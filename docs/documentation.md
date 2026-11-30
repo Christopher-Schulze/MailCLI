@@ -266,7 +266,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
 - `messages.reply`: create a local reply or reply-all draft bound to the source message; main flags `--ref`, `--input`, `--all`, `--body-file`.
   Example: `mailcli messages reply --ref MESSAGE_REF --body-file /absolute/reply.txt --json`.
   Output: `draft`.
-- `messages.forward`: create a local forward draft bound to the source message; main flags `--ref`, `--input`, `--to`, `--body-file`, `--include-original`, `--include-attachments`.
+- `messages.forward`: create a local forward draft bound to the source message; main flags `--ref`, `--input`, `--to`, `--body-file`, `--include-original`, `--include-attachments`, `--as-attachment`.
   Example: `mailcli messages forward --ref MESSAGE_REF --to recipient@example.com --body "FYI" --include-original --include-attachments --json`.
   Output: `draft`.
 - `messages.mark`: change read, flagged or junk state over IMAP and read back the result; main flags `--ref`, `--read`, `--flagged`, `--junk`, `--allow-draft`.
@@ -875,6 +875,15 @@ Only the requested portions are fetched; unrequested missing parts do not fail t
 The quote snapshot copies decoded `From`, `Date`, `Subject`, `To` and optional `Cc` headers (never `Bcc` or private transport headers) in fixed order: plain drafts emit `---------- Forwarded message ----------` followed by those header lines, one blank line and normalized source text; rich drafts emit the same escaped header block in `<p>` with `<br>` separators followed by one `<blockquote>` containing sanitized source HTML or escaped text. Inline `cid:` `<img>` elements are replaced before sanitization with a single `[image: NAME]` text node when the verified source identifies a safe filename or `[image]` otherwise, dropping `alt` text and leaving remote URLs to the generic sanitizer allowlist. Updates, edits, previews and sends reuse the frozen quote snapshot without re-fetching the original.
 
 Forwarded attachments are copied through private staging into the flat `<draft_ref>.attachments/<index>-<safe>` layout and appended after explicit `--attach` paths in stable attachment-ID order. Caller-supplied `--attach` files stay caller-owned; combined limits remain 100 attachments and 512 MiB total. Each forwarded attachment stores its validated visible `filename` independently of its unique managed disk path, so equal visible names preserve distinct files even on case-insensitive filesystems. Previews, deterministic outbound MIME typing, MIME headers and review revisions use the effective filename (`filename` when present, else `filepath.Base(path)`). `drafts update` and `drafts edit` preserve `filename` only for unchanged verified draft-owned attachments; changing or replacing a file never inherits a previous visible name.
+
+To forward the exact original RFC message rather than a structured quote and extracted parts, pass `--as-attachment` (`"as_attachment": true` in JSON input). It streams the verified raw RFC source bytes (the same verified path as `messages raw`, without EMLX framing or reserialization) directly into a bounded private draft-owned `.eml` file, appended after any explicit `--attach` files, and fails before fetching if combined with `--include-original` or `--include-attachments`:
+
+```sh
+mailcli messages forward --ref MESSAGE_REF --to recipient@example.com --body "Original message attached." --as-attachment --json
+mailcli drafts preview --ref DRAFT_REF --json
+```
+
+The visible `.eml` filename is derived from the decoded source subject with NFC normalization, hyphen replacement for path separators and filesystem-reserved characters, whitespace collapse and UTF-8 boundary truncation (for example `Angebot / März` becomes `Angebot - März.eml`), falling back to `forwarded-message.eml` when no usable basename remains. Outbound sending emits the `.eml` deterministically as `application/octet-stream` with Base64 encoding and binds its effective filename to both the review revision and send evidence. Existing 64 MiB raw-source, 100-attachment, 512 MiB combined, offline and completeness rules apply; partial or missing sources fail without creating a draft.
 
 ### Per-sender signatures
 

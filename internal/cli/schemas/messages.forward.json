@@ -115,6 +115,12 @@
       "description": "include verified attachments from the source message"
     },
     {
+      "name": "--as-attachment",
+      "value_type": "boolean",
+      "takes_value": false,
+      "description": "attach the verified original RFC message as an .eml file"
+    },
+    {
       "name": "--json",
       "value_type": "boolean",
       "takes_value": false,
@@ -241,6 +247,11 @@
         "name": "include_attachments",
         "value_type": "boolean",
         "description": "include verified attachments from the source message"
+      },
+      {
+        "name": "as_attachment",
+        "value_type": "boolean",
+        "description": "attach the verified original RFC message as an .eml file"
       }
     ],
     "constraints": [
@@ -302,6 +313,20 @@
         "bcc"
       ],
       "description": "a new draft requires at least one recipient in To, CC, or BCC"
+    },
+    {
+      "kind": "mutually_exclusive",
+      "flags": [
+        "--as-attachment",
+        "--include-original",
+        "--include-attachments"
+      ],
+      "fields": [
+        "as_attachment",
+        "include_original",
+        "include_attachments"
+      ],
+      "description": "--as-attachment cannot be combined with --include-original or --include-attachments"
     },
     {
       "kind": "mutually_exclusive",

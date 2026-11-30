@@ -100,6 +100,7 @@ type draftForwardJSONInput struct {
 	NoSignature        bool `json:"no_signature,omitempty"`
 	IncludeOriginal    bool `json:"include_original,omitempty"`
 	IncludeAttachments bool `json:"include_attachments,omitempty"`
+	AsAttachment       bool `json:"as_attachment,omitempty"`
 }
 
 type forwardInputOptions struct {
@@ -109,6 +110,8 @@ type forwardInputOptions struct {
 	IncludeOriginalSet    bool
 	IncludeAttachments    bool
 	IncludeAttachmentsSet bool
+	AsAttachment          bool
+	AsAttachmentSet       bool
 }
 
 func (options *draftInputFlags) read(ctx context.Context) (mailmodel.DraftInput, error) {
@@ -456,6 +459,8 @@ func decodeDraftForwardCreateInputPayload(payload []byte) (mailmodel.DraftInput,
 		IncludeOriginalSet:    fields["include_original"],
 		IncludeAttachments:    input.IncludeAttachments,
 		IncludeAttachmentsSet: fields["include_attachments"],
+		AsAttachment:          input.AsAttachment,
+		AsAttachmentSet:       fields["as_attachment"],
 	}, nil
 }
 

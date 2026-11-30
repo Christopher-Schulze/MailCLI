@@ -2,16 +2,23 @@ package mail
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"mime"
 	stdmail "net/mail"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/unicode/norm"
 	"mailcli/internal/mailref"
 )
 
@@ -40,6 +47,12 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 	}
 	if err := validateDraftAddresses(request.Input); err != nil {
 		return Draft{}, err
+	}
+	if request.AsAttachment && (request.IncludeOriginal || request.IncludeAttachments) {
+		return Draft{}, validationError("as_attachment cannot be combined with include_original or include_attachments")
+	}
+	if request.AsAttachment {
+		return s.createForwardAsAttachmentDraft(ctx, request)
 	}
 
 	if !request.IncludeOriginal && !request.IncludeAttachments {
@@ -272,6 +285,355 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 		return Draft{}, err
 	}
 	return draft, nil
+}
+
+const (
+	defaultForwardEMLFilename   = "forwarded-message.eml"
+	maximumForwardEMLStemBytes  = 120
+	maximumForwardRawHeaderRead = 256 * 1024
+)
+
+// forwardEMLFilename derives a safe visible .eml filename from a decoded source
+// subject using NFC normalization, hyphen replacement for path separators and
+// filesystem-reserved characters, control-character cleanup, whitespace
+// collapse, and UTF-8 boundary truncation. Falls back to forwarded-message.eml
+// when no usable basename remains.
+func forwardEMLFilename(subject string) string {
+	normalized := norm.NFC.String(subject)
+	var builder strings.Builder
+	builder.Grow(len(normalized))
+	for _, r := range normalized {
+		if r == utf8.RuneError && !utf8.ValidString(normalized) {
+			continue
+		}
+		if unicode.IsControl(r) {
+			builder.WriteByte(' ')
+			continue
+		}
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			builder.WriteByte('-')
+		default:
+			builder.WriteRune(r)
+		}
+	}
+	collapsed := strings.Join(strings.Fields(builder.String()), " ")
+	collapsed = strings.Trim(collapsed, ". ")
+	if collapsed == "" || !containsUsableFilenameRune(collapsed) {
+		return defaultForwardEMLFilename
+	}
+	stem := truncateUTF8Bytes(collapsed, maximumForwardEMLStemBytes)
+	stem = strings.TrimRight(stem, ". ")
+	if stem == "" || !containsUsableFilenameRune(stem) {
+		return defaultForwardEMLFilename
+	}
+	candidate := stem + ".eml"
+	if !validDraftAttachmentFilename(candidate) {
+		return defaultForwardEMLFilename
+	}
+	return candidate
+}
+
+func containsUsableFilenameRune(value string) bool {
+	for _, r := range value {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return true
+		}
+	}
+	return false
+}
+
+type boundedRawSourceWriter struct {
+	ctx           context.Context
+	target        io.Writer
+	rawLimit      int64
+	combinedLimit int64
+	written       int64
+}
+
+func (w *boundedRawSourceWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n := int64(len(p))
+	if n > w.rawLimit-w.written {
+		return 0, &OperationError{
+			Code:    "raw_source_too_large",
+			Message: "raw RFC message source exceeds 64 MiB",
+		}
+	}
+	if n > w.combinedLimit-w.written {
+		return 0, validationError("draft attachments exceed 512 MiB total")
+	}
+	written, err := w.target.Write(p)
+	w.written += int64(written)
+	return written, err
+}
+
+func (s *Service) createForwardAsAttachmentDraft(ctx context.Context, request CreateForwardDraftRequest) (result Draft, resultErr error) {
+	explicitCount := len(request.Input.Attachments)
+	if explicitCount+1 > MaximumDraftAttachments {
+		return Draft{}, validationError("draft exceeds 100 attachments")
+	}
+	explicitBytes := draftAttachmentPathBytes(request.Input.Attachments)
+	if explicitBytes > MaximumDraftAttachmentBytes {
+		return Draft{}, validationError("draft attachments exceed 512 MiB total")
+	}
+
+	root, err := s.resolveDraftRoot()
+	if err != nil {
+		return Draft{}, err
+	}
+	epoch, err := s.draftRestoreEpoch(ctx, root)
+	if err != nil {
+		return Draft{}, err
+	}
+	draftRef, err := newDraftReference()
+	if err != nil {
+		return Draft{}, err
+	}
+	rootIdentity, err := os.Lstat(root)
+	if err != nil || !rootIdentity.IsDir() {
+		return Draft{}, errors.Join(errors.New("inspect forward draft directory"), err)
+	}
+
+	var stage *adoptionStaging
+	publicationStarted := false
+	defer func() {
+		resultErr = finishDraftForward(stage, draftRef, publicationStarted, resultErr)
+	}()
+
+	stage, err = newAdoptionStaging(root, draftRef, rootIdentity)
+	if err != nil {
+		return Draft{}, err
+	}
+
+	diskName := fmt.Sprintf("%d-%s", explicitCount, defaultForwardEMLFilename)
+	stagedPath := filepath.Join(stage.path, diskName)
+
+	file, err := stage.root.OpenFile(diskName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return Draft{}, err
+	}
+	initialIdentity, err := stage.root.Lstat(diskName)
+	if err != nil || !adoptionPrivateFile(initialIdentity) {
+		return Draft{}, errors.Join(errors.New("staged forward EML is not a private regular file"), err, file.Close())
+	}
+	// Register the file immediately so cleanup removes it cleanly on any
+	// mid-stream error, cancellation, or size bound violation.
+	stage.files = append(stage.files, adoptionStagedFile{
+		name:       diskName,
+		identity:   initialIdentity,
+		draftIndex: explicitCount,
+	})
+
+	hash := sha256.New()
+	writer := &boundedRawSourceWriter{
+		ctx:           ctx,
+		target:        io.MultiWriter(file, hash),
+		rawLimit:      MaximumRawSourceBytes,
+		combinedLimit: MaximumDraftAttachmentBytes - explicitBytes,
+	}
+	streamErr := s.WriteRawSource(ctx, request.SourceRef, writer)
+	if streamErr != nil {
+		_ = file.Close()
+		return Draft{}, classifyDraftContextError(ctx, streamErr, "forward")
+	}
+	if writer.written <= 0 {
+		_ = file.Close()
+		return Draft{}, &OperationError{
+			Code:    "forward_source_incomplete",
+			Message: "raw RFC message source is empty; cannot attach exact original",
+		}
+	}
+	source, err := threadSourceFromStagedRawFile(file)
+	if err != nil {
+		_ = file.Close()
+		return Draft{}, err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return Draft{}, err
+	}
+	if err := file.Close(); err != nil {
+		return Draft{}, err
+	}
+	if err := stage.verify(); err != nil {
+		return Draft{}, err
+	}
+	finalIdentity, err := stage.root.Lstat(diskName)
+	if err != nil || !adoptionPrivateFile(finalIdentity) || !os.SameFile(initialIdentity, finalIdentity) || finalIdentity.Size() != writer.written {
+		return Draft{}, errors.Join(errors.New("staged forward EML identity changed before publication"), err)
+	}
+	visibleName := forwardEMLFilename(source.Subject)
+	stage.files[0].identity = finalIdentity
+	stage.files[0].visibleName = visibleName
+	streamedSHA256 := hex.EncodeToString(hash.Sum(nil))
+
+	var from, account string
+	var ownIdentities []string
+	if request.Input.From == "" && request.Input.AccountRef == "" {
+		from, account, ownIdentities = s.InferDerivedSender(ctx, request.SourceRef, source)
+	}
+	derived, sourceMessageID, references, err := DeriveReplyInput(source, DraftKindForward, false, request.Input, ownIdentities)
+	if err != nil {
+		return Draft{}, err
+	}
+	if derived.From == "" && derived.AccountRef == "" {
+		derived.From, derived.AccountRef = from, account
+	}
+
+	var signature *DraftSignatureSnapshot
+	if !request.NoSignature {
+		signature, err = s.resolveSignatureForDraft(ctx, derived.AccountRef, derived.From, false)
+		if err != nil {
+			return Draft{}, classifyDraftContextError(ctx, err, "forward")
+		}
+	}
+
+	allPaths := make([]string, 0, explicitCount+1)
+	allPaths = append(allPaths, derived.Attachments...)
+	allPaths = append(allPaths, stagedPath)
+	derived.Attachments = allPaths
+
+	opCtx, cancel := context.WithTimeout(ctx, draftOperationBudget(draftAttachmentPathBytes(allPaths)))
+	defer cancel()
+
+	draft, err := prepareDraftWithAttachmentsObserverContext(opCtx, CreateDraftRequest{
+		Kind:             DraftKindForward,
+		SourceRef:        request.SourceRef,
+		SourceMessageID:  sourceMessageID,
+		SourceReferences: references,
+		Input:            derived,
+		signature:        signature,
+		preassignedRef:   draftRef,
+	}, nil, s.contentObserver)
+	if err != nil {
+		return Draft{}, classifyDraftContextError(opCtx, err, "forward")
+	}
+	if draft.Attachments[explicitCount].Size != writer.written ||
+		!strings.EqualFold(draft.Attachments[explicitCount].SHA256, streamedSHA256) {
+		return Draft{}, validationError("staged forward EML changed while it was fingerprinted")
+	}
+	if err := draftContextError(opCtx, "forward"); err != nil {
+		return Draft{}, err
+	}
+
+	lockContext, lockCancel := draftLockContext(opCtx)
+	defer lockCancel()
+	lease, err := acquireDraftLease(lockContext, root, draftRef)
+	if err != nil {
+		return Draft{}, classifyDraftContextError(opCtx, err, "forward")
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, lease.release())
+	}()
+	if err := verifyAdoptionDirectory(lease.storage.root, ".", root, rootIdentity); err != nil {
+		return Draft{}, err
+	}
+	if _, err := lease.storage.lstat(draftRef + ".json"); !os.IsNotExist(err) {
+		return Draft{}, errors.Join(errors.New("forwarded draft destination already exists"), err)
+	}
+	if err := stage.verify(); err != nil {
+		return Draft{}, err
+	}
+	if err := lease.storage.root.Mkdir(adoptedAttachmentDirName(draftRef), 0o700); err != nil {
+		return Draft{}, err
+	}
+	publicationStarted = true
+	if err := publishAdoptionAttachments(opCtx, stage, lease.storage, &draft); err != nil {
+		return Draft{}, err
+	}
+	if err := verifyAdoptionDirectory(lease.storage.root, ".", root, rootIdentity); err != nil {
+		return Draft{}, err
+	}
+	draft.restoreEpoch = epoch
+	if err := refreshDraftRevision(&draft); err != nil {
+		return Draft{}, err
+	}
+	if err := writeDraftFileContext(opCtx, root, draft, lease.storage); err != nil {
+		return Draft{}, err
+	}
+	return draft, nil
+}
+
+func threadSourceFromStagedRawFile(file *os.File) (ThreadSource, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return ThreadSource{}, err
+	}
+	parsed, err := stdmail.ReadMessage(io.LimitReader(file, maximumForwardRawHeaderRead))
+	if err != nil {
+		return ThreadSource{}, &OperationError{
+			Code:    "invalid_message_source",
+			Message: "raw RFC message source has unreadable headers: " + err.Error(),
+			Err:     err,
+		}
+	}
+	rawMessageID := strings.TrimSpace(parsed.Header.Get("Message-ID"))
+	if rawMessageID == "" {
+		return ThreadSource{}, &OperationError{
+			Code:    "invalid_message_source",
+			Message: "source message has no Message-ID header",
+		}
+	}
+	ids, complete := scanMessageIDs(rawMessageID)
+	if !complete || len(ids) != 1 {
+		return ThreadSource{}, invalidThreadMessageID("source message ID must be one standalone angle-bracket Message-ID")
+	}
+	wordDecoder := &mime.WordDecoder{
+		CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+			switch strings.ToLower(strings.TrimSpace(charset)) {
+			case "iso-8859-1", "iso8859-1", "latin1", "latin-1":
+				return charmap.ISO8859_1.NewDecoder().Reader(input), nil
+			case "windows-1252", "cp1252":
+				return charmap.Windows1252.NewDecoder().Reader(input), nil
+			default:
+				return nil, fmt.Errorf("unsupported charset %q", charset)
+			}
+		},
+	}
+	subject := strings.TrimSpace(parsed.Header.Get("Subject"))
+	if decodedSubject, decodeErr := wordDecoder.DecodeHeader(subject); decodeErr == nil {
+		subject = decodedSubject
+	}
+	var toList, ccList []Recipient
+	var toErr, ccErr error
+	if rawTo := strings.TrimSpace(parsed.Header.Get("To")); rawTo != "" {
+		if addrs, parseErr := (&stdmail.AddressParser{WordDecoder: wordDecoder}).ParseList(rawTo); parseErr == nil {
+			for _, addr := range addrs {
+				toList = append(toList, Recipient{Name: addr.Name, Address: MailboxAddrSpec(addr.Address)})
+			}
+		} else {
+			toErr = parseErr
+		}
+	}
+	if rawCC := strings.TrimSpace(parsed.Header.Get("Cc")); rawCC != "" {
+		if addrs, parseErr := (&stdmail.AddressParser{WordDecoder: wordDecoder}).ParseList(rawCC); parseErr == nil {
+			for _, addr := range addrs {
+				ccList = append(ccList, Recipient{Name: addr.Name, Address: MailboxAddrSpec(addr.Address)})
+			}
+		} else {
+			ccErr = parseErr
+		}
+	}
+	fromRaw := strings.TrimSpace(parsed.Header.Get("From"))
+	fromDisplay := fromRaw
+	if fromRaw != "" {
+		if addr, parseErr := (&stdmail.AddressParser{WordDecoder: wordDecoder}).Parse(fromRaw); parseErr == nil {
+			fromDisplay = formatForwardQuoteRecipient(Recipient{Name: addr.Name, Address: MailboxAddrSpec(addr.Address)})
+		}
+	}
+	return ThreadSource{
+		Subject:             subject,
+		From:                fromRaw,
+		FromDisplay:         fromDisplay,
+		To:                  toList,
+		CC:                  ccList,
+		MessageID:           ids[0],
+		References:          strings.TrimSpace(parsed.Header.Get("References")),
+		InReplyTo:           strings.TrimSpace(parsed.Header.Get("In-Reply-To")),
+		RecipientParseError: errors.Join(toErr, ccErr),
+	}, nil
 }
 
 func finishDraftForward(stage *adoptionStaging, ref string, publicationStarted bool, resultErr error) error {

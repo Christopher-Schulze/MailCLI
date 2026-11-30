@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mailcli/internal/mail"
 )
 
 func buildMultipartForwardFixtureMIME() string {
@@ -202,5 +204,91 @@ func TestClientOpenForwardSourceDetectsStaleIdentity(t *testing.T) {
 	var coded interface{ ErrorCode() string }
 	if !errors.As(err, &coded) || (coded.ErrorCode() != "stale_reference" && coded.ErrorCode() != "not_found") {
 		t.Fatalf("VerifyIdentity err = %v", err)
+	}
+}
+
+func TestClientForwardAsAttachmentMacOSLocalPartialAndHydratedFallback(t *testing.T) {
+	ctx := context.Background()
+	raw := []byte(
+		"Message-ID: <101@example.com>\r\n" +
+			"From: Alice <alice@example.com>\r\n" +
+			"To: Identity <identity@gmail.com>\r\n" +
+			"Date: Tue, 29 Sep 2026 08:15:00 +0000\r\n" +
+			"Subject: =?UTF-8?B?QW5nZWJvdCAvIE3DpHJ6?=\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+			"Exact raw body with CRLF.\r\n",
+	)
+
+	// 1. Missing local .emlx with verified IMAP fallback produces byte-exact EML.
+	client, ref, _ := hydrationReaderFixture(t, string(raw))
+	draftRoot := filepath.Join(t.TempDir(), "drafts")
+	service := mail.NewServiceWithDraftRoot(client, draftRoot)
+	draft, err := service.CreateForwardDraft(ctx, mail.CreateForwardDraftRequest{
+		SourceRef:    ref,
+		AsAttachment: true,
+		NoSignature:  true,
+		Input: mail.DraftInput{
+			To:   []mail.Recipient{{Address: "bob@example.com"}},
+			Body: "See attached.",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateForwardDraft(macOS hydrated EML): %v", err)
+	}
+	if len(draft.Attachments) != 1 || draft.Attachments[0].Filename != "Angebot - März.eml" {
+		t.Fatalf("attachments = %+v", draft.Attachments)
+	}
+	gotBytes, err := os.ReadFile(draft.Attachments[0].Path)
+	if err != nil || !bytes.Equal(gotBytes, raw) {
+		t.Fatalf("hydrated EML bytes mismatch: err=%v got=%q", err, gotBytes)
+	}
+
+	// 2. Complete local .emlx strips EMLX framing and plist trailer with zero IMAP traffic.
+	store, localRef, resolved, _ := newExternalAttachmentFixture(t)
+	base, err := store.messageBasePath(resolved.PhysicalLocation, resolved.Record.RowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	framed := append([]byte(fmt.Sprintf("%-10d\n", len(raw))), raw...)
+	framed = append(framed, validPlistTrailer()...)
+	if err := os.WriteFile(base+".emlx", framed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localClient := &Client{store: store}
+	localService := mail.NewServiceWithDraftRoot(localClient, filepath.Join(t.TempDir(), "drafts"))
+	localDraft, err := localService.CreateForwardDraft(ctx, mail.CreateForwardDraftRequest{
+		SourceRef:    localRef,
+		AsAttachment: true,
+		NoSignature:  true,
+		Input:        mail.DraftInput{To: []mail.Recipient{{Address: "bob@example.com"}}, Body: ""},
+	})
+	if err != nil {
+		t.Fatalf("CreateForwardDraft(local full EMLX): %v", err)
+	}
+	localBytes, err := os.ReadFile(localDraft.Attachments[0].Path)
+	if err != nil || !bytes.Equal(localBytes, raw) {
+		t.Fatalf("local EMLX bytes included framing or differed: err=%v got=%q", err, localBytes)
+	}
+
+	// 3. Partial local .partial.emlx without IMAP fails raw_source_partial and creates no draft.
+	_ = os.Remove(base + ".emlx")
+	if err := os.WriteFile(base+".partial.emlx", framed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partialDraftRoot := filepath.Join(t.TempDir(), "partial-drafts")
+	partialService := mail.NewServiceWithDraftRoot(localClient, partialDraftRoot)
+	_, err = partialService.CreateForwardDraft(ctx, mail.CreateForwardDraftRequest{
+		SourceRef:    localRef,
+		AsAttachment: true,
+		NoSignature:  true,
+		Input:        mail.DraftInput{To: []mail.Recipient{{Address: "bob@example.com"}}, Body: ""},
+	})
+	var coded interface{ ErrorCode() string }
+	if err == nil || !errors.As(err, &coded) || coded.ErrorCode() != "raw_source_partial" {
+		t.Fatalf("partial EMLX err = %v, want raw_source_partial", err)
+	}
+	if entries, readErr := os.ReadDir(partialDraftRoot); readErr == nil && len(entries) > 0 {
+		t.Fatalf("partial EMLX created draft artifacts: %v", entries)
 	}
 }

@@ -651,12 +651,14 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 	replyAll := false
 	includeOriginal := false
 	includeAttachments := false
+	asAttachment := false
 	if kind == mail.DraftKindReply {
 		flags.BoolVar(&replyAll, "all", false, "promote other source recipients to CC; exclude own identities")
 	}
 	if kind == mail.DraftKindForward {
 		flags.BoolVar(&includeOriginal, "include-original", false, "append a formatted quote of the source message")
 		flags.BoolVar(&includeAttachments, "include-attachments", false, "include verified attachments from the source message")
+		flags.BoolVar(&asAttachment, "as-attachment", false, "attach the verified original RFC message as an .eml file")
 	}
 	noSignature := flags.Bool("no-signature", false, "create an unsigned draft without automatic signature insertion")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
@@ -674,6 +676,7 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 		noSignatureSet := false
 		includeOriginalSet := false
 		includeAttachmentsSet := false
+		asAttachmentSet := false
 		flags.Visit(func(option *flag.Flag) {
 			switch option.Name {
 			case "no-signature":
@@ -682,6 +685,8 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 				includeOriginalSet = true
 			case "include-attachments":
 				includeAttachmentsSet = true
+			case "as-attachment":
+				asAttachmentSet = true
 			}
 		})
 		input, jsonOptions, err := inputFlags.readForwardCreate(ctx)
@@ -700,12 +705,24 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 		if err != nil {
 			return failProjectedEmpty("messages.forward", *jsonOutput, output, err, stdout, stderr)
 		}
+		effectiveAsAttachment, err := resolveForwardBoolOption("as_attachment", asAttachment, asAttachmentSet, jsonOptions.AsAttachment, jsonOptions.AsAttachmentSet)
+		if err != nil {
+			return failProjectedEmpty("messages.forward", *jsonOutput, output, err, stdout, stderr)
+		}
+		if effectiveAsAttachment && (effectiveIncludeOriginal || effectiveIncludeAttachments) {
+			return failProjectedEmpty(
+				"messages.forward", *jsonOutput, output,
+				invalidDraftInput("--as-attachment cannot be combined with --include-original or --include-attachments"),
+				stdout, stderr,
+			)
+		}
 		draft, err := service.CreateForwardDraft(ctx, mail.CreateForwardDraftRequest{
 			SourceRef:          *ref,
 			Input:              input,
 			NoSignature:        effectiveNoSignature,
 			IncludeOriginal:    effectiveIncludeOriginal,
 			IncludeAttachments: effectiveIncludeAttachments,
+			AsAttachment:       effectiveAsAttachment,
 		})
 		if err != nil {
 			return failProjectedEmpty("messages.forward", *jsonOutput, output, err, stdout, stderr)
