@@ -9,3 +9,5 @@ Use the exact `msg_` ref for message, thread, flag, raw and attachment commands.
 `messages new` uses IMAP to observe candidate messages and returns scoped `srv_` refs. An allowed online read can hydrate an exact server message before sync. A verified local source can later supply the same message and its `local_ref`. Store, account, endpoint, epoch and mailbox generation must still agree. Obtain a fresh ref after a binding or epoch change. A server ref can support a reply when its source headers are available, and a mutation when the current mirror and authenticated target agree.
 
 Stream or export exact RFC bytes with `messages raw`. For an attachment use `attachments list` before `attachments save`. Use a new authorized output path and verify the effective path, byte count and digest.
+
+Run `mailcli attachments list --ref MESSAGE_REF --json`, then `mailcli attachments save --ref MESSAGE_REF --attachment ATTACHMENT_ID --output /absolute/new/file --json`. Verify `data.saved_attachment.path`, `size` and `sha256`. Add `--offline` to both commands to require a local source.

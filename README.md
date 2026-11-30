@@ -78,7 +78,7 @@ On macOS, direct reads and mutations add no work to the Mail.app process. The bo
 | Composition | `drafts create`, `list`, `inspect`, `preview`, `edit`, `update`, `open`, `adopt`, `discard`, `prune`, `reconcile` | Plain, Markdown, or safe HTML drafts and claim reconciliation. macOS also offers visible handoff. |
 | Sending | `send setup`, `drafts send` | Uses the platform credential backend and delivers the exact reviewed revision with `--expected-revision REVISION --confirm` |
 | Synchronization | `sync` | `--check` compares IMAP observations. The normal command requests Mail.app sync on macOS or advances the local mirror on Linux. |
-| Maintenance | `update` | `--check` reports release availability. Applying an update verifies the Ed25519 signature and checksum, replaces the executable with rollback, and refreshes the canonical skill on macOS. |
+| Maintenance | `update` | `--check` reports release availability. Updates verify the Ed25519 signature and checksum, replace the executable with rollback, and refresh the macOS skill or an unchanged managed Linux skill. |
 
 Agents request contracts with `mailcli capabilities --for COMMAND_ID --json`, a comma-separated list for a workflow, or `--for 'messages.*'` for a family. The envelope is schema version 1; the nested `data.capabilities.schema_version` is 2 and is authoritative for effects, confirmation, typed `{kind,target,condition}` dependencies, result states, and limits. Scoped output links full parameter schemas through `schema_ref.resolve`; `--schemas` inlines them and `--outputs` adds output schemas and the error catalog with meaning and recovery guidance per code. Cache the contract per `contract_sha256`; `mailcli version --json` reports the same digest for a cheap cache check. Help text is for humans and is never parsed as capability data. See [for agents](docs/documentation.md#for-agents).
 
@@ -255,12 +255,13 @@ Every draft carries an opaque `revision` that covers recipients, subject, body, 
 ### Send a reviewed draft
 
 ```bash
-mailcli send setup --from me@example.com
 mailcli drafts send --ref DRAFT_REF --expected-revision REVIEWED_REVISION --confirm --json
 mailcli drafts reconcile --ref DRAFT_REF --json
 ```
 
-`send setup` prompts once for an app-specific password without echo and stores it in the Keychain. Without `--account` it binds the one Mail account whose sender identity is that address and fails before the prompt when none or several match; aliases and non-Gmail/iCloud domains use `--account ACCOUNT_REF` with explicit, validated SMTP and IMAP hosts. Sending bypasses Mail.app: MailCLI composes the message, retains the exact bytes in a private recovery spool, submits over SMTP with STARTTLS, and appends a copy to Sent over IMAP.
+On macOS, `mailcli send setup --from me@example.com` prompts for an app-specific password without echo and stores it in the Keychain. Without `--account` it binds the unique Mail account for that sender and stops before prompting if there is no unique match. Aliases and non-Gmail/iCloud domains use `--account ACCOUNT_REF` with explicit, validated SMTP and IMAP hosts. On Linux, [configure the account](docs/documentation.md#linux-account-setup) with its endpoints and a supported credential store.
+
+Both platforms compose and retain the exact message bytes in a private recovery spool, submit over SMTP and append a copy to Sent over IMAP. macOS uses STARTTLS for submission. Linux uses the TLS mode saved for the endpoint.
 
 | Outcome | Meaning |
 |---|---|

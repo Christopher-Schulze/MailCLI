@@ -448,6 +448,92 @@ func TestDraftsAdoptPublishedFailureGuidanceInspectsDraftList(t *testing.T) {
 	}
 }
 
+func TestForwardPublicationRecoveryInspectsRetainedDraft(t *testing.T) {
+	service, _, _ := newCLIForwardFixture(t)
+	ctx := context.Background()
+	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+		To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Retained body",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, ref, command string
+		published          bool
+	}{
+		{"published draft", draft.Ref, "drafts.inspect", true},
+		{"cleanup only", draft.Ref, "drafts.list", false},
+		{"unknown ref", "", "drafts.list", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			options := outputOptions{target: projectionTargetDraft, view: defaultDraftOutputView, maxBytes: defaultJSONOutputBytes}
+			code := failProjectedEmpty("messages.forward", true, options, &mail.DraftAdoptionError{
+				Ref: test.ref, PublicationStarted: test.published, StagingRetained: true,
+				Err: errors.New("retained publication evidence"),
+			}, &stdout, &stderr)
+			var response envelope
+			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 1 || response.Error == nil || response.Error.Guidance == nil {
+				t.Fatalf("forward failure: code=%d response=%s err=%v", code, &stdout, err)
+			}
+			guidance := response.Error.Guidance
+			if guidance.EffectCertainty != mail.EffectUnknown || guidance.ReplayAllowed ||
+				guidance.Retryability != mail.RetryObserveRequired || guidance.Recovery.Command != test.command {
+				t.Fatalf("forward recovery: %+v", guidance)
+			}
+			stdout.Reset()
+			command := strings.Split(test.command, ".")
+			if code := Run(ctx, service, append(command, guidance.Recovery.Args...), &stdout, &stderr); code != 0 {
+				t.Fatalf("recovery failed: code=%d response=%s", code, &stdout)
+			}
+			retained, err := service.GetDraft(draft.Ref)
+			if err != nil || retained.Revision != draft.Revision {
+				t.Fatalf("recovery changed retained draft: %+v %v", retained, err)
+			}
+		})
+	}
+}
+
+func TestReplyInfersSenderOnlyForMatchingSelectedAccount(t *testing.T) {
+	matching, err := mailref.EncodeAccount("acct-cli-fwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := mailref.EncodeToken("acct_", []byte(`{"version":1,"account_id":"acct-cli-fwd"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := mailref.EncodeAccount("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, account, explicitFrom, wantFrom string
+		fromSet                               bool
+	}{
+		{"matching", matching, "", "alice@example.com", false},
+		{"legacy reference", legacy, "", "alice@example.com", false},
+		{"different", other, "", "", false},
+		{"explicit", matching, "named@example.com", "named@example.com", true},
+		{"explicit empty", matching, "", "", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, source, _ := newCLIForwardFixture(t)
+			args := []string{"messages", "reply", "--ref", source, "--account", test.account, "--body", "Reply", "--json"}
+			if test.fromSet {
+				args = append(args, "--from", test.explicitFrom)
+			}
+			var stdout, stderr bytes.Buffer
+			code := Run(context.Background(), service, args, &stdout, &stderr)
+			var response envelope
+			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 0 || !response.OK ||
+				response.Data.Draft == nil || response.Data.Draft.AccountRef != test.account || response.Data.Draft.From != test.wantFrom {
+				t.Fatalf("reply: code=%d response=%s err=%v", code, &stdout, err)
+			}
+		})
+	}
+}
+
 type derivedDraftGateway struct {
 	testGateway
 	source       mail.ThreadSource

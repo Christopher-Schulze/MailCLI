@@ -85,7 +85,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"content_export_too_large", "The content exceeds the 64 MiB export limit.", []string{"messages.get", "messages.raw", "drafts.inspect"}},
 	{"content_incomplete", "Message content is incomplete; export requires content_complete:true.", []string{"messages.get", "messages.raw", "drafts.open"}},
 	{"content_unavailable", "A consumed send receipt has no draft body to export.", []string{"drafts.inspect"}},
-	{"draft_adopt_failed", "Adoption of the store draft failed; inspect retained staging before retry.", []string{"drafts.adopt"}},
+	{"draft_adopt_failed", "Publishing a local draft failed. Inspect the draft and retained staging before retrying.", []string{"drafts.adopt", "messages.forward"}},
 	{"draft_busy", "Another operation holds the draft lock; this call changed nothing.", errorScopeDraft},
 	{"draft_lock_changed", "The draft lock or directory identity changed during the operation.", errorScopeDraft},
 	{"draft_lock_unsafe", "The draft lock path is not a safe regular file.", errorScopeDraft},

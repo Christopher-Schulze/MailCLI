@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
 	"mailcli/internal/transport"
 )
 
@@ -740,7 +741,8 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 	}
 	var from, account string
 	var ownIdentities []string
-	if input.From == "" && input.AccountRef == "" || kind == mail.DraftKindReply && replyAll && !input.CCSet && len(input.CC) == 0 {
+	inferFrom := input.From == "" && (input.AccountRef == "" || !input.FromSet)
+	if inferFrom || replyAll && !input.CCSet && len(input.CC) == 0 {
 		from, account, ownIdentities = service.InferDerivedSender(ctx, *ref, source)
 	}
 	derived, sourceMessageID, references, err := mail.DeriveReplyInput(source, kind, replyAll, input, ownIdentities)
@@ -751,6 +753,12 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 		// The account that holds the source message sends the answer; without a
 		// unique choice the draft stays open and reports from_missing.
 		derived.From, derived.AccountRef = from, account
+	} else if derived.From == "" && !derived.FromSet && from != "" {
+		selected, selectedErr := mailref.DecodeAccount(derived.AccountRef)
+		verified, verifiedErr := mailref.DecodeAccount(account)
+		if selectedErr == nil && verifiedErr == nil && selected.AccountID == verified.AccountID {
+			derived.From = from
+		}
 	}
 	draft, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{
 		Kind: kind, SourceRef: *ref, ReplyAll: replyAll, Input: derived,

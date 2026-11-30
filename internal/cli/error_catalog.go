@@ -194,6 +194,8 @@ func (platform platformContract) catalogRecovery(command, code string) *errorCat
 		return fromRuntime(guidance.Recovery)
 	}
 	switch {
+	case command == "messages.forward" && code == "draft_adopt_failed":
+		return fromRuntime(mail.GuidanceForError(command, &mail.OperationError{Code: code}).Recovery)
 	case platform.isLinux() && code == "restore_quarantine":
 		return fromRuntime(platform.linuxRestoreRecovery())
 	case platform.mirror && command == "messages.effect" && slices.Contains([]string{

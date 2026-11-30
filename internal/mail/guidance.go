@@ -86,6 +86,19 @@ type OperationGuidance struct {
 // command and operation identity after this base classification.
 func GuidanceForError(command string, err error) OperationGuidance {
 	code := guidanceErrorCode(err)
+	if command == "messages.forward" {
+		var failure *DraftAdoptionError
+		if errors.As(err, &failure) && (failure.PublicationStarted || failure.StagingRetained) {
+			ref := ""
+			if failure.PublicationStarted && validDraftReference(failure.Ref) {
+				ref = failure.Ref
+			}
+			return guidanceForForwardPublication(ref)
+		}
+		if code == "draft_adopt_failed" {
+			return guidanceForForwardPublication("")
+		}
+	}
 	var waiting *statepaths.AccountOwnerWaitError
 	if errors.As(err, &waiting) && code != transport.CodeIMAPAccountBusy {
 		phase := OperationPhaseMutation
@@ -419,6 +432,22 @@ func guidanceForKnownReadError(code string) (OperationGuidance, bool) {
 		return guidanceForTerminalRead(), true
 	}
 	return OperationGuidance{}, false
+}
+
+func guidanceForForwardPublication(ref string) OperationGuidance {
+	recovery := RecoveryGuidance{
+		Action: RecoveryInspect, Command: "drafts.list", Args: []string{"--json"},
+		Instruction: "Inspect the local draft list and preserve any retained staging before repeating the forward.",
+	}
+	if ref != "" {
+		recovery.Command = "drafts.inspect"
+		recovery.Args = []string{"--ref", ref, "--json"}
+		recovery.Instruction = "Inspect this local draft and preserve any retained staging. If the draft cannot be found, inspect the draft list and staging before repeating the forward."
+	}
+	return OperationGuidance{
+		Phase: OperationPhaseExecution, EffectCertainty: EffectUnknown,
+		Retryability: RetryObserveRequired, ReplayAllowed: false, Recovery: recovery,
+	}
 }
 
 func guidanceForDraftAdoption(adoption *DraftAdoptionError) OperationGuidance {

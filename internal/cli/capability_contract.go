@@ -28,13 +28,13 @@ func (platform platformContract) isLinux() bool {
 func (platform platformContract) contractSHA256() (string, error) {
 	switch platform {
 	case platformContract{operatingSystem: "darwin", architecture: "arm64"}:
-		return "7e14cdcbc702373a80a1da651385385e7382ef55fbfe07f8de6a5ccb004fdf0d", nil
+		return "74734a0c37bbd06d5875d9f3e559a3b2e9d9b39b07bfc791c5da1b6775ed3185", nil
 	case platformContract{operatingSystem: "linux", architecture: "arm64", mirror: true}:
-		return "8d32e6710d71a811bfc953fd66aae4c6aa210b3d6add2054f383189e65490a96", nil
+		return "46df1e32c9aba271347814edf6d3777d0da1ef97f198479da7897fd3b1a8c7e6", nil
 	case platformContract{operatingSystem: "linux", architecture: "arm64"}:
 		return "48648a133dc9d1181750b6386264d579293bd86079e84941e914756889e38890", nil
 	case platformContract{operatingSystem: "linux", architecture: "amd64", mirror: true}:
-		return "98d022ae98bffe55041e0a0335a2b060a2a47730b6b34d5134630b17ee385dbc", nil
+		return "cceb43bae7f45a896be145fb2a7035bf6aac5ad2fb2f606fb11f6f86f93ea55b", nil
 	case platformContract{operatingSystem: "linux", architecture: "amd64"}:
 		return "78ca770b2967bc6b9cd929e6d4471f40d7301ddcc0b09f6c8aa38ffc2ae7e31d", nil
 	default:

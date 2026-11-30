@@ -2,9 +2,11 @@
 
 Review a local create or update before any authorized send or destruction.
 
+Run `mailcli messages reply --ref MESSAGE_REF --body 'Reply text' --attach /absolute/saved/file --json`. On full inspect match `data.draft.attachments[].path`, `size` and `sha256` to the export. Managed copies may have a separate display `filename`.
+
 A draft ref is given as `--ref` or as a positional REF; when several are supplied they must all match. Open and adopt take store refs, every other command takes local refs, and scripts and recovery commands use `--ref`.
 
-Reply and forward drafts infer `from` from one own source To/CC match, else the source account's only identity; multiple matches or malformed To/CC leave it unset. Reply-all drops own identities only from automatic CC; explicit recipients win. Malformed source To/CC blocks automatic reply-all (`invalid_message_source`), while ordinary reply and explicit CC still work. Local-part case stays distinct; domain case deduplicates. Draft views expose `from` and `send_blockers` (`from_missing`, `recipients_missing`); resolve blockers before sending. Blockers sit outside the revision and an empty list does not mean sendable: `drafts send` decides.
+Reply and forward infer `from` from one own To/CC match or the source account's sole identity; ambiguous or malformed To/CC leaves it unset. Replies infer it with `--account` only for the verified source account and without an explicit From. Reply-all drops own identities only from automatic CC. Malformed To/CC fails that mode with `invalid_message_source`; ordinary reply and explicit CC still work. Local-part case stays distinct; domain case deduplicates. Resolve `send_blockers` (`from_missing`, `recipients_missing`) before sending. Blockers sit outside the revision and an empty list does not mean sendable: `drafts send` decides.
 
 - A preview never truncates. When a view overflows, run `drafts inspect --ref REF --view full --export /absolute/new/path --json`.
 - Rich drafts are bounded (see the manual); review the persisted loss diagnostics and sanitization. A rejected or canceled render is not saved.
@@ -19,3 +21,4 @@ Reply and forward drafts infer `from` from one own source To/CC match, else the 
 - `drafts prune` dry-runs stale never-sent drafts, expired receipts and orphans; `--confirm` cleans up. Partial failure keeps completed work; busy drafts skip; `draft_lock_unsafe` or changed identity is terminal.
 - Signatures (`signatures.*`) apply once at create/reply/forward unless `--no-signature`/`no_signature`; snapshots stay frozen (`drafts.update --apply-signature|--remove-signature` changes them).
 - `messages.forward` adds `--include-original` (`include_original`: quote before signature, no `Bcc`, `cid:` -> `[image: NAME]`/`[image]`) and `--include-attachments` (`include_attachments`: owned copies after `--attach`), or exclusive `--as-attachment` (`as_attachment`: exact raw `.eml` from subject, fallback `forwarded-message.eml`, sent `application/octet-stream`/Base64); review before `drafts.send`; incomplete/offline sources fail with no draft.
+- Use `--body ''` or `"body": ""` for either forwarding mode without a preface.
