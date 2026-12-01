@@ -254,7 +254,11 @@ STATE_HINT="$state_base/mailcli"
 if [ "$INSTALL_BINARY" -eq 1 ]; then
   if ! prepare_destination "$BINARY" check absent; then
     if [ -e "$BINARY" ] || [ -L "$BINARY" ]; then
-      printf 'Binary destination is occupied (%s); choose a different destination, or if no installer is running and this is leftover from an interrupted MailCLI installation, inspect the file and %s, remove only verified leftovers, then retry\n' "$BINARY" "$STATE_HINT" >&2
+      if prepare_destination "$BINARY" check allow_existing_file; then
+        printf 'Binary destination is occupied (%s); choose a different destination, or if no installer is running and this is leftover from an interrupted MailCLI installation, inspect the file and %s, remove only verified leftovers, then retry\n' "$BINARY" "$STATE_HINT" >&2
+      else
+        printf 'Binary destination is occupied and fails the installer safety checks (%s); choose a different destination under a private directory, or if no installer is running and this is leftover from an interrupted MailCLI installation, inspect the file, its directory and %s, remove only verified leftovers, then retry\n' "$BINARY" "$STATE_HINT" >&2
+      fi
     else
       printf 'Choose a new path under a private directory (for example %s/.local): %s\n' "$HOME" "$BINARY" >&2
     fi

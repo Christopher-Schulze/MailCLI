@@ -649,8 +649,16 @@ func TestDerivedDraftReplyIdentityAndNoDraftOnRecipientLoss(t *testing.T) {
 			if err != nil || draft.From != test.wantFrom || !reflect.DeepEqual(draft.CC, test.wantCC) || draft.Subject != "Re: [K List] Update" || len(draft.To) != 1 || draft.To[0].Address != "sender@example.com" {
 				t.Fatalf("persisted reply = %+v, error = %v", draft, err)
 			}
-			if draft.From == "" && draft.AccountRef != "" {
-				t.Fatalf("ambiguous sender retained an inferred account: %q", draft.AccountRef)
+			// The verified source account binds when the sender inference runs
+			// and resolves it, even when the sender itself stays open, because
+			// account resolution is independent of the sender choice. An explicit
+			// sender needs no inference and binds nothing; an unusable or
+			// unavailable account binds nothing either.
+			if test.wantFrom == "" && test.state == "ok" && !test.unavailable && draft.AccountRef != accountRef {
+				t.Fatalf("verified source account not bound: %q", draft.AccountRef)
+			}
+			if (test.wantFrom != "" || test.state != "ok" || test.unavailable) && draft.AccountRef != "" {
+				t.Fatalf("unexpected inferred account binding: %q", draft.AccountRef)
 			}
 		})
 	}

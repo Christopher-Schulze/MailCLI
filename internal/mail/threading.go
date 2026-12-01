@@ -56,10 +56,13 @@ func (s *Service) ThreadSource(ctx context.Context, ref string) (ThreadSource, e
 
 // InferDerivedSender chooses the sender of a reply or forward draft from the
 // account that holds the source message: the address of that account found in
-// the source's To or CC, otherwise its only address. It returns empty values
-// when the choice is not unique or the account is unusable, so the draft stays
-// unsendable until the caller names a sender. The third return value carries
-// the usable source account's own identities even when its sender is ambiguous.
+// the source's To or CC, otherwise its only address. The sender is empty when
+// the choice is not unique, so the draft stays unsendable until the caller
+// names a sender, but the account reference still binds because the source
+// account is identified independently of the sender choice. All values are
+// empty when no account matches or the account is unusable. The third return
+// value carries the usable source account's own identities even when its
+// sender is ambiguous.
 func (s *Service) InferDerivedSender(ctx context.Context, messageRef string, source ThreadSource) (string, string, []string) {
 	message, err := mailref.DecodeMessage(messageRef)
 	if err != nil {
@@ -81,7 +84,7 @@ func (s *Service) InferDerivedSender(ctx context.Context, messageRef string, sou
 		if from := derivedSenderAddress(identities, source); from != "" {
 			return from, account.Ref, identities
 		}
-		return "", "", identities
+		return "", account.Ref, identities
 	}
 	return "", "", nil
 }

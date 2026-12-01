@@ -762,6 +762,7 @@ for crash_state in claim skill binary; do
   if [ "${crash_state}" = binary ]; then
     mkdir -m 0700 "${CRASH_HOME}/.local/bin"
     cp "${BIN}" "${CRASH_BIN}"
+    chmod 0755 "${CRASH_BIN}"
   fi
   CRASH_STATUS=0
   env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
@@ -778,6 +779,22 @@ for crash_state in claim skill binary; do
   test -d "${CRASH_CLAIM}"
   printf 'crash_recovery_%s=passed\n' "${crash_state}"
 done
+
+# An occupied binary inside a group-writable directory reports both facts.
+CRASH_HOME="${VERIFIER_827}/home-crash-unsafe"
+mkdir -m 0700 "${CRASH_HOME}"
+mkdir -p "${CRASH_HOME}/.local/bin" "${CRASH_HOME}/.local/state/mailcli"
+chmod 0777 "${CRASH_HOME}/.local/bin"
+cp "${BIN}" "${CRASH_HOME}/.local/bin/mailcli"
+chmod 0755 "${CRASH_HOME}/.local/bin/mailcli"
+CRASH_STATUS=0
+env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+  >"${VERIFIER_827}/crash-unsafe.out" 2>"${VERIFIER_827}/crash-unsafe.err" || CRASH_STATUS=$?
+test "${CRASH_STATUS}" != 0
+jq -e '.ok == false' "${VERIFIER_827}/crash-unsafe.out"
+grep -Fq 'Binary destination is occupied and fails the installer safety checks' "${VERIFIER_827}/crash-unsafe.out"
+printf 'crash_recovery_unsafe=passed\n'
 
 env -i HOME="${VERIFIER_827}/home-json-skill" XDG_STATE_HOME="${VERIFIER_827}/home-json-skill/.local/state" \
   PATH="${VERIFIER_827}/path-sleep" \

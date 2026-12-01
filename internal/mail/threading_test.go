@@ -48,7 +48,7 @@ func TestInferDerivedSenderUsesTheAccountThatHoldsTheSourceMessage(t *testing.T)
 		{"addressee alias wins", "ACC-GMAIL", ThreadSource{To: []Recipient{{Address: "other@example.com"}, {Address: "alias@Example.com"}}}, "alias@example.com", accountRef("ACC-GMAIL")},
 		{"cc counts as addressee", "ACC-MANY", ThreadSource{To: []Recipient{{Address: "x@elsewhere.example"}}, CC: []Recipient{{Address: "b@many.example"}}}, "b@many.example", accountRef("ACC-MANY")},
 		{"single address is the fallback", "ACC-ICLOUD", ThreadSource{To: []Recipient{{Address: "list@example.com"}}}, "me@icloud.com", accountRef("ACC-ICLOUD")},
-		{"several addresses without a match stay open", "ACC-MANY", ThreadSource{To: []Recipient{{Address: "list@example.com"}}}, "", ""},
+		{"several addresses without a match keep the sender open but bind the account", "ACC-MANY", ThreadSource{To: []Recipient{{Address: "list@example.com"}}}, "", accountRef("ACC-MANY")},
 		{"degraded account stays open", "ACC-DEGRADED", ThreadSource{To: []Recipient{{Address: "x@degraded.example"}}}, "", ""},
 		{"unknown account stays open", "ACC-NONE", ThreadSource{To: []Recipient{{Address: "me@gmail.com"}}}, "", ""},
 	} {
@@ -113,9 +113,9 @@ func TestDerivedSenderIdentitiesRequireOneDistinctMatch(t *testing.T) {
 				EmailAddresses: []string{"Me@EXAMPLE.COM", "invalid"}, ConfiguredSenderAliases: []string{"alias@example.com", "alias@EXAMPLE.COM"},
 				DiscoveredSenderIdentities: []string{`"A B"@example.com`}}}})
 			from, account, own := service.InferDerivedSender(context.Background(), messageRef, test.source)
-			wantAccount := ""
-			if test.wantFrom != "" {
-				wantAccount = accountRef
+			wantAccount := accountRef
+			if test.state != "ok" {
+				wantAccount = ""
 			}
 			if from != test.wantFrom || account != wantAccount || !reflect.DeepEqual(own, test.wantOwn) {
 				t.Fatalf("sender = %q/%q, own = %#v; want %q/%q, %#v", from, account, own, test.wantFrom, wantAccount, test.wantOwn)
