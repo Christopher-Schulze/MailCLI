@@ -414,7 +414,8 @@ func TestMicrosoftExternalUUIDCasing(t *testing.T) {
 		for _, test := range []struct{ name, client, directory string }{
 			{name: "lowercase", client: clientLower, directory: tenantLower},
 			{name: "uppercase", client: clientUpper, directory: tenantUpper},
-			{name: "mixed case", client: clientMixed, directory: tenantLower},
+			{name: "mixed case client", client: clientMixed, directory: tenantLower},
+			{name: "mixed case directory", client: clientLower, directory: "Bb22cC33-dD44-4eE5-8f6A-001122AaBbCc"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				provider, err := New(Microsoft, Registration{ClientID: test.client, Directory: test.directory}, true, false)
@@ -469,6 +470,10 @@ func TestMicrosoftExternalUUIDCasing(t *testing.T) {
 
 	t.Run("callback issuer casing", func(t *testing.T) {
 		iss := func(tenant string) string { return microsoftAuthority + tenant + "/v2.0" }
+		nonASCIITenant := strings.TrimSuffix(tenantLower, "cc") + "é"
+		if len(nonASCIITenant) != 36 {
+			t.Fatalf("non-ASCII tenant fixture must stay 36 bytes, got %d", len(nonASCIITenant))
+		}
 		bound, err := New(Microsoft, Registration{ClientID: clientUpper, Directory: tenantUpper}, true, false)
 		if err != nil {
 			t.Fatal(err)
@@ -482,6 +487,7 @@ func TestMicrosoftExternalUUIDCasing(t *testing.T) {
 			{name: "uppercase issuer matches uppercase tenant", issuer: iss(tenantUpper), expected: true},
 			{name: "wrong tenant", issuer: iss(otherTenant), expected: false},
 			{name: "malformed issuer tenant", issuer: iss("g" + tenantLower[1:]), expected: false},
+			{name: "non-ASCII issuer tenant", issuer: iss(nonASCIITenant), expected: false},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				if accepted := bound.acceptsCallbackIssuer(test.issuer); accepted != test.expected {

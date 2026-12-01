@@ -1325,7 +1325,7 @@ func TestCreateForwardDraftAmbiguousSenderBindingAndExplicitEmptyFrom(t *testing
 		}},
 	}
 
-	newFixture := func(t *testing.T, aliases bool) (*Service, string, string) {
+	newFixture := func(t *testing.T, state string, aliases bool) (*Service, string, string) {
 		t.Helper()
 		base := canonicalTempDir(t)
 		draftRoot := filepath.Join(base, "drafts")
@@ -1340,7 +1340,7 @@ func TestCreateForwardDraftAmbiguousSenderBindingAndExplicitEmptyFrom(t *testing
 		}); err != nil {
 			t.Fatal(err)
 		}
-		account := Account{Ref: accountRef, State: "ok", EmailAddresses: []string{"me@example.com"}}
+		account := Account{Ref: accountRef, State: state, EmailAddresses: []string{"me@example.com"}}
 		if aliases {
 			account.ConfiguredSenderAliases = []string{"alias@example.com"}
 		}
@@ -1389,7 +1389,7 @@ func TestCreateForwardDraftAmbiguousSenderBindingAndExplicitEmptyFrom(t *testing
 			{"explicit empty from", DraftInput{From: "", FromSet: true}},
 		} {
 			t.Run(forwardMode.name+"/"+variant.name, func(t *testing.T) {
-				service, accountRef, sourceRef := newFixture(t, true)
+				service, accountRef, sourceRef := newFixture(t, "ok", true)
 				input := variant.input
 				input.To = []Recipient{{Address: "dest@example.com"}}
 				input.ToSet = true
@@ -1420,7 +1420,7 @@ func TestCreateForwardDraftAmbiguousSenderBindingAndExplicitEmptyFrom(t *testing
 
 	// An explicit nonempty sender binds nothing and needs no inference.
 	t.Run("explicit nonempty from binds nothing", func(t *testing.T) {
-		service, accountRef, sourceRef := newFixture(t, true)
+		service, accountRef, sourceRef := newFixture(t, "ok", true)
 		draft, err := service.CreateForwardDraft(ctx, CreateForwardDraftRequest{
 			SourceRef: sourceRef,
 			Input: DraftInput{
@@ -1436,47 +1436,100 @@ func TestCreateForwardDraftAmbiguousSenderBindingAndExplicitEmptyFrom(t *testing
 		}
 	})
 
-	// Regression control: with one unambiguous own identity an omitted sender
-	// is still inferred exactly as before.
-	t.Run("omitted from still infers unambiguous sender", func(t *testing.T) {
-		service, accountRef, sourceRef := newFixture(t, false)
-		draft, err := service.CreateForwardDraft(ctx, CreateForwardDraftRequest{
-			SourceRef: sourceRef,
-			Input: DraftInput{
-				To: []Recipient{{Address: "dest@example.com"}}, ToSet: true,
-			},
+	// With one unambiguous own identity, every forward mode infers the sender
+	// and attaches the configured signature when From is omitted, while an
+	// explicitly empty sender stays empty, still binds the verified account,
+	// reports from_missing, and attaches no signature.
+	for _, forwardMode := range modes {
+		t.Run("unique match/"+forwardMode.name+"/omitted from", func(t *testing.T) {
+			service, accountRef, sourceRef := newFixture(t, "ok", false)
+			request := CreateForwardDraftRequest{
+				SourceRef: sourceRef,
+				Input: DraftInput{
+					To: []Recipient{{Address: "dest@example.com"}}, ToSet: true,
+					Body: "note", BodySet: true,
+				},
+			}
+			forwardMode.request(&request)
+			draft, err := service.CreateForwardDraft(ctx, request)
+			if err != nil {
+				t.Fatalf("forward failed: %v", err)
+			}
+			if draft.From != "me@example.com" || draft.AccountRef != accountRef {
+				t.Fatalf("from = %q account_ref = %q, want inferred me@example.com with binding %q", draft.From, draft.AccountRef, accountRef)
+			}
+			if blockers := SendBlockers(draft); len(blockers) != 0 {
+				t.Fatalf("send blockers = %v, want none", blockers)
+			}
+			if draft.signature == nil || draft.signature.Body != "Best regards,\nAlice" {
+				t.Fatalf("configured signature not attached on inferred sender: %+v", draft.signature)
+			}
 		})
-		if err != nil {
-			t.Fatalf("forward failed: %v", err)
-		}
-		if draft.From != "me@example.com" || draft.AccountRef != accountRef {
-			t.Fatalf("from = %q account_ref = %q, want inferred me@example.com with binding %q", draft.From, draft.AccountRef, accountRef)
-		}
-	})
 
-	// An explicitly empty sender stays empty even when exactly one identity
-	// would match, still binding the verified account and attaching no
-	// signature.
-	t.Run("explicit empty from not overwritten by unique match", func(t *testing.T) {
-		service, accountRef, sourceRef := newFixture(t, false)
-		draft, err := service.CreateForwardDraft(ctx, CreateForwardDraftRequest{
-			SourceRef: sourceRef,
-			Input: DraftInput{
-				From: "", FromSet: true,
-				To: []Recipient{{Address: "dest@example.com"}}, ToSet: true,
-			},
+		t.Run("unique match/"+forwardMode.name+"/explicit empty from", func(t *testing.T) {
+			service, accountRef, sourceRef := newFixture(t, "ok", false)
+			request := CreateForwardDraftRequest{
+				SourceRef: sourceRef,
+				Input: DraftInput{
+					From: "", FromSet: true,
+					To: []Recipient{{Address: "dest@example.com"}}, ToSet: true,
+					Body: "note", BodySet: true,
+				},
+			}
+			forwardMode.request(&request)
+			draft, err := service.CreateForwardDraft(ctx, request)
+			if err != nil {
+				t.Fatalf("forward failed: %v", err)
+			}
+			if draft.From != "" {
+				t.Fatalf("explicit empty from overwritten: %q", draft.From)
+			}
+			if draft.AccountRef != accountRef {
+				t.Fatalf("account_ref = %q, want %q", draft.AccountRef, accountRef)
+			}
+			blockers := SendBlockers(draft)
+			if len(blockers) != 1 || blockers[0] != SendBlockerFromMissing {
+				t.Fatalf("send blockers = %v, want exactly [%s]", blockers, SendBlockerFromMissing)
+			}
+			if draft.signature != nil {
+				t.Fatalf("signature attached despite empty sender: %+v", draft.signature)
+			}
 		})
-		if err != nil {
-			t.Fatalf("forward failed: %v", err)
+	}
+
+	// Unusable source accounts bind nothing and leave the sender empty for
+	// both omitted and explicitly empty senders.
+	for _, state := range []string{"disabled", "degraded"} {
+		for _, variant := range []struct {
+			name  string
+			input DraftInput
+		}{
+			{"omitted from", DraftInput{}},
+			{"explicit empty from", DraftInput{From: "", FromSet: true}},
+		} {
+			t.Run("unusable/"+state+"/"+variant.name, func(t *testing.T) {
+				service, _, sourceRef := newFixture(t, state, false)
+				input := variant.input
+				input.To = []Recipient{{Address: "dest@example.com"}}
+				input.ToSet = true
+				draft, err := service.CreateForwardDraft(ctx, CreateForwardDraftRequest{
+					SourceRef: sourceRef,
+					Input:     input,
+				})
+				if err != nil {
+					t.Fatalf("forward failed: %v", err)
+				}
+				if draft.From != "" || draft.AccountRef != "" {
+					t.Fatalf("unusable %s account bound state: from=%q account_ref=%q", state, draft.From, draft.AccountRef)
+				}
+				blockers := SendBlockers(draft)
+				if len(blockers) != 1 || blockers[0] != SendBlockerFromMissing {
+					t.Fatalf("send blockers = %v, want exactly [%s]", blockers, SendBlockerFromMissing)
+				}
+				if draft.signature != nil {
+					t.Fatalf("signature attached on unusable account: %+v", draft.signature)
+				}
+			})
 		}
-		if draft.From != "" {
-			t.Fatalf("explicit empty from overwritten: %q", draft.From)
-		}
-		if draft.AccountRef != accountRef {
-			t.Fatalf("account_ref = %q, want %q", draft.AccountRef, accountRef)
-		}
-		if draft.signature != nil {
-			t.Fatalf("signature attached despite empty sender: %+v", draft.signature)
-		}
-	})
+	}
 }
