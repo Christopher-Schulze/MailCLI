@@ -84,6 +84,8 @@ func (platform platformContract) failureNextAction(failure *errorData, previous 
 		}
 	case failure.Code == confirmationRequiredCode:
 		next.Do, next.Why = "ask_user", "Ask the user to authorize this action, then rerun with --confirm."
+	case platform.isLinux() && failure.Code == linuxVaultSelectionRequiredCode:
+		next.Do, next.Why = "ask_user", "Ask the user to enable Secret Service or approve the encrypted vault before retrying."
 	case guidance.Retryability == mail.RetryObserveRequired:
 	case guidance.Retryability == mail.RetrySafe && guidance.ReplayAllowed:
 		next.Do, next.Why = "retry", "The evidence permits retrying the original invocation."

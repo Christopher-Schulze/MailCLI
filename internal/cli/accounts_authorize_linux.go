@@ -220,7 +220,7 @@ func configureLinuxOAuthBackend(ctx context.Context, paths statepaths.Paths, pro
 	if before.ID == "" && options.vault != (accounts.VaultSettings{}) && requested == "auto" {
 		requested = string(accounts.CredentialVault)
 	}
-	backend, err := credentials.ChooseBackend(ctx, before.CredentialBackend, requested, credentials.NewSecretService(paths).Probe)
+	backend, err := chooseLinuxSetupBackend(ctx, paths, before.CredentialBackend, requested, !options.jsonOutput)
 	if err != nil {
 		return err
 	}

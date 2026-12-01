@@ -128,6 +128,33 @@ func TestLinuxAccountSetupPersistsIndependentReadinessAndOwnedCredentials(t *tes
 	}
 }
 
+func TestLinuxAccountSetupRequiresVaultSelectionInJSON(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(root, "missing-bus"))
+	input := []byte(`{"schema_version":1,"primary_sender":"fixture@example.org","imap":{"host":"127.0.0.1"}}`)
+	for _, command := range [][]string{
+		{"accounts", "setup", "--input", "-", "--json"},
+		{"send", "setup", "--from", "fixture@gmail.com", "--json"},
+	} {
+		result := runLinuxAccountFixtureCLI(t, root, "", input, nil, 1, command...)
+		if result.OK || result.Error == nil || result.Error.Code != linuxVaultSelectionRequiredCode ||
+			result.Error.Guidance == nil || result.Error.Guidance.EffectCertainty != "none" || result.Error.Guidance.ReplayAllowed ||
+			result.Next == nil || result.Next.Do != "ask_user" {
+			t.Fatalf("setup did not return the explicit vault choice: %+v", result)
+		}
+	}
+	assertLinuxVaultSetupUnpublished(t, root)
+}
+
+func assertLinuxVaultSetupUnpublished(t *testing.T, root string) {
+	t.Helper()
+	for _, path := range []string{"config/mailcli/accounts.json", "data/mailcli/credentials"} {
+		if _, err := os.Stat(filepath.Join(root, path)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("setup without approval initialized %s: %v", path, err)
+		}
+	}
+}
+
 func TestLinuxAccountNativeBackendSwitch(t *testing.T) {
 	if os.Getenv("MAILCLI_TEST_KEYRING_DATA") == "" {
 		t.Skip("requires the isolated native Secret Service fixture")
@@ -163,9 +190,9 @@ func TestLinuxAccountNativeBackendSwitch(t *testing.T) {
 		{accounts.CredentialVault, []string{"--vault-mode", "service", "--vault-recipient", public, "--unlock-fd", "3"}, []string{private}},
 		{accounts.CredentialSecretService, []string{"--previous-unlock-fd", "3"}, []string{private}},
 	} {
-		args := []string{"accounts", "setup", "--credential-store", string(step.backend), "--json"}
+		args := []string{"accounts", "setup", "--json"}
 		if index != 0 {
-			args = append(args, "--account", ref, "--expected-revision", fmt.Sprint(index))
+			args = append(args, "--credential-store", string(step.backend), "--account", ref, "--expected-revision", fmt.Sprint(index))
 		}
 		result := runLinuxAccountFixtureCLI(t, root, caPath, input, step.inputs, 0, append(args, step.args...)...)
 		change := result.Data.AccountChange

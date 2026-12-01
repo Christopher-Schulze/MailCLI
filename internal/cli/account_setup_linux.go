@@ -48,7 +48,7 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 	if options.vault != nil && (requested == "" || requested == "auto") {
 		requested = string(accounts.CredentialVault)
 	}
-	profile.CredentialBackend, err = credentials.ChooseBackend(ctx, before.CredentialBackend, requested, credentials.NewSecretService(paths).Probe)
+	profile.CredentialBackend, err = chooseLinuxSetupBackend(ctx, paths, before.CredentialBackend, requested, options.interactive)
 	if err != nil {
 		return linuxSetupOutcome{}, err
 	}
@@ -156,6 +156,35 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 		}
 	}
 	return outcome, err
+}
+
+func chooseLinuxSetupBackend(ctx context.Context, paths statepaths.Paths, saved accounts.CredentialBackend,
+	requested string, interactive bool) (backend accounts.CredentialBackend, resultErr error) {
+	backend, err := credentials.ChooseBackend(ctx, saved, requested, credentials.NewSecretService(paths).Probe)
+	if err != nil || backend != accounts.CredentialVault || saved != "" || requested == string(accounts.CredentialVault) {
+		return backend, err
+	}
+	selectionRequired := &commandError{code: linuxVaultSelectionRequiredCode,
+		message: "Secret Service is unavailable. Use the desktop keyring or explicitly choose the encrypted vault with accounts setup --credential-store vault."}
+	if !interactive {
+		return "", selectionRequired
+	}
+	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return "", selectionRequired
+	}
+	defer func() { resultErr = errors.Join(resultErr, terminal.Close()) }()
+	if _, err := fmt.Fprint(terminal, "Secret Service is unavailable. The local vault encrypts mail credentials and opens with a passphrase.\nUse the encrypted vault? [y/N] "); err != nil {
+		return "", err
+	}
+	line, err := readProtectedLine(ctx, terminal)
+	if err != nil {
+		return "", err
+	}
+	if len(line) == 0 || line[len(line)-1] != '\n' || !linuxSetupYes(strings.TrimSpace(string(line)), false) {
+		return "", selectionRequired
+	}
+	return backend, nil
 }
 
 func changeLinuxVaultPassphrase(ctx context.Context, paths statepaths.Paths, profile accounts.Account, backend credentials.Store) (linuxSetupOutcome, error) {

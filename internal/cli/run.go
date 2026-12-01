@@ -420,6 +420,9 @@ func (platform platformContract) linuxAccountOperationGuidance(command, code str
 	result := mail.OperationGuidance{Phase: mail.OperationPhaseValidation, EffectCertainty: mail.EffectNone,
 		Retryability: mail.RetryUserInputRequired, Recovery: mail.RecoveryGuidance{Action: mail.RecoveryCorrect}}
 	switch code {
+	case linuxVaultSelectionRequiredCode:
+		result.Recovery.Instruction = "Ask the user to make Secret Service available or explicitly choose the encrypted vault. For unattended setup, use accounts setup --credential-store vault after approval."
+		return result, true
 	case "oauth_registration_unavailable":
 		result.Recovery.Instruction = "Configure the provider's qualified public client in oauth-registrations.json or use a build with that registration."
 		return result, true

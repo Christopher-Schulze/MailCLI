@@ -128,6 +128,136 @@ func TestVaultWithoutTTYProcess(t *testing.T) {
 	}
 }
 
+func TestVaultSetupAsksBeforeCreatingEncryptedStorage(t *testing.T) {
+	const password = "fixture provider credential for the approved vault"
+	const passphrase = "fixture unlock phrase for the approved vault"
+	cert := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(cert.Close)
+	port, peer := linuxSetupMailPeer(t, cert.TLS.Certificates, 1, func(conn net.Conn) error {
+		return observeLinuxSetupIMAP(conn, password)
+	})
+	for _, test := range []struct {
+		name, answer string
+		terminal     bool
+		accept       bool
+	}{
+		{name: "headless"},
+		{name: "default no", terminal: true},
+		{name: "declined", answer: "n", terminal: true},
+		{name: "approved", answer: "yes", terminal: true, accept: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			caPath := filepath.Join(root, "ca.pem")
+			if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate().Raw}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			input := filepath.Join(root, "setup.json")
+			document := fmt.Sprintf(`{"schema_version":1,"primary_sender":"fixture@example.org","imap":{"host":"127.0.0.1","port":%d,"tls_mode":"implicit_tls","username":"reader"}}`, port)
+			if err := os.WriteFile(input, []byte(document), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLinuxAccountCLIProcess$", "--", "accounts", "setup", "--input", input)
+			child.Env = append(os.Environ(), "MAILCLI_TEST_ACCOUNT_CHILD=1", "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(root, "missing-bus"),
+				"SSL_CERT_FILE="+caPath, "SSL_CERT_DIR="+filepath.Join(root, "no-host-certs"), "XDG_CONFIG_HOME="+filepath.Join(root, "config"),
+				"XDG_DATA_HOME="+filepath.Join(root, "data"), "XDG_STATE_HOME="+filepath.Join(root, "state"), "XDG_CACHE_HOME="+filepath.Join(root, "cache"))
+			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			var master *os.File
+			if test.terminal {
+				var slave *os.File
+				master, slave = openEditorTestTerminal(t)
+				child.Stdin = slave
+				child.SysProcAttr.Setctty = true
+			}
+			var out bytes.Buffer
+			child.Stdout = &out
+			diagnostics, err := child.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if child.ProcessState == nil {
+					cancel()
+					if err := child.Wait(); err != nil {
+						t.Logf("discarding vault setup fixture: %v", err)
+					}
+				}
+			}()
+			if test.terminal {
+				if err := master.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				const prompt = "Secret Service is unavailable. The local vault encrypts mail credentials and opens with a passphrase.\r\nUse the encrypted vault? [y/N] "
+				actual := make([]byte, len(prompt))
+				if _, err := io.ReadFull(master, actual); err != nil || string(actual) != prompt {
+					t.Fatalf("vault choice prompt: %q, %v", actual, err)
+				}
+				assertLinuxVaultSetupUnpublished(t, root)
+				if _, err := io.WriteString(master, test.answer+"\n"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.accept {
+				for _, input := range []struct{ prompt, value string }{
+					{"Credential storage: vault\nVault passphrase: ", passphrase},
+					{"\nRepeat vault passphrase: ", passphrase},
+					{"\nIMAP password: ", password},
+				} {
+					actual := make([]byte, len(input.prompt))
+					if _, err := io.ReadFull(diagnostics, actual); err != nil || string(actual) != input.prompt {
+						t.Fatalf("approved setup stopped before %q: %q, %v", input.prompt, actual, err)
+					}
+					if _, err := io.WriteString(master, input.value+"\n"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			tail, err := io.ReadAll(diagnostics)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitErr := child.Wait()
+			if !test.accept {
+				if child.ProcessState.ExitCode() != 1 || !bytes.Contains(tail, []byte("--credential-store vault")) ||
+					bytes.Contains(tail, []byte("passphrase:")) || bytes.Contains(tail, []byte("password:")) {
+					t.Fatalf("setup proceeded without consent: %v, %s", waitErr, tail)
+				}
+				assertLinuxVaultSetupUnpublished(t, root)
+				return
+			}
+			if waitErr != nil {
+				t.Fatalf("approved setup did not complete: %v, %s", waitErr, tail)
+			}
+			if strings.Contains(out.String(), password) || strings.Contains(out.String(), passphrase) ||
+				bytes.Contains(tail, []byte(password)) || bytes.Contains(tail, []byte(passphrase)) {
+				t.Fatal("approved setup exposed a fixture secret in process output")
+			}
+			paths := statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli")}
+			catalog, err := accounts.NewStore(paths).Load(ctx)
+			if err != nil || len(catalog.Accounts) != 1 || catalog.Accounts[0].CredentialBackend != accounts.CredentialVault {
+				t.Fatalf("approved setup did not save its vault-backed account: %v", err)
+			}
+			profile := catalog.Accounts[0]
+			vault, err := credentials.OpenInteractiveVault(ctx, paths, profile, []byte(passphrase))
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := credentials.Resolve(ctx, vault, profile, credentials.IMAP, false, false)
+			if err != nil || record.Value.Password != password {
+				t.Fatalf("approved vault did not reopen its encrypted credential: %v", err)
+			}
+			if err := <-peer; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestVaultPTYProvisionAndRestartAuthenticatesIMAP(t *testing.T) {
 	const password = "fixture credential only from the protected PTY"
 	const passphrase = " fixture phrase only from the protected PTY "
