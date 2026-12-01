@@ -743,6 +743,42 @@ if HOME="${RACE_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_HOME}/${RACE_
 fi
 test ! -e "${RACE_HOME}/${RACE_LOSER}/bin/mailcli"
 
+# Interrupted installation recovery diagnostics cover all three crash states
+# through the public bootstrap: leftover claim, claim plus skill, and claim
+# plus skill plus binary. Every final error line names the recovery boundary.
+for crash_state in claim skill binary; do
+  CRASH_HOME="${VERIFIER_827}/home-crash-${crash_state}"
+  mkdir -m 0700 "${CRASH_HOME}"
+  CRASH_SKILL="${CRASH_HOME}/.agents/skills/mailcli"
+  CRASH_BIN="${CRASH_HOME}/.local/bin/mailcli"
+  mkdir -p "${CRASH_HOME}/.local/state/mailcli"
+  chmod 0700 "${CRASH_HOME}/.local" "${CRASH_HOME}/.local/state" "${CRASH_HOME}/.local/state/mailcli"
+  CRASH_SKILL_KEY="$(printf '%s' "${CRASH_SKILL}" | sha256sum)"
+  CRASH_CLAIM="${CRASH_HOME}/.local/state/mailcli/linux-update-skill-owner-${CRASH_SKILL_KEY%% *}"
+  mkdir -m 0700 "${CRASH_CLAIM}"
+  if [ "${crash_state}" != claim ]; then
+    mkdir -m 0700 "${CRASH_HOME}/.agents" "${CRASH_HOME}/.agents/skills" "${CRASH_SKILL}"
+  fi
+  if [ "${crash_state}" = binary ]; then
+    mkdir -m 0700 "${CRASH_HOME}/.local/bin"
+    cp "${BIN}" "${CRASH_BIN}"
+  fi
+  CRASH_STATUS=0
+  env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
+    sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+    >"${VERIFIER_827}/crash-${crash_state}.out" 2>"${VERIFIER_827}/crash-${crash_state}.err" || CRASH_STATUS=$?
+  test "${CRASH_STATUS}" != 0
+  jq -e '.ok == false' "${VERIFIER_827}/crash-${crash_state}.out"
+  grep -Fq 'remove only verified leftovers' "${VERIFIER_827}/crash-${crash_state}.out"
+  case "${crash_state}" in
+    claim) grep -Fq "claim ${CRASH_CLAIM}" "${VERIFIER_827}/crash-${crash_state}.out" ;;
+    skill) grep -Fq 'Skill destination is occupied' "${VERIFIER_827}/crash-${crash_state}.out" ;;
+    binary) grep -Fq 'Binary destination is occupied' "${VERIFIER_827}/crash-${crash_state}.out" ;;
+  esac
+  test -d "${CRASH_CLAIM}"
+  printf 'crash_recovery_%s=passed\n' "${crash_state}"
+done
+
 env -i HOME="${VERIFIER_827}/home-json-skill" XDG_STATE_HOME="${VERIFIER_827}/home-json-skill/.local/state" \
   PATH="${VERIFIER_827}/path-sleep" \
   sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --with-skill \

@@ -93,7 +93,11 @@ func GuidanceForError(command string, err error) OperationGuidance {
 			if failure.PublicationStarted && validDraftReference(failure.Ref) {
 				ref = failure.Ref
 			}
-			return guidanceForForwardPublication(ref, failure.StagingPath)
+			staging := ""
+			if failure.StagingRetained {
+				staging = failure.StagingPath
+			}
+			return guidanceForForwardPublication(ref, staging)
 		}
 		if code == "draft_adopt_failed" {
 			return guidanceForForwardPublication("", "")
@@ -435,18 +439,18 @@ func guidanceForKnownReadError(code string) (OperationGuidance, bool) {
 }
 
 func guidanceForForwardPublication(ref, staging string) OperationGuidance {
-	stagingEvidence := "the retained staging reported in the error message"
+	outcome := "the publication outcome remains unknown"
 	if staging != "" {
-		stagingEvidence = "the retained staging at " + staging
+		outcome = "inspect the retained staging at " + staging + " before any repetition"
 	}
 	recovery := RecoveryGuidance{
 		Action: RecoveryInspect, Command: "drafts.list", Args: []string{"--json"},
-		Instruction: "Inspect the local draft list. An empty list alone does not authorize repeating the forward; inspect " + stagingEvidence + " before any repetition.",
+		Instruction: "Inspect the local draft list. An empty list alone does not authorize repeating the forward; " + outcome + ".",
 	}
 	if ref != "" {
 		recovery.Command = "drafts.inspect"
 		recovery.Args = []string{"--ref", ref, "--json"}
-		recovery.Instruction = "Inspect this local draft. If it cannot be found, that alone does not authorize repeating the forward; inspect " + stagingEvidence + " before any repetition."
+		recovery.Instruction = "Inspect this local draft. If it cannot be found, that alone does not authorize repeating the forward; " + outcome + "."
 	}
 	return OperationGuidance{
 		Phase: OperationPhaseExecution, EffectCertainty: EffectUnknown,

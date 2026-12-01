@@ -246,24 +246,33 @@ cleanup() {
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
+case "${XDG_STATE_HOME:-}" in
+  /*) state_base="$XDG_STATE_HOME" ;;
+  *) state_base="$HOME/.local/state" ;;
+esac
+STATE_HINT="$state_base/mailcli"
 if [ "$INSTALL_BINARY" -eq 1 ]; then
-  BINARY="$(destination "$BINARY" check absent)"
+  if ! prepare_destination "$BINARY" check absent; then
+    if [ -e "$BINARY" ] || [ -L "$BINARY" ]; then
+      printf 'Binary destination is occupied (%s); choose a different destination, or if no installer is running and this is leftover from an interrupted MailCLI installation, inspect the file and %s, remove only verified leftovers, then retry\n' "$BINARY" "$STATE_HINT" >&2
+    else
+      printf 'Choose a new path under a private directory (for example %s/.local): %s\n' "$HOME" "$BINARY" >&2
+    fi
+    exit 1
+  fi
+  BINARY="$resolved"
 else
   BINARY="$(destination "$BINARY" check allow_existing_file)"
 fi
 if [ "$INSTALL_SKILL" -eq 1 ]; then
   if ! prepare_destination "$SKILL" check absent; then
-    printf 'Skill destination is occupied or unsafe (%s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path, or if no installer is running and this is leftover from an interrupted attempt, inspect the destination and remove only verified leftovers before retrying\n' "$SKILL" >&2
+    printf 'Skill destination is occupied or unsafe (%s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path, or if no installer is running and this is leftover from an interrupted attempt, inspect the destination and the claims in %s and remove only verified leftovers before retrying\n' "$SKILL" "$STATE_HINT" >&2
     exit 1
   fi
   SKILL="$resolved"
 else
   SKILL="$(destination "$SKILL" check allow_any)"
 fi
-case "${XDG_STATE_HOME:-}" in
-  /*) state_base="$XDG_STATE_HOME" ;;
-  *) state_base="$HOME/.local/state" ;;
-esac
 BINARY_KEY="$(sha256_string "$BINARY")"
 SKILL_KEY="$(sha256_string "$SKILL")"
 RECEIPT_NAME="linux-update-skill-$BINARY_KEY"
