@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-
-	"mailcli/internal/mailref"
 )
 
 const callbackPath = "/oauth/callback"
@@ -192,7 +190,7 @@ func (provider Provider) acceptsCallbackIssuer(issuer string) bool {
 	const personalDirectory = "9188040d-6c67-4c5b-b112-36a304b66dad"
 	path, valid := strings.CutPrefix(issuer, microsoftAuthority)
 	directory, versioned := strings.CutSuffix(path, "/v2.0")
-	if !valid || !versioned || !mailref.ValidUUID(directory) {
+	if !valid || !versioned || !validExternalUUID(directory) {
 		return false
 	}
 	switch strings.TrimPrefix(provider.issuer, microsoftAuthority) {

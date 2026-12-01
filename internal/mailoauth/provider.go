@@ -16,7 +16,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"mailcli/internal/accounts"
-	"mailcli/internal/mailref"
 )
 
 type ProviderName string
@@ -86,14 +85,14 @@ func New(name ProviderName, registration Registration, imap, smtp bool) (Provide
 		provider.config.Endpoint.TokenURL = "https://oauth2.googleapis.com/token"
 		provider.config.Scopes = []string{googleMailScope}
 	case Microsoft:
-		if !mailref.ValidUUID(registration.ClientID) {
+		if !validExternalUUID(registration.ClientID) {
 			return Provider{}, unregistered(name)
 		}
 		directory := registration.Directory
 		if directory == "" {
 			directory = "common"
 		}
-		if directory != "common" && directory != "consumers" && directory != "organizations" && !mailref.ValidUUID(directory) {
+		if directory != "common" && directory != "consumers" && directory != "organizations" && !validExternalUUID(directory) {
 			return Provider{}, unregistered(name)
 		}
 		provider.issuer = microsoftAuthority + directory
@@ -115,6 +114,29 @@ func New(name ProviderName, registration Registration, imap, smtp bool) (Provide
 
 func unregistered(provider ProviderName) error {
 	return &Error{Code: CodeRegistrationUnavailable, Message: "the selected " + string(provider) + " public OAuth registration is missing or invalid"}
+}
+
+// validExternalUUID reports whether value is an RFC 4122 36-character ASCII
+// UUID in lowercase, uppercase or mixed hex case. Unlike mailref.ValidUUID,
+// which enforces the canonical uppercase encoding of internal references,
+// external provider parameters keep the issuer's own casing.
+func validExternalUUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		switch index {
+		case 8, 13, 18, 23:
+			if value[index] != '-' {
+				return false
+			}
+		default:
+			if digit := value[index]; (digit < '0' || digit > '9') && (digit < 'a' || digit > 'f') && (digit < 'A' || digit > 'F') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (provider Provider) Name() ProviderName { return provider.name }
