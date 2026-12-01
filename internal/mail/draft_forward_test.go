@@ -1305,3 +1305,178 @@ func TestCreateForwardAsAttachmentConflictsFailuresLimitsAndConcurrency(t *testi
 		}
 	})
 }
+
+func TestCreateForwardDraftAmbiguousSenderBindingAndExplicitEmptyFrom(t *testing.T) {
+	ctx := context.Background()
+	minimalRaw := []byte("From: Orig <orig@example.com>\r\nTo: me@example.com\r\nCc: alias@example.com, external@example.com\r\nSubject: Raw Source\r\nMessage-ID: <raw-1@example.com>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nraw body\r\n")
+
+	type mode struct {
+		name    string
+		request func(request *CreateForwardDraftRequest)
+	}
+	modes := []mode{
+		{"simple", func(request *CreateForwardDraftRequest) {}},
+		{"include-original-attachments", func(request *CreateForwardDraftRequest) {
+			request.IncludeOriginal = true
+			request.IncludeAttachments = true
+		}},
+		{"as-attachment", func(request *CreateForwardDraftRequest) {
+			request.AsAttachment = true
+		}},
+	}
+
+	newFixture := func(t *testing.T, aliases bool) (*Service, string, string) {
+		t.Helper()
+		base := canonicalTempDir(t)
+		draftRoot := filepath.Join(base, "drafts")
+		configDir := filepath.Join(base, "config")
+		accountRef, sourceRef := forwardTestSourceRef(t)
+		sigStore := NewSignatureStore(configDir)
+		if _, err := sigStore.Set(ctx, Signature{
+			AccountID: "acct-fwd",
+			From:      "me@example.com",
+			Format:    DraftBodyPlain,
+			Body:      "Best regards,\nAlice",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		account := Account{Ref: accountRef, State: "ok", EmailAddresses: []string{"me@example.com"}}
+		if aliases {
+			account.ConfiguredSenderAliases = []string{"alias@example.com"}
+		}
+		thread := ThreadSource{
+			Subject:   "Q3 Plan",
+			Date:      "Tue, 29 Sep 2026 08:15:00 +0000",
+			From:      "Orig <orig@example.com>",
+			To:        []Recipient{{Address: "me@example.com"}},
+			CC:        []Recipient{{Address: "external@example.com"}},
+			MessageID: "<orig-1@example.com>",
+		}
+		if aliases {
+			thread.CC = []Recipient{{Address: "alias@example.com"}, {Address: "external@example.com"}}
+		}
+		source := &stubForwardSource{
+			thread: thread,
+			message: Message{
+				Summary:         MessageSummary{Ref: sourceRef, Subject: "Q3 Plan", Sender: "Orig <orig@example.com>"},
+				To:              thread.To,
+				CC:              thread.CC,
+				DraftHTML:       "<p>Hello</p>",
+				ContentComplete: true,
+			},
+			bodyComplete:        true,
+			attachmentsComplete: true,
+		}
+		gateway := &forwardTestGateway{
+			accounts:  []Account{account},
+			thread:    thread,
+			source:    source,
+			rawSource: minimalRaw,
+		}
+		return NewServiceWithTransport(gateway, draftRoot, SendTransport{Signatures: sigStore}), accountRef, sourceRef
+	}
+
+	// With two matching own identities the sender stays open, yet the verified
+	// source account binds, in every forward mode, for omitted and for
+	// explicitly empty senders alike; no signature is attached while the sender
+	// is empty, even with a configured signature for the account.
+	for _, forwardMode := range modes {
+		for _, variant := range []struct {
+			name  string
+			input DraftInput
+		}{
+			{"omitted from", DraftInput{}},
+			{"explicit empty from", DraftInput{From: "", FromSet: true}},
+		} {
+			t.Run(forwardMode.name+"/"+variant.name, func(t *testing.T) {
+				service, accountRef, sourceRef := newFixture(t, true)
+				input := variant.input
+				input.To = []Recipient{{Address: "dest@example.com"}}
+				input.ToSet = true
+				input.Body = "note"
+				input.BodySet = true
+				request := CreateForwardDraftRequest{SourceRef: sourceRef, Input: input}
+				forwardMode.request(&request)
+				draft, err := service.CreateForwardDraft(ctx, request)
+				if err != nil {
+					t.Fatalf("forward failed: %v", err)
+				}
+				if draft.From != "" {
+					t.Fatalf("from = %q, want empty", draft.From)
+				}
+				if draft.AccountRef != accountRef {
+					t.Fatalf("account_ref = %q, want %q", draft.AccountRef, accountRef)
+				}
+				blockers := SendBlockers(draft)
+				if len(blockers) != 1 || blockers[0] != SendBlockerFromMissing {
+					t.Fatalf("send blockers = %v, want exactly [%s]", blockers, SendBlockerFromMissing)
+				}
+				if draft.signature != nil {
+					t.Fatalf("signature attached despite empty sender: %+v", draft.signature)
+				}
+			})
+		}
+	}
+
+	// An explicit nonempty sender binds nothing and needs no inference.
+	t.Run("explicit nonempty from binds nothing", func(t *testing.T) {
+		service, accountRef, sourceRef := newFixture(t, true)
+		draft, err := service.CreateForwardDraft(ctx, CreateForwardDraftRequest{
+			SourceRef: sourceRef,
+			Input: DraftInput{
+				From: "named@example.com", FromSet: true,
+				To: []Recipient{{Address: "dest@example.com"}}, ToSet: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("forward failed: %v", err)
+		}
+		if draft.From != "named@example.com" || draft.AccountRef != "" {
+			t.Fatalf("from = %q account_ref = %q, want named sender without binding (source account %s)", draft.From, draft.AccountRef, accountRef)
+		}
+	})
+
+	// Regression control: with one unambiguous own identity an omitted sender
+	// is still inferred exactly as before.
+	t.Run("omitted from still infers unambiguous sender", func(t *testing.T) {
+		service, accountRef, sourceRef := newFixture(t, false)
+		draft, err := service.CreateForwardDraft(ctx, CreateForwardDraftRequest{
+			SourceRef: sourceRef,
+			Input: DraftInput{
+				To: []Recipient{{Address: "dest@example.com"}}, ToSet: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("forward failed: %v", err)
+		}
+		if draft.From != "me@example.com" || draft.AccountRef != accountRef {
+			t.Fatalf("from = %q account_ref = %q, want inferred me@example.com with binding %q", draft.From, draft.AccountRef, accountRef)
+		}
+	})
+
+	// An explicitly empty sender stays empty even when exactly one identity
+	// would match, still binding the verified account and attaching no
+	// signature.
+	t.Run("explicit empty from not overwritten by unique match", func(t *testing.T) {
+		service, accountRef, sourceRef := newFixture(t, false)
+		draft, err := service.CreateForwardDraft(ctx, CreateForwardDraftRequest{
+			SourceRef: sourceRef,
+			Input: DraftInput{
+				From: "", FromSet: true,
+				To: []Recipient{{Address: "dest@example.com"}}, ToSet: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("forward failed: %v", err)
+		}
+		if draft.From != "" {
+			t.Fatalf("explicit empty from overwritten: %q", draft.From)
+		}
+		if draft.AccountRef != accountRef {
+			t.Fatalf("account_ref = %q, want %q", draft.AccountRef, accountRef)
+		}
+		if draft.signature != nil {
+			t.Fatalf("signature attached despite empty sender: %+v", draft.signature)
+		}
+	})
+}

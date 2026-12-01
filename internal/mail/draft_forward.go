@@ -69,9 +69,7 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 		if err != nil {
 			return Draft{}, err
 		}
-		if derived.From == "" && derived.AccountRef == "" {
-			derived.From, derived.AccountRef = from, account
-		}
+		applyForwardInference(&derived, from, account)
 		return s.CreateDraftContext(ctx, CreateDraftRequest{
 			Kind:             DraftKindForward,
 			SourceRef:        request.SourceRef,
@@ -108,9 +106,7 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 	if err != nil {
 		return Draft{}, err
 	}
-	if derived.From == "" && derived.AccountRef == "" {
-		derived.From, derived.AccountRef = from, account
-	}
+	applyForwardInference(&derived, from, account)
 
 	var quote *DraftQuoteSnapshot
 	if request.IncludeOriginal {
@@ -292,6 +288,21 @@ const (
 	maximumForwardEMLStemBytes  = 120
 	maximumForwardRawHeaderRead = 256 * 1024
 )
+
+// applyForwardInference binds the inferred sender and the verified source
+// account on a forward draft. An explicitly supplied sender, even an empty
+// one, is preserved exactly; only an absent sender is derived. The account
+// binding is independent of the sender choice, so an ambiguous or
+// intentionally empty sender still binds the uniquely verified account.
+func applyForwardInference(derived *DraftInput, from, account string) {
+	if derived.From != "" || derived.AccountRef != "" {
+		return
+	}
+	if !derived.FromSet {
+		derived.From = from
+	}
+	derived.AccountRef = account
+}
 
 // forwardEMLFilename derives a safe visible .eml filename from a decoded source
 // subject using NFC normalization, hyphen replacement for path separators and
@@ -479,9 +490,7 @@ func (s *Service) createForwardAsAttachmentDraft(ctx context.Context, request Cr
 	if err != nil {
 		return Draft{}, err
 	}
-	if derived.From == "" && derived.AccountRef == "" {
-		derived.From, derived.AccountRef = from, account
-	}
+	applyForwardInference(&derived, from, account)
 
 	var signature *DraftSignatureSnapshot
 	if !request.NoSignature {

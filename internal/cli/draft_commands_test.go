@@ -663,3 +663,111 @@ func TestDerivedDraftReplyIdentityAndNoDraftOnRecipientLoss(t *testing.T) {
 		})
 	}
 }
+
+func TestReplyAmbiguousSenderEmptyVariantsBlockersAndUpdate(t *testing.T) {
+	accountRef, err := mailref.EncodeAccount("account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newFixture := func(t *testing.T) (*mail.Service, *derivedDraftGateway) {
+		t.Helper()
+		gateway := &derivedDraftGateway{
+			account: mail.Account{Ref: accountRef, State: "ok", EmailAddresses: []string{"me@example.com"}, ConfiguredSenderAliases: []string{"alias@example.com"}},
+			source: mail.ThreadSource{Subject: "Update", From: "sender@example.com", MessageID: "<source@example.com>",
+				To: []mail.Recipient{{Address: "me@example.com"}}, CC: []mail.Recipient{{Address: "alias@example.com"}, {Address: "external@example.com"}}},
+		}
+		return mail.NewServiceWithDraftRoot(gateway, t.TempDir()), gateway
+	}
+
+	// With two matching own identities the sender stays open in every input
+	// variant, the verified source account binds, and the only content blocker
+	// is the missing sender; a follow-up reviewed update keeps the binding and
+	// clears the blocker.
+	for _, variant := range []struct {
+		name     string
+		jsonBody bool
+		args     []string
+	}{
+		{"omitted from", false, nil},
+		{"flag empty from", false, []string{"--from", ""}},
+		{"json empty from", true, nil},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			service, _ := newFixture(t)
+			args := []string{"messages", "reply", "--ref", jsonInputSourceRef(t), "--json"}
+			if variant.jsonBody {
+				input := filepath.Join(t.TempDir(), "reply.json")
+				if err := os.WriteFile(input, []byte(`{"body":"Reply","from":""}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--input", input)
+			} else {
+				args = append(args, "--body", "Reply")
+			}
+			args = append(args, variant.args...)
+			var stdout, stderr bytes.Buffer
+			code := Run(context.Background(), service, args, &stdout, &stderr)
+			var response envelope
+			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 0 || !response.OK || response.Data.Draft == nil {
+				t.Fatalf("reply: code=%d response=%s err=%v", code, &stdout, err)
+			}
+			draft := response.Data.Draft
+			if draft.From != "" || draft.AccountRef != accountRef {
+				t.Fatalf("from=%q account=%q, want empty sender bound to %q", draft.From, draft.AccountRef, accountRef)
+			}
+			var wire struct {
+				Data struct {
+					Draft struct {
+						SendBlockers []string `json:"send_blockers"`
+					} `json:"draft"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &wire); err != nil {
+				t.Fatal(err)
+			}
+			if len(wire.Data.Draft.SendBlockers) != 1 || wire.Data.Draft.SendBlockers[0] != "from_missing" {
+				t.Fatalf("send_blockers = %v, want exactly [from_missing]", wire.Data.Draft.SendBlockers)
+			}
+
+			var updateOut, updateErr bytes.Buffer
+			updateCode := Run(context.Background(), service, []string{
+				"drafts", "update", "--ref", draft.Ref, "--expected-revision", draft.Revision,
+				"--from", "me@example.com", "--json",
+			}, &updateOut, &updateErr)
+			if updateCode != 0 {
+				t.Fatalf("drafts update code=%d stdout=%s stderr=%s", updateCode, &updateOut, &updateErr)
+			}
+			updated, err := service.GetDraft(draft.Ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if updated.From != "me@example.com" || updated.AccountRef != accountRef {
+				t.Fatalf("updated draft: from=%q account=%q, want sender set with binding kept", updated.From, updated.AccountRef)
+			}
+			if blockers := mail.SendBlockers(updated); len(blockers) != 0 {
+				t.Fatalf("send blockers after update = %v, want none", blockers)
+			}
+		})
+	}
+
+	// An explicit foreign account stays exactly as supplied without inference.
+	t.Run("explicit other account preserved", func(t *testing.T) {
+		service, _ := newFixture(t)
+		otherRef, err := mailref.EncodeAccount("other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := Run(context.Background(), service, []string{
+			"messages", "reply", "--ref", jsonInputSourceRef(t), "--body", "Reply",
+			"--account", otherRef, "--json",
+		}, &stdout, &stderr)
+		var response envelope
+		if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 0 || !response.OK || response.Data.Draft == nil {
+			t.Fatalf("reply: code=%d response=%s err=%v", code, &stdout, err)
+		}
+		if response.Data.Draft.AccountRef != otherRef {
+			t.Fatalf("account = %q, want explicit %q", response.Data.Draft.AccountRef, otherRef)
+		}
+	})
+}
