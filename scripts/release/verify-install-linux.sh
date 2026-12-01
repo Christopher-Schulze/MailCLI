@@ -915,7 +915,7 @@ emit_human_summary() {
   fi
 }
 
-first_diagnostic_line() {
+last_diagnostic_line() {
   if [ -s "$1" ]; then
     awk 'NF { line=$0 } END { print line }' "$1"
   fi
@@ -964,7 +964,7 @@ if [ -z "$DIGEST" ]; then
     set -- "$@" --prefix "$OPT_PREFIX"
   fi
   if ! bash "$WORK/source/scripts/build/install-local.sh" "$@" >"$WORK/source.out" 2>"$WORK/source.err"; then
-    _detail="$(first_diagnostic_line "$WORK/source.err")"
+    _detail="$(last_diagnostic_line "$WORK/source.err")"
     fail_install "${_detail:-Source build or installation failed}"
   fi
   _want_src_skill=1
@@ -1087,7 +1087,7 @@ else
   [ "$OPT_SKILL_ONLY" -eq 0 ] || set -- "$@" --skill-only
 fi
 if ! sh "$WORK/package/$ROOT/install.sh" "$@" >"$WORK/install.out" 2>"$WORK/install.err"; then
-  _detail="$(first_diagnostic_line "$WORK/install.err")"
+  _detail="$(last_diagnostic_line "$WORK/install.err")"
   fail_install "${_detail:-Installation failed}"
 fi
 parse_install_paths "$WORK/install.out" "$_want_bin" "$_want_skill"

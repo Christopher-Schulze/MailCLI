@@ -185,7 +185,7 @@ check_conflicting_skill_owner() {
       NR == 4 { s = $0 }
       END { exit !(NR == 5 && v == "2" && m == "managed" && s == ENVIRON["MAILCLI_WANT"]) }
     ' "$_cand"; then
-      printf 'Another MailCLI installation already manages %s; pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$_skill_target" >&2
+      printf 'Another MailCLI installation already manages %s (receipt %s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$_skill_target" "$_cand" >&2
       return 1
     fi
   done
@@ -253,7 +253,7 @@ else
 fi
 if [ "$INSTALL_SKILL" -eq 1 ]; then
   if ! prepare_destination "$SKILL" check absent; then
-    printf 'Skill destination is occupied or unsafe (%s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$SKILL" >&2
+    printf 'Skill destination is occupied or unsafe (%s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path, or if no installer is running and this is leftover from an interrupted attempt, inspect the destination and remove only verified leftovers before retrying\n' "$SKILL" >&2
     exit 1
   fi
   SKILL="$resolved"
@@ -291,7 +291,7 @@ fi
 if [ "$INSTALL_SKILL" -eq 1 ]; then
   check_conflicting_skill_owner "$STATE_DIR" "$RECEIPT_NAME" "$SKILL"
   if [ -e "$OWNER_CLAIM" ] || [ -L "$OWNER_CLAIM" ]; then
-    printf 'Another MailCLI installation already manages %s; pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$SKILL" >&2
+    printf 'Another MailCLI installation already manages %s (claim %s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path, or if no installer is running and this is leftover from an interrupted attempt, inspect the claim and skill path and remove only verified leftovers before retrying\n' "$SKILL" "$OWNER_CLAIM" >&2
     exit 1
   fi
 fi
@@ -347,7 +347,7 @@ if [ "$INSTALL_SKILL" -eq 1 ]; then
   OWNER_CLAIM_PUBLISHED=1
   mv -T -n -- "$RECEIPT_STAGE/owner" "$OWNER_CLAIM"
   if [ -d "$RECEIPT_STAGE/owner" ]; then
-    printf 'Another MailCLI installation already manages %s; pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path\n' "$SKILL" >&2
+    printf 'Another MailCLI installation already manages %s (claim %s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path, or if no installer is running and this is leftover from an interrupted attempt, inspect the claim and skill path and remove only verified leftovers before retrying\n' "$SKILL" "$OWNER_CLAIM" >&2
     exit 1
   fi
   check_conflicting_skill_owner "$STATE_DIR" "$RECEIPT_NAME" "$SKILL"

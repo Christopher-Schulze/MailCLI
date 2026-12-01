@@ -749,9 +749,10 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 	if err != nil {
 		return failProjectedEmpty("messages."+string(kind), *jsonOutput, output, err, stdout, stderr)
 	}
-	if derived.From == "" && derived.AccountRef == "" {
+	if derived.From == "" && derived.AccountRef == "" && !derived.FromSet {
 		// The account that holds the source message sends the answer; without a
-		// unique choice the draft stays open and reports from_missing.
+		// unique choice the draft stays open and reports from_missing. An
+		// explicitly empty From is deliberate input and stays empty.
 		derived.From, derived.AccountRef = from, account
 	} else if derived.From == "" && !derived.FromSet && from != "" {
 		selected, selectedErr := mailref.DecodeAccount(derived.AccountRef)

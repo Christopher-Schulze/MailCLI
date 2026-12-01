@@ -458,18 +458,18 @@ func TestForwardPublicationRecoveryInspectsRetainedDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		name, ref, command string
-		published          bool
+		name, ref, command, staging, wantInstruction string
+		published                                    bool
 	}{
-		{"published draft", draft.Ref, "drafts.inspect", true},
-		{"cleanup only", draft.Ref, "drafts.list", false},
-		{"unknown ref", "", "drafts.list", true},
+		{"published draft", draft.Ref, "drafts.inspect", "/tmp/staging", "If it cannot be found, that alone does not authorize repeating the forward; inspect the retained staging at /tmp/staging", true},
+		{"cleanup only", draft.Ref, "drafts.list", "", "An empty list alone does not authorize repeating the forward; inspect the retained staging reported in the error message", false},
+		{"unknown ref", "", "drafts.list", "", "An empty list alone does not authorize repeating the forward", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			options := outputOptions{target: projectionTargetDraft, view: defaultDraftOutputView, maxBytes: defaultJSONOutputBytes}
 			code := failProjectedEmpty("messages.forward", true, options, &mail.DraftAdoptionError{
-				Ref: test.ref, PublicationStarted: test.published, StagingRetained: true,
+				Ref: test.ref, PublicationStarted: test.published, StagingRetained: true, StagingPath: test.staging,
 				Err: errors.New("retained publication evidence"),
 			}, &stdout, &stderr)
 			var response envelope
@@ -480,6 +480,9 @@ func TestForwardPublicationRecoveryInspectsRetainedDraft(t *testing.T) {
 			if guidance.EffectCertainty != mail.EffectUnknown || guidance.ReplayAllowed ||
 				guidance.Retryability != mail.RetryObserveRequired || guidance.Recovery.Command != test.command {
 				t.Fatalf("forward recovery: %+v", guidance)
+			}
+			if !strings.Contains(guidance.Recovery.Instruction, test.wantInstruction) {
+				t.Fatalf("forward recovery instruction %q misses %q", guidance.Recovery.Instruction, test.wantInstruction)
 			}
 			stdout.Reset()
 			command := strings.Split(test.command, ".")
@@ -516,19 +519,28 @@ func TestReplyInfersSenderOnlyForMatchingSelectedAccount(t *testing.T) {
 		{"different", other, "", "", false},
 		{"explicit", matching, "named@example.com", "named@example.com", true},
 		{"explicit empty", matching, "", "", true},
+		{"no account derives", "", "", "alice@example.com", false},
+		{"no account explicit empty stays empty", "", "", "", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, source, _ := newCLIForwardFixture(t)
-			args := []string{"messages", "reply", "--ref", source, "--account", test.account, "--body", "Reply", "--json"}
+			args := []string{"messages", "reply", "--ref", source, "--body", "Reply", "--json"}
+			if test.account != "" {
+				args = append(args, "--account", test.account)
+			}
 			if test.fromSet {
 				args = append(args, "--from", test.explicitFrom)
 			}
 			var stdout, stderr bytes.Buffer
 			code := Run(context.Background(), service, args, &stdout, &stderr)
 			var response envelope
+			wantAccount := test.account
 			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 0 || !response.OK ||
-				response.Data.Draft == nil || response.Data.Draft.AccountRef != test.account || response.Data.Draft.From != test.wantFrom {
+				response.Data.Draft == nil || response.Data.Draft.From != test.wantFrom {
 				t.Fatalf("reply: code=%d response=%s err=%v", code, &stdout, err)
+			}
+			if test.account != "" && response.Data.Draft.AccountRef != wantAccount {
+				t.Fatalf("reply account: want %q got %q", wantAccount, response.Data.Draft.AccountRef)
 			}
 		})
 	}
