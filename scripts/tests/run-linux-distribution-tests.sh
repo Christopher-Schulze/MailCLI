@@ -774,7 +774,13 @@ for crash_state in claim skill binary; do
   case "${crash_state}" in
     claim) grep -Fq "claim ${CRASH_CLAIM}" "${VERIFIER_827}/crash-${crash_state}.out" ;;
     skill) grep -Fq 'Skill destination is occupied' "${VERIFIER_827}/crash-${crash_state}.out" ;;
-    binary) grep -Fq 'Binary destination is occupied' "${VERIFIER_827}/crash-${crash_state}.out" ;;
+    binary)
+      grep -Fq 'Binary destination is occupied (' "${VERIFIER_827}/crash-${crash_state}.out"
+      if grep -Fq 'fails the installer safety checks' "${VERIFIER_827}/crash-${crash_state}.out"; then
+        printf 'crash_recovery_binary: safe occupied binary must not mention installer safety checks\n' >&2
+        exit 1
+      fi
+      ;;
   esac
   test -d "${CRASH_CLAIM}"
   printf 'crash_recovery_%s=passed\n' "${crash_state}"
@@ -784,7 +790,7 @@ done
 CRASH_HOME="${VERIFIER_827}/home-crash-unsafe"
 mkdir -m 0700 "${CRASH_HOME}"
 mkdir -p "${CRASH_HOME}/.local/bin" "${CRASH_HOME}/.local/state/mailcli"
-chmod 0777 "${CRASH_HOME}/.local/bin"
+chmod 0775 "${CRASH_HOME}/.local/bin"
 cp "${BIN}" "${CRASH_HOME}/.local/bin/mailcli"
 chmod 0755 "${CRASH_HOME}/.local/bin/mailcli"
 CRASH_STATUS=0
@@ -794,6 +800,7 @@ env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
 test "${CRASH_STATUS}" != 0
 jq -e '.ok == false' "${VERIFIER_827}/crash-unsafe.out"
 grep -Fq 'Binary destination is occupied and fails the installer safety checks' "${VERIFIER_827}/crash-unsafe.out"
+cmp -s "${BIN}" "${CRASH_HOME}/.local/bin/mailcli"
 printf 'crash_recovery_unsafe=passed\n'
 
 env -i HOME="${VERIFIER_827}/home-json-skill" XDG_STATE_HOME="${VERIFIER_827}/home-json-skill/.local/state" \
