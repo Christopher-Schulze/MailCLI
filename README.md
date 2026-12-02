@@ -1,11 +1,11 @@
 # MailCLI
 
-Local mail access for the shell and coding agents. MailCLI uses Apple Mail on macOS and its own IMAP mirror on Linux.
-
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-000000?logo=apple)](#install-for-macos)
 [![Linux](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-354052?logo=linux&logoColor=white)](#install-for-linux)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+
+Local mail access for the shell and coding agents. MailCLI uses Apple Mail on macOS and its own IMAP mirror on Linux.
 
 ## Install
 
