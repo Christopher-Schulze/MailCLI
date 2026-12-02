@@ -208,18 +208,7 @@ const mirrorThreadChildrenSeek = `SELECT ` + mirrorThreadIdentityFunction + `(m.
 	mirrorThreadMembershipScope + "INDEXED BY mirror_memberships_thread_parent " + mirrorThreadMailboxJoin +
 	mirrorThreadMembershipFilter + " AND " + mirrorThreadParentFunction + "(m.headers) = ?"
 
-func loadMirrorThreadGroups(ctx context.Context, transaction *sql.Tx, account, identity string,
-	groups map[string]*mirrorThreadGroup) (resultErr error) {
-	query := mirrorThreadGroupRows
-	args := []any{account}
-	if identity != "" {
-		query = mirrorThreadGroupSeek
-		args = append(args, identity)
-	}
-	rows, err := transaction.QueryContext(ctx, query, args...)
-	if err != nil {
-		return classifyMirrorError(err)
-	}
+func scanMirrorThreadGroups(rows *sql.Rows, account string, groups map[string]*mirrorThreadGroup) (resultErr error) {
 	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
 	for rows.Next() {
 		node := mirrorThreadNode{key: LinuxMirrorMessageKey{AccountID: account}}
@@ -244,8 +233,8 @@ func loadMirrorThreadGroups(ctx context.Context, transaction *sql.Tx, account, i
 	return classifyMirrorError(rows.Err())
 }
 
-func readMirrorThreadChildren(ctx context.Context, transaction *sql.Tx, account, parent string) (_ []string, resultErr error) {
-	rows, err := transaction.QueryContext(ctx, mirrorThreadChildrenSeek, account, parent)
+func readMirrorThreadChildren(ctx context.Context, statement *sql.Stmt, account, parent string) (_ []string, resultErr error) {
+	rows, err := statement.QueryContext(ctx, account, parent)
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
@@ -264,7 +253,7 @@ func readMirrorThreadChildren(ctx context.Context, transaction *sql.Tx, account,
 }
 
 func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed string,
-	expected LinuxMirrorMessageKey) (*mirrorThreadGroup, []mirrorThreadNode, error) {
+	expected LinuxMirrorMessageKey) (_ *mirrorThreadGroup, _ []mirrorThreadNode, resultErr error) {
 	var version int
 	if err := transaction.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return nil, nil, classifyMirrorError(err)
@@ -272,8 +261,25 @@ func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed stri
 	indexed := version >= mirrorThreadSchemaVersion
 	groups := make(map[string]*mirrorThreadGroup)
 	var legacyChildren map[string][]string
-	if !indexed {
-		if err := loadMirrorThreadGroups(ctx, transaction, expected.AccountID, "", groups); err != nil {
+	var identities, descendants *sql.Stmt
+	if indexed {
+		var err error
+		identities, err = transaction.PrepareContext(ctx, mirrorThreadGroupSeek)
+		if err != nil {
+			return nil, nil, classifyMirrorError(err)
+		}
+		defer func() { resultErr = errors.Join(resultErr, identities.Close()) }()
+		descendants, err = transaction.PrepareContext(ctx, mirrorThreadChildrenSeek)
+		if err != nil {
+			return nil, nil, classifyMirrorError(err)
+		}
+		defer func() { resultErr = errors.Join(resultErr, descendants.Close()) }()
+	} else {
+		rows, err := transaction.QueryContext(ctx, mirrorThreadGroupRows, expected.AccountID)
+		if err != nil {
+			return nil, nil, classifyMirrorError(err)
+		}
+		if err := scanMirrorThreadGroups(rows, expected.AccountID, groups); err != nil {
 			return nil, nil, err
 		}
 		legacyChildren = make(map[string][]string)
@@ -288,7 +294,11 @@ func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed stri
 		if found || !indexed {
 			return group, nil
 		}
-		if err := loadMirrorThreadGroups(ctx, transaction, expected.AccountID, id, groups); err != nil {
+		rows, err := identities.QueryContext(ctx, expected.AccountID, id)
+		if err != nil {
+			return nil, classifyMirrorError(err)
+		}
+		if err := scanMirrorThreadGroups(rows, expected.AccountID, groups); err != nil {
 			return nil, err
 		}
 		group = groups[id]
@@ -322,7 +332,7 @@ func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed stri
 		parent := queue[index]
 		children := legacyChildren[parent]
 		if indexed {
-			children, err = readMirrorThreadChildren(ctx, transaction, expected.AccountID, parent)
+			children, err = readMirrorThreadChildren(ctx, descendants, expected.AccountID, parent)
 			if err != nil {
 				return nil, nil, err
 			}
