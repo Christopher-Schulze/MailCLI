@@ -118,7 +118,7 @@ func RefreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, pr
 	}
 	scopes := provider.Scopes()
 	bound := func(grant *OAuthGrant) bool {
-		if grant == nil || grant.Provider != string(provider.Name()) || grant.Issuer != provider.Issuer() || grant.ClientID != provider.ClientID() {
+		if grant == nil || !provider.MatchesGrantBinding(grant.Provider, grant.Issuer, grant.ClientID) {
 			return false
 		}
 		for _, scope := range scopes {

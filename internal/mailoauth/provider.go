@@ -144,6 +144,30 @@ func (provider Provider) Issuer() string     { return provider.issuer }
 func (provider Provider) ClientID() string   { return provider.config.ClientID }
 func (provider Provider) Scopes() []string   { return slices.Clone(provider.config.Scopes) }
 
+// MatchesGrantBinding checks whether a stored grant belongs to this registration.
+// Microsoft permits case differences only in its external client and tenant UUIDs.
+func (provider Provider) MatchesGrantBinding(name, issuer, clientID string) bool {
+	if name != string(provider.name) {
+		return false
+	}
+	switch provider.name {
+	case Google:
+		return issuer == provider.issuer && clientID == provider.config.ClientID
+	case Microsoft:
+		if !validExternalUUID(clientID) || !strings.EqualFold(clientID, provider.config.ClientID) {
+			return false
+		}
+		if issuer == provider.issuer {
+			return true
+		}
+		directory, ok := strings.CutPrefix(issuer, microsoftAuthority)
+		return ok && validExternalUUID(directory) &&
+			strings.EqualFold(directory, strings.TrimPrefix(provider.issuer, microsoftAuthority))
+	default:
+		return false
+	}
+}
+
 // MailEndpoint accepts the provider's published mail services and TLS ports.
 // Receiving identity remains independent of the selected authentication method.
 func MailEndpoint(provider ProviderName, endpoint *accounts.Endpoint, smtp bool) bool {

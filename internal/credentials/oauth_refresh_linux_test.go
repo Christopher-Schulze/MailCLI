@@ -152,6 +152,157 @@ func TestVaultOAuthRefreshRejectsUnapprovedEndpointBeforeRequest(t *testing.T) {
 	}
 }
 
+func TestVaultOAuthRefreshRegistrationBinding(t *testing.T) {
+	const (
+		microsoftAuthority = "https://login.microsoftonline.com/"
+		googleIssuer       = "https://accounts.google.com"
+		googleClient       = "fixture.apps.googleusercontent.com"
+		clientUpper        = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+		clientLower        = "abcdef01-2345-6789-abcd-ef0123456789"
+		clientMixed        = "aBcDeF01-2345-6789-AbCd-ef0123456789"
+		tenantUpper        = "FEDCBA98-7654-3210-FEDC-BA9876543210"
+		tenantLower        = "fedcba98-7654-3210-fedc-ba9876543210"
+		tenantMixed        = "FeDcBa98-7654-3210-FeDc-bA9876543210"
+		rotatedRefresh     = "synthetic-rotated-registration-grant"
+	)
+	tests := []struct {
+		name                string
+		client, directory   string
+		savedClient, issuer string
+		google, wrongName   bool
+		missingScope        bool
+		refresh             bool
+	}{
+		{name: "client upper to mixed", client: clientMixed, directory: tenantUpper, savedClient: clientUpper, issuer: microsoftAuthority + tenantUpper, refresh: true},
+		{name: "client lower to upper", client: clientUpper, directory: tenantUpper, savedClient: clientLower, issuer: microsoftAuthority + tenantUpper, refresh: true},
+		{name: "tenant upper to mixed", client: clientUpper, directory: tenantMixed, savedClient: clientUpper, issuer: microsoftAuthority + tenantUpper, refresh: true},
+		{name: "tenant lower to upper", client: clientUpper, directory: tenantUpper, savedClient: clientUpper, issuer: microsoftAuthority + tenantLower, refresh: true},
+		{name: "both upper to lower", client: clientLower, directory: tenantLower, savedClient: clientUpper, issuer: microsoftAuthority + tenantUpper, refresh: true},
+		{name: "both lower to upper", client: clientUpper, directory: tenantUpper, savedClient: clientLower, issuer: microsoftAuthority + tenantLower, refresh: true},
+		{name: "same alias", client: clientMixed, directory: "common", savedClient: clientUpper, issuer: microsoftAuthority + "common", refresh: true},
+		{name: "changed client", client: clientUpper, directory: tenantUpper, savedClient: tenantLower, issuer: microsoftAuthority + tenantUpper},
+		{name: "changed tenant", client: clientUpper, directory: tenantUpper, savedClient: clientLower, issuer: microsoftAuthority + clientLower},
+		{name: "changed alias", client: clientUpper, directory: "common", savedClient: clientLower, issuer: microsoftAuthority + "organizations"},
+		{name: "changed alias case", client: clientUpper, directory: "consumers", savedClient: clientLower, issuer: microsoftAuthority + "Consumers"},
+		{name: "alias to UUID", client: clientUpper, directory: tenantUpper, savedClient: clientLower, issuer: microsoftAuthority + "common"},
+		{name: "non-ASCII authority", client: clientUpper, directory: tenantUpper, savedClient: clientLower, issuer: "https://login.microſoftonline.com/" + tenantLower},
+		{name: "callback issuer path", client: clientUpper, directory: tenantUpper, savedClient: clientLower, issuer: microsoftAuthority + tenantLower + "/v2.0"},
+		{name: "changed provider", client: clientUpper, directory: tenantUpper, savedClient: clientLower, issuer: microsoftAuthority + tenantLower, wrongName: true},
+		{name: "missing scope", client: clientUpper, directory: tenantUpper, savedClient: clientLower, issuer: microsoftAuthority + tenantLower, missingScope: true},
+		{name: "exact Google registration", client: googleClient, savedClient: googleClient, issuer: googleIssuer, google: true, refresh: true},
+		{name: "changed Google client case", client: googleClient, savedClient: "Fixture.apps.googleusercontent.com", issuer: googleIssuer, google: true},
+		{name: "changed Google issuer case", client: googleClient, savedClient: googleClient, issuer: "https://Accounts.google.com", google: true},
+	}
+	public, identity, err := GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := RecipientKeys(identity, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			name := mailoauth.Microsoft
+			tokenHost := "login.microsoftonline.com"
+			tokenPath := "/" + test.directory + "/oauth2/v2.0/token"
+			profile := testAccount(t)
+			profile.IMAP.Host = "outlook.office365.com"
+			if test.google {
+				name = mailoauth.Google
+				tokenHost = "oauth2.googleapis.com"
+				tokenPath = "/token"
+				profile.IMAP.Host = "imap.gmail.com"
+			}
+			provider, err := mailoauth.New(name, mailoauth.Registration{ClientID: test.client, Directory: test.directory}, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := fixtureOAuthPaths(t.TempDir())
+			vault := NewVault(paths, keys)
+			profile.CredentialBackend = accounts.CredentialVault
+			profile.IMAP.AuthMethod = accounts.AuthOAuth
+			profile.SMTP = nil
+			profile, err = accounts.NewStore(paths).Upsert(t.Context(), profile, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slot, err := SlotFor(profile, IMAP)
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := OAuthGrant{Provider: string(name), ClientID: test.savedClient, Issuer: test.issuer,
+				RefreshToken: fixtureOAuthInitialRefresh, Scopes: provider.Scopes()}
+			if test.wrongName {
+				grant.Provider = string(mailoauth.Google)
+			}
+			if test.missingScope {
+				grant.Scopes = []string{"offline_access"}
+			}
+			initial, err := vault.Replace(t.Context(), slot, 0, Value{OAuth: &grant}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var requests atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				requests.Add(1)
+				if err := request.ParseForm(); err != nil || request.Method != http.MethodPost ||
+					request.Host != tokenHost || request.URL.Path != tokenPath ||
+					request.Form.Get("grant_type") != "refresh_token" || request.Form.Get("refresh_token") != fixtureOAuthInitialRefresh ||
+					request.Form.Get("client_id") != test.client {
+					t.Error("exchange did not use the configured registration and saved token")
+				}
+				if err := writeOAuthRefreshFixture(writer, rotatedRefresh); err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(server.Close)
+			transport := server.Client().Transport.(*http.Transport).Clone()
+			transport.TLSClientConfig.ServerName = "127.0.0.1"
+			var dials atomic.Int32
+			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				dials.Add(1)
+				if address != tokenHost+":443" {
+					return nil, fmt.Errorf("unexpected OAuth fixture address %q", address)
+				}
+				dialer := &net.Dialer{}
+				return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+			}
+			originalTransport := http.DefaultTransport
+			http.DefaultTransport = transport
+			t.Cleanup(func() {
+				http.DefaultTransport = originalTransport
+				transport.CloseIdleConnections()
+			})
+
+			access, refreshErr := RefreshOAuth(t.Context(), paths, vault, profile, IMAP, provider, false)
+			current, err := vault.Read(t.Context(), slot, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			persisted := current.Value.OAuth
+			if persisted.Provider != grant.Provider || persisted.ClientID != grant.ClientID ||
+				persisted.Issuer != grant.Issuer || persisted.RefreshState != oauthRefreshReady {
+				t.Fatal("refresh changed the saved binding or left it pending")
+			}
+			if test.refresh {
+				if refreshErr != nil || access.Token != "synthetic-access-value" || requests.Load() != 1 ||
+					current.Revision != initial.Revision+2 || persisted.RefreshToken != rotatedRefresh {
+					t.Fatalf("same registration did not refresh and rotate its grant: %v", refreshErr)
+				}
+				return
+			}
+			var rejected *mailoauth.Error
+			if !errors.As(refreshErr, &rejected) || rejected.Code != mailoauth.CodeReauthorizationRequired ||
+				dials.Load() != 0 || requests.Load() != 0 || access.Token != "" ||
+				current.Revision != initial.Revision || persisted.RefreshToken != fixtureOAuthInitialRefresh {
+				t.Fatalf("different registration was not rejected before dispatch and mutation: %v", refreshErr)
+			}
+		})
+	}
+}
+
 func TestVaultOAuthAccessReuseFollowsScopeSlotAndGeneration(t *testing.T) {
 	paths := fixtureOAuthPaths(t.TempDir())
 	public, identity, err := GenerateServiceKey()
