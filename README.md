@@ -51,6 +51,8 @@ mailcli accounts setup
 mailcli sync
 ```
 
+For large mailboxes, run `mailcli sync` again to continue where it left off.
+
 ## Using MailCLI
 
 Search for an invoice and show up to five matches.
