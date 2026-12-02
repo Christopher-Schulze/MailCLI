@@ -5,7 +5,7 @@
 [![Linux](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-354052?logo=linux&logoColor=white)](#install-for-linux)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
 
-Local mail access for the shell and coding agents. MailCLI uses Apple Mail on macOS and its own IMAP mirror on Linux.
+Search your mail, save attachments, and draft replies from the command line. On macOS, MailCLI reads the mail already downloaded by Apple Mail. On Linux, it syncs directly with your IMAP server and keeps a local copy.
 
 ## Install
 
