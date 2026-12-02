@@ -73,52 +73,36 @@ The installer puts the skill for your platform in `~/.agents/skills/mailcli`. St
 
 ```mermaid
 flowchart LR
-    CLI["MailCLI<br/>Terminal or agent"]
-
-    subgraph Mac["macOS"]
-        Store["Read-only Mail<br/>store adapter"]
-        Store -->|"List and search"| Index["Envelope Index"]
-        Store -->|"Read originals"| EMLX[".emlx message files"]
-        Events["Gated Apple Events"] -->|"Sync or query"| Mail["Running Mail.app"]
-        Handoff["AppKit sharing service"] -->|"Hand off draft"| Window["Visible compose window"]
-        Fetch["Fetch a missing body<br/>or attachment"]
+    accTitle: How MailCLI accesses mail
+    accDescr: macOS reads the Apple Mail store and can open a draft in Mail.app. Linux reads its local mirror. Both connect directly to the provider over IMAP and send reviewed drafts over SMTP.
+    subgraph CLI["MailCLI"]
+        Mac["macOS"]
+        Linux["Linux"]
+        Both["Both platforms"]
     end
-    CLI --> Store
-    CLI --> Events
-    CLI --> Handoff
-    CLI --> Fetch
-
-    subgraph Linux["Linux · Local IMAP mirror"]
-        Sync["IMAP sync<br/>One pass or watch"] --> Mirror["Local mirror"]
-        Mirror --> DB["SQLite catalog<br/>and FTS5 search index"]
-        Mirror --> Objects["Original messages with attachments<br/>stored by SHA-256"]
+    subgraph Local["On your computer"]
+        Store["Apple Mail store"]
+        App["Mail.app"]
+        Mirror["Local mail mirror"]
     end
-    CLI --> Sync
-    CLI -->|"Read offline"| Mirror
-
-    subgraph Shared["Both platforms"]
-        Draft["Local draft<br/>and reviewed revision"]
-        Check["Check for new mail<br/>or compare mailboxes"]
+    subgraph Provider["Your mail provider"]
+        IMAP["IMAP"]
+        SMTP["SMTP"]
     end
-    subgraph Provider["Your mail provider (cloud)"]
-        IMAP["IMAP server"]
-        SMTP["SMTP server"]
-    end
-    Fetch -->|"Fetch original"| IMAP
-    Sync -->|"Fetch headers<br/>and originals"| IMAP
-    CLI --> Check
-    Check -->|"messages new / sync --check"| IMAP
-    CLI --> Draft
-    Draft -->|"Confirm and send"| SMTP
-    Draft -->|"Check or file<br/>Sent copy"| IMAP
-    CLI -->|"Mark, move,<br/>copy, delete"| IMAP
+    Mac -->|Read and search| Store
+    Mac -->|Sync or open a draft| App
+    Mac -->|Fetch missing content| IMAP
+    Linux -->|Read and search offline| Mirror
+    Linux -->|Sync the mirror| IMAP
+    Both -->|"Check and organize mail<br/>File Sent copies"| IMAP
+    Both -->|Send a reviewed draft| SMTP
 ```
 
-On macOS, direct reads and mutations add no work to the Mail.app process. The bounded integrations with Mail.app cover sync, fallback listing, live diagnostics, and visible draft handoff. If a body or attachment is missing locally, MailCLI can fetch it directly over IMAP. `sync --check` also queries IMAP directly. The Keychain holds the credentials for server access.
+**Apple Mail.** MailCLI reads the Envelope Index and original `.emlx` files. On macOS, direct reads and mutations add no work to the Mail.app process. The bounded integrations use Apple Events for sync, fallback listing and live checks, and AppKit to open a visible draft. MailCLI can fetch a missing body or attachment directly over IMAP using credentials from the Keychain.
 
-On Linux, sync downloads mail from IMAP in batches and saves its progress. Messages with identical original bytes can share one file within an account. Offline reads use the local mirror. `sync --watch` keeps it current while the command runs. Secret Service or the encrypted vault holds the credentials.
+**Linux mirror.** Sync saves its progress as it downloads messages and attachments. Offline search uses a local SQLite database with an FTS5 index. Identical originals can share one file per account. Run `sync --watch` to keep the mirror current in the foreground. Credentials live in Secret Service or the encrypted vault.
 
-On either platform, SMTP submits the reviewed message. MailCLI checks the Sent folder over IMAP and appends a copy if needed. If that step is interrupted, `drafts reconcile` can finish it without another SMTP submission. [Architecture and data flow](docs/documentation.md#architecture)
+**Direct server access.** On either platform, `messages new` checks for new mail and `sync --check` compares local and server mailboxes. Marking, moving, copying and deleting messages also use IMAP. Sending a reviewed draft requires confirmation. SMTP submits it, then MailCLI checks Sent over IMAP and files a copy if needed. [Architecture and data flow](docs/documentation.md#architecture)
 
 ## Compatibility
 
