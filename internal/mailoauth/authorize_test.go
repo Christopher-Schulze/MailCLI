@@ -400,6 +400,46 @@ func fixtureOAuthToken(t *testing.T, writer http.ResponseWriter) {
 	}
 }
 
+func TestProviderMatchesGrantBinding(t *testing.T) {
+	const client = "aa11bb22-cc33-4dd4-8e5e-ff00aa11bb22"
+	const tenant = "bb22cc33-dd44-4ee5-8f6a-001122aabbcc"
+	const googleClient = "fixture.apps.googleusercontent.com"
+	const googleIssuer = "https://accounts.google.com"
+	microsoft, err := New(Microsoft, Registration{ClientID: client, Directory: tenant}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	google, err := New(Google, Registration{ClientID: googleClient}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name             string
+		provider         Provider
+		grantProvider    ProviderName
+		issuer, clientID string
+		want             bool
+	}{
+		{"zero provider", Provider{}, "", "", "", false},
+		{"wrong provider", microsoft, Google, microsoft.Issuer(), client, false},
+		{"exact Microsoft registration", microsoft, Microsoft, microsoft.Issuer(), client, true},
+		{"Microsoft UUID casing", microsoft, Microsoft, microsoftAuthority + strings.ToUpper(tenant), strings.ToUpper(client), true},
+		{"empty client", microsoft, Microsoft, microsoft.Issuer(), "", false},
+		{"malformed client", microsoft, Microsoft, microsoft.Issuer(), "g" + client[1:], false},
+		{"uppercase authority", microsoft, Microsoft, strings.ToUpper(microsoftAuthority) + tenant, client, false},
+		{"non-ASCII authority", microsoft, Microsoft, "https://login.micro\u017Foftonline.com/" + tenant, client, false},
+		{"exact Google registration", google, Google, googleIssuer, googleClient, true},
+		{"Google client casing", google, Google, googleIssuer, strings.ToUpper(googleClient), false},
+		{"Google issuer casing", google, Google, strings.ToUpper(googleIssuer), googleClient, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.provider.MatchesGrantBinding(string(test.grantProvider), test.issuer, test.clientID); got != test.want {
+				t.Fatalf("MatchesGrantBinding returned %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestMicrosoftExternalUUIDCasing(t *testing.T) {
 	const clientLower = "aa11bb22-cc33-4dd4-8e5e-ff00aa11bb22"
 	clientUpper := strings.ToUpper(clientLower)
