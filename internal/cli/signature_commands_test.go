@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
@@ -34,6 +35,43 @@ func canonicalCLITempDir(t *testing.T) string {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
 	return dir
+}
+
+type doctorInterruption struct {
+	ctx  context.Context
+	code string
+}
+
+func interruptedDoctorContexts(t *testing.T) []doctorInterruption {
+	t.Helper()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	t.Cleanup(stop)
+	return []doctorInterruption{{canceled, "operation_canceled"}, {expired, "operation_timeout"}}
+}
+
+func TestDoctorSignatureInterruption(t *testing.T) {
+	dir := filepath.Join(canonicalCLITempDir(t), "config")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := mail.NewSignatureStore(dir)
+	if check := inspectSignatureConfigCheck(t.Context(), store); check.Name != "" {
+		t.Fatalf("healthy empty store: %+v", check)
+	}
+	for _, tc := range interruptedDoctorContexts(t) {
+		check := inspectSignatureConfigCheck(tc.ctx, store)
+		if check.Status != "fail" || check.Code != tc.code || !strings.Contains(check.Detail, "Retry doctor") {
+			t.Fatalf("interrupted signature inspection: %+v", check)
+		}
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if check := inspectSignatureConfigCheck(t.Context(), store); check.Code != "signature_config_unsafe" {
+		t.Fatalf("unsafe directory: %+v", check)
+	}
 }
 
 func TestSignatureCLILifecycleDraftFlowAndDoctor(t *testing.T) {

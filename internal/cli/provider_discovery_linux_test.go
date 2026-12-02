@@ -150,6 +150,7 @@ func TestLinuxDiscoveryCompleteOwnerOAuthReplacesIncompletePassword(t *testing.T
 				imap := "<incomingServer type=\"imap\"><hostname>imap.gmail.com</hostname><port>993</port><socketType>SSL</socketType><authentication>OAuth2</authentication><username>%EMAILADDRESS%</username></incomingServer>"
 				smtp := "<outgoingServer type=\"smtp\"><hostname>smtp.gmail.com</hostname><port>587</port><socketType>STARTTLS</socketType><authentication>OAuth2</authentication><username>%EMAILADDRESS%</username></outgoingServer>"
 				if domain == "split.example" && strings.HasPrefix(r.Host, "autoconfig.") {
+					imap = strings.ReplaceAll(imap, "imap.gmail.com", "imap.partial.example")
 					imap = strings.ReplaceAll(imap, "OAuth2", "password-cleartext")
 					smtp = ""
 				}

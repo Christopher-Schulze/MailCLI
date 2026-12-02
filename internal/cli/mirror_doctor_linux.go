@@ -253,6 +253,8 @@ func localLinuxCredentialChecks(ctx context.Context, paths statepaths.Paths, pro
 				exists, err = credentials.VaultSlotPresent(ctx, paths, slot)
 			}
 			switch {
+			case mail.ContextErrorCode(err) != "":
+				check = linuxDoctorMirrorFailure(err, check.Name, "vault metadata", "")
 			case err != nil:
 				check.Status, check.Code, check.Detail = "fail", "account_credential_store_unavailable", "Verify the owner-private vault directory and ciphertext."
 			case !exists:
@@ -283,17 +285,28 @@ func inspectLinuxSendClaims(ctx context.Context, paths statepaths.Paths) (check 
 	}
 	check = mail.Check{Name: "draft_claims", Status: "pass", Detail: "No active send claims found."}
 	if err != nil {
+		if mail.ContextErrorCode(err) != "" {
+			return linuxDoctorMirrorFailure(err, check.Name, "draft claim inspection", "")
+		}
 		check.Status, check.Code, check.Detail = "fail", "draft_state_error", "Verify ownership and permissions of the private drafts directory."
 		return check
 	}
 	defer func() {
-		if err := root.Close(); err != nil {
+		if err := root.Close(); err != nil && check.Code == "" {
 			check.Status, check.Code, check.Detail = "warn", "draft_state_error", "The private draft directory could not be closed cleanly."
 		}
 	}()
+	return scanLinuxSendClaims(ctx, root.ReadDir, check)
+}
+
+func scanLinuxSendClaims(ctx context.Context, readDir func(int) ([]os.DirEntry, error), check mail.Check) mail.Check {
 	pending := 0
-	for ctx.Err() == nil {
-		entries, err := root.ReadDir(128)
+	for {
+		if err := ctx.Err(); err != nil {
+			check.Status, check.Code, check.Detail = "warn", mail.ContextErrorCode(err), "Draft claim inspection was interrupted. Retry doctor to complete it."
+			return check
+		}
+		entries, err := readDir(128)
 		for _, entry := range entries {
 			if strings.HasPrefix(entry.Name(), "draft_") && strings.HasSuffix(entry.Name(), ".send-claim") {
 				pending++
@@ -306,11 +319,10 @@ func inspectLinuxSendClaims(ctx context.Context, paths statepaths.Paths) (check 
 			return check
 		}
 		if err != nil {
-			break
+			check.Status, check.Code, check.Detail = "warn", "draft_state_error", "Draft claim inspection was incomplete. Inspect the private drafts directory."
+			return check
 		}
 	}
-	check.Status, check.Code, check.Detail = "warn", "draft_state_error", "Draft claim inspection was incomplete. Inspect the private drafts directory."
-	return check
 }
 
 func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []accounts.Account, unlock int, interactive bool) (checks []mail.Check) {
@@ -402,10 +414,11 @@ func linuxLiveCheck(name string, err error) mail.Check {
 	if err == nil {
 		return mail.Check{Name: name, Status: "pass", Detail: "Endpoint authenticated over verified TLS."}
 	}
-	if mail.ContextErrorCode(err) != "" || doctorConfirmedIntegrity(err) {
+	code := watchFailureCode(err)
+	probeInterrupted := code == transport.CodeIMAPCanceled || code == transport.CodeIMAPTimeout || code == transport.CodeSMTPTimeout
+	if doctorConfirmedIntegrity(err) || (!probeInterrupted && mail.ContextErrorCode(err) != "") {
 		return linuxDoctorMirrorFailure(err, name, "live probe", "")
 	}
-	code := watchFailureCode(err)
 	detail := "Check the configured endpoint and retry its live probe."
 	switch code {
 	case "account_credential_unlock_required":
@@ -425,8 +438,13 @@ func linuxLiveCheck(name string, err error) mail.Check {
 		}
 	case transport.CodeIMAPAuthFailed, transport.CodeSMTPAuthFailed:
 		detail = "The endpoint rejected authorization. Check credential validity and protocol policy."
-	case transport.CodeIMAPTimeout, transport.CodeSMTPTimeout, "operation_canceled", "operation_timeout":
-		detail = "The probe timed out or was interrupted. Check connectivity and retry."
+	case transport.CodeIMAPCanceled, "operation_canceled":
+		detail = "The probe was canceled. Retry doctor to complete it."
+	case transport.CodeIMAPTimeout, transport.CodeSMTPTimeout, "operation_timeout":
+		detail = "The probe timed out. Check connectivity and retry."
+		if errors.Is(err, context.Canceled) {
+			detail = "The probe was canceled. Retry doctor to complete it."
+		}
 	case "invalid_argument":
 		detail = "Use --unlock-fd with an account configured for a service vault."
 	}

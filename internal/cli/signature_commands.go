@@ -230,6 +230,9 @@ func inspectSignatureConfigCheck(ctx context.Context, store mail.SignatureStore)
 	doc, found, err := store.Load(ctx)
 	if err != nil {
 		code := errorCode(err)
+		if cause := mail.ContextErrorCode(err); cause != "" && (code == "signature_config_unavailable" || code == cause) {
+			return mail.Check{Name: "signatures", Status: "fail", Code: cause, Detail: "Signature inspection was interrupted. Retry doctor to complete it."}
+		}
 		if code == "" {
 			code = "signature_config_invalid"
 		}

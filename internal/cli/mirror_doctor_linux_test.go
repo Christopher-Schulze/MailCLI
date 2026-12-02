@@ -6,16 +6,142 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 
 	"mailcli/internal/accounts"
 	"mailcli/internal/credentials"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailstore"
 	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
+	"mailcli/internal/transport/smtpclient"
 )
+
+func TestLinuxDoctorLiveProbeInterruption(t *testing.T) {
+	imap := imapclient.New()
+	t.Cleanup(func() {
+		if err := imap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, tc := range interruptedDoctorContexts(t) {
+		imapCode, detail := transport.CodeIMAPTimeout, "Check connectivity"
+		if tc.ctx.Err() == context.Canceled {
+			imapCode, detail = transport.CodeIMAPCanceled, "was canceled"
+		}
+		for _, probe := range []struct {
+			err  error
+			code string
+		}{
+			{imap.Probe(tc.ctx, transport.ImapConfig{Host: "127.0.0.1", Port: 993, Username: "reader", Password: "fixture"}), imapCode},
+			{smtpclient.New().Probe(tc.ctx, transport.SubmitConfig{Host: "127.0.0.1", Port: 587, Username: "reader", Password: "fixture"}), transport.CodeSMTPTimeout},
+		} {
+			check := linuxLiveCheck("live", probe.err)
+			if check.Status != "fail" || check.Code != probe.code || !strings.Contains(check.Detail, detail) {
+				t.Fatalf("probe %v: %+v", probe.err, check)
+			}
+		}
+	}
+}
+
+func setLinuxDoctorTestPaths(t *testing.T) statepaths.Paths {
+	t.Helper()
+	root := t.TempDir()
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(key, filepath.Join(root, key))
+	}
+	paths, err := statepaths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
+}
+
+func TestLinuxDoctorLocalInterruption(t *testing.T) {
+	paths := setLinuxDoctorTestPaths(t)
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := accounts.Account{
+		ID: "CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC", Enabled: true, DisplayName: "Reader",
+		PrimarySender: "reader@example.org", SenderAliases: []string{"reader@example.org"},
+		CredentialBackend: accounts.CredentialVault, Vault: &accounts.VaultSettings{Mode: accounts.VaultInteractive},
+		IMAP: &accounts.Endpoint{Host: "imap.example.org", Port: 993, TLSMode: accounts.TLSImplicit,
+			Username: "reader", AuthMethod: accounts.AuthPassword, CredentialID: "imap"},
+	}
+	if check := localLinuxCredentialChecks(t.Context(), paths, profile, "")[0]; check.Code != "account_credential_missing" {
+		t.Fatalf("absent vault slot: %+v", check)
+	}
+	for _, tc := range interruptedDoctorContexts(t) {
+		checks, _, _ := linuxDoctorLocal(tc.ctx, "")
+		last := checks[len(checks)-1]
+		if last.Name != "restore" || last.Code != tc.code || !strings.Contains(last.Detail, "interrupted") {
+			t.Fatalf("local restore: %+v", checks)
+		}
+		if check := inspectLinuxSendClaims(tc.ctx, paths); check.Code != tc.code || !strings.Contains(check.Detail, "interrupted") {
+			t.Fatalf("opening drafts: %+v", check)
+		}
+		for _, vault := range []accounts.VaultSettings{
+			{Mode: accounts.VaultInteractive},
+			{Mode: accounts.VaultInteractive, IdentityID: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", Recipient: identity.Recipient().String()},
+		} {
+			profile.Vault = &vault
+			cred := localLinuxCredentialChecks(tc.ctx, paths, profile, "")
+			if cred[0].Code != tc.code || !strings.Contains(cred[0].Detail, "interrupted") || cred[1].Status != "skip" {
+				t.Fatalf("vault identity %q: %+v", vault.IdentityID, cred)
+			}
+		}
+	}
+}
+
+func TestLinuxDoctorInterruptedDraftScan(t *testing.T) {
+	paths := statepaths.Paths{Data: t.TempDir()}
+	dir := filepath.Join(paths.Data, "drafts")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 129 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("draft_%d.send-claim", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if check := inspectLinuxSendClaims(t.Context(), paths); check.Status != "warn" || !strings.Contains(check.Detail, "129 active") {
+		t.Fatalf("complete scan: %+v", check)
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	check := scanLinuxSendClaims(ctx, func(n int) ([]os.DirEntry, error) {
+		if ctx.Err() != nil {
+			t.Fatal("read continued after cancellation")
+		}
+		entries, err := f.ReadDir(n)
+		if len(entries) != 128 || err != nil {
+			t.Fatalf("unexpected first read: %d, %v", len(entries), err)
+		}
+		cancel()
+		return entries, nil
+	}, mail.Check{Name: "draft_claims"})
+	if check.Code != "operation_canceled" || check.Status != "warn" || !strings.Contains(check.Detail, "Retry doctor") {
+		t.Fatalf("incomplete scan: %+v", check)
+	}
+}
 
 func TestLinuxDoctorInterruptedMirrorCheck(t *testing.T) {
 	for _, tc := range []struct {
@@ -52,6 +178,7 @@ func TestLinuxMirrorHumanSyncAccountReport(t *testing.T) {
 	}
 }
 func TestLinuxDoctorConfirmedIntegrityPrecedesInterruptedRestore(t *testing.T) {
+	setLinuxDoctorTestPaths(t)
 	root := t.TempDir()
 	paths := statepaths.Paths{Data: filepath.Join(root, "data"), Config: filepath.Join(root, "config"), State: filepath.Join(root, "state")}
 	store, err := mailstore.OpenLinuxMirror(t.Context(), paths, mailstore.LinuxMirrorCreate)
@@ -77,7 +204,15 @@ func TestLinuxDoctorConfirmedIntegrityPrecedesInterruptedRestore(t *testing.T) {
 	}
 	for _, cause := range []error{context.DeadlineExceeded, context.Canceled} {
 		joined := errors.Join(statepaths.ErrRestoreMarker, cause, err)
-		for _, check := range []mail.Check{linuxDoctorMirrorFailure(joined, "mirror", "mirror", ""), linuxLiveCheck("live", joined)} {
+		ctx := WithLinuxMirror(t.Context(), func(context.Context, statepaths.Paths, bool) (LinuxMirrorBackend, error) {
+			return nil, joined
+		}, nil, nil)
+		checks, _, _ := linuxDoctorLocal(ctx, "")
+		local := checks[len(checks)-1]
+		if local.Name != "mirror" {
+			t.Fatalf("local doctor lost the mirror finding: %+v", checks)
+		}
+		for _, check := range []mail.Check{local, linuxDoctorMirrorFailure(joined, "mirror", "mirror", ""), linuxLiveCheck("live", joined)} {
 			if check.Code != "linux_mail_store_unavailable" || !strings.Contains(check.Detail, "Preserve") || !strings.Contains(check.Detail, "SQLite quick_check") {
 				t.Fatalf("lost confirmed integrity evidence: %+v", check)
 			}

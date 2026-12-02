@@ -83,6 +83,14 @@ func TestLinuxMirrorIndexSpaceProgress(t *testing.T) {
 	if !mirrorSpaceAvailable(unix.Statfs_t{Bsize: 4096, Bavail: ^uint64(0)}, 10, 1000) || mirrorSpaceAvailable(unix.Statfs_t{Bsize: 4096, Bavail: 1}, 4096, 1) || mirrorSpaceAvailable(unix.Statfs_t{Bsize: 4096, Bavail: 1}, ^uint64(0), 100) || mirrorSpaceAvailable(unix.Statfs_t{}, 0, 0) {
 		t.Fatal("invalid block comparison")
 	}
+	for _, interrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interrupt-%t", interrupt), func(t *testing.T) {
+			testLinuxMirrorSpaceProgress(t, interrupt)
+		})
+	}
+}
+
+func testLinuxMirrorSpaceProgress(t *testing.T, interrupt bool) {
 	store, _, profile := seedLinuxReadStore(t)
 	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 7)
 	msg := searchCorpus()[2]
@@ -94,19 +102,41 @@ func TestLinuxMirrorIndexSpaceProgress(t *testing.T) {
 	reserve := uint64(32 << 20)
 	profile.MailboxPolicy.FreeSpaceReserveBytes = &reserve
 	checks := 0
-	n, pending, err := store.indexMirrorSearchBatchWithSpace(t.Context(), profile, 0, func(_ int, fs *unix.Statfs_t) error {
+	statfs := func(_ int, fs *unix.Statfs_t) error {
 		checks++
 		fs.Bsize = 4096
 		fs.Bavail = (reserve + 10<<20) / 4096
+		if interrupt && checks == 2 {
+			fs.Bavail = reserve / 4096
+		}
 		return nil
-	})
-	if checks != 8 {
-		t.Fatalf("expected one disk check per individually fitting document, got %d", checks)
 	}
-	if n != 8 || pending || err != nil {
-		t.Fatalf("space-limited progress: %d %v %v", n, pending, err)
+	ctx := t.Context()
+	n, pending, err := store.indexMirrorSearchBatchWithSpace(ctx, profile, 0, statfs)
+	if !interrupt {
+		if n != 8 || pending || err != nil || checks != 8 {
+			t.Fatalf("space-limited progress: %d %v %v checks=%d", n, pending, err, checks)
+		}
+		return
+	}
+	if n != 1 || !pending || !errors.Is(err, ErrLinuxMirrorSpace) {
+		t.Fatalf("disk exhausted after first commit: %d %v %v", n, pending, err)
+	}
+	var persisted int
+	if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_documents").Scan(&persisted); err != nil || persisted != 1 {
+		t.Fatalf("persisted documents: %d, %v", persisted, err)
+	}
+	for _, want := range []int{7, 0} {
+		n, pending, err = store.indexMirrorSearchBatchWithSpace(ctx, profile, 0, statfs)
+		if n != want || pending || err != nil {
+			t.Fatalf("after space recovery: %d %v %v, want %d complete", n, pending, err, want)
+		}
+	}
+	if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_documents").Scan(&persisted); err != nil || persisted != 8 {
+		t.Fatalf("recovered documents: %d, %v", persisted, err)
 	}
 }
+
 func TestLinuxMirrorIndexGroupRollback(t *testing.T) {
 	store, _, profile := seedLinuxReadStore(t)
 	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 7)
