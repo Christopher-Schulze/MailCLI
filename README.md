@@ -24,7 +24,7 @@ Search your mail, save attachments, and review replies before sending them. Use 
 sh -c 'installer=$(curl -q -fsSL --proto =https --proto-redir =https --max-time 30 --max-filesize 65536 https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/verify-install-linux.sh) && sh -c "$installer" mailcli-install --latest'
 ```
 
-If the signed release manifest has no package for your Linux architecture, the installer builds from GitHub `main`. That path also requires Go and a native C compiler. Run the Linux installer as your user with `curl` and OpenSSL 3. [Linux install options](docs/documentation.md#linux-installation-and-updates) · [macOS installer details](docs/documentation.md#installer)
+[macOS installer details](docs/documentation.md#installer) · [Linux install options](docs/documentation.md#linux-installation-and-updates)
 
 ### Build from source
 
@@ -70,17 +70,41 @@ The installer puts the skill for your platform in `~/.agents/skills/mailcli`. St
 ## Architecture
 
 ```mermaid
-flowchart TB
-    User["Terminal or agent"] --> CLI["MailCLI"]
-    CLI -->|"Read on macOS"| Apple["Apple Mail's local store"]
-    CLI -.->|"Sync or open a draft on macOS"| Mail["Mail.app"]
-    CLI -->|"Read on Linux"| Mirror["MailCLI's local mirror"]
-    IMAP["IMAP server"] -->|"Sync on Linux"| Mirror
-    CLI -->|"Mailbox changes and Sent copies"| IMAP
-    CLI -->|"Send a reviewed draft"| SMTP["SMTP server"]
+flowchart LR
+    CLI["MailCLI<br/>Terminal or agent"]
+
+    subgraph Mac["macOS · Apple Mail"]
+        Store["Read-only Mail<br/>store adapter"]
+        Store -->|"List and search"| Index["Envelope Index"]
+        Store -->|"Read originals"| EMLX[".emlx message files"]
+        Events["Gated Apple Events"] -->|"Sync or query"| Mail["Running Mail.app"]
+        Handoff["AppKit sharing service"] -->|"Hand off draft"| Window["Visible compose window"]
+    end
+    CLI --> Store
+    CLI --> Events
+    CLI --> Handoff
+
+    subgraph Linux["Linux · Local IMAP mirror"]
+        Sync["IMAP sync<br/>One pass or watch"] --> Mirror["Local mirror"]
+        Mirror --> DB["SQLite catalog<br/>and FTS5 search index"]
+        Mirror --> Objects["Original messages with attachments<br/>stored by SHA-256"]
+    end
+    CLI --> Sync
+    CLI -->|"Read offline"| Mirror
+
+    subgraph Shared["Both platforms · Drafts and server operations"]
+        Draft["Local draft<br/>and reviewed revision"] -->|"Confirm and send"| SMTP["SMTP submission"]
+        Draft -->|"Check or file<br/>Sent copy"| IMAP["IMAP server"]
+    end
+    CLI --> Draft
+    CLI -->|"Mark, move,<br/>copy, delete"| IMAP
 ```
 
-On macOS, direct reads and mutations add no work to the Mail.app process. The bounded integrations with Mail.app cover sync, fallback listing, live diagnostics, and visible draft handoff. MailCLI uses the Keychain for direct IMAP and SMTP access. On Linux, `mailcli sync --watch` keeps the local mirror up to date while it runs. [Architecture and data flow](docs/documentation.md#architecture)
+On macOS, direct reads and mutations add no work to the Mail.app process. The bounded integrations with Mail.app cover sync, fallback listing, live diagnostics, and visible draft handoff. If a body or attachment is missing locally, MailCLI can fetch it directly over IMAP. `sync --check` also queries IMAP directly. The Keychain holds the credentials for server access.
+
+On Linux, sync downloads mail from IMAP in batches and saves its progress. Messages with identical original bytes can share one file within an account. Offline reads use the local mirror. `sync --watch` keeps it current while the command runs. Secret Service or the encrypted vault holds the credentials.
+
+On either platform, SMTP submits the reviewed message. MailCLI checks the Sent folder over IMAP and appends a copy if needed. If that step is interrupted, `drafts reconcile` can finish it without another SMTP submission. [Architecture and data flow](docs/documentation.md#architecture)
 
 ## Compatibility
 
