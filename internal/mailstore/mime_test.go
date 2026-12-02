@@ -14,6 +14,24 @@ import (
 	"mailcli/internal/mail"
 )
 
+func TestAttachmentsFromMIMEPartsPreservesEvidence(t *testing.T) {
+	mediaType := "application/pdf"
+	parts := map[string]mimePart{
+		"2":  {Name: "report", Size: 5},
+		"10": {Name: "report", Size: 0, Complete: true, MIMEType: mediaType},
+	}
+	want := []mail.Attachment{
+		{ID: "10", Name: "report", SizeKnown: true, Downloaded: true, MIMEType: &mediaType},
+		{ID: "2", Name: "report", Size: 5},
+	}
+	if got := attachmentsFromMIMEParts(parts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("attachment evidence = %+v, want %+v", got, want)
+	}
+	if got := attachmentsFromMIMEParts(nil); got == nil || len(got) != 0 {
+		t.Fatalf("empty attachments = %#v", got)
+	}
+}
+
 func TestParseMIMEDocument(t *testing.T) {
 	t.Parallel()
 	source := []byte("From: Sender <sender@example.com>\r\n" +

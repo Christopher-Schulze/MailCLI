@@ -472,26 +472,40 @@ func threadingSeparators(value string) bool {
 }
 
 func BuildExcerpt(text string, length int) string {
-	var kept strings.Builder
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+	var result strings.Builder
+	for line := range strings.Lines(text) {
+		if before, ended := strings.CutSuffix(line, "\n"); ended {
+			line = strings.TrimSuffix(before, "\r")
+		}
 		if line == "-- " {
 			break
 		}
 		if strings.HasPrefix(strings.TrimLeft(line, " \t"), ">") {
 			continue
 		}
-		kept.WriteString(line)
-		kept.WriteByte(' ')
-	}
-	text = strings.Join(strings.Fields(kept.String()), " ")
-	if utf8.RuneCountInString(text) <= length {
-		return text
-	}
-	for index := range text {
-		if length == 0 {
-			return text[:index]
+		for field := range strings.FieldsSeq(line) {
+			if result.Len() > 0 {
+				result.WriteByte(' ')
+				if length > 0 {
+					length--
+				}
+			} else if length > 0 {
+				result.Grow(min(length, len(text), 256))
+			}
+			if length >= 0 {
+				for index := range field {
+					if length == 0 {
+						result.WriteString(field[:index])
+						return result.String()
+					}
+					length--
+				}
+			}
+			result.WriteString(field)
+			if length == 0 {
+				return result.String()
+			}
 		}
-		length--
 	}
-	return text
+	return result.String()
 }

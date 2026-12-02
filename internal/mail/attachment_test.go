@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -89,6 +90,81 @@ func TestSaveAttachmentPublishesExactPrivateFile(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != filepath.Base(output) {
 		t.Fatalf("directory entries after save = %v, want only %s", entries, filepath.Base(output))
+	}
+}
+
+func TestCancelAfterStagingAttachment(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	root := t.TempDir()
+	gateway := &attachmentGateway{content: []byte("attachment"), afterEvidence: func(string) error {
+		cancel()
+		return nil
+	}}
+	saved, err := NewService(gateway).SaveAttachment(ctx, SaveAttachmentRequest{
+		MessageRef: "msg_ref", AttachmentID: "part", OutputPath: filepath.Join(root, "result"),
+	})
+	var outcome *AttachmentSaveOutcomeError
+	if !errors.Is(err, context.Canceled) || !errors.As(err, &outcome) || outcome.EffectCertainty != EffectNone || saved != (SavedAttachment{}) {
+		t.Fatalf("saved=%+v outcome=%v", saved, err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("after cancellation: entries=%v err=%v", entries, err)
+	}
+}
+
+type cancelDuringAttachmentCopy struct {
+	context.Context
+	path   string
+	cancel context.CancelFunc
+}
+
+func (c cancelDuringAttachmentCopy) Err() error {
+	if file, err := os.Stat(c.path); err == nil && file.Size() > 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestCancelWhileCopyingAttachment(t *testing.T) {
+	previous := attachmentLink
+	attachmentLink = func(*os.Root, string, string) error { return syscall.EXDEV }
+	t.Cleanup(func() { attachmentLink = previous })
+	root := t.TempDir()
+	path := filepath.Join(root, "copy")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	saved, err := NewService(&attachmentGateway{content: []byte(strings.Repeat("attachment", 65536))}).SaveAttachment(
+		cancelDuringAttachmentCopy{ctx, path, cancel}, SaveAttachmentRequest{MessageRef: "msg_ref", AttachmentID: "part", OutputPath: path},
+	)
+	if !errors.Is(err, context.Canceled) || saved != (SavedAttachment{}) {
+		t.Fatalf("saved=%+v err=%v", saved, err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("partial copy: entries=%v err=%v", entries, err)
+	}
+}
+
+func TestCancelAfterAttachmentLinkReportsActualFile(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	root := t.TempDir()
+	path := filepath.Join(root, "result")
+	setAttachmentPublicationHook(t, func(stage string, target string) error {
+		if stage == "before-inspect" && target == path {
+			cancel()
+		}
+		return nil
+	})
+	data := []byte("complete file")
+	saved, err := NewService(&attachmentGateway{content: data}).SaveAttachment(ctx, SaveAttachmentRequest{
+		MessageRef: "msg_ref", AttachmentID: "part", OutputPath: path,
+	})
+	if err != nil || ctx.Err() == nil || saved.Size != int64(len(data)) {
+		t.Fatalf("published file: saved=%+v err=%v cancellation=%v", saved, err, ctx.Err())
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("published bytes=%q err=%v", got, err)
 	}
 }
 

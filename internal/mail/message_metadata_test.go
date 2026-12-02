@@ -140,6 +140,70 @@ func TestThreadingFromCompletenessPreservesAvailableEvidence(t *testing.T) {
 	}
 }
 
+func referenceExcerpt(text string, length int) string {
+	var kept strings.Builder
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if line == "-- " {
+			break
+		}
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), ">") {
+			continue
+		}
+		kept.WriteString(line)
+		kept.WriteByte(' ')
+	}
+	text = strings.Join(strings.Fields(kept.String()), " ")
+	if utf8.RuneCountInString(text) <= length {
+		return text
+	}
+	for index := range text {
+		if length == 0 {
+			return text[:index]
+		}
+		length--
+	}
+	return text
+}
+
+func TestExcerptMatchesWholeMessageReference(t *testing.T) {
+	parts := []string{"", "\n", "\r", "\r\n", "-- ", "> note", " \t> nested", "ab", " a b ", "\u2003", "Ä", "👀", "\xff", "e\u0301"}
+	for _, a := range parts {
+		for _, b := range parts {
+			for _, c := range parts {
+				input := a + b + c
+				for _, limit := range []int{-1, 0, 1, 2, 4, 240} {
+					if got, want := BuildExcerpt(input, limit), referenceExcerpt(input, limit); got != want {
+						t.Fatalf("BuildExcerpt(%q, %d) = %q, want %q", input, limit, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkBoundedThreadExcerpt(b *testing.B) {
+	for _, size := range []struct {
+		name string
+		text string
+	}{
+		{"short", "ordinary message"},
+		{"long", strings.Repeat("Useful message content.\n> earlier reply\n", 4096)},
+		{"quoted", strings.Repeat("> earlier reply\n", 4096)},
+	} {
+		for _, impl := range []struct {
+			name  string
+			build func(string, int) string
+		}{{"original", referenceExcerpt}, {"bounded", BuildExcerpt}} {
+			b.Run(size.name+"/"+impl.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					impl.build(size.text, 240)
+				}
+			})
+		}
+	}
+}
+
 func TestBoundedExcerptText(t *testing.T) {
 	for _, test := range []struct {
 		name, input string

@@ -2,11 +2,55 @@ package mail
 
 import (
 	"context"
+	stdhtml "html"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func referencePlainFragmentHTML(plain string) string {
+	if plain == "" {
+		return ""
+	}
+	paragraphs := strings.Split(plain, "\n\n")
+	rendered := make([]string, 0, len(paragraphs))
+	for _, paragraph := range paragraphs {
+		lines := strings.Split(paragraph, "\n")
+		for index, line := range lines {
+			lines[index] = stdhtml.EscapeString(line)
+		}
+		rendered = append(rendered, "<p>"+strings.Join(lines, "<br>")+"</p>")
+	}
+	return strings.Join(rendered, "\n")
+}
+
+func TestPlainFragmentHTMLMatchesReference(t *testing.T) {
+	for _, value := range []string{"", "\n", "\n\n", "\n\n\n", "a\n\nb\n", "界\n\n<&'\" >", "-- \nme", "> quote\n\n> quote"} {
+		if got, want := renderPlainFragmentAsHTML(value), referencePlainFragmentHTML(value); got != want {
+			t.Fatalf("render(%q) = %q, want %q", value, got, want)
+		}
+	}
+}
+
+func BenchmarkPlainFragmentParagraphs(b *testing.B) {
+	for _, item := range []struct {
+		name   string
+		render func(string) string
+	}{{"original", referencePlainFragmentHTML}, {"builder", renderPlainFragmentAsHTML}} {
+		for _, fixture := range []struct {
+			name  string
+			input string
+		}{{"short", "hello"}, {"large", strings.Repeat("Text & markup\nsecond line.\n\n", 2048)}} {
+			b.Run(item.name+"/"+fixture.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					item.render(fixture.input)
+				}
+			})
+		}
+	}
+}
 
 func TestPrepareDraftContent(t *testing.T) {
 	tests := []struct {

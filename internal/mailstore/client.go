@@ -398,24 +398,7 @@ func messageFromRawReaderForDraft(ctx context.Context, base mail.Message, summar
 	if err != nil {
 		return mail.Message{}, err
 	}
-	identifiers := make([]string, 0, len(document.Parts))
-	for identifier := range document.Parts {
-		identifiers = append(identifiers, identifier)
-	}
-	sort.Strings(identifiers)
-	attachments := make([]mail.Attachment, 0, len(identifiers))
-	for _, identifier := range identifiers {
-		part := document.Parts[identifier]
-		attachment := mail.Attachment{
-			ID: identifier, Name: part.Name,
-			Size: part.Size, SizeKnown: part.Complete, Downloaded: part.Complete,
-		}
-		if part.MIMEType != "" {
-			mediaType := part.MIMEType
-			attachment.MIMEType = &mediaType
-		}
-		attachments = append(attachments, attachment)
-	}
+	attachments := attachmentsFromMIMEParts(document.Parts)
 	base.Summary = summary
 	base.ReplyTo = document.ReplyTo
 	base.Summary.MessageID = document.MessageID

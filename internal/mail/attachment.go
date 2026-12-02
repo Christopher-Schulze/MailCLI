@@ -100,7 +100,7 @@ func (s *Service) saveAttachment(
 	if err := s.saveAttachmentTemporary(ctx, request, publication); err != nil {
 		return SavedAttachment{}, err
 	}
-	if err := publication.publish(); err != nil {
+	if err := publication.publish(ctx); err != nil {
 		return SavedAttachment{}, err
 	}
 	publication.retainOutput = true
@@ -342,15 +342,18 @@ func (p *attachmentPublication) verifyTemporary() error {
 	return nil
 }
 
-func (p *attachmentPublication) publish() error {
+func (p *attachmentPublication) publish(ctx context.Context) error {
 	if err := p.verifyTemporary(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := attachmentLink(p.root, p.temporaryName, p.outputName); err != nil {
 		if !errors.Is(err, syscall.EXDEV) {
 			return fmt.Errorf("publish attachment without overwrite: %w", err)
 		}
-		return p.copyAcrossFilesystem()
+		return p.copyAcrossFilesystem(ctx)
 	}
 	p.published = true
 	p.outputOwned = true
@@ -420,14 +423,17 @@ func (p *attachmentPublication) restrictPublished() error {
 	return nil
 }
 
-func (p *attachmentPublication) copyAcrossFilesystem() error {
+func (p *attachmentPublication) copyAcrossFilesystem(ctx context.Context) error {
 	if err := p.verifyTemporary(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := p.createPublishedCopy(); err != nil {
 		return err
 	}
-	if err := p.copyTemporaryBytes(); err != nil {
+	if err := p.copyTemporaryBytes(ctx); err != nil {
 		return err
 	}
 	return p.restrictPublished()
@@ -459,12 +465,12 @@ func (p *attachmentPublication) createPublishedCopy() error {
 	return nil
 }
 
-func (p *attachmentPublication) copyTemporaryBytes() error {
+func (p *attachmentPublication) copyTemporaryBytes(ctx context.Context) error {
 	if _, err := p.temporary.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind temporary attachment: %w", err)
 	}
 	copyHash := sha256.New()
-	written, err := io.Copy(p.output, io.TeeReader(p.temporary, copyHash))
+	written, err := io.Copy(p.output, io.TeeReader(contextReader{ctx: ctx, reader: p.temporary}, copyHash))
 	if err != nil {
 		return fmt.Errorf("copy attachment across filesystems: %w", err)
 	}

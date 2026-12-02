@@ -340,16 +340,24 @@ func renderPlainFragmentAsHTML(plain string) string {
 	if plain == "" {
 		return ""
 	}
-	paragraphs := strings.Split(plain, "\n\n")
-	rendered := make([]string, 0, len(paragraphs))
-	for _, paragraph := range paragraphs {
-		lines := strings.Split(paragraph, "\n")
-		for index, line := range lines {
-			lines[index] = stdhtml.EscapeString(line)
+	var rendered strings.Builder
+	rendered.Grow(len(plain))
+	for paragraph := range strings.SplitSeq(plain, "\n\n") {
+		if rendered.Len() > 0 {
+			rendered.WriteByte('\n')
 		}
-		rendered = append(rendered, "<p>"+strings.Join(lines, "<br>")+"</p>")
+		rendered.WriteString("<p>")
+		first := true
+		for line := range strings.SplitSeq(paragraph, "\n") {
+			if !first {
+				rendered.WriteString("<br>")
+			}
+			rendered.WriteString(stdhtml.EscapeString(line))
+			first = false
+		}
+		rendered.WriteString("</p>")
 	}
-	return strings.Join(rendered, "\n")
+	return rendered.String()
 }
 
 func validateStoredDraftContent(draft Draft) error {
