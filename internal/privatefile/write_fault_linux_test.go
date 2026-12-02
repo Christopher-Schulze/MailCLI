@@ -47,10 +47,16 @@ func TestLinuxPrivateWriteLimitProcess(t *testing.T) {
 	if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatal(err)
 	}
+	originalLimit := limit
 	limit.Cur = 1
 	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &originalLimit); err != nil {
+			t.Errorf("restore file size limit: %v", err)
+		}
+	})
 	signal.Ignore(unix.SIGXFSZ)
 	err := Update(context.Background(), root, "profile", 64, func([]byte) ([]byte, error) {
 		return []byte("replacement larger than the hard write boundary"), nil
