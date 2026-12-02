@@ -75,7 +75,27 @@ case "${1:-}" in
     ;;
   --full)
     export CGO_ENABLED=1
-    run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./...
+    if [[ -n "${MAILCLI_NATIVE_COVERAGE:-}" ]]; then
+      local_profile="${MAILCLI_NATIVE_COVERAGE}/core.cover"
+      log="${TEST_ROOT}/coverage.log"
+      if ! run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 -coverpkg=./... -coverprofile="${local_profile}" -v ./... >"${log}" 2>&1; then
+        tail -n 120 "${log}" >&2
+        exit 1
+      fi
+      awk '/^ok[[:space:]]|^\?[[:space:]]|--- SKIP:/{print}' "${log}"
+      profiles=("${MAILCLI_NATIVE_COVERAGE}"/keyring-*.cover)
+      [[ -s "${profiles[0]}" ]] || { printf 'Missing native keyring coverage\n' >&2; exit 1; }
+      awk 'FNR==1 {if ($0 != "mode: set") exit 2; next}
+        {key=$1; size[key]=$2; if ($3) {hit[key]=1; if (FILENAME==ARGV[1]) core[key]=1}}
+        END {for (key in size) {
+          total+=size[key]; base+=size[key]*core[key]; merged+=size[key]*hit[key]
+          if (key ~ /\/secret_service_linux\.go:/) {adapter+=size[key]; ab+=size[key]*core[key]; am+=size[key]*hit[key]}
+        }
+        printf "coverage_core=%d/%d coverage_with_keyring=%d/%d adapter_core=%d/%d adapter_with_keyring=%d/%d\n",base,total,merged,total,ab,adapter,am,adapter
+        if (!adapter || am<=ab) exit 1}' "${local_profile}" "${profiles[@]}"
+    else
+      run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 ./...
+    fi
     run_linux_lint
     GOFLAGS='-mod=readonly -tags=sqlite_fts5' scripts/utils/run-vulnerability-check.sh
     exit
@@ -100,9 +120,15 @@ run_secret_service_fixture() {
   local TEST_BINARY="${FIXTURE_ROOT}/suite.test"
   mkdir -m 700 "${FIXTURE_ROOT}" &&
     mkdir -m 700 "${FIXTURE_ROOT}/runtime" "${FIXTURE_ROOT}/keyrings" "${FIXTURE_ROOT}/profiles" || return
-  go test -mod=readonly -c -o "${TEST_BINARY}" "$2" || return
+  local PROFILE_DIR=''
+  if [[ -n "${MAILCLI_NATIVE_COVERAGE:-}" && "$1" == adapter ]]; then
+    PROFILE_DIR="${MAILCLI_NATIVE_COVERAGE}"
+    CGO_ENABLED=1 go test -mod=readonly -tags sqlite_fts5 -coverpkg=./... -c -o "${TEST_BINARY}" "$2" || return
+  else
+    go test -mod=readonly -c -o "${TEST_BINARY}" "$2" || return
+  fi
   XDG_RUNTIME_DIR="${FIXTURE_ROOT}/runtime" XDG_DATA_HOME="${FIXTURE_ROOT}/keyrings" \
-    MAILCLI_TEST_KEYRING_DATA="${FIXTURE_ROOT}/profiles" dbus-run-session -- bash -c '
+    MAILCLI_KEYRING_PROFILE_DIR="${PROFILE_DIR}" MAILCLI_TEST_KEYRING_DATA="${FIXTURE_ROOT}/profiles" dbus-run-session -- bash -c '
       set -euo pipefail
       gnome-keyring-daemon --foreground --unlock --components=secrets <<< "fixture keyring unlock phrase" &
       daemon=$!

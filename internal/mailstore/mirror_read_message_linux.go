@@ -129,6 +129,11 @@ func (gateway *LinuxReadGateway) readMIME(ctx context.Context, target mirrorRead
 		return mail.Message{}, err
 	}
 	message.Summary.Size = size
+	if message.ContentComplete {
+		message.Summary.AttachmentCountState = mail.AttachmentCountVerified
+	} else {
+		message.Summary.AttachmentCountState = mail.AttachmentCountUnknown
+	}
 	if !remote {
 		message.ContentSource = mirrorLocalContent
 	} else if target.server && !target.memberKnown {
@@ -152,6 +157,7 @@ func (gateway *LinuxReadGateway) readMIME(ctx context.Context, target mirrorRead
 }
 
 func mirrorPartialMessage(summary mail.MessageSummary, target mirrorReadTarget, part string) mail.Message {
+	summary.AttachmentCountState = mail.AttachmentCountUnknown
 	message := mail.Message{Summary: summary, MissingParts: []string{part}, Attachments: []mail.Attachment{}}
 	if target.memberKnown && len(target.member.Header.Headers) != 0 {
 		message.Headers = string(target.member.Header.Headers)
@@ -163,6 +169,11 @@ func mirrorPartialMessage(summary mail.MessageSummary, target mirrorReadTarget, 
 func (gateway *LinuxReadGateway) targetSummary(target mirrorReadTarget) (mail.MessageSummary, error) {
 	summary := mirrorMessageSummary(target.ref, target.member.Header)
 	summary.Account = target.profile.DisplayName
+	summary.AttachmentCountState = mail.AttachmentCountUnknown
+	if count := target.member.AttachmentCount; count != nil {
+		summary.AttachmentCount = *count
+		summary.AttachmentCountState = mail.AttachmentCountVerified
+	}
 	var err error
 	summary.MailboxRef, err = mailref.EncodeMailbox(target.profile.ID, target.path)
 	if err != nil {
@@ -304,6 +315,10 @@ func (gateway *LinuxReadGateway) OpenForwardSource(
 		summary.MessageID = headers.MessageID
 	}
 	summary.AttachmentCount = len(attachments)
+	summary.AttachmentCountState = mail.AttachmentCountUnknown
+	if document.structureComplete() {
+		summary.AttachmentCountState = mail.AttachmentCountVerified
+	}
 	contentSource := "imap_raw"
 	if !remote {
 		contentSource = mirrorLocalContent
@@ -355,6 +370,19 @@ func (s *linuxForwardSource) ThreadSource() mail.ThreadSource { return s.thread 
 func (s *linuxForwardSource) Message() mail.Message           { return s.message }
 func (s *linuxForwardSource) BodyComplete() bool              { return s.bodyComplete }
 func (s *linuxForwardSource) AttachmentsComplete() bool       { return s.attachmentsComplete }
+
+func (s *linuxForwardSource) StageMIMEAttachments(ctx context.Context, stage mail.ForwardAttachmentStage) (bool, error) {
+	for _, attachment := range s.message.Attachments {
+		part, ok := s.parts[attachment.ID]
+		if !ok || !part.Complete {
+			return true, operationError("attachment_not_downloaded", "the selected MIME attachment is incomplete")
+		}
+	}
+	if err := s.gateway.confirmReadTarget(ctx, s.target, s.remote); err != nil {
+		return true, err
+	}
+	return true, mirrorReadSourceError(stageForwardMIMEParts(ctx, s.source, s.message.Attachments, stage))
+}
 
 func (s *linuxForwardSource) SaveAttachmentTo(ctx context.Context, attachmentID string, outputPath string) error {
 	part, found := s.parts[attachmentID]

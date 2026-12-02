@@ -6,13 +6,15 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"mailcli/internal/mailref"
 )
 
 const (
 	mirrorThreadSchemaVersion = 7
-	mirrorSchemaVersion       = mirrorThreadSchemaVersion
+	mirrorScopedSearchVersion = 8
+	mirrorSchemaVersion       = mirrorScopedSearchVersion
 	mirrorApplicationID       = 0x4d434c49
 )
 
@@ -272,10 +274,51 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 		version = 6
 	}
 	if version == 6 {
-		_, err := transaction.ExecContext(ctx, mirrorThreadSchemaSQL)
-		return err
+		if _, err := transaction.ExecContext(ctx, mirrorThreadSchemaSQL); err != nil {
+			return err
+		}
+		version = 7
+	}
+	if version == 7 {
+		return initializeMirrorScopedSearch(ctx, transaction)
 	}
 	return nil
+}
+
+// The global revision still protects sync consistency. Page tokens use the
+// selected accounts and ignore observation-only changes within each account.
+func initializeMirrorScopedSearch(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE mirror_accounts ADD COLUMN search_revision INTEGER NOT NULL DEFAULT 1"); err != nil {
+		return err
+	}
+	for _, spec := range []struct{ table, columns string }{
+		{"mirror_memberships", "mailbox_id uid_validity uid internal_date flags message_id provider_object_id headers source_hash raw_state parse_state index_generation present declared_octets header_partial"},
+		{"mirror_mailboxes", "id server_name delimiter roles selectable uid_validity inventory_complete display_path server_object_id catalog_state"},
+		{"mirror_sources", "sha256 octet_length file_stamp health"},
+		{"mirror_sync_catalog", "entries include_paths exclude_paths endpoint_scope"},
+		{"mirror_search_documents", "id source_hash file_stamp generation body_start attachment_count state original"},
+	} {
+		columns := strings.Fields(spec.columns)
+		comparisons := make([]string, 0, len(columns))
+		for _, column := range columns {
+			comparisons = append(comparisons, "OLD."+column+" IS NOT NEW."+column)
+		}
+		for _, event := range []string{"INSERT", "UPDATE", "DELETE"} {
+			row, when := "NEW", ""
+			if event == "DELETE" {
+				row = "OLD"
+			}
+			if event == "UPDATE" {
+				when = " WHEN " + strings.Join(comparisons, " OR ")
+			}
+			statement := fmt.Sprintf("CREATE TRIGGER %s_page_%s AFTER %s ON %s%s BEGIN UPDATE mirror_accounts SET search_revision=search_revision+1 WHERE id=%s.account_id; END", spec.table, event, event, spec.table, when, row)
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, "PRAGMA user_version = 8")
+	return err
 }
 
 func initializeMirrorV1(ctx context.Context, transaction *sql.Tx, storeID string) error {

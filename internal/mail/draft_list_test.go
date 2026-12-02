@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -222,11 +223,16 @@ type draftListBoundaryContext struct {
 	checks  int
 	trigger int
 	action  func()
+	caller  string
 }
 
 func (c *draftListBoundaryContext) Err() error {
 	c.checks++
 	if c.checks == c.trigger {
+		pc, _, _, ok := runtime.Caller(1)
+		if ok {
+			c.caller = runtime.FuncForPC(pc).Name()
+		}
 		c.action()
 	}
 	return c.Context.Err()
@@ -240,12 +246,12 @@ func TestDraftListCancelsAndRejectsConcurrentChanges(t *testing.T) {
 	}{
 		{"cancel before IO", 1, false},
 		{"cancel during directory scan", 3, false},
-		{"cancel during record reads", 8, false},
+		{"cancel during record reads", 7, false},
 		{"change during directory scan", 3, true},
-		{"change during record reads", 8, true},
+		{"change during record reads", 7, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, refs := createDraftListFixture(t, 300, 64*1024)
+			service, refs := createDraftListFixture(t, 3, 8*1024)
 			base, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			ctx := &draftListBoundaryContext{Context: base, trigger: test.trigger, action: cancel}
@@ -258,6 +264,18 @@ func TestDraftListCancelsAndRejectsConcurrentChanges(t *testing.T) {
 			}
 			started := time.Now()
 			page, err := service.ListDrafts(ctx, ListDraftsRequest{Limit: 2})
+			phase := ""
+			switch test.trigger {
+			case 1:
+				phase = "draftContextError"
+			case 3:
+				phase = "selectDraftListRefs"
+			case 7:
+				phase = "contextReader.Read"
+			}
+			if !strings.HasSuffix(ctx.caller, phase) {
+				t.Fatalf("trigger %d interrupted %s, expected %s", test.trigger, ctx.caller, phase)
+			}
 			wantCode := "draft_operation_canceled"
 			if test.change {
 				wantCode = "invalid_cursor"

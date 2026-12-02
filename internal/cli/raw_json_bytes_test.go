@@ -54,6 +54,33 @@ func TestRawJSONRoundTripsValidUTF8Exactly(t *testing.T) {
 	}
 }
 
+func TestLargeRawResponseBudgetMatchesCanonicalEnvelope(t *testing.T) {
+	for _, raw := range []string{strings.Repeat("x", 65536), strings.Repeat("<a>&李\n\x00\u2028\\\"", 10000)} {
+		data := responseData{RawSource: &raw}
+		options := outputOptions{target: projectionTargetRaw, maxBytes: 1 << 24}
+		projected := dataForProjection(data, options, false)
+		want, err := marshalEnvelope(envelope{SchemaVersion: schemaVersion, OK: true, Command: "messages.raw", Data: projected})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, delta := range []int64{-1, 0, 1} {
+			options.maxBytes = int64(len(want)) + delta
+			var out bytes.Buffer
+			code := writeProjectedSuccess(&out, "messages.raw", data, options)
+			if delta >= 0 {
+				if code != 0 || !bytes.Equal(out.Bytes(), want) {
+					t.Fatalf("boundary %d: status %d, bytes %d vs %d", delta, code, out.Len(), len(want))
+				}
+				continue
+			}
+			var refused envelope
+			if err := json.Unmarshal(out.Bytes(), &refused); err != nil || code == 0 || refused.Error == nil || refused.Error.Code != "output_too_large" || refused.Data.RequiredBytes == nil || *refused.Data.RequiredBytes != int64(len(want)) {
+				t.Fatalf("refusal: status=%d length=%d error=%v", code, len(want), err)
+			}
+		}
+	}
+}
+
 func TestRawNonUTF8StreamingAndExportRemainExact(t *testing.T) {
 	for _, ref := range rawByteTestRefs(t) {
 		raw := "Content-Type: application/octet-stream\r\n\r\n\xff\x80\x00\r\n"

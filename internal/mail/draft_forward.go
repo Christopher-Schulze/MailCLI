@@ -185,40 +185,57 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 		return Draft{}, err
 	}
 
-	allPaths := make([]string, 0, explicitCount+len(message.Attachments))
-	allPaths = append(allPaths, derived.Attachments...)
+	allPaths := make([]string, explicitCount+len(message.Attachments))
+	copy(allPaths, derived.Attachments)
 	runningBytes := draftAttachmentPathBytes(derived.Attachments)
-	for index, attachment := range message.Attachments {
+	stagePart := func(index int, save func(string, int64) error) error {
+		attachment := message.Attachments[index]
 		if err := draftContextError(ctx, "forward"); err != nil {
-			return Draft{}, err
+			return err
 		}
 		if err := stage.verify(); err != nil {
-			return Draft{}, err
+			return err
 		}
 		visibleName := normalizeDraftAttachmentVisibleName(attachment.Name, index)
 		diskName := safeManagedAttachmentDiskName(index, visibleName)
 		destination := filepath.Join(stage.path, diskName)
-		if err := forwardSource.SaveAttachmentTo(ctx, attachment.ID, destination); err != nil {
-			return Draft{}, classifyDraftContextError(ctx, err, "forward")
+		if err := save(destination, MaximumDraftAttachmentBytes-runningBytes); err != nil {
+			return classifyDraftContextError(ctx, err, "forward")
 		}
 		if err := stage.verify(); err != nil {
-			return Draft{}, err
+			return err
 		}
 		identity, err := stage.root.Lstat(diskName)
 		if err != nil || !adoptionPrivateFile(identity) {
-			return Draft{}, errors.Join(errors.New("staged forward attachment is not a private regular file"), err)
+			return errors.Join(errors.New("staged forward attachment is not a private regular file"), err)
 		}
-		if identity.Size() < 0 || identity.Size() > MaximumDraftAttachmentBytes-runningBytes {
-			return Draft{}, validationError("draft attachments exceed 512 MiB total")
-		}
-		runningBytes += identity.Size()
 		stage.files = append(stage.files, adoptionStagedFile{
 			name:        diskName,
 			identity:    identity,
 			draftIndex:  explicitCount + index,
 			visibleName: visibleName,
 		})
-		allPaths = append(allPaths, destination)
+		if identity.Size() < 0 || identity.Size() > MaximumDraftAttachmentBytes-runningBytes {
+			return validationError("draft attachments exceed 512 MiB total")
+		}
+		runningBytes += identity.Size()
+		allPaths[explicitCount+index] = destination
+		return nil
+	}
+
+	var streamed bool
+	if source, ok := forwardSource.(ForwardMIMEAttachmentSource); ok && len(message.Attachments) > 1 {
+		streamed, err = source.StageMIMEAttachments(ctx, stagePart)
+		if err != nil {
+			return Draft{}, classifyDraftContextError(ctx, err, "forward")
+		}
+	}
+	if !streamed {
+		for index, attachment := range message.Attachments {
+			if err := stagePart(index, func(path string, _ int64) error { return forwardSource.SaveAttachmentTo(ctx, attachment.ID, path) }); err != nil {
+				return Draft{}, err
+			}
+		}
 	}
 
 	derived.Attachments = allPaths

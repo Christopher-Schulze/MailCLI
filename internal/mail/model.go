@@ -549,6 +549,14 @@ type ForwardSource interface {
 	Close() error
 }
 
+// ForwardAttachmentStage consumes one decoded MIME part synchronously. The
+// callback writes exclusively to the requested path with a remaining byte budget.
+type ForwardAttachmentStage func(index int, save func(path string, remaining int64) error) error
+
+type ForwardMIMEAttachmentSource interface {
+	StageMIMEAttachments(context.Context, ForwardAttachmentStage) (bool, error)
+}
+
 // ForwardSourceProvider is an optional ReadGateway extension implemented by
 // store-backed gateways so quote and attachment forwarding share one verified
 // source and at most one full hydration per operation.
@@ -814,24 +822,30 @@ func (e *ServerMutationEvidence) OutcomeUnknown() bool {
 	return e != nil && e.Outcome == ServerMutationOutcomeUnknown
 }
 
+const (
+	AttachmentCountVerified = "verified"
+	AttachmentCountUnknown  = "unknown"
+)
+
 type MessageSummary struct {
 	Ref        string `json:"ref"`
 	MailboxRef string `json:"mailbox_ref"`
 	// LocalRef is the store-bound ref of the same message, set only when a
 	// server ref was read and the local index already holds the message.
-	LocalRef        string `json:"local_ref,omitempty"`
-	Account         string `json:"account,omitempty"`
-	MessageID       string `json:"message_id"`
-	Subject         string `json:"subject"`
-	Sender          string `json:"sender"`
-	DateReceived    string `json:"date_received,omitempty"`
-	DateSent        string `json:"date_sent,omitempty"`
-	Read            bool   `json:"read"`
-	Flagged         bool   `json:"flagged"`
-	Junk            bool   `json:"junk"`
-	Deleted         bool   `json:"deleted"`
-	Size            int64  `json:"size"`
-	AttachmentCount int    `json:"attachment_count"`
+	LocalRef             string `json:"local_ref,omitempty"`
+	Account              string `json:"account,omitempty"`
+	MessageID            string `json:"message_id"`
+	Subject              string `json:"subject"`
+	Sender               string `json:"sender"`
+	DateReceived         string `json:"date_received,omitempty"`
+	DateSent             string `json:"date_sent,omitempty"`
+	Read                 bool   `json:"read"`
+	Flagged              bool   `json:"flagged"`
+	Junk                 bool   `json:"junk"`
+	Deleted              bool   `json:"deleted"`
+	Size                 int64  `json:"size"`
+	AttachmentCount      int    `json:"attachment_count"`
+	AttachmentCountState string `json:"attachment_count_state,omitempty"`
 	// FlagsState qualifies server-ref Read, Flagged and Deleted observations;
 	// missing or unverified carries no negative flag claim. Junk is not covered.
 	FlagsState string `json:"flags_state,omitempty"`
@@ -949,6 +963,9 @@ type SyncResult struct {
 }
 
 type LinuxWatchAccount struct {
+	WaitMode        string `json:"wait_mode,omitempty"`
+	WaitReason      string `json:"wait_reason,omitempty"`
+	FallbackSeconds int    `json:"fallback_seconds,omitempty"`
 	AccountID       string `json:"account_id"`
 	State           string `json:"state"`
 	Code            string `json:"code,omitempty"`
@@ -963,6 +980,8 @@ const (
 )
 
 type LinuxSyncAccountReport struct {
+	AccountRef        string                   `json:"account_ref,omitempty"`
+	FailureCode       string                   `json:"failure_code,omitempty"`
 	AccountID         string                   `json:"account_id"`
 	CatalogKnown      bool                     `json:"catalog_known"`
 	ListedMailboxes   int                      `json:"listed_mailboxes"`
@@ -1116,6 +1135,8 @@ type MessagePage struct {
 
 // MessageListCoverage describes the recorded local inventories for a list scope.
 type MessageListCoverage struct {
+	Reason              string `json:"reason,omitempty"`
+	SuggestedCommand    string `json:"suggested_command,omitempty"`
 	State               string `json:"state"`
 	ScopedInventories   int    `json:"scoped_inventories"`
 	ObservedInventories int    `json:"observed_inventories"`

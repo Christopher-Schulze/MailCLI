@@ -41,6 +41,60 @@ import (
 
 const mirrorFixturePassword = "isolated mailbox transport fixture"
 
+func BenchmarkLinuxMirrorSync(b *testing.B) {
+	for _, name := range []string{"first", "unchanged"} {
+		b.Run(name, func(b *testing.B) {
+			for range b.N {
+				b.StopTimer()
+				root := b.TempDir()
+				fixture, port, ca := newLinuxMirrorFixture(b, root, true)
+				fixture.mu.Lock()
+				box := fixture.boxes["INBOX"]
+				box.messages = box.messages[:32]
+				box.next = 33
+				fixture.mu.Unlock()
+				pub, priv, err := credentials.GenerateServiceKey()
+				if err != nil {
+					b.Fatal(err)
+				}
+				input, err := json.Marshal(linuxSetupDocument{SchemaVersion: 1, PrimarySender: "reader@example.invalid", IMAP: &linuxSetupEndpoint{Host: "127.0.0.1", Port: port, Username: "reader", TLSMode: accounts.TLSImplicit}})
+				if err != nil {
+					b.Fatal(err)
+				}
+				setup := runLinuxFixtureProcess(b, "TestMirrorCLIProcess", root, ca, input, []string{mirrorFixturePassword, priv}, 0, time.Minute, nil, "accounts", "setup", "--input", "-", "--credential-store", "vault", "--vault-mode", "service", "--vault-recipient", pub, "--credential-fd", "3", "--unlock-fd", "4", "--json")
+				if setup.Data.AccountChange == nil || setup.Data.AccountChange.InitialSync != "previewed" {
+					b.Fatal("missing initial header preview")
+				}
+				syncAccount := func() envelope {
+					return runLinuxFixtureProcess(b, "TestMirrorCLIProcess", root, ca, nil, []string{priv}, 0, time.Minute, nil, "sync", "--account", setup.Data.AccountChange.Ref, "--unlock-fd", "3", "--json")
+				}
+				if name == "unchanged" {
+					verifyLinuxFixtureSync(b, syncAccount(), 34)
+				}
+				before := fixture.rawReadCount()
+				var start, end syscall.Rusage
+				if err := syscall.Getrusage(syscall.RUSAGE_CHILDREN, &start); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+				result := syncAccount()
+				b.StopTimer()
+				if err := syscall.Getrusage(syscall.RUSAGE_CHILDREN, &end); err != nil {
+					b.Fatal(err)
+				}
+				verifyLinuxFixtureSync(b, result, 34)
+				reads := fixture.rawReadCount() - before
+				if name == "unchanged" && reads != 0 || name == "first" && reads != 34 {
+					b.Fatalf("unexpected original fetches: %d", reads)
+				}
+				b.ReportMetric(float64(reads), "original_fetches/op")
+				b.ReportMetric(float64(end.Utime.Nano()+end.Stime.Nano()-start.Utime.Nano()-start.Stime.Nano()), "child_cpu_ns/op")
+				b.ReportMetric(float64(end.Maxrss)*1024, "children_peak_B")
+			}
+		})
+	}
+}
+
 func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 	manifest, outputs := fixtureOutputContracts(t)
 	for _, extension := range []string{"baseline", "qresync"} {
@@ -801,7 +855,7 @@ func fixtureMirrorKey(mailbox mailstore.LinuxMirrorMailbox, uid uint32) mailstor
 	return mailstore.LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: uid}
 }
 
-func verifyLinuxFixtureSync(t *testing.T, response envelope, want int) {
+func verifyLinuxFixtureSync(t testing.TB, response envelope, want int) {
 	t.Helper()
 	if !response.OK || response.Data.SyncResult == nil || len(response.Data.SyncResult.Linux) != 1 {
 		t.Fatalf("expected standalone sync coverage: %+v", response.Error)
@@ -910,7 +964,7 @@ type mirrorFixtureVerification struct {
 	windows     []int
 }
 
-func newLinuxMirrorFixture(t *testing.T, root string, qresync bool) (*linuxMirrorFixture, int, string) {
+func newLinuxMirrorFixture(t testing.TB, root string, qresync bool) (*linuxMirrorFixture, int, string) {
 	t.Helper()
 	certificate := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(certificate.Close)

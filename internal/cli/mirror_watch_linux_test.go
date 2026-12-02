@@ -63,7 +63,7 @@ func TestLinuxMirrorWatchOwnsAccountAndRecoversIdleHints(t *testing.T) {
 	}
 	completed := stopLinuxFixtureWatch(t, first)
 	if completed.Data.SyncResult == nil || len(completed.Data.SyncResult.Watch) != 1 ||
-		completed.Data.SyncResult.Watch[0].CompletedPasses < 2 || completed.Data.SyncResult.Watch[0].State != "stopped" {
+		completed.Data.SyncResult.Watch[0].WaitMode != "idle" || completed.Data.SyncResult.Watch[0].FallbackSeconds != 300 || completed.Data.SyncResult.Watch[0].CompletedPasses < 2 || completed.Data.SyncResult.Watch[0].State != "stopped" {
 		t.Fatalf("foreground watch did not retain both observations after SIGTERM: %+v", completed.Data.SyncResult)
 	}
 	run(0, nil, "sync", "--account", account)
@@ -257,6 +257,75 @@ func TestLinuxMirrorWatchReportsUnusableStoreOnStartup(t *testing.T) {
 	}
 }
 
+func TestLinuxAccountFailuresRetainPublicReferences(t *testing.T) {
+	root, first, run, refs, _ := linuxMutationFixture(t)
+	firstRef := linuxFixtureAccountRef(t, refs[1])
+	second, secondRef := addLinuxFixtureWatchAccount(t, root, "second")
+	for _, test := range []struct {
+		name   string
+		failed int
+		scoped bool
+	}{{"all healthy", 0, false}, {"mixed", 1, false}, {"both failed", 2, false}, {"selected failure", 2, true}} {
+		t.Run(test.name, func(t *testing.T) {
+			for i, fixture := range []*linuxMirrorFixture{second, first} {
+				fixture.mu.Lock()
+				fixture.watching = &mirrorFixtureWatch{authReject: i < test.failed}
+				fixture.mu.Unlock()
+			}
+			for _, args := range [][]string{{"sync"}, {"sync", "--check"}, {"messages", "new"}} {
+				refresh := len(args) == 1
+				exit := 0
+				if test.failed == 2 || refresh && test.failed == 1 {
+					exit = 1
+				}
+				if test.scoped {
+					args = append(args, "--account", secondRef)
+				}
+				out := run(exit, nil, args...)
+				seen := map[string]bool{}
+				failed := map[string]int{}
+				switch {
+				case out.Data.SyncResult != nil:
+					for _, a := range out.Data.SyncResult.Linux {
+						seen[a.AccountRef] = true
+						if a.FailureCode != "" {
+							if a.FailureCode != "imap_auth_failed" {
+								t.Fatal(a.FailureCode)
+							}
+							failed[a.AccountRef]++
+						}
+					}
+				case out.Data.SyncCheck != nil:
+					for _, a := range out.Data.SyncCheck.Mailboxes {
+						seen[a.AccountRef] = true
+					}
+					for _, a := range out.Data.SyncCheck.Failures {
+						seen[a.Account] = true
+						if a.Code == "imap_auth_failed" {
+							failed[a.Account]++
+						}
+					}
+				case out.Data.NewMessages != nil:
+					for _, a := range out.Data.NewMessages.Mailboxes {
+						seen[a.AccountRef] = true
+					}
+					for _, a := range out.Data.NewMessages.Failures {
+						seen[a.Account] = true
+						if a.Code == "imap_auth_failed" {
+							failed[a.Account]++
+						}
+					}
+				default:
+					t.Fatalf("%v omitted account evidence: %+v", args, out.Error)
+				}
+				if seen[firstRef] == test.scoped || !seen[secondRef] || failed[secondRef] > 1 || failed[firstRef] > 1 || (failed[secondRef] == 1) != (test.failed > 0) || (failed[firstRef] == 1) != (test.failed == 2 && !test.scoped) {
+					t.Fatalf("%v refs=%v failures=%v", args, seen, failed)
+				}
+			}
+		})
+	}
+}
+
 func TestLinuxMirrorWatchKeepsHealthyAccountsMovingThroughFailures(t *testing.T) {
 	root, healthy, _, refs, _ := linuxMutationFixture(t)
 	primary := linuxFixtureAccountRef(t, refs[1])
@@ -304,7 +373,7 @@ func TestLinuxMirrorWatchKeepsHealthyAccountsMovingThroughFailures(t *testing.T)
 	for _, entry := range result.Data.SyncResult.Watch {
 		ref, err := mailref.EncodeAccount(entry.AccountID)
 		if err != nil || want[ref] == "" ||
-			(ref == primary && (entry.State != "stopped" || entry.CompletedPasses == 0)) ||
+			(ref == primary && (entry.State != "stopped" || entry.CompletedPasses == 0 || entry.WaitMode != "poll" || entry.WaitReason != "idle_account_limit")) ||
 			(ref == revokedAccount && (entry.State != "blocked" || entry.Code != "imap_auth_failed")) {
 			t.Fatalf("unexpected state for independent watch account: %+v (%v)", entry, err)
 		}

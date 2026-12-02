@@ -309,6 +309,14 @@ func TestLinuxMirrorThreadIndexesPreserveLegacyThreadsAndIsolateRestoreEpoch(t *
 		}
 		t.Logf("%s used account and expression equality with %d unrelated rows outside the thread", probe.index, len(headers)-2)
 	}
+	// Reconstruct v6 without scoped revision triggers or the v8 account column.
+	var triggerSQL string
+	if err := store.database.QueryRowContext(ctx, `SELECT group_concat('DROP TRIGGER ' || name, ';') FROM sqlite_schema WHERE type='trigger' AND name GLOB 'mirror_*_page_*'`).Scan(&triggerSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.database.ExecContext(ctx, triggerSQL+"; ALTER TABLE mirror_accounts DROP COLUMN search_revision"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.database.ExecContext(ctx, `DROP INDEX mirror_memberships_thread_identity;
 DROP INDEX mirror_memberships_thread_parent;
 PRAGMA user_version = 6`); err != nil {
@@ -334,7 +342,7 @@ PRAGMA user_version = 6`); err != nil {
 	if err := migrated.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schemaVersion); err != nil || schemaVersion != mirrorThreadSchemaVersion {
+	if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schemaVersion); err != nil || schemaVersion != mirrorSchemaVersion {
 		t.Fatalf("writable open did not migrate the legacy mirror: %d, %v", schemaVersion, err)
 	}
 	if actual := readThread(reader); !reflect.DeepEqual(before, actual) {
@@ -404,7 +412,7 @@ func commitThreadFixtureSource(t *testing.T, store *LinuxMirror, mailbox LinuxMi
 	}
 }
 
-func seedLinuxReadStore(t *testing.T) (*LinuxMirror, *LinuxReadGateway, accounts.Account) {
+func seedLinuxReadStore(t testing.TB) (*LinuxMirror, *LinuxReadGateway, accounts.Account) {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))

@@ -206,7 +206,9 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 		watchStatus(result, logger, "watching", "")
 		if allowIdle && mailbox != "" {
 			started := time.Now()
-			supported, changed, err := command.client.WaitForMirrorIdle(ctx, config, mailbox, linuxWatchInterval)
+			supported, changed, err := command.client.WaitForMirrorIdle(ctx, config, mailbox, linuxWatchInterval, func() {
+				watchWaiting(result, logger, "idle", "server_accepted_idle")
+			})
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -214,12 +216,21 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 				waitLinuxWatch(ctx, linuxWatchMinBackoff)
 				continue
 			}
-			if err != nil {
+			switch {
+			case err != nil:
+				watchWaiting(result, logger, "poll", watchFailureCode(err))
 				watchStatus(result, logger, "backoff", watchFailureCode(err))
+			case !supported:
+				watchWaiting(result, logger, "poll", "idle_unavailable")
 			}
 			waitLinuxWatch(ctx, linuxWatchInterval-time.Since(started))
 			continue
 		}
+		reason := "no_observed_mailbox"
+		if !allowIdle {
+			reason = "idle_account_limit"
+		}
+		watchWaiting(result, logger, "poll", reason)
 		waitLinuxWatch(ctx, linuxWatchInterval)
 	}
 	return nil
@@ -286,6 +297,15 @@ func watchFailureCode(err error) string {
 		return code
 	}
 	return "operation_failed"
+}
+
+// Report the most recently established wait, including in the final report.
+func watchWaiting(result *mail.LinuxWatchAccount, logger *slog.Logger, mode, reason string) {
+	if result.WaitMode == mode && result.WaitReason == reason {
+		return
+	}
+	result.WaitMode, result.WaitReason, result.FallbackSeconds = mode, reason, int(linuxWatchInterval/time.Second)
+	logger.Info("mail synchronization wait", slog.String("account_id", result.AccountID), slog.String("wait_mode", mode), slog.String("reason", reason), slog.Int("fallback_seconds", result.FallbackSeconds))
 }
 
 func watchStatus(result *mail.LinuxWatchAccount, logger *slog.Logger, state, code string) {

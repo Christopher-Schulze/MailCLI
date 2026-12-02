@@ -792,6 +792,17 @@ func (w *errorTrackingWriter) Write(payload []byte) (int, error) {
 	return written, err
 }
 
+func (w *errorTrackingWriter) WriteString(value string) (int, error) {
+	written, err := io.WriteString(w.writer, value)
+	if err == nil && written != len(value) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.recordWriteError(err)
+	}
+	return written, err
+}
+
 func (w *errorTrackingWriter) recordWriteError(err error) {
 	if w.err == nil {
 		w.err = err

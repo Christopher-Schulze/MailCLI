@@ -559,19 +559,48 @@ func extractMIMEAttachmentWithEvidence(
 	attachmentID string,
 	outputPath string,
 ) (evidence mail.AttachmentEvidence, resultErr error) {
-	errAttachmentExtracted := errors.New("attachment extracted")
+	err := walkSelectedMIMEParts(ctx, reader, map[string]int{attachmentID: 0}, func(_ int, body io.Reader) error {
+		proof, err := writeExclusiveFileWithEvidence(ctx, outputPath, body)
+		if err == nil {
+			evidence = mail.AttachmentEvidence{Path: outputPath, Size: proof.size, SHA256: hex.EncodeToString(proof.digest[:]), Identity: proof.identity}
+		}
+		return err
+	})
+	return evidence, err
+}
+
+func stageForwardMIMEParts(ctx context.Context, source io.ReadSeeker, attachments []mail.Attachment, stage mail.ForwardAttachmentStage) error {
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	selected := make(map[string]int, len(attachments))
+	for index, attachment := range attachments {
+		if _, duplicate := selected[attachment.ID]; duplicate {
+			return operationError("invalid_message_source", "duplicate MIME attachment ID")
+		}
+		selected[attachment.ID] = index
+	}
+	return walkSelectedMIMEParts(ctx, source, selected, func(index int, body io.Reader) error {
+		return stage(index, func(path string, remaining int64) error {
+			_, err := writeExclusiveFileWithEvidence(ctx, path, io.LimitReader(body, remaining+1))
+			return err
+		})
+	})
+}
+
+func walkSelectedMIMEParts(ctx context.Context, reader io.Reader, selected map[string]int, visit func(int, io.Reader) error) error {
+	errExtracted := errors.New("selected MIME parts extracted")
 	entity, readErr := message.Read(mimeContextReader{ctx: ctx, reader: reader})
 	if entity == nil || readErr != nil && !mimeDecodingWarning(readErr) {
 		if err := ctx.Err(); err != nil {
-			return mail.AttachmentEvidence{}, err
+			return err
 		}
-		return mail.AttachmentEvidence{}, operationError("invalid_message_source", fmt.Sprintf("parse RFC message: %v", readErr))
+		return operationError("invalid_message_source", fmt.Sprintf("parse RFC message: %v", readErr))
 	}
-	found := false
 	walkErr := entity.Walk(func(path []int, part *message.Entity, partErr error) error {
-		// The multipart root and its first child share the legacy ID "1".
-		// Only leaf entities are exposed by MIME part classification.
-		if mimePartID(path) != attachmentID || part.MultipartReader() != nil {
+		id := mimePartID(path)
+		index, requested := selected[id]
+		if !requested || part.MultipartReader() != nil {
 			return nil
 		}
 		if len(path) == 0 {
@@ -583,24 +612,22 @@ func extractMIMEAttachmentWithEvidence(
 		if partErr != nil {
 			return partErr
 		}
-		proof, err := writeExclusiveFileWithEvidence(ctx, outputPath, part.Body)
-		if err != nil {
+		if err := visit(index, part.Body); err != nil {
 			return err
 		}
-		evidence = mail.AttachmentEvidence{
-			Path: outputPath, Size: proof.size, SHA256: hex.EncodeToString(proof.digest[:]),
-			Identity: proof.identity,
+		delete(selected, id)
+		if len(selected) == 0 {
+			return errExtracted
 		}
-		found = true
-		return errAttachmentExtracted
+		return nil
 	})
-	if errors.Is(walkErr, errAttachmentExtracted) && found {
-		return evidence, nil
+	if errors.Is(walkErr, errExtracted) {
+		return nil
 	}
 	if walkErr != nil {
-		return mail.AttachmentEvidence{}, fmt.Errorf("extract MIME attachment: %w", walkErr)
+		return fmt.Errorf("extract MIME attachment: %w", walkErr)
 	}
-	return mail.AttachmentEvidence{}, operationError("not_found", "MIME attachment part is not present")
+	return operationError("not_found", "MIME attachment part is not present")
 }
 
 type attachmentOutputExpectation struct {

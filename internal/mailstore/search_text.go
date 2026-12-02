@@ -68,16 +68,19 @@ func foldUnicodeSearchText(value string) string {
 }
 
 type searchTextRepresentations struct {
-	original string
-	folded   string
+	bodyStart int
+	original  string
+	folded    string
 	// A nil map means folded and original text share rune boundaries. The map
 	// is populated lazily when normalization changes those boundaries.
 	foldedRuneBoundaries []int
 }
 
 func buildSearchTextRepresentations(item messageRecord, document mimeDocument) searchTextRepresentations {
-	original := buildSearchText(item, document)
-	return newSearchTextRepresentations(original)
+	original, bodyStart := buildSearchTextWithBody(item, document)
+	text := newSearchTextRepresentations(original)
+	text.bodyStart = bodyStart
+	return text
 }
 
 func newSearchTextRepresentations(original string) searchTextRepresentations {
@@ -141,13 +144,22 @@ func containsAllFoldedSearchTerms(folded string, terms []string) (bool, string) 
 // snippetForMatch cuts the snippet around the first hit in the message body
 // when the body contains the term; a hit that exists only in the header text
 // (subject, sender, summary, recipients, attachment names) uses that text.
-func snippetForMatch(representations *searchTextRepresentations, content string, term string) string {
-	if term != "" && content != "" {
-		var builder collapsedSearchTextBuilder
-		builder.Add(content)
-		body := newSearchTextRepresentations(builder.String())
-		if strings.Contains(body.folded, foldSearchText(term)) {
-			return snippetForSearchText(&body, term)
+func snippetForMatch(representations *searchTextRepresentations, term string) string {
+	if term != "" && representations.bodyStart < len(representations.original) {
+		offset := representations.bodyStart
+		if representations.original[offset] == ' ' {
+			offset++
+		}
+		// Header and body are separated by an ASCII space. Folding them at
+		// that boundary is equivalent to folding the entire representation.
+		foldedOffset := len(foldSearchText(representations.original[:offset]))
+		body := searchTextRepresentations{original: representations.original[offset:], folded: representations.folded[foldedOffset:]}
+		if strings.Contains(body.folded, term) {
+			snippet := snippetForSearchText(&body, term)
+			if len(body.original) == len(snippet) && offset > 4096 {
+				return strings.Clone(snippet)
+			}
+			return snippet
 		}
 	}
 	return snippetForSearchText(representations, term)

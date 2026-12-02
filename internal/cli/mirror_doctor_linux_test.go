@@ -13,6 +13,18 @@ import (
 	"mailcli/internal/statepaths"
 )
 
+func TestLinuxDoctorInterruptedMirrorCheck(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{{context.DeadlineExceeded, "operation_timeout"}, {context.Canceled, "operation_canceled"}} {
+		check := linuxDoctorMirrorFailure(tc.err, "mirror", "open mirror", "Preserve the database before restoring.")
+		if check.Code != tc.code || !strings.Contains(check.Detail, "interrupted") || strings.Contains(check.Detail, "restoring") {
+			t.Fatalf("misclassified interrupted check: %+v", check)
+		}
+	}
+}
+
 func TestLinuxDoctorSecretServiceCollectionStatus(t *testing.T) {
 	for _, test := range []struct {
 		name string

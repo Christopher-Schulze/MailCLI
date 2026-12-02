@@ -291,6 +291,14 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	if *checkOnly {
 		checkResult, err := platformSyncCheck(operationCtx, service, *accountRef, options)
 		if err != nil {
+			if linuxMirrorAvailable && (len(checkResult.Failures) != 0 || len(checkResult.Mailboxes) != 0) {
+				if !*jsonOutput {
+					for _, failure := range checkResult.Failures {
+						writeFormat(stderr, "%s\t%s\t%s\n", failure.Account, failure.Mailbox, failure.Code)
+					}
+				}
+				return failCommandWithData("sync", *jsonOutput, responseData{SyncCheck: &checkResult}, err, stdout, stderr)
+			}
 			return failCommand("sync", *jsonOutput, err, stdout, stderr)
 		}
 		exitCode := 0
@@ -335,6 +343,11 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	result, err := platformSync(operationCtx, service, *accountRef, options)
 	if err != nil {
 		if len(result.Linux) != 0 {
+			if !*jsonOutput {
+				for _, account := range result.Linux {
+					writeFormat(stderr, "%s\t%d/%d\t%s\n", account.AccountRef, account.ObservedMailboxes, account.SelectedMailboxes, account.FailureCode)
+				}
+			}
 			return failCommandWithData("sync", *jsonOutput, responseData{SyncResult: &result}, err, stdout, stderr)
 		}
 		return failCommand("sync", *jsonOutput, err, stdout, stderr)

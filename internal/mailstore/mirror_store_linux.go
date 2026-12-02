@@ -53,13 +53,14 @@ const (
 )
 
 type LinuxMirror struct {
-	database     *sql.DB
-	root         *os.File
-	directory    string
-	databaseStat unix.Stat_t
-	readOnly     bool
-	storeID      string
-	restoreEpoch string
+	database           *sql.DB
+	root               *os.File
+	directory          string
+	databaseStat       unix.Stat_t
+	readOnly           bool
+	hasSearchDocuments bool
+	storeID            string
+	restoreEpoch       string
 }
 
 // OpenLinuxMirror opens only this installation's Linux-owned mutable store.
@@ -168,6 +169,11 @@ WHERE singleton = 1 AND reference_epoch <> ?`, epoch, epoch)
 	if err != nil {
 		return nil, err
 	}
+	var schemaVersion int
+	if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schemaVersion); err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	store.hasSearchDocuments = schemaVersion >= 4
 	wal := "PRAGMA journal_mode"
 	if !store.readOnly {
 		wal = "PRAGMA journal_mode = WAL"
@@ -211,6 +217,9 @@ func OpenLinuxMirrorForCommand(ctx context.Context, paths statepaths.Paths, writ
 	store, err := OpenLinuxMirror(ctx, paths, mode)
 	if !write && errors.Is(err, os.ErrNotExist) {
 		return nil, nil
+	}
+	if !write && err != nil {
+		return nil, &mirrorDiagnosticFailure{"open local mirror", classifyMirrorError(err)}
 	}
 	return store, err
 }

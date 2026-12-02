@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/mattn/go-sqlite3"
@@ -15,6 +16,7 @@ import (
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
+	"mailcli/internal/privatefile"
 )
 
 // ProbeLinuxSQLite verifies the SQLite core shipped in this executable in
@@ -41,6 +43,36 @@ INSERT INTO build_probe (content) VALUES ('mailcli runtime');`); err != nil {
 	return fmt.Sprintf("SQLite %s, source %s. In-memory FTS5 insert and query passed.", version, source), nil
 }
 
+type mirrorDiagnosticFailure struct {
+	phase string
+	cause error
+}
+
+func (e *mirrorDiagnosticFailure) Error() string { return e.phase + ": " + e.cause.Error() }
+func (e *mirrorDiagnosticFailure) Unwrap() error { return e.cause }
+
+func (e *mirrorDiagnosticFailure) DiagnosticDetail() string {
+	guidance := "The local check could not finish. Retry and inspect local storage if it persists."
+	var sqliteError sqlite3.Error
+	switch {
+	case mail.ContextErrorCode(e.cause) != "":
+		guidance = "The check was interrupted. Retry doctor to complete it."
+	case errors.Is(e.cause, ErrLinuxMirrorBusy):
+		guidance = "SQLite is busy. Retry when the local writer finishes."
+	case errors.Is(e.cause, ErrLinuxMirrorFilesystem):
+		guidance = "Use a local filesystem with SQLite locking."
+	case errors.Is(e.cause, ErrLinuxMirrorPermission), errors.Is(e.cause, os.ErrPermission), errors.Is(e.cause, privatefile.ErrUnsafe):
+		guidance = "Verify ownership and private permissions on the mirror path."
+	case errors.Is(e.cause, errMirrorIntegrity), errors.As(e.cause, &sqliteError) && (sqliteError.Code == sqlite3.ErrCorrupt || sqliteError.Code == sqlite3.ErrNotADB):
+		guidance = "SQLite reported an integrity failure. Preserve the affected database and verify the backup before restoring."
+	case errors.Is(e.cause, ErrLinuxMirrorSchema):
+		guidance = "Verify compatibility between the installed binary and the local mirror schema."
+	}
+	return e.phase + ": " + guidance
+}
+
+var errMirrorIntegrity = errors.New("SQLite quick_check reported an integrity failure")
+
 // LocalDiagnostics reports aggregate, local evidence. It opens neither
 // original messages nor network sessions and does not migrate the store.
 func (store *LinuxMirror) LocalDiagnostics(ctx context.Context, profiles []accounts.Account) ([]mail.Check, error) {
@@ -49,30 +81,39 @@ func (store *LinuxMirror) LocalDiagnostics(ctx context.Context, profiles []accou
 	}
 	identity, err := store.Identity(ctx)
 	if err != nil {
-		return nil, err
+		return nil, &mirrorDiagnosticFailure{"mirror identity", err}
 	}
 	var integrity string
 	if err := store.database.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&integrity); err != nil {
-		return nil, err
+		return nil, &mirrorDiagnosticFailure{"SQLite quick_check", errors.Join(ctx.Err(), classifyMirrorError(err))}
 	}
 	if integrity != "ok" {
-		return nil, ErrLinuxMirrorSchema
+		return nil, &mirrorDiagnosticFailure{"SQLite quick_check", errMirrorIntegrity}
 	}
 	checks := []mail.Check{
 		{Name: "mirror", Status: "pass", Detail: "Private SQLite database passed the local integrity check."},
 		{Name: "search_index", Status: "pass", Detail: fmt.Sprintf("Active local search generation %d. Coverage follows the synchronized mailbox inventory.", identity.IndexGeneration)},
 	}
+	dbFile, err := mirrorFileIdentity(store.root, mirrorDatabaseName)
+	if err != nil {
+		return checks, &mirrorDiagnosticFailure{"mirror database size", err}
+	}
+	walFile, err := mirrorFileIdentity(store.root, mirrorDatabaseName+"-wal")
+	if err != nil && !errors.Is(err, unix.ENOENT) {
+		return checks, &mirrorDiagnosticFailure{"mirror WAL size", err}
+	}
+	checks = append(checks, mail.Check{Name: "mirror_storage", Status: "pass", Detail: fmt.Sprintf("Shared SQLite database: %d bytes. WAL: %d bytes.", dbFile.Size, walFile.Size)})
 	var filesystem unix.Statfs_t
 	if err := unix.Fstatfs(int(store.root.Fd()), &filesystem); err != nil {
-		return checks, err
+		return checks, &mirrorDiagnosticFailure{"mirror volume", classifyMirrorError(err)}
 	}
 	if filesystem.Bsize <= 0 {
-		return checks, ErrLinuxMirrorFilesystem
+		return checks, &mirrorDiagnosticFailure{"mirror volume", ErrLinuxMirrorFilesystem}
 	}
 	for _, profile := range profiles {
 		checks, err = store.appendAccountDiagnostics(ctx, checks, profile, filesystem)
 		if err != nil {
-			return checks, err
+			return checks, &mirrorDiagnosticFailure{"account diagnostics", classifyMirrorError(err)}
 		}
 	}
 	return checks, nil
@@ -105,18 +146,20 @@ func (store *LinuxMirror) appendAccountDiagnostics(ctx context.Context, checks [
 		}
 		return checks, err
 	}
+	var stored uint64
+	err = store.database.QueryRowContext(ctx, "SELECT source_bytes FROM mirror_accounts WHERE id = ?", profile.ID).Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return checks, err
+	}
 	if ceiling := profile.MailboxPolicy.MaximumStoredBytes; ceiling != 0 {
-		var stored uint64
-		err := store.database.QueryRowContext(ctx, "SELECT source_bytes FROM mirror_accounts WHERE id = ?", profile.ID).Scan(&stored)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return checks, err
-		}
 		quota := mail.Check{Name: prefix + "source_budget", Status: "pass", Detail: fmt.Sprintf("%d of %d configured source bytes stored.", stored, ceiling)}
 		if stored >= ceiling {
 			quota.Status, quota.Code = "warn", "account_source_budget"
 			quota.Detail += " Raise the account's source budget before downloading more mail."
 		}
 		checks = append(checks, quota)
+	} else {
+		checks = append(checks, mail.Check{Name: prefix + "source_budget", Status: "pass", Detail: fmt.Sprintf("%d logical original bytes stored. No account ceiling configured.", stored)})
 	}
 	var observedAt int64
 	var selected, complete int

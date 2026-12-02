@@ -75,8 +75,7 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	if bound && binding.probeSQL != nil {
 		detail, err := binding.probeSQL(ctx)
 		if err != nil {
-			checks = append(checks, mail.Check{Name: "sqlite_runtime", Status: "fail", Code: "linux_mail_store_unavailable",
-				Detail: "Install the verified native Linux binary with the supported SQLite core and FTS5."})
+			checks = append(checks, linuxDoctorMirrorFailure(err, "sqlite_runtime", "SQLite runtime probe", "Verify the installed SQLite core and FTS5 support."))
 		} else {
 			checks = append(checks, mail.Check{Name: "sqlite_runtime", Status: "pass", Detail: detail})
 		}
@@ -95,6 +94,9 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 	}
 	epoch, err := paths.RestoreEpoch(ctx)
 	if err != nil {
+		if mail.ContextErrorCode(err) != "" {
+			return append(checks, linuxDoctorMirrorFailure(err, "restore", "restore marker", "")), paths, nil
+		}
 		checks = append(checks, mail.Check{Name: "restore", Status: "fail", Code: "restore_quarantine", Detail: statepaths.ErrRestoreMarker.Error()})
 		return checks, paths, nil
 	}
@@ -176,13 +178,28 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 		return checks, paths, nil
 	}
 	if err != nil {
-		checks = append(checks, mail.Check{Name: "mirror", Status: "fail", Code: "linux_mail_store_unavailable",
-			Detail: "Verify the database schema and owner permissions. Place the intact mirror on a local filesystem with SQLite locking if it is on a network mount."})
+		checks = append(checks, linuxDoctorMirrorFailure(err, "mirror", "local mirror", "Retry the local mirror check."))
 	}
 	return checks, paths, profiles
 }
 
+func linuxDoctorMirrorFailure(err error, name, phase, fallback string) mail.Check {
+	check := mail.Check{Name: name, Status: "fail", Code: "linux_mail_store_unavailable", Detail: phase + ": " + fallback}
+	if code := mail.ContextErrorCode(err); code != "" {
+		check.Code = code
+		check.Detail = phase + ": the check was interrupted. Retry doctor to complete it."
+	}
+	var detail interface{ DiagnosticDetail() string }
+	if errors.As(err, &detail) {
+		check.Detail = detail.DiagnosticDetail()
+	}
+	return check
+}
+
 func linuxDoctorAccountCheck(name, fallback string, err error) mail.Check {
+	if mail.ContextErrorCode(err) != "" {
+		return linuxDoctorMirrorFailure(err, name, name, fallback)
+	}
 	if detail, ok := unsafeLinuxPathDetail(err); ok {
 		return mail.Check{Name: "paths", Status: "fail", Code: linuxPrivatePathUnsafeCode, Detail: detail}
 	}

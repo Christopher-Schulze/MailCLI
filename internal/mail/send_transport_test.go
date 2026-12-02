@@ -1417,9 +1417,19 @@ func TestReconcileMirrorRetryArmsUnknownOutcomeBeforeAppend(t *testing.T) {
 	if _, err := service.ReconcileDraft(context.Background(), draft.Ref); errorCode(err) != "send_mirror_outcome_unknown" {
 		t.Fatalf("second ReconcileDraft() error = %v, want replay block", err)
 	}
-	if mirror.calls != 2 {
-		t.Fatalf("mirror calls after replay block = %d, want 2", mirror.calls)
+	if mirror.calls != 2 || submitter.calls != 1 {
+		t.Fatalf("after replay block: SMTP=%d, APPEND=%d", submitter.calls, mirror.calls)
 	}
+	freshSMTP, freshMirror := sendTransportStubs()
+	restarted := newTransportService(root, freshSMTP, freshMirror, &stubCredentials{password: "secret"})
+	if _, err := restarted.ReconcileDraft(t.Context(), draft.Ref); errorCode(err) != "send_mirror_outcome_unknown" {
+		t.Fatalf("restart lost uncertain APPEND: %v", err)
+	}
+	saved, err := restarted.GetDraft(draft.Ref)
+	if err != nil || saved.SendAttempt == nil || saved.SendAttempt.Transport == nil || saved.SendAttempt.MessageID != retained.SendAttempt.MessageID || !saved.SendAttempt.Transport.SubmissionAccepted || !saved.SendAttempt.Transport.MirrorOutcomeUnknown || freshSMTP.calls != 0 || freshMirror.calls != 0 {
+		t.Fatalf("restart replayed or lost durable submission: smtp=%d append=%d error=%v", freshSMTP.calls, freshMirror.calls, err)
+	}
+
 }
 
 func TestReconcileMirrorPendingVerifiesExistingSentIdentity(t *testing.T) {

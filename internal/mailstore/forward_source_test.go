@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,54 @@ func buildMultipartForwardFixtureMIME() string {
 		"Content-Disposition: attachment; filename=\"report.pdf\"\r\n" +
 		"Content-Transfer-Encoding: base64\r\n\r\n" + pdfB + "\r\n" +
 		"--outer--\r\n"
+}
+
+type forwardReadCounter struct {
+	io.ReadSeeker
+	bytes int64
+}
+
+func (r *forwardReadCounter) Read(p []byte) (int, error) {
+	n, err := r.ReadSeeker.Read(p)
+	r.bytes += int64(n)
+	return n, err
+}
+
+func TestForwardExtractionReadsEachMIMEPartOnce(t *testing.T) {
+	for _, count := range []int{1, 4, 16} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			var rfc strings.Builder
+			rfc.WriteString("Content-Type: multipart/mixed; boundary=test\r\n\r\n")
+			var attachments []mail.Attachment
+			for i := range count {
+				fmt.Fprintf(&rfc, "--test\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=repeat.bin\r\n\r\n%s\r\n", strings.Repeat(string(byte('A'+i)), 64<<10))
+				attachments = append(attachments, mail.Attachment{ID: fmt.Sprint(i + 1), Name: "repeat.bin"})
+			}
+			rfc.WriteString("--test--\r\n")
+			input := &forwardReadCounter{ReadSeeker: strings.NewReader(rfc.String())}
+			dir := t.TempDir()
+			countWritten := 0
+			err := stageForwardMIMEParts(t.Context(), input, attachments, func(index int, save func(string, int64) error) error {
+				path := filepath.Join(dir, fmt.Sprint(index))
+				if err := save(path, 64<<10); err != nil {
+					return err
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				if !bytes.Equal(got, bytes.Repeat([]byte{byte('A' + index)}, 64<<10)) {
+					t.Fatalf("attachment %d changed", index)
+				}
+				countWritten++
+				return nil
+			})
+			if err != nil || countWritten != count || input.bytes > int64(rfc.Len()) {
+				t.Fatalf("written=%d input=%d read=%d error=%v", countWritten, rfc.Len(), input.bytes, err)
+			}
+			t.Logf("%d source bytes, %d extraction bytes", rfc.Len(), input.bytes)
+		})
+	}
 }
 
 func TestClientOpenForwardSourceSingleHydrationReusedForQuoteAndAttachments(t *testing.T) {

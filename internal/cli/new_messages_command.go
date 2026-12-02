@@ -32,6 +32,14 @@ func runMessagesNew(ctx context.Context, service *mail.Service, args []string, s
 		AccountRef: *accountRef, MailboxRef: *mailboxRef, Limit: *limit,
 	}, mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput})
 	if err != nil {
+		if linuxMirrorAvailable && (len(result.Failures) != 0 || len(result.Mailboxes) != 0) {
+			if !*jsonOutput {
+				for _, failure := range result.Failures {
+					writeFormat(stderr, "%s\t%s\t%s\n", failure.Account, failure.Mailbox, failure.Code)
+				}
+			}
+			return failCommandWithData("messages.new", *jsonOutput, responseData{NewMessages: &result}, err, stdout, stderr)
+		}
 		return failCommand("messages.new", *jsonOutput, err, stdout, stderr)
 	}
 	exitCode := 0

@@ -2,6 +2,11 @@ name: linux-platform
 
 on:
   workflow_dispatch:
+    inputs:
+      performance:
+        description: Run native Linux mirror performance workloads
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,7 +22,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             machine: aarch64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 22
+    timeout-minutes: ${{ inputs.performance && 38 || 22 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -28,6 +33,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gnome-keyring strace
+      - name: Prepare native coverage directory
+        if: inputs.performance
+        run: printf 'MAILCLI_NATIVE_COVERAGE=%s\n' "$(mktemp -d "$RUNNER_TEMP/mailcli-coverage.XXXXXXXX")" >> "$GITHUB_ENV"
       - name: Verify native Linux platform
         env:
           EXPECTED_MACHINE: ${{ matrix.machine }}
@@ -46,6 +54,19 @@ jobs:
           go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(<scripts/utils/golangci-lint-version)"
           go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
           bash scripts/tests/run-linux-platform-tests.sh --full
+      - name: Remove disposable coverage profiles
+        if: always() && inputs.performance
+        run: |
+          if [[ -n "${MAILCLI_NATIVE_COVERAGE:-}" && "$MAILCLI_NATIVE_COVERAGE" == "$RUNNER_TEMP"/mailcli-coverage.* ]]; then
+            rm -rf -- "$MAILCLI_NATIVE_COVERAGE"
+          fi
+      - name: Measure native mirror workloads
+        if: inputs.performance
+        run: |
+          if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
+          for group in linux-mirror linux-mirror-sync linux-fts-detail; do
+            scripts/benchmarks/run-performance-evidence.sh --group "$group"
+          done
       - name: Verify signed native Linux distribution and Alpine userspace
         env:
           EXPECTED_MACHINE: ${{ matrix.machine }}

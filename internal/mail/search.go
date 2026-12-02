@@ -52,6 +52,8 @@ type SearchMessage struct {
 }
 
 type SearchCoverage struct {
+	Reason                 string `json:"reason,omitempty"`
+	SuggestedCommand       string `json:"suggested_command,omitempty"`
 	Consistency            string `json:"consistency"`
 	IndexRevision          string `json:"index_revision"`
 	Backend                string `json:"backend"`

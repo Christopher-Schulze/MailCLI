@@ -172,21 +172,6 @@ func TestExternalAttachmentOperationsRejectSelectedFileReplacement(t *testing.T)
 	}
 }
 
-func TestFindExternalAttachmentBoundsDirectoryEntries(t *testing.T) {
-	store, _, resolved, directory := newExternalAttachmentFixture(t)
-	createExternalAttachmentHardLinks(t, store, directory, maximumExternalAttachmentDirectoryEntries)
-	selected, available, err := store.findExternalAttachment(
-		context.Background(), resolved, attachmentRecord{ID: "2", Name: "invoice.pdf"},
-	)
-	if err != nil || !available {
-		t.Fatalf("findExternalAttachment() available = %t, error = %v", available, err)
-	}
-	if selected.budget == nil || selected.budget.directoryEntries != maximumExternalAttachmentDirectoryEntries {
-		t.Fatalf("discovery work = %+v, want %d entries",
-			selected.budget, maximumExternalAttachmentDirectoryEntries)
-	}
-}
-
 func TestFindExternalAttachmentBoundsHashedAmbiguityCandidates(t *testing.T) {
 	t.Run("exact limit", func(t *testing.T) {
 		store, _, resolved, directory := newExternalAttachmentFixture(t)

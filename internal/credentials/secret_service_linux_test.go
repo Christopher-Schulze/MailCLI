@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,14 @@ import (
 
 const testKeyringAccount = "5C8348B6-F0C7-45C6-86B7-D839B241A7A1"
 const testKeyringValue = "fixture mail password"
+
+// Each reexecuted native keyring probe writes its own profile in the owning fixture.
+func TestMain(m *testing.M) {
+	if dir := os.Getenv("MAILCLI_KEYRING_PROFILE_DIR"); dir != "" {
+		os.Args = append(os.Args, "-test.coverprofile="+filepath.Join(dir, "keyring-"+strconv.Itoa(os.Getpid())+".cover"))
+	}
+	os.Exit(m.Run())
+}
 
 func TestSecretServiceRejectsRemoteOrMalformedBusAddresses(t *testing.T) {
 	for _, address := range []string{

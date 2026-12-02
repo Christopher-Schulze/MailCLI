@@ -75,6 +75,7 @@ type LinuxMirrorMembership struct {
 	Key              LinuxMirrorMessageKey
 	Header           LinuxMirrorHeader
 	ObservedRevision int64
+	AttachmentCount  *int
 	RawState         LinuxMirrorRawState
 	SourceHash       string
 	SourceLength     int64
@@ -303,17 +304,32 @@ func (store *LinuxMirror) Membership(ctx context.Context, key LinuxMirrorMessage
 	if err := store.verifyFiles(ctx); err != nil {
 		return LinuxMirrorMembership{}, err
 	}
-	return readMirrorMembership(ctx, store.database, key)
+	return store.readMembership(ctx, store.database, key)
 }
 
-func readMirrorMembership(ctx context.Context, database mirrorQueryer, key LinuxMirrorMessageKey) (LinuxMirrorMembership, error) {
+// attachmentCountSQL is evaluated against the current membership in the same
+// read snapshot. Older read-only schemas have no derived document table.
+func (store *LinuxMirror) attachmentCountSQL() string {
+	if !store.hasSearchDocuments {
+		return "NULL"
+	}
+	return `(SELECT d.attachment_count FROM mirror_search_documents d
+JOIN mirror_sources s ON s.account_id = d.account_id AND s.sha256 = d.source_hash
+CROSS JOIN mirror_identity i
+WHERE d.account_id = m.account_id AND d.source_hash = m.source_hash
+AND m.raw_state = 'complete' AND m.parse_state = 'complete' AND s.health = 'verified'
+AND d.state = 'complete' AND d.file_stamp = s.file_stamp
+AND d.generation = i.index_generation AND m.index_generation = i.index_generation)`
+}
+
+func (store *LinuxMirror) readMembership(ctx context.Context, database mirrorQueryer, key LinuxMirrorMessageKey) (LinuxMirrorMembership, error) {
 	membership := LinuxMirrorMembership{Key: key}
 	membership.Header.UID = key.UID
 	var flags string
 	err := database.QueryRowContext(ctx, `SELECT m.internal_date, m.flags, m.message_id, COALESCE(m.provider_object_id, ''),
 m.headers, m.observed_revision, m.raw_state, COALESCE(m.source_hash, ''), COALESCE(s.octet_length, 0),
 m.parse_state, CASE WHEN m.index_generation = i.index_generation THEN m.index_generation ELSE 0 END,
-m.declared_octets, m.header_partial
+m.declared_octets, m.header_partial, `+store.attachmentCountSQL()+`
 FROM mirror_memberships m
 JOIN mirror_mailboxes b ON b.account_id = m.account_id AND b.id = m.mailbox_id AND b.uid_validity = m.uid_validity
 LEFT JOIN mirror_sources s ON s.account_id = m.account_id AND s.sha256 = m.source_hash
@@ -324,7 +340,7 @@ AND b.selectable = 1 AND b.catalog_state = 'listed'`,
 		&membership.Header.InternalDate, &flags, &membership.Header.MessageID, &membership.Header.ProviderObjectID,
 		&membership.Header.Headers, &membership.ObservedRevision, &membership.RawState, &membership.SourceHash,
 		&membership.SourceLength, &membership.ParseState, &membership.IndexGeneration,
-		&membership.Header.DeclaredOctets, &membership.Header.HeaderPartial,
+		&membership.Header.DeclaredOctets, &membership.Header.HeaderPartial, &membership.AttachmentCount,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LinuxMirrorMembership{}, ErrLinuxMirrorNotFound

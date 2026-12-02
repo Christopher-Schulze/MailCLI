@@ -22,15 +22,16 @@ import (
 var errOfflineSource = &mail.OperationError{Code: "offline_source_unavailable", Message: "the requested source is unavailable in the local Linux mirror"}
 
 type LinuxReadGateway struct {
-	loadMu    sync.Mutex
-	loaded    bool
-	paths     statepaths.Paths
-	profiles  accounts.Catalog
-	store     *LinuxMirror
-	identity  LinuxMirrorIdentity
-	loadError error
-	client    *imapclient.Client
-	configure func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)
+	readSearchDocument func(context.Context, *LinuxMirror, mirrorSearchSource, int64) (mirrorSearchDocument, int64, error)
+	loadMu             sync.Mutex
+	loaded             bool
+	paths              statepaths.Paths
+	profiles           accounts.Catalog
+	store              *LinuxMirror
+	identity           LinuxMirrorIdentity
+	loadError          error
+	client             *imapclient.Client
+	configure          func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)
 
 	effectStoreMu sync.Mutex
 	effectStore   *LinuxMirror
@@ -39,7 +40,7 @@ type LinuxReadGateway struct {
 // NewLinuxReadGateway opens no account files, SQLite handles or credentials.
 // One invocation owns the gateway and closes it after all its readers exit.
 func NewLinuxReadGateway(configure func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)) *LinuxReadGateway {
-	return &LinuxReadGateway{configure: configure}
+	return &LinuxReadGateway{configure: configure, readSearchDocument: readMirrorSearchDocument}
 }
 
 func (gateway *LinuxReadGateway) Close() error {

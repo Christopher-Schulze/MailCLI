@@ -475,9 +475,7 @@ func scanCandidate(
 			match, firstTerm = containsAllFoldedSearchTerms(representations.folded, terms)
 		}
 		if match {
-			// Build original-case text only for the snippet to preserve
-			// readable case in search results.
-			snippet = snippetForMatch(&representations, document.Content, firstTerm)
+			snippet = snippetForMatch(&representations, firstTerm)
 		}
 	}
 	return candidateScan{

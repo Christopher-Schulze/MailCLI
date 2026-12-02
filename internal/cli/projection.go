@@ -212,32 +212,33 @@ type searchPageMessageProjection struct {
 }
 
 type messagePageItemProjection struct {
-	Ref               string                       `json:"ref"`
-	MailboxRef        string                       `json:"mailbox_ref,omitempty"`
-	Account           string                       `json:"account,omitempty"`
-	MessageID         *string                      `json:"message_id,omitempty"`
-	Subject           *string                      `json:"subject,omitempty"`
-	Sender            *string                      `json:"sender,omitempty"`
-	DateReceived      *string                      `json:"date_received,omitempty"`
-	DateSent          *string                      `json:"date_sent,omitempty"`
-	Read              *bool                        `json:"read,omitempty"`
-	Flagged           *bool                        `json:"flagged,omitempty"`
-	Junk              *bool                        `json:"junk,omitempty"`
-	Deleted           *bool                        `json:"deleted,omitempty"`
-	FlagsState        *string                      `json:"flags_state,omitempty"`
-	Size              *int64                       `json:"size,omitempty"`
-	AttachmentCount   *int                         `json:"attachment_count,omitempty"`
-	ConversationID    *int64                       `json:"conversation_id,omitempty"`
-	ServerTruth       *mail.ServerMutationEvidence `json:"server_truth,omitempty"`
-	StalenessNote     *string                      `json:"staleness_note,omitempty"`
-	InReplyTo         *[]string                    `json:"in_reply_to,omitempty"`
-	References        *[]string                    `json:"references,omitempty"`
-	From              *mail.Recipient              `json:"from,omitempty"`
-	ThreadingComplete *bool                        `json:"threading_complete,omitempty"`
-	Excerpt           *string                      `json:"excerpt,omitempty"`
-	ExcerptComplete   *bool                        `json:"excerpt_complete,omitempty"`
-	ExcerptSource     *mail.ExcerptSource          `json:"excerpt_source,omitempty"`
-	EnrichmentError   string                       `json:"enrichment_error,omitempty"`
+	Ref                  string                       `json:"ref"`
+	MailboxRef           string                       `json:"mailbox_ref,omitempty"`
+	Account              string                       `json:"account,omitempty"`
+	MessageID            *string                      `json:"message_id,omitempty"`
+	Subject              *string                      `json:"subject,omitempty"`
+	Sender               *string                      `json:"sender,omitempty"`
+	DateReceived         *string                      `json:"date_received,omitempty"`
+	DateSent             *string                      `json:"date_sent,omitempty"`
+	Read                 *bool                        `json:"read,omitempty"`
+	Flagged              *bool                        `json:"flagged,omitempty"`
+	Junk                 *bool                        `json:"junk,omitempty"`
+	Deleted              *bool                        `json:"deleted,omitempty"`
+	FlagsState           *string                      `json:"flags_state,omitempty"`
+	Size                 *int64                       `json:"size,omitempty"`
+	AttachmentCount      *int                         `json:"attachment_count,omitempty"`
+	AttachmentCountState string                       `json:"attachment_count_state,omitempty"`
+	ConversationID       *int64                       `json:"conversation_id,omitempty"`
+	ServerTruth          *mail.ServerMutationEvidence `json:"server_truth,omitempty"`
+	StalenessNote        *string                      `json:"staleness_note,omitempty"`
+	InReplyTo            *[]string                    `json:"in_reply_to,omitempty"`
+	References           *[]string                    `json:"references,omitempty"`
+	From                 *mail.Recipient              `json:"from,omitempty"`
+	ThreadingComplete    *bool                        `json:"threading_complete,omitempty"`
+	Excerpt              *string                      `json:"excerpt,omitempty"`
+	ExcerptComplete      *bool                        `json:"excerpt_complete,omitempty"`
+	ExcerptSource        *mail.ExcerptSource          `json:"excerpt_source,omitempty"`
+	EnrichmentError      string                       `json:"enrichment_error,omitempty"`
 }
 
 type outputSizeMeasurement string
@@ -826,6 +827,7 @@ func projectMessageSummary(message mail.MessageSummary, fields map[string]struct
 	}
 	if _, include := fields["attachment_count"]; include {
 		projected.AttachmentCount = &message.AttachmentCount
+		projected.AttachmentCountState = message.AttachmentCountState
 	}
 	if _, include := fields["conversation_id"]; include {
 		projected.ConversationID = &message.ConversationID
@@ -1308,6 +1310,9 @@ func exportMessageBody(ctx context.Context, message mail.Message, path string) (
 
 func writeProjectedSuccess(stdout io.Writer, command string, data responseData, options outputOptions) int {
 	data = dataForProjection(data, options, false)
+	if options.target == projectionTargetRaw && data.RawSource != nil && !data.serialization.hideRaw && len(*data.RawSource) >= 64<<10 {
+		return writeLargeRawSuccess(stdout, command, data, options)
+	}
 	payload, err := marshalEnvelope(envelope{SchemaVersion: schemaVersion, OK: true, Command: command, Data: data})
 	if err != nil {
 		return 1
@@ -1322,6 +1327,46 @@ func writeProjectedSuccess(stdout io.Writer, command string, data responseData, 
 		return writeProjectedFailure(stdout, command, data, options, limitErr, false)
 	}
 	return writeEnvelopeBytes(stdout, payload)
+}
+
+// Encode the small envelope first. A large raw source can then be admitted at
+// its exact escaped size without materializing a rejected response.
+func writeLargeRawSuccess(stdout io.Writer, command string, data responseData, options outputOptions) int {
+	raw := *data.RawSource
+	empty := ""
+	data.RawSource = &empty
+	frame, err := marshalEnvelope(envelope{SchemaVersion: schemaVersion, OK: true, Command: command, Data: data})
+	if err != nil {
+		return 1
+	}
+	const marker = `"raw_source":""`
+	start := bytes.Index(frame, []byte(marker))
+	if start < 0 {
+		return 1
+	}
+	start += len(marker) - 2
+	encodedBytes := jsonStringOutputBytes(raw)
+	required := int64(len(frame)) + encodedBytes - 2
+	if required > options.maxBytes {
+		limitErr := newOutputTooLargeError(required, options.maxBytes, outputSizeExact, string(options.target))
+		limitErr.actual = int(required)
+		limitErr.allowExport, limitErr.recoveryRoute = options.allowExport, options.recoveryRoute
+		return writeProjectedFailure(stdout, command, data, options, limitErr, false)
+	}
+	if encodedBytes == int64(len(raw))+2 {
+		if writeEnvelopeBytes(stdout, frame[:start+1]) != 0 {
+			return 1
+		}
+		if n, err := io.WriteString(stdout, raw); err != nil || n != len(raw) {
+			return 1
+		}
+		return writeEnvelopeBytes(stdout, frame[start+1:])
+	}
+	body, err := marshalCLIJSON(raw)
+	if err != nil || writeEnvelopeBytes(stdout, frame[:start]) != 0 || writeEnvelopeBytes(stdout, body) != 0 {
+		return 1
+	}
+	return writeEnvelopeBytes(stdout, frame[start+2:])
 }
 
 func writeProjectedFailure(stdout io.Writer, command string, data responseData, options outputOptions, err error, failed bool) int {

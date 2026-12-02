@@ -15,8 +15,9 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"mailcli/internal/mail"
-	"mailcli/internal/mailref"
 )
 
 const mirrorSearchHeadersSQL = "mailcli_mirror_search_headers"
@@ -44,7 +45,14 @@ func (gateway *LinuxReadGateway) SearchMessages(ctx context.Context, prepared ma
 		return page, &mail.ValidationError{Code: "invalid_cursor", Message: "search cursor belongs to a different mail store"}
 	}
 	if gateway.store == nil {
-		_, err := gateway.readProfiles(prepared.Query.AccountRef)
+		profiles, _, err := gateway.readMailboxProfiles(prepared.Query.MailboxRef, prepared.Query.AccountRef)
+		if err == nil {
+			var hint mirrorFirstRead
+			for _, profile := range profiles {
+				hint.observe(profile)
+			}
+			page.Coverage.Reason, page.Coverage.SuggestedCommand = hint.guidance(len(gateway.profiles.Accounts))
+		}
 		if err == nil && prepared.Cursor != nil {
 			err = mirrorSearchStaleCursor()
 		}
@@ -81,7 +89,9 @@ FROM mirror_identity WHERE singleton = 1`).Scan(&storeID, &epoch, &revision); er
 	if gateway.identity.StoreID != storeID || gateway.identity.ReferenceEpoch != epoch {
 		return page, mirrorSearchStaleCursor()
 	}
-	scope, scopeComplete, err := gateway.mirrorSearchScope(ctx, tx, prepared.Query)
+	var hint mirrorFirstRead
+	var scopedAccounts []string
+	scope, scopeComplete, err := gateway.mirrorSearchScope(ctx, tx, prepared.Query, &scopedAccounts, &hint)
 	if err != nil {
 		return page, err
 	}
@@ -94,7 +104,23 @@ FROM mirror_identity WHERE singleton = 1`).Scan(&storeID, &epoch, &revision); er
 	if err != nil {
 		return page, err
 	}
-	snapshot := sha256.Sum256(fmt.Appendf(nil, "%s:%d:%t:%s", epoch, revision, scopeComplete, encoded))
+	var scopeRevision string
+	if schemaVersion >= mirrorScopedSearchVersion {
+		selected, err := json.Marshal(scopedAccounts)
+		if err != nil {
+			return page, err
+		}
+		// Include configured accounts without a mirror row. Sorting by identity
+		// makes equivalent profile orderings share the same token.
+		if err := tx.QueryRowContext(ctx, `SELECT index_generation,
+COALESCE((SELECT group_concat(value || ':' || COALESCE(a.search_revision,0), ',' ORDER BY value)
+FROM json_each(?) j LEFT JOIN mirror_accounts a ON a.id=j.value WHERE value IS NOT NULL),'')
+FROM mirror_identity WHERE singleton=1`, string(selected)).Scan(&revision, &scopeRevision); err != nil {
+			return page, classifyMirrorError(err)
+		}
+		scopeRevision = ":v8:" + scopeRevision
+	}
+	snapshot := sha256.Sum256(fmt.Appendf(nil, "%s:%d:%t:%s%s", epoch, revision, scopeComplete, encoded, scopeRevision))
 	prepared.IndexRevision = hex.EncodeToString(snapshot[:])
 	previousGap := false
 	if prepared.Cursor != nil {
@@ -108,48 +134,40 @@ FROM mirror_identity WHERE singleton = 1`).Scan(&storeID, &epoch, &revision); er
 	page.Coverage.SourcesComplete = scopeComplete
 	page.Coverage.Complete = scopeComplete && !previousGap
 	if len(scope) == 0 {
+		if !scopeComplete || hint.eligible == 0 || hint.excluded > 0 {
+			page.Coverage.Reason, page.Coverage.SuggestedCommand = hint.guidance(len(gateway.profiles.Accounts))
+		}
+		if hint.eligible == 0 {
+			page.Coverage.Complete = false
+			page.Coverage.SourcesComplete = false
+		}
 		return page, nil
 	}
-	return gateway.scanMirrorSearch(ctx, tx, prepared, scope, newMirrorSearchPlan(prepared, string(encoded)), page, previousGap)
+	page, err = gateway.scanMirrorSearch(ctx, tx, prepared, scope, newMirrorSearchPlan(prepared, string(encoded)), page, previousGap)
+	if err == nil && len(page.Messages) == 0 && !scopeComplete && !hint.hasInventory {
+		page.Coverage.Reason, page.Coverage.SuggestedCommand = hint.guidance(len(gateway.profiles.Accounts))
+	}
+	return page, err
 }
 
 func mirrorSearchStaleCursor() error {
 	return operationError("search_cursor_stale", "the Linux mirror changed after the previous search page; restart without a cursor")
 }
 
-func (gateway *LinuxReadGateway) mirrorSearchScope(ctx context.Context, tx *sql.Tx, query mail.Query) (map[int64]LinuxMirrorMailbox, bool, error) {
-	var explicit mailref.Mailbox
-	accountRef, selector := query.AccountRef, query.MailboxRef
-	if strings.HasPrefix(selector, "mbx_") {
-		var err error
-		explicit, err = mailref.DecodeMailbox(selector)
-		if err != nil || !mailref.ValidUUID(explicit.AccountID) {
-			return nil, false, mirrorInvalidReference("supply a valid Linux mailbox reference")
-		}
-		if accountRef != "" {
-			accounts, err := gateway.readProfiles(accountRef)
-			if err != nil {
-				return nil, false, err
-			}
-			if accounts[0].ID != explicit.AccountID {
-				return nil, false, &mail.ValidationError{Message: "mailbox ref does not belong to --account"}
-			}
-		}
-		accountRef, err = mailref.EncodeAccount(explicit.AccountID)
-		if err != nil {
-			return nil, false, err
-		}
-	}
-	profiles, err := gateway.readProfiles(accountRef)
+func (gateway *LinuxReadGateway) mirrorSearchScope(ctx context.Context, tx *sql.Tx, query mail.Query, scopedAccounts *[]string, hint *mirrorFirstRead) (map[int64]LinuxMirrorMailbox, bool, error) {
+	selector := query.MailboxRef
+	profiles, explicit, err := gateway.readMailboxProfiles(selector, query.AccountRef)
 	if err != nil {
 		return nil, false, err
 	}
 	scope := make(map[int64]LinuxMirrorMailbox)
 	complete, found, catalogUnknown := true, false, false
 	for _, profile := range profiles {
-		if (accountRef == "" && !profile.Enabled) || profile.IMAP == nil {
+		if (!explicit && !profile.Enabled) || profile.IMAP == nil {
 			continue
 		}
+		hint.observe(profile)
+		*scopedAccounts = append(*scopedAccounts, profile.ID)
 		catalog, err := readCachedMirrorCatalog(ctx, tx, profile.ID)
 		if err != nil {
 			return nil, false, err
@@ -168,26 +186,41 @@ func (gateway *LinuxReadGateway) mirrorSearchScope(ctx context.Context, tx *sql.
 			catalog = []mirrorCatalogEntry{entry}
 			found = true
 		}
-		for _, entry := range catalog {
-			if !entry.Selectable {
-				continue
+		names := selectedMirrorMailboxNames(catalog)
+		if len(names) == 0 {
+			if len(catalog) > 0 && profile.Enabled {
+				hint.excluded++
 			}
-			if !entry.Selected {
-				complete = complete && selector == ""
-				continue
-			}
-			box, err := scanMirrorMailbox(tx.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
-FROM mirror_mailboxes WHERE account_id = ? AND server_name = ? AND catalog_state = 'listed' AND selectable = 1`, profile.ID, entry.ServerName))
-			if errors.Is(err, sql.ErrNoRows) {
+			if selector != "" && len(catalog) == 1 && catalog[0].Selectable && !catalog[0].Selected {
 				complete = false
-				continue
 			}
+			continue
+		}
+		selected, err := json.Marshal(names)
+		if err != nil {
+			return nil, false, err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+mirrorMailboxColumns+`
+FROM mirror_mailboxes WHERE account_id = ? AND server_name IN (SELECT value FROM json_each(?))
+AND catalog_state = 'listed' AND selectable = 1`, profile.ID, string(selected))
+		if err != nil {
+			return nil, false, classifyMirrorError(err)
+		}
+		materialized := 0
+		for rows.Next() {
+			box, err := scanMirrorMailbox(rows)
 			if err != nil {
-				return nil, false, classifyMirrorError(err)
+				return nil, false, classifyMirrorError(errors.Join(err, rows.Close()))
 			}
+			materialized++
+			hint.observeInventory(box)
 			complete = complete && box.Inventory.Complete
 			scope[box.ID] = box
 		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, false, classifyMirrorError(err)
+		}
+		complete = complete && materialized == len(names)
 	}
 	if selector != "" && !found && !catalogUnknown {
 		return nil, false, operationError("not_found", "the selected mailbox is absent from the Linux mirror catalog")
@@ -344,13 +377,16 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 			return page, operationError("search_count_limit_exceeded", "exact candidate count exceeds --max-messages")
 		}
 	}
-	columns := mirrorReadRowColumns + ", m.rowid, " + plan.headerSQL
+	columns := mirrorReadRowColumns + ", " + gateway.store.attachmentCountSQL() + ", m.rowid AS membership_row, " + plan.headerSQL
 	from, where := plan.from, plan.where
 	args := slices.Clone(plan.args)
 	fts := ""
 	if sourceScan {
 		columns += `, COALESCE(s.sha256, ''), COALESCE(s.file_stamp, ''), COALESCE(s.octet_length, 0), COALESCE(s.health, ''),
-CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END`
+CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END AS qualified_id, COALESCE(d.attachment_count, 0), COALESCE(d.body_start, 0)`
+		if len(terms) == 0 {
+			columns += `, ''`
+		}
 		from += ` CROSS JOIN mirror_identity i
 LEFT JOIN mirror_sources s ON s.account_id = m.account_id AND s.sha256 = m.source_hash
 LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256`
@@ -365,7 +401,14 @@ LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_
 		maximum = query.MaxMessages
 	}
 	args = append(args, maximum+1)
-	rows, err := tx.QueryContext(ctx, "SELECT "+columns+from+where+" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", args...)
+	statement := "SELECT " + columns + from + where + " ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?"
+	if sourceScan && len(terms) > 0 {
+		// Sort only metadata. SQLite can yield an ordered candidate before reading
+		// its large text, and stopping at a full page leaves later texts unread.
+		statement = "SELECT candidate.*, COALESCE((SELECT original FROM mirror_search_documents WHERE id=candidate.qualified_id), '') FROM (" +
+			statement + ") candidate ORDER BY candidate.internal_date DESC, candidate.membership_row DESC"
+	}
+	rows, err := tx.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return page, classifyMirrorError(err)
 	}
@@ -385,8 +428,9 @@ LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_
 		var source mirrorSearchSource
 		var health string
 		var documentID int64
+		var indexed mirrorSearchDocument
 		if sourceScan {
-			extra = append(extra, &source.hash, &source.stamp, &source.octets, &health, &documentID)
+			extra = append(extra, &source.hash, &source.stamp, &source.octets, &health, &documentID, &indexed.attachments, &indexed.bodyStart, &indexed.text)
 		}
 		member, err := readMirrorRow(rows, extra...)
 		if err != nil {
@@ -396,7 +440,7 @@ LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_
 		if !item.DateReceivedNull {
 			item.DateReceived = *member.Header.InternalDate
 		}
-		match, snippet, attachments := headerState == 1, "", 0
+		match, snippet := headerState == 1, ""
 		if headerState != 1 {
 			page.Coverage.SourcesComplete = false
 		} else if sourceScan {
@@ -413,12 +457,18 @@ LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_
 				last, more, inclusive = item, true, true
 				break
 			}
-			scan, err := gateway.scanMirrorSearchSource(ctx, tx, query, terms, source, health, documentID)
+			scan, err := gateway.scanMirrorSearchSource(ctx, query, terms, source, health, documentID, indexed)
 			if err != nil {
+				page.Coverage.ScannedBytes += scan.bytes
+				page.Coverage.SourcesComplete, page.Coverage.Complete, page.Coverage.CandidateMessagesExact = false, false, false
+				page.Coverage.CandidateMessages = visited
 				return page, err
 			}
 			mergeSearchCoverage(&page.Coverage, scan)
-			match, snippet, attachments = scan.match, scan.snippet, scan.attachments
+			match, snippet = scan.match, scan.snippet
+			if scan.contentWhole {
+				member.AttachmentCount = &scan.attachments
+			}
 		}
 		processed++
 		last = item
@@ -427,7 +477,6 @@ LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_
 			if err != nil {
 				return page, err
 			}
-			summary.AttachmentCount = attachments
 			page.Messages = append(page.Messages, mail.SearchMessage{Summary: summary, Snippet: snippet})
 		}
 	}
@@ -454,29 +503,25 @@ LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_
 	return page, nil
 }
 
-func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, tx *sql.Tx, query mail.Query,
-	terms []string, source mirrorSearchSource, health string, documentID int64) (candidateScan, error) {
+func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, query mail.Query,
+	terms []string, source mirrorSearchSource, health string, documentID int64, document mirrorSearchDocument) (candidateScan, error) {
 	if health != "verified" {
 		return candidateScan{missing: true, processed: true}, nil
 	}
-	var document mirrorSearchDocument
 	var charged int64
 	if documentID > 0 {
-		statement := `SELECT original, body_start, attachment_count, state FROM mirror_search_documents WHERE id = ?`
-		if len(terms) == 0 {
-			statement = `SELECT '', 0, attachment_count, state FROM mirror_search_documents WHERE id = ?`
-		}
-		if err := tx.QueryRowContext(ctx, statement, documentID).Scan(&document.text, &document.bodyStart, &document.attachments, &document.state); err != nil {
-			return candidateScan{}, classifyMirrorError(err)
-		}
+		document.state = "complete"
 	} else {
 		var err error
-		document, charged, err = readMirrorSearchDocument(ctx, gateway.store, source, maximumRFCSourceBytes)
+		document, charged, err = gateway.readSearchDocument(ctx, gateway.store, source, maximumRFCSourceBytes)
 		if err != nil {
 			if ctx.Err() != nil {
 				return candidateScan{}, ctx.Err()
 			}
-			return candidateScan{missing: true, bytes: charged, processed: true}, nil
+			if mirrorSearchSourceHealth(err) != "" {
+				return candidateScan{missing: true, bytes: charged, processed: true}, nil
+			}
+			return candidateScan{bytes: charged}, operationErrorWithCause(CodeLinuxMirrorStore, "could not read the local search source", classifyMirrorError(err))
 		}
 	}
 	whole := document.state == "complete"
@@ -500,7 +545,19 @@ func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, tx 
 		scan.match, firstTerm = containsAllFoldedSearchTerms(representations.folded, terms)
 		if scan.match {
 			body := strings.TrimPrefix(document.text[document.bodyStart:], " ")
-			scan.snippet = snippetForMatch(&representations, body, firstTerm)
+			if !norm.NFC.IsNormalString(body) {
+				// Removing invisible formatting after NFC can join previously
+				// separated characters into a new combining sequence.
+				normalized := newSearchTextRepresentations(norm.NFC.String(body))
+				if strings.Contains(normalized.folded, firstTerm) {
+					scan.snippet = snippetForSearchText(&normalized, firstTerm)
+				} else {
+					scan.snippet = snippetForSearchText(&representations, firstTerm)
+				}
+			} else {
+				representations.bodyStart = document.bodyStart
+				scan.snippet = snippetForMatch(&representations, firstTerm)
+			}
 		}
 	}
 	return scan, nil

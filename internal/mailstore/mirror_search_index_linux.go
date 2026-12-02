@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"mailcli/internal/accounts"
+	"mailcli/internal/mail"
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 )
@@ -24,6 +25,8 @@ const (
 	mirrorSearchTextLimit = 8 << 20
 	mirrorSearchReadLimit = 32 << 20
 	mirrorSearchBatch     = 64
+	mirrorIndexGroupCount = 8
+	mirrorIndexGroupBytes = 2 << 20
 )
 
 const mirrorSearchFTSSchema = `CREATE VIRTUAL TABLE mirror_search_fts USING fts5(
@@ -82,7 +85,7 @@ type mirrorSearchDocument struct {
 
 func readMirrorSearchDocument(ctx context.Context, store *LinuxMirror, source mirrorSearchSource, maximum int64) (mirrorSearchDocument, int64, error) {
 	if err := store.verifyFiles(ctx); err != nil {
-		return mirrorSearchDocument{}, 0, err
+		return mirrorSearchDocument{}, 0, operationErrorWithCause(CodeLinuxMirrorStore, "could not verify the local search store", err)
 	}
 	raw, stamp, err := privatefile.ReadVerifiedBlobPrefix(ctx, store.root, source.account, source.hash, source.octets, maximum, source.stamp)
 	if err != nil {
@@ -143,20 +146,58 @@ func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile ac
 	}
 	completed := 0
 	pending := len(jobs) > mirrorSearchBatch
+	type preparedDocument struct {
+		source   mirrorSearchSource
+		document mirrorSearchDocument
+	}
+	group := make([]preparedDocument, 0, mirrorIndexGroupCount)
+	var retained int
+	var need uint64
+	reserve := uint64(linuxSyncFreeSpaceReserve)
+	if profile.MailboxPolicy.FreeSpaceReserveBytes != nil {
+		reserve = *profile.MailboxPolicy.FreeSpaceReserveBytes
+	}
+	flush := func() error {
+		if len(group) == 0 {
+			return nil
+		}
+		var committed int
+		var stale bool
+		err := store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			// A busy writer may restart this entire transaction.
+			committed, stale = 0, false
+			var filesystem unix.Statfs_t
+			if err := unix.Fstatfs(int(store.root.Fd()), &filesystem); err != nil {
+				return err
+			}
+			if free := filesystem.Bavail * uint64(filesystem.Bsize); free < reserve || free-reserve < need {
+				return ErrLinuxMirrorSpace
+			}
+			for _, item := range group {
+				if err := writeMirrorSearchDocument(ctx, tx, item.source, item.document); errors.Is(err, ErrLinuxMirrorStale) {
+					stale = true
+				} else if err != nil {
+					return err
+				} else if item.document.state == "complete" {
+					committed++
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		completed += committed
+		pending = pending || stale
+		clear(group)
+		group, retained, need = group[:0], 0, 0
+		return nil
+	}
 	for _, job := range jobs[:min(len(jobs), mirrorSearchBatch)] {
-		// Trigram postings can be larger than their input. Leave space for
-		// the atomic SQLite write in addition to the account's raw reserve.
-		reserve := uint64(linuxSyncFreeSpaceReserve)
-		if profile.MailboxPolicy.FreeSpaceReserveBytes != nil {
-			reserve = *profile.MailboxPolicy.FreeSpaceReserveBytes
-		}
-		var filesystem unix.Statfs_t
-		if err := unix.Fstatfs(int(store.root.Fd()), &filesystem); err != nil {
-			return completed, true, classifyMirrorError(err)
-		}
-		need := uint64(16 * min(job.octets, mirrorSearchTextLimit))
-		if free := filesystem.Bavail * uint64(filesystem.Bsize); free < reserve || free-reserve < need {
-			return completed, true, ErrLinuxMirrorSpace
+		if retained > 0 && int64(retained)+min(job.octets, mirrorSearchTextLimit) > mirrorIndexGroupBytes {
+			if err := flush(); err != nil {
+				return completed, true, err
+			}
 		}
 		document, _, err := readMirrorSearchDocument(ctx, store, job, mirrorSearchReadLimit)
 		if err != nil {
@@ -170,35 +211,56 @@ func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile ac
 			for !utf8.RuneStart(document.text[end]) {
 				end--
 			}
-			document.text, document.state = document.text[:end], "partial"
+			document.text, document.state = strings.Clone(document.text[:end]), "partial"
 			document.bodyStart = min(document.bodyStart, end)
 		}
 		if strings.ContainsRune(document.text, 0) {
 			document.state = "partial"
 		}
-		if err := store.commitMirrorSearchDocument(ctx, job, document); errors.Is(err, ErrLinuxMirrorStale) {
-			pending = true
-			continue
-		} else if err != nil {
-			return completed, true, err
+		// Decoded text can expand beyond the wire size (for example during charset conversion).
+		if retained > 0 && retained+len(document.text) > mirrorIndexGroupBytes {
+			if err := flush(); err != nil {
+				return completed, true, err
+			}
 		}
-		if document.state == "complete" {
-			completed++
+		group = append(group, preparedDocument{source: job, document: document})
+		retained += len(document.text)
+		need += uint64(16 * min(job.octets, mirrorSearchTextLimit))
+		if len(group) == mirrorIndexGroupCount || retained >= mirrorIndexGroupBytes {
+			if err := flush(); err != nil {
+				return completed, true, err
+			}
 		}
+	}
+	if err := flush(); err != nil {
+		return completed, true, err
 	}
 	return completed, pending, nil
 }
 
-func (store *LinuxMirror) recordMirrorSearchSourceFailure(ctx context.Context, source mirrorSearchSource, cause error) error {
-	var health string
+func mirrorSearchSourceHealth(cause error) string {
+	var storeFailure *Error
+	if errors.As(cause, &storeFailure) || mail.ContextErrorCode(cause) != "" {
+		return ""
+	}
 	switch {
 	case errors.Is(cause, os.ErrNotExist):
-		health = "missing"
+		return "missing"
 	case errors.Is(cause, privatefile.ErrBlobLength), errors.Is(cause, privatefile.ErrBlobHash):
-		health = "corrupt"
+		return "corrupt"
 	case errors.Is(cause, os.ErrPermission), errors.Is(cause, privatefile.ErrUnsafe), errors.Is(cause, privatefile.ErrChanged):
-		health = "inaccessible"
+		return "inaccessible"
 	default:
+		return ""
+	}
+}
+
+func (store *LinuxMirror) recordMirrorSearchSourceFailure(ctx context.Context, source mirrorSearchSource, cause error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	health := mirrorSearchSourceHealth(cause)
+	if health == "" {
 		return classifyMirrorError(cause)
 	}
 	// Skip this input on subsequent index batches. The source audit can
@@ -237,44 +299,42 @@ ORDER BY s.sha256 LIMIT ?`, account, mailboxID, mirrorSearchBatch+1)
 	return jobs, rows.Err()
 }
 
-func (store *LinuxMirror) commitMirrorSearchDocument(ctx context.Context, source mirrorSearchSource, document mirrorSearchDocument) error {
-	return store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var current bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_sources s CROSS JOIN mirror_identity i
+func writeMirrorSearchDocument(ctx context.Context, tx *sql.Tx, source mirrorSearchSource, document mirrorSearchDocument) error {
+	var current bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_sources s CROSS JOIN mirror_identity i
 WHERE s.account_id = ? AND s.sha256 = ? AND s.file_stamp = ? AND s.octet_length = ? AND s.health = 'verified' AND i.index_generation = ?)`,
-			source.account, source.hash, source.stamp, source.octets, source.generation).Scan(&current); err != nil {
+		source.account, source.hash, source.stamp, source.octets, source.generation).Scan(&current); err != nil {
+		return err
+	}
+	if !current {
+		return ErrLinuxMirrorStale
+	}
+	if document.stamp != source.stamp {
+		if _, err := tx.ExecContext(ctx, `UPDATE mirror_sources SET file_stamp = ?
+WHERE account_id = ? AND sha256 = ?`, document.stamp, source.account, source.hash); err != nil {
 			return err
 		}
-		if !current {
-			return ErrLinuxMirrorStale
-		}
-		if document.stamp != source.stamp {
-			if _, err := tx.ExecContext(ctx, `UPDATE mirror_sources SET file_stamp = ?
-WHERE account_id = ? AND sha256 = ?`, document.stamp, source.account, source.hash); err != nil {
-				return err
-			}
-		}
-		var id int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO mirror_search_documents
+	}
+	var id int64
+	if err := tx.QueryRowContext(ctx, `INSERT INTO mirror_search_documents
 (account_id, source_hash, file_stamp, generation, original, body_start, attachment_count, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (account_id, source_hash) DO UPDATE SET file_stamp = excluded.file_stamp, generation = excluded.generation,
 original = excluded.original, body_start = excluded.body_start, attachment_count = excluded.attachment_count, state = excluded.state RETURNING id`,
-			source.account, source.hash, document.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state).Scan(&id); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM mirror_search_fts WHERE rowid = ?`, id); err != nil {
-			return err
-		}
-		generation := int64(0)
-		if document.state == "complete" {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO mirror_search_fts (rowid, folded) VALUES (?, ?)`, id, foldSearchText(document.text)); err != nil {
-				return err
-			}
-			generation = source.generation
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE mirror_memberships SET parse_state = ?, index_generation = ?
-WHERE account_id = ? AND source_hash = ? AND (parse_state <> ? OR index_generation <> ?)`,
-			document.state, generation, source.account, source.hash, document.state, generation)
+		source.account, source.hash, document.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state).Scan(&id); err != nil {
 		return err
-	})
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mirror_search_fts WHERE rowid = ?`, id); err != nil {
+		return err
+	}
+	generation := int64(0)
+	if document.state == "complete" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO mirror_search_fts (rowid, folded) VALUES (?, ?)`, id, foldSearchText(document.text)); err != nil {
+			return err
+		}
+		generation = source.generation
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE mirror_memberships SET parse_state = ?, index_generation = ?
+WHERE account_id = ? AND source_hash = ? AND (parse_state <> ? OR index_generation <> ?)`,
+		document.state, generation, source.account, source.hash, document.state, generation)
+	return err
 }

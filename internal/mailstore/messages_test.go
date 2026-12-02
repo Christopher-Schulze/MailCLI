@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	stdmail "net/mail"
 	"os"
 	"path/filepath"
@@ -434,9 +435,16 @@ func TestMessageAttachmentsFailClosedOnExternalDirectoryLimit(t *testing.T) {
 		t.Fatalf("GetMessage() without external candidates = %+v, error = %v; want complete inline attachment",
 			inlineMessage, err)
 	}
-	createExternalAttachmentHardLinks(
-		t, store, directory, maximumExternalAttachmentDirectoryEntries+1,
-	)
+	createExternalAttachmentHardLinks(t, store, directory, maximumExternalAttachmentDirectoryEntries-1)
+	for _, count := range []int{maximumExternalAttachmentDirectoryEntries - 1, maximumExternalAttachmentDirectoryEntries} {
+		selected, available, err := store.findExternalAttachment(t.Context(), resolved, attachmentRecord{ID: "2", Name: "invoice.pdf"})
+		if err != nil || !available || selected.budget == nil || selected.budget.directoryEntries != count {
+			t.Fatalf("entry count %d: available=%v budget=%+v error=%v", count, available, selected.budget, err)
+		}
+		if err := os.Link(filepath.Join(directory, "invoice.pdf"), filepath.Join(directory, fmt.Sprintf("edge-%d.bin", count))); err != nil {
+			t.Fatal(err)
+		}
+	}
 	partialMessage, err := store.GetMessage(context.Background(), messageRef)
 	if errorCodeForTest(err) != "attachment_resource_limit" || len(partialMessage.Attachments) != 0 {
 		t.Fatalf("GetMessage() = %+v, error = %v; want no partial result and typed limit",

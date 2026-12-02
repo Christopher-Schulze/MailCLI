@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -47,7 +48,7 @@ func (gateway *LinuxReadGateway) MessageThread(ctx context.Context, request mail
 		}
 	}()
 	expectedMessageID := target.member.Header.MessageID
-	target.member, err = readMirrorMembership(ctx, transaction, target.member.Key)
+	target.member, err = gateway.store.readMembership(ctx, transaction, target.member.Key)
 	if err != nil {
 		return thread, mirrorReadSourceError(err)
 	}
@@ -68,7 +69,6 @@ func (gateway *LinuxReadGateway) MessageThread(ctx context.Context, request mail
 	if err := ctx.Err(); err != nil {
 		return thread, err
 	}
-	slices.SortFunc(members, compareMirrorThreadNodes)
 	identity := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%s\x00%s\x00%x", gateway.identity.StoreID,
 		gateway.identity.ReferenceEpoch, target.profile.ID, root.id, root.headerDigest))
 	thread.ConversationID = int64(binary.BigEndian.Uint64(identity[:8]) >> 1)
@@ -81,8 +81,25 @@ func (gateway *LinuxReadGateway) MessageThread(ctx context.Context, request mail
 	if err != nil {
 		return thread, err
 	}
+	if request.Limit == 1 && cursor == nil {
+		pos := slices.IndexFunc(members, func(n mirrorThreadNode) bool { return n.key == target.member.Key })
+		if pos < 0 {
+			return thread, mirrorStaleReference()
+		}
+		var older, newer bool
+		for _, node := range members {
+			cmp := compareMirrorThreadNodes(node, members[pos])
+			older = older || cmp < 0
+			newer = newer || cmp > 0
+			if older && newer {
+				break
+			}
+		}
+		return gateway.readThreadPage(ctx, transaction, thread, members[pos:pos+1], older, newer, scope)
+	}
+	slices.SortFunc(members, compareMirrorThreadNodes)
 	start, end := mirrorThreadPageRange(members, target.member.Key, cursor, request.Limit)
-	return gateway.readThreadPage(ctx, transaction, thread, members, start, end, scope)
+	return gateway.readThreadPage(ctx, transaction, thread, members[start:end], start > 0, end < len(members), scope)
 }
 
 func (gateway *LinuxReadGateway) singleMessageThread(target mirrorReadTarget, request mail.MessageThreadRequest) (mail.MessageThread, error) {
@@ -366,22 +383,39 @@ func mirrorThreadPageRange(members []mirrorThreadNode, seed LinuxMirrorMessageKe
 }
 
 func (gateway *LinuxReadGateway) readThreadPage(ctx context.Context, transaction *sql.Tx, thread mail.MessageThread,
-	members []mirrorThreadNode, start, end int, scope string) (mail.MessageThread, error) {
-	if start == end {
+	members []mirrorThreadNode, older, newer bool, scope string) (_ mail.MessageThread, resultErr error) {
+	if len(members) == 0 {
 		return thread, &mail.ValidationError{Code: "invalid_cursor", Message: "the thread cursor no longer identifies a page"}
 	}
+	// Keep the verified page order. One indexed join loads both the headers
+	// and reference path under the same transaction used to prove membership.
+	keys := make([][3]int64, 0, len(members))
+	for _, node := range members {
+		keys = append(keys, [3]int64{node.key.MailboxID, int64(node.key.UIDValidity), int64(node.key.UID)})
+	}
+	selected, err := json.Marshal(keys)
+	if err != nil {
+		return thread, err
+	}
+	rows, err := transaction.QueryContext(ctx, `SELECT `+mirrorReadRowColumns+", "+gateway.store.attachmentCountSQL()+`, b.server_name, b.display_path
+FROM json_each(?) j
+JOIN mirror_mailboxes b ON b.account_id = ? AND b.id = json_extract(j.value, '$[0]') AND b.uid_validity = json_extract(j.value, '$[1]') AND b.catalog_state = 'listed'
+JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity AND m.uid = json_extract(j.value, '$[2]') AND m.present = 1
+ORDER BY j.key`, string(selected), members[0].key.AccountID)
+	if err != nil {
+		return thread, classifyMirrorError(err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
 	var first, last LinuxMirrorMembership
-	for index, item := range members[start:end] {
-		row, err := readMirrorMembership(ctx, transaction, item.key)
+	for rows.Next() {
+		var box LinuxMirrorMailbox
+		var path string
+		row, err := readMirrorRow(rows, &box.ServerName, &path)
 		if err != nil {
-			return mail.MessageThread{}, mirrorReadSourceError(err)
+			return mail.MessageThread{}, classifyMirrorError(err)
 		}
-		box, err := scanMirrorMailbox(transaction.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
-FROM mirror_mailboxes WHERE account_id = ? AND id = ? AND uid_validity = ? AND catalog_state = 'listed'`, item.key.AccountID, item.key.MailboxID, item.key.UIDValidity))
-		if errors.Is(err, sql.ErrNoRows) {
-			return mail.MessageThread{}, mirrorStaleReference()
-		}
-		if err != nil {
+		box.AccountID, box.ID, box.UIDValidity = row.Key.AccountID, row.Key.MailboxID, row.Key.UIDValidity
+		if err := json.Unmarshal([]byte(path), &box.DisplayPath); err != nil {
 			return mail.MessageThread{}, err
 		}
 		summary, err := gateway.memberSummary(box, row)
@@ -389,20 +423,25 @@ FROM mirror_mailboxes WHERE account_id = ? AND id = ? AND uid_validity = ? AND c
 			return mail.MessageThread{}, err
 		}
 		summary.ConversationID = thread.ConversationID
-		thread.Messages = append(thread.Messages, summary)
-		if index == 0 {
+		if len(thread.Messages) == 0 {
 			first = row
 		}
+		thread.Messages = append(thread.Messages, summary)
 		last = row
 	}
-	var err error
-	if start > 0 {
+	if err := rows.Err(); err != nil {
+		return mail.MessageThread{}, classifyMirrorError(err)
+	}
+	if len(thread.Messages) != len(keys) {
+		return mail.MessageThread{}, mirrorStaleReference()
+	}
+	if older {
 		thread.PrevCursor, err = gateway.makeReadCursor(threadCursorPrefix, scope, linuxThreadCursorVersion, first, threadCursorOlder)
 		if err != nil {
 			return mail.MessageThread{}, err
 		}
 	}
-	if end < len(members) {
+	if newer {
 		thread.NextCursor, err = gateway.makeReadCursor(threadCursorPrefix, scope, linuxThreadCursorVersion, last, 0)
 		if err != nil {
 			return mail.MessageThread{}, err

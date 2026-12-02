@@ -307,31 +307,47 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 	result := mail.SyncResult{AccountRef: ref}
 	if options.indexOnly {
 		for index, profile := range command.profiles {
+			accountRef, err := mailref.EncodeAccount(profile.ID)
+			if err != nil {
+				return result, err
+			}
 			count, pending, err := command.store.RefreshSearchIndex(ctx, command.paths, profile, options.rebuildIndex && index == 0)
-			report := mail.LinuxSyncAccountReport{AccountID: profile.ID, IndexedDocuments: &count, Mailboxes: []mail.LinuxSyncMailboxReport{}}
+			report := mail.LinuxSyncAccountReport{AccountID: profile.ID, AccountRef: accountRef, IndexedDocuments: &count, Mailboxes: []mail.LinuxSyncMailboxReport{}}
 			if pending {
 				report.Gap = "index_pending"
 			}
-			result.Linux = append(result.Linux, report)
 			if err != nil {
-				return result, linuxSyncCommandError(err, command.binding.errorCode)
+				failure := linuxSyncCommandError(err, command.binding.errorCode)
+				report.FailureCode = errorCode(failure)
+				result.Linux = append(result.Linux, report)
+				return result, failure
 			}
+			result.Linux = append(result.Linux, report)
 			result.Triggered = true
 		}
 		return result, nil
 	}
 	for _, profile := range command.profiles {
-		config, err := command.configure(ctx, profile)
+		accountRef, err := mailref.EncodeAccount(profile.ID)
 		if err != nil {
-			resultErr = errors.Join(resultErr, err)
-			continue
+			return result, errors.Join(resultErr, err)
 		}
-		report, err := command.store.SyncAccount(ctx, command.paths, command.client, profile, config, mail.LinuxSyncRefresh)
+		report := mail.LinuxSyncAccountReport{Mailboxes: []mail.LinuxSyncMailboxReport{}}
+		config, err := command.configure(ctx, profile)
+		if err == nil {
+			report, err = command.store.SyncAccount(ctx, command.paths, command.client, profile, config, mail.LinuxSyncRefresh)
+		}
+		report.AccountID, report.AccountRef = profile.ID, accountRef
+		if report.Mailboxes == nil {
+			report.Mailboxes = []mail.LinuxSyncMailboxReport{}
+		}
+		if err != nil {
+			failure := linuxSyncCommandError(err, command.binding.errorCode)
+			report.FailureCode = errorCode(failure)
+			resultErr = errors.Join(resultErr, failure)
+		}
 		result.Linux = append(result.Linux, report)
 		result.Triggered = result.Triggered || report.CatalogKnown
-		if err != nil {
-			resultErr = errors.Join(resultErr, linuxSyncCommandError(err, command.binding.errorCode))
-		}
 	}
 	return result, resultErr
 }
@@ -351,18 +367,22 @@ func platformSyncCheck(ctx context.Context, _ *mail.Service, ref string, options
 		if err == nil {
 			captured, err = command.store.CheckAccount(ctx, command.client, profile, config)
 		}
-		if err != nil {
-			lastFailure = linuxSyncCommandError(err, command.binding.errorCode)
-			result.Failures = append(result.Failures, mail.SyncCheckFailure{
-				Account: profile.ID, Code: errorCode(lastFailure), Message: lastFailure.Error(),
-			})
-			continue
-		}
-		observed = true
 		result.Mailboxes = append(result.Mailboxes, captured.Mailboxes...)
 		result.Failures = append(result.Failures, captured.Failures...)
 		result.Skipped = append(result.Skipped, captured.Skipped...)
 		result.MismatchedMailboxes += captured.MismatchedMailboxes
+		if err != nil {
+			accountRef, refErr := mailref.EncodeAccount(profile.ID)
+			if refErr != nil {
+				return result, refErr
+			}
+			lastFailure = linuxSyncCommandError(err, command.binding.errorCode)
+			result.Failures = append(result.Failures, mail.SyncCheckFailure{
+				Account: accountRef, Code: errorCode(lastFailure), Message: lastFailure.Error(),
+			})
+			continue
+		}
+		observed = true
 	}
 	if !observed {
 		return result, lastFailure
@@ -400,8 +420,12 @@ func platformNewMessages(ctx context.Context, _ *mail.Service, request mail.NewM
 		}
 		if err != nil {
 			lastFailure = linuxSyncCommandError(err, command.binding.errorCode)
+			accountRef, refErr := mailref.EncodeAccount(profile.ID)
+			if refErr != nil {
+				return result, refErr
+			}
 			result.Failures = append(result.Failures, mail.NewMessagesFailure{
-				Account: profile.ID, Mailbox: request.MailboxRef, Code: errorCode(lastFailure), Message: lastFailure.Error(),
+				Account: accountRef, Mailbox: request.MailboxRef, Code: errorCode(lastFailure), Message: lastFailure.Error(),
 			})
 			continue
 		}

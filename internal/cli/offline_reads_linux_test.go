@@ -31,8 +31,14 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	empty := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list")
 	var page mail.MessagePage
 	if empty.Data.Page == nil || json.Unmarshal(*empty.Data.Page, &page) != nil || page.LocalCoverage == nil ||
-		page.LocalCoverage.State != "unobserved" || page.LocalCoverage.AgeSeconds != nil || len(page.Messages) != 0 {
+		page.LocalCoverage.Reason != "account_setup_required" || page.LocalCoverage.SuggestedCommand != "mailcli accounts setup" || page.LocalCoverage.State != "unobserved" || page.LocalCoverage.AgeSeconds != nil || len(page.Messages) != 0 {
 		t.Fatalf("empty mirror must identify unobserved local coverage: %+v", page)
+	}
+	initialSearch := offlineLinuxJSON(t, root, ca, 0, true, "messages", "search", "--query", "initial")
+	var emptySearch mail.SearchPage
+	if initialSearch.Data.Page == nil || json.Unmarshal(*initialSearch.Data.Page, &emptySearch) != nil ||
+		emptySearch.Coverage.Reason != "account_setup_required" || emptySearch.Coverage.SuggestedCommand != "mailcli accounts setup" {
+		t.Fatalf("fresh offline search lost setup guidance: %+v", emptySearch.Coverage)
 	}
 	attachment := []byte{0, 0x80, 0xff, 0x13, 0, 0x42, 0x0a}
 	header := "From: =?ISO-8859-1?Q?Ren=E9?= <sender@example.invalid>\r\n" +
@@ -142,6 +148,21 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	connections := fixture.connections
 	fixture.mu.Unlock()
 
+	counts := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list", "--limit", "40", "--fields", "attachment_count")
+	var countsPage mail.MessagePage
+	if counts.Data.Page == nil || json.Unmarshal(*counts.Data.Page, &countsPage) != nil || len(countsPage.Messages) != 25 {
+		t.Fatal("missing projected inbox counts")
+	}
+	for i, row := range countsPage.Messages {
+		ref, err := mailref.DecodeMessage(row.Ref)
+		want := 0
+		if ref.ExpectedIMAPUID == 5 {
+			want = 1
+		}
+		if err != nil || ref.ExpectedIMAPUID != uint32(25-i) || row.AttachmentCount != want || row.AttachmentCountState != mail.AttachmentCountVerified {
+			t.Fatalf("incorrect projected count for inbox row %d: %+v, %v", i, row, err)
+		}
+	}
 	listing := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list")
 	page = mail.MessagePage{}
 	if listing.Data.Page == nil || json.Unmarshal(*listing.Data.Page, &page) != nil || len(page.Messages) != 20 || page.NextCursor == "" {

@@ -1093,6 +1093,16 @@ func (s *clientForwardSource) Message() mail.Message           { return s.messag
 func (s *clientForwardSource) BodyComplete() bool              { return s.bodyComplete }
 func (s *clientForwardSource) AttachmentsComplete() bool       { return s.attachmentsComplete }
 
+func (s *clientForwardSource) StageMIMEAttachments(ctx context.Context, stage mail.ForwardAttachmentStage) (bool, error) {
+	if s.hydrated == nil {
+		return false, nil
+	}
+	if err := s.VerifyIdentity(ctx); err != nil {
+		return true, err
+	}
+	return true, stageForwardMIMEParts(ctx, s.hydrated, s.message.Attachments, stage)
+}
+
 func (s *clientForwardSource) SaveAttachmentTo(ctx context.Context, attachmentID string, outputPath string) error {
 	if err := s.VerifyIdentity(ctx); err != nil {
 		return err

@@ -1453,11 +1453,11 @@ func TestSnippetPrefersBodyContextOverHeaderText(t *testing.T) {
 	item := messageRecord{Subject: "Receipt", SenderName: "Billing", SenderAddress: "invoice+statements@example.com"}
 	document := mimeDocument{Content: "Thanks for your order. The invoice number is 42 and it is paid."}
 	representations := buildSearchTextRepresentations(item, document)
-	got := snippetForMatch(&representations, document.Content, "invoice")
+	got := snippetForMatch(&representations, "invoice")
 	if !strings.Contains(got, "invoice number is 42") || strings.Contains(got, "Billing") {
 		t.Fatalf("snippet = %q, want body context", got)
 	}
-	headerOnly := snippetForMatch(&representations, "unrelated body", "statements")
+	headerOnly := snippetForMatch(&representations, "statements")
 	if !strings.Contains(headerOnly, "statements@example.com") {
 		t.Fatalf("header-only hit snippet = %q, want the header text", headerOnly)
 	}

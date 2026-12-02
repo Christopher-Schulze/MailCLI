@@ -12,7 +12,7 @@ import (
 
 // WaitForMirrorIdle treats IMAP IDLE updates as hints to run the normal
 // inventory. It owns a read session and never acquires the mutation lock.
-func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapConfig, mailbox string, interval time.Duration) (bool, bool, error) {
+func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapConfig, mailbox string, interval time.Duration, onArmed func()) (bool, bool, error) {
 	ps, release, err := c.acquire(ctx, config)
 	if err != nil {
 		return false, false, err
@@ -76,6 +76,7 @@ func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapCon
 		}
 		if strings.HasPrefix(line, "+") && !armed {
 			armed = true
+			onArmed()
 			if err := c.setDeadlineFor(ctx, session, interval); err != nil {
 				return true, false, err
 			}

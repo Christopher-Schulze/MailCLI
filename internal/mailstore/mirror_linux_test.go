@@ -1565,7 +1565,7 @@ func mirrorTraceTarget(t *testing.T, calls []mirrorTraceCall, syscalls, anchor s
 	return target
 }
 
-func mirrorFixtureMailbox(t *testing.T, store *LinuxMirror, account, name string, validity uint32) LinuxMirrorMailbox {
+func mirrorFixtureMailbox(t testing.TB, store *LinuxMirror, account, name string, validity uint32) LinuxMirrorMailbox {
 	t.Helper()
 	mailbox, err := store.ObserveMailbox(t.Context(), LinuxMirrorMailbox{
 		AccountID: account, ServerName: name, Delimiter: "/", Roles: []string{"\\Archive", "\\All"},

@@ -822,14 +822,14 @@ func runLinuxAccountFixtureCLIFor(t *testing.T, root, caPath string, input []byt
 	return runLinuxFixtureProcess(t, "TestLinuxAccountCLIProcess", root, caPath, input, secrets, exit, timeout, fault, args...)
 }
 
-func runLinuxFixtureProcess(t *testing.T, process, root, caPath string, input []byte, secrets []string, exit int,
+func runLinuxFixtureProcess(t testing.TB, process, root, caPath string, input []byte, secrets []string, exit int,
 	timeout time.Duration, fault []string, args ...string) envelope {
 	t.Helper()
 	decoded, _ := captureLinuxFixtureProcess(t, process, root, caPath, input, secrets, exit, timeout, fault, args...)
 	return decoded
 }
 
-func captureLinuxFixtureProcess(t *testing.T, process, root, caPath string, input []byte, secrets []string, exit int,
+func captureLinuxFixtureProcess(t testing.TB, process, root, caPath string, input []byte, secrets []string, exit int,
 	timeout time.Duration, fault []string, args ...string) (envelope, []byte) {
 	t.Helper()
 	executable, err := os.Executable()

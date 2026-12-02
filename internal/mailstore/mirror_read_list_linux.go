@@ -80,6 +80,10 @@ func (gateway *LinuxReadGateway) ListMailboxes(ctx context.Context, request mail
 		if err != nil {
 			return nil, err
 		}
+		totals, err := gateway.store.mailboxTotalsForCatalog(ctx, profile.ID, catalog)
+		if err != nil {
+			return nil, err
+		}
 		for _, entry := range catalog {
 			path := mirrorRefPath(entry)
 			ref, err := mailref.EncodeMailbox(profile.ID, path)
@@ -87,10 +91,8 @@ func (gateway *LinuxReadGateway) ListMailboxes(ctx context.Context, request mail
 				return nil, err
 			}
 			row := mail.Mailbox{Ref: ref, AccountRef: accountRef, Path: path, Name: path[len(path)-1]}
-			if entry.Selectable && entry.Selected {
-				if err := gateway.store.readMailboxTotals(ctx, profile.ID, entry.ServerName, &row); err != nil {
-					return nil, err
-				}
+			if count, ok := totals[entry.ServerName]; ok && entry.Selectable && entry.Selected {
+				row.LocalMessagesAvailable, row.MessageCount, row.UnreadCount = true, count.messages, count.unread
 			}
 			rows = append(rows, row)
 		}
@@ -104,47 +106,123 @@ func (gateway *LinuxReadGateway) ListMailboxes(ctx context.Context, request mail
 	return rows, nil
 }
 
-func (store *LinuxMirror) readMailboxTotals(ctx context.Context, accountID, name string, row *mail.Mailbox) error {
-	err := store.database.QueryRowContext(ctx, `SELECT EXISTS (
-    SELECT 1 FROM mirror_mailboxes b WHERE b.account_id = ?1 AND b.server_name = ?2
-    AND b.catalog_state = 'listed' AND b.selectable = 1
-), count(m.uid), COALESCE(sum(NOT EXISTS (
-    SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\seen'
-)), 0)
-FROM mirror_mailboxes b JOIN mirror_memberships m USING (account_id, uid_validity)
-WHERE b.account_id = ?1 AND b.server_name = ?2 AND b.catalog_state = 'listed' AND b.selectable = 1
-AND m.mailbox_id = b.id AND m.present = 1`, accountID, name).Scan(&row.LocalMessagesAvailable, &row.MessageCount, &row.UnreadCount)
-	return classifyMirrorError(err)
+type mirrorMailboxTotals struct {
+	messages, unread int
 }
 
-func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, accountRef string) ([]LinuxMirrorMailbox, int, error) {
+func (store *LinuxMirror) mailboxTotalsForCatalog(ctx context.Context, account string, catalog []mirrorCatalogEntry) (_ map[string]mirrorMailboxTotals, resultErr error) {
+	names := selectedMirrorMailboxNames(catalog)
+	if len(names) == 0 {
+		return nil, nil
+	}
+	selected, err := json.Marshal(names)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := store.database.QueryContext(ctx, `SELECT b.server_name, count(m.uid),
+count(m.uid) FILTER (WHERE NOT EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\seen'))
+FROM mirror_mailboxes b LEFT JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id
+AND m.uid_validity = b.uid_validity AND m.present = 1
+WHERE b.account_id = ? AND b.server_name IN (SELECT value FROM json_each(?))
+AND b.catalog_state = 'listed' AND b.selectable = 1 GROUP BY b.id`, account, string(selected))
+	if err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	counts := make(map[string]mirrorMailboxTotals, len(names))
+	for rows.Next() {
+		var name string
+		var totals mirrorMailboxTotals
+		if err := rows.Scan(&name, &totals.messages, &totals.unread); err != nil {
+			return nil, classifyMirrorError(err)
+		}
+		counts[name] = totals
+	}
+	return counts, classifyMirrorError(rows.Err())
+}
+
+func selectedMirrorMailboxNames(catalog []mirrorCatalogEntry) []string {
+	var names []string
+	for _, entry := range catalog {
+		if entry.Selectable && entry.Selected {
+			names = append(names, entry.ServerName)
+		}
+	}
+	return names
+}
+
+type mirrorFirstRead struct {
+	eligible, excluded int
+	lastAccount        string
+	hasInventory       bool
+}
+
+func (hint *mirrorFirstRead) observe(profile accounts.Account) {
+	if profile.Enabled && profile.IMAP != nil {
+		hint.eligible++
+		hint.lastAccount = profile.ID
+	}
+}
+
+func (hint *mirrorFirstRead) observeInventory(box LinuxMirrorMailbox) {
+	hint.hasInventory = hint.hasInventory || box.Inventory.Complete || box.Inventory.CheckpointUID != nil || (box.ObservedAt != nil && *box.ObservedAt > 0)
+}
+
+func (hint mirrorFirstRead) guidance(configured int) (string, string) {
+	switch {
+	case configured == 0:
+		return "account_setup_required", "mailcli accounts setup"
+	case hint.eligible == 0:
+		return "no_enabled_receiving_account", "mailcli accounts list --json"
+	case hint.excluded == hint.eligible:
+		return "mailbox_excluded", ""
+	case hint.eligible == 1:
+		ref, err := mailref.EncodeAccount(hint.lastAccount)
+		if err == nil {
+			return "inventory_unobserved", "mailcli sync --account " + ref + " --json"
+		}
+	}
+	return "inventory_unobserved", "mailcli sync --json"
+}
+
+func (gateway *LinuxReadGateway) readMailboxProfiles(selector, accountRef string) ([]accounts.Account, bool, error) {
 	if strings.HasPrefix(selector, "mbx_") {
 		box, err := mailref.DecodeMailbox(selector)
 		if err != nil || !mailref.ValidUUID(box.AccountID) {
-			return nil, 0, mirrorInvalidReference("supply a valid Linux mailbox reference")
+			return nil, false, mirrorInvalidReference("supply a valid Linux mailbox reference")
 		}
 		if accountRef != "" {
 			required, err := gateway.readProfiles(accountRef)
 			if err != nil {
-				return nil, 0, err
+				return nil, false, err
 			}
 			if required[0].ID != box.AccountID {
-				return nil, 0, &mail.ValidationError{Message: "mailbox ref does not belong to --account"}
+				return nil, false, &mail.ValidationError{Message: "mailbox ref does not belong to --account"}
 			}
 		}
 		accountRef, err = mailref.EncodeAccount(box.AccountID)
 		if err != nil {
-			return nil, 0, err
+			return nil, false, err
 		}
 	}
 	profiles, err := gateway.readProfiles(accountRef)
+	if err != nil {
+		return nil, false, err
+	}
+	return profiles, accountRef != "", nil
+}
+
+func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, accountRef string, hint *mirrorFirstRead) ([]LinuxMirrorMailbox, int, error) {
+	profiles, explicit, err := gateway.readMailboxProfiles(selector, accountRef)
 	if err != nil {
 		return nil, 0, err
 	}
 	var boxes []LinuxMirrorMailbox
 	matches, scoped := 0, 0
+	unknownCatalog := false
 	for _, profile := range profiles {
-		if accountRef == "" && !profile.Enabled {
+		hint.observe(profile)
+		if !explicit && !profile.Enabled {
 			continue
 		}
 		if selector == "" {
@@ -154,6 +232,7 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 		if err != nil {
 			return nil, 0, err
 		}
+		unknownCatalog = unknownCatalog || catalog == nil
 		entry, err := recentMirrorMailbox(profile, catalog, selector)
 		if errors.Is(err, ErrLinuxMirrorNotFound) {
 			continue
@@ -166,6 +245,9 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 			scoped++
 		}
 		if !entry.Selected {
+			if profile.Enabled && profile.IMAP != nil {
+				hint.excluded++
+			}
 			continue
 		}
 		box, err := gateway.store.Mailbox(ctx, profile.ID, entry.ServerName)
@@ -176,11 +258,15 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 			return nil, 0, err
 		}
 		if box.Selectable {
+			hint.observeInventory(box)
 			boxes = append(boxes, box)
 		}
 	}
 	if selector != "" && matches != 1 {
 		if matches == 0 {
+			if unknownCatalog {
+				return boxes, scoped, nil
+			}
 			return nil, 0, operationError("not_found", "the selected mailbox is absent from the Linux mirror catalog")
 		}
 		return nil, 0, &mail.ValidationError{Message: "mailbox selection matches more than one account; pass --account"}
@@ -196,7 +282,8 @@ func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.
 	if err := gateway.load(ctx); err != nil {
 		return page, err
 	}
-	boxes, scoped, err := gateway.listMailboxes(ctx, request.MailboxRef, request.AccountRef)
+	var hint mirrorFirstRead
+	boxes, scoped, err := gateway.listMailboxes(ctx, request.MailboxRef, request.AccountRef, &hint)
 	if err != nil {
 		return page, err
 	}
@@ -231,6 +318,7 @@ func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.
 	}
 	if len(boxes) == 0 {
 		page.LocalCoverage = linuxListCoverage(boxes, scoped, time.Now())
+		page.LocalCoverage.Reason, page.LocalCoverage.SuggestedCommand = hint.guidance(len(gateway.profiles.Accounts))
 		return page, nil
 	}
 	clause, args := "", []any{string(selected)}
@@ -244,7 +332,7 @@ func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.
 		}
 	}
 	args = append(args, request.Limit+1)
-	rows, err := gateway.store.database.QueryContext(ctx, `SELECT `+mirrorReadRowColumns+`
+	rows, err := gateway.store.database.QueryContext(ctx, `SELECT `+mirrorReadRowColumns+", "+gateway.store.attachmentCountSQL()+`
 FROM json_each(?) j JOIN mirror_mailboxes b ON b.id = json_extract(j.value, '$.id')
 AND b.uid_validity = json_extract(j.value, '$.generation') AND b.catalog_state = 'listed' AND b.selectable = 1
 JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity
@@ -254,6 +342,9 @@ WHERE m.present = 1`+clause+` ORDER BY m.internal_date DESC, m.mailbox_id DESC, 
 	}
 	page, err = gateway.readListPage(rows, byID, request.Limit, fingerprint)
 	page.LocalCoverage = linuxListCoverage(boxes, scoped, time.Now())
+	if err == nil && len(page.Messages) == 0 && !hint.hasInventory {
+		page.LocalCoverage.Reason, page.LocalCoverage.SuggestedCommand = hint.guidance(len(gateway.profiles.Accounts))
+	}
 	return page, err
 }
 
@@ -302,7 +393,7 @@ func readMirrorRow(rows interface{ Scan(...any) error }, extra ...any) (LinuxMir
 	var row LinuxMirrorMembership
 	var flags string
 	columns := []any{&row.Key.AccountID, &row.Key.MailboxID, &row.Key.UIDValidity, &row.Key.UID, &row.Header.InternalDate,
-		&flags, &row.Header.MessageID, &row.Header.Headers, &row.Header.DeclaredOctets, &row.Header.HeaderPartial}
+		&flags, &row.Header.MessageID, &row.Header.Headers, &row.Header.DeclaredOctets, &row.Header.HeaderPartial, &row.AttachmentCount}
 	err := rows.Scan(append(columns, extra...)...)
 	if err != nil {
 		return row, err
