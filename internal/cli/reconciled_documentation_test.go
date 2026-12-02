@@ -12,12 +12,13 @@ import (
 )
 
 func TestReconciledDiscoveryDocumentationMatchesRuntime(t *testing.T) {
-	for _, path := range []string{"README.md", "docs/documentation.md"} {
-		content := readRepositoryFile(t, path)
-		for _, required := range []string{"schema_ref.resolve", "--schemas"} {
-			if !strings.Contains(content, required) {
-				t.Errorf("%s omits scoped schema retrieval %s", path, required)
-			}
+	if !strings.Contains(readRepositoryFile(t, "README.md"), "](docs/documentation.md#capability-discovery)") {
+		t.Error("README omits the link to the capability discovery reference")
+	}
+	manual := readRepositoryFile(t, "docs/documentation.md")
+	for _, required := range []string{"schema_ref.resolve", "--schemas"} {
+		if !strings.Contains(manual, required) {
+			t.Errorf("manual omits scoped schema retrieval %s", required)
 		}
 	}
 	code, output, response := captureCapabilitiesJSON(t, "--for", "messages.get", "--json")

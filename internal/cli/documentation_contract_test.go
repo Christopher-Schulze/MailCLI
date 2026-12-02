@@ -102,15 +102,17 @@ func TestCapabilityDependencyDocumentationMatchesRuntimeContract(t *testing.T) {
 		path    string
 		version string
 	}{
-		{path: "README.md", version: "nested `data.capabilities.schema_version` is 2"},
+		{path: "README.md"},
 		{path: "docs/documentation.md", version: "`data.capabilities.schema_version:2`"},
 		{path: "skills/mailcli/SKILL.md", version: "capabilities schema 2"},
 	}
 	for _, test := range versions {
 		content := readRepositoryFile(t, test.path)
-		for _, required := range []string{test.version, "dependencies"} {
-			if !strings.Contains(content, required) {
-				t.Errorf("%s omits capability contract detail %q", test.path, required)
+		if test.version != "" {
+			for _, required := range []string{test.version, "dependencies"} {
+				if !strings.Contains(content, required) {
+					t.Errorf("%s omits capability contract detail %q", test.path, required)
+				}
 			}
 		}
 		for _, removed := range []string{"mail_app_dependency", "credential_dependencies", "network_dependencies"} {
@@ -870,6 +872,11 @@ func assertSharedDocumentationBounds(t *testing.T) {
 			}
 			matches := check.pattern.FindAllStringSubmatch(content, -1)
 			if len(matches) == 0 {
+				// The landing page can omit numeric limits. If quoted there, they
+				// must still agree with the runtime value checked in the manual.
+				if check.path == "README.md" {
+					continue
+				}
 				t.Errorf("%s omits the %s bound (%q matches nothing)", check.path, bound.name, check.pattern)
 				continue
 			}

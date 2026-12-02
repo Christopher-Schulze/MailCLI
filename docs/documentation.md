@@ -28,10 +28,9 @@ The first chapters cover installation and daily use; the later chapters specify 
 
 ## Overview
 
-MailCLI is a local Go executable for the accounts already configured in Apple Mail on macOS.
-It reads Mail's local store, creates structured review drafts, and performs explicit SMTP and IMAP operations.
+MailCLI reads accounts configured in Apple Mail on macOS. On Linux, it connects directly to an IMAP account and maintains a local mirror. Both platforms support local review drafts, SMTP sending and IMAP mailbox changes.
 
-- Reads, searches, raw source and attachments come from Mail's Envelope Index and `.emlx` sources without Apple Events.
+- On macOS, reads, searches, raw source and attachments come from Mail's Envelope Index and `.emlx` sources without Apple Events.
   Complete local reads need no Mail.app process, no network and no provider credentials.
 - Missing content can require targeted IMAP hydration; local inbox coverage does not prove remote freshness.
 - Mark, move, copy and delete run over IMAP and return typed server evidence.
@@ -74,8 +73,19 @@ See [Linux installation and updates](#linux-installation-and-updates) for standa
 
 The macOS skill source is `skills/mailcli`. The standalone Linux skill source is `skills/mailcli-linux`. Each package has a `SKILL.md` entrypoint, platform-specific agent metadata and local operational guides.
 Agents read the guide for the current action and request `capabilities --for COMMAND_ID --json` for one command or `capabilities --for ID,ID,... --json` for a known multi-command workflow; family discovery is for an unknown command set.
-macOS source and release installations copy the macOS skill. The Linux release archive assembles the Linux source at `skills/mailcli` for installation by default. See the [agent skill installation paths](../README.md#agent-skill).
-macOS self-update refreshes the canonical skill installation. A host-supported link follows that target, while a separate copy requires its original installer and destination override. Linux self-update replaces the binary.
+Both installers put the matching skill in `~/.agents/skills/mailcli` by default. On Linux, `--no-skill` opts out. Start a new agent session after installation. Hosts that discover this directory, including Codex, can use the installed skill directly.
+
+For Claude Code, create a link to the installed skill in its personal skill directory. This command checks that the target skill exists and the Claude entry is unused.
+
+```sh
+test -f "$HOME/.agents/skills/mailcli/SKILL.md" &&
+  mkdir -p "$HOME/.claude/skills" &&
+  test ! -e "$HOME/.claude/skills/mailcli" &&
+  test ! -L "$HOME/.claude/skills/mailcli" &&
+  ln -s "$HOME/.agents/skills/mailcli" "$HOME/.claude/skills/mailcli"
+```
+
+The link follows updates to the installed skill. macOS self-update refreshes the canonical skill. Linux self-update refreshes an unchanged managed skill and preserves a binary-only installation or a locally edited skill. See [Linux installation and updates](#linux-installation-and-updates) for custom paths and recovery.
 `./scripts/tests/report-skill-drift.sh` compares the default installation with the checkout's skill for the current host. Use `--repository PATH --installed PATH` for a specific package or installation. The comparison reports match, missing, mismatch or unstable state.
 
 ## Setup
@@ -1551,6 +1561,7 @@ Stripping keeps the Go-derived Mach-O `LC_UUID` that macOS 26 needs to launch th
 Normal compiler inlining stays enabled for hot paths; the release gate reports `release_binary_bytes` without a cap.
 Dynamic SQLite linking, executable packing, more aggressive C optimization and delegating HTTPS to external tools are deliberately excluded because the size gain does not justify weaker diagnostics, host-dependent behaviour or less reliable updates.
 The binary is ad-hoc signed but not notarized, because the release host has no Developer ID identity; browser downloads may need an explicit user-approved Gatekeeper step after SHA-256 verification, and quarantine is never cleared automatically.
+If Gatekeeper blocks the verified binary at its default installation path, you can remove its quarantine attribute with `xattr -d com.apple.quarantine ~/.local/bin/mailcli`.
 
 `build-release.sh` builds and verifies archive, checksum, signature and a signed staging manifest inside mode-0700 staging on the destination filesystem, then publishes each final path by a no-overwrite hard link.
 The staging manifest records the full source commit, actual Go version, binary SHA-256 and asset digests; resuming requires the same clean checkout and toolchain, and legacy manifests without source binding are refused.
@@ -1704,6 +1715,7 @@ On native Linux, `scripts/tests/run-linux-platform-tests.sh --contracts` runs th
 Linux-relevant changes require native lint, platform checks and complete tests for affected packages and their callers before publication. The maintainer's gate tests the exact staged Git tree and reports the native architecture, Go version and selected packages. It runs on a Linux development host directly, or connects to an authorized Linux test host named by `MAILCLI_NATIVE_GATE_HOST`. `scripts/utils/golangci-lint-version` pins the linter for both workflows, the macOS gates and the native gate. The native lint step uses `golangci-lint` from PATH or the Go bin directory when it reports the pinned version, and otherwise builds that version into its fixture directory, which is removed after the run. Set `MAILCLI_NATIVE_GATE_GO_BIN` to an absolute Go binary directory on that host when its usual PATH cannot find the pinned toolchain. The wider architecture and package matrix is available through the manual Linux workflow.
 
 Build with `./scripts/build/build.sh`; it writes `bin/mailcli` unless `MAILCLI_BUILD_OUTPUT` names another destination.
+Run `./cleanup.sh` from the checkout to remove generated artifacts in `bin/`, `dist/`, `graphify-out/`, `.coverage/` and root-level `coverage*.out`, `*.test`, `*.prof`, `*.pprof` and `*.trace` files. It reports the targets and disk space reclaimed, refuses tracked paths, symlinks and active write leases, and removes untracked contents in those output directories.
 `./scripts/tests/test.sh` checks the exact staged change: changed-source formatting and shell syntax, configured lint, changed Go packages and their transitive reverse dependencies, applicable documentation contracts, and registered shell checks; it omits vulnerability scanning.
 `./scripts/tests/test.sh --full` is the integrated non-live suite: shell script checks, `gofmt`, module verification, one configured `golangci-lint` pass (errcheck, ineffassign, staticcheck and unused; vet runs in no standard flow), blocking `govulncheck`, coverage tests, forbidden-path architecture checks, commit and release authority checks, and isolated release, source-installation and skill-validation tests.
 `--push-check` validates a matching full proof without publishing.
