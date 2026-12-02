@@ -12,15 +12,13 @@ Search your mail, save attachments, and review replies before sending them. Use 
 
 ## Install
 
-### Quick install
-
-#### Install for macOS
+### Install for macOS
 
 ```bash
 /bin/bash -o pipefail -c 'curl -fsSL --proto-redir =https https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/install-latest.sh | bash'
 ```
 
-#### Install for Linux
+### Install for Linux
 
 ```sh
 sh -c 'installer=$(curl -q -fsSL --proto =https --proto-redir =https --max-time 30 --max-filesize 65536 https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/verify-install-linux.sh) && sh -c "$installer" mailcli-install --latest'
