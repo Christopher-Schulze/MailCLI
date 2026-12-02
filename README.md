@@ -12,7 +12,7 @@ Search your mail, save attachments, and review replies before sending them. Use 
 
 ## Install
 
-### Latest release
+### Quick install
 
 #### Install for macOS
 
