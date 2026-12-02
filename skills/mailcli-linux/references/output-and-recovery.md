@@ -1,5 +1,7 @@
 # Output and recovery
 
+For `raw_source_invalid_utf8`, pipe original RFC bytes with `mailcli messages raw --ref REF --human` or save them with `mailcli messages raw --ref REF --export /absolute/new/path --json`.
+
 Use structured output when consuming refs, revisions, cursor, coverage or effects. Prefer a bounded field selection for multiple reads. A complete or uncertain write forbids replay. An attachment or source export requires a new absolute output path. Verify the emitted evidence before treating the write as complete.
 
 For `batch`, use one schema-valid request with unique item IDs and a uniform operation. Local read and attachment batches accept `--offline`. Inspect each item's outcome after a partial result. Preserve completed writes and compare their target identities before any further change.

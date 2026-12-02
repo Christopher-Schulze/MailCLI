@@ -365,7 +365,7 @@ Attachments and content state (`attachments`, `content_source`, `content_complet
 `drafts inspect` defaults to its `metadata` view, which keeps identity and operation-state evidence while omitting bodies.
 `drafts create`, `drafts update`, `drafts edit`, `messages reply` and `messages forward` default to the canonical plain draft body; `--view plain` omits draft source and HTML variants, and `--view full` includes every stored representation.
 `attachments list` defaults to attachment metadata; `messages raw` has only its `full` view.
-Raw JSON strings require valid UTF-8 and round-trip the exact RFC source bytes, including literal U+FFFD. Invalid encoding returns `raw_source_invalid_utf8` without repaired source data; use `messages raw --export /absolute/new/path --json` or stream without `--json` for arbitrary bytes. Local and server refs follow the same rule.
+Raw JSON strings require valid UTF-8 and round-trip the exact RFC source bytes, including literal U+FFFD. Invalid encoding returns `raw_source_invalid_utf8` without repaired source data; stream arbitrary bytes with `mailcli messages raw --ref REF --human` or save them with `mailcli messages raw --ref REF --export /absolute/new/path --json`. Local and server refs follow the same rule.
 `--fields` selects exact JSON field names; `all` selects the complete target registry and stands alone.
 Combining `--fields` with `--view`, an unknown field, or a view unsupported by the target fails with `invalid_argument` before retrieval or mutation.
 Hydration recovery for `messages get` and `drafts open` retains the validated invocation arguments, including projection, link, excerpt, budget and export options; recovery guidance never executes the retry itself.
@@ -1524,10 +1524,11 @@ Apple documents Apple Account authorization for supported third-party apps and a
 
 ### Scope
 
-The implemented surface covers account and mailbox discovery, paginated listing, normalized and streamed raw reading, received-attachment inspection and saving, cross-mailbox search, local plain, Markdown and HTML drafts with preview and editor update, visible new-draft handoff, reply, reply-all, forward, native-draft inspection and adoption, direct SMTP sending with IMAP Sent mirroring, copy, move, delete to Trash, read, flag and junk state, and synchronization.
-The capability manifest reports that MailCLI owns no mail index or background process and reports `raw_mime_read:true` and `raw_mime_send:true`.
-Out of scope: account creation and login, password management beyond the `send setup` credential, provider APIs beyond the SMTP and IMAP operations above, Mail-store writes, UI-coordinate automation, Mail rules administration, permanent trash emptying and Mail 16 scripted draft export.
-The store adapter is strictly read-only; permanent deletion may be added only as a separate explicitly confirmed capability.
+Both platforms can list and search mail, read RFC originals, save attachments, compose and review drafts, reply, forward, send over SMTP, reconcile the Sent copy over IMAP and organize messages. Neither backend creates accounts at an email provider or permanently empties Trash.
+
+On macOS, MailCLI reads Apple Mail's local store and uses Keychain credentials for direct server operations. Apple Mail owns the index. Visible new-draft handoff requires the native application. See [macOS compatibility](#macos-compatibility).
+
+On Linux, [account setup](#linux-account-setup) configures access to an existing mailbox using Secret Service or a selected encrypted vault. MailCLI owns the [local mirror and search index](#linux-search) and can advance it through [foreground synchronization](#linux-foreground-synchronization-and-diagnostics).
 
 ## Release and distribution
 

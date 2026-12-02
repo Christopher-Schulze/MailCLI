@@ -216,6 +216,10 @@ func (platform platformContract) capabilities(schemas map[string]json.RawMessage
 	if err != nil {
 		return capabilityManifest{}, err
 	}
+	return platform.manifestForCapabilities(commands), nil
+}
+
+func (platform platformContract) manifestForCapabilities(commands []commandCapability) capabilityManifest {
 	batchOperations := []string{
 		mail.BatchOperationRead, mail.BatchOperationAttachmentSave, mail.BatchOperationMark,
 		mail.BatchOperationMove, mail.BatchOperationCopy, mail.BatchOperationDelete,
@@ -304,7 +308,7 @@ func (platform platformContract) capabilities(schemas map[string]json.RawMessage
 			Commands:        commands,
 			Limits:          limits,
 			SyncCheckPolicy: linuxCheckPolicy,
-		}, nil
+		}
 	}
 
 	imapContract := imapclient.OperationContracts()
@@ -381,25 +385,27 @@ func (platform platformContract) capabilities(schemas map[string]json.RawMessage
 			SafeRecoveryCommand: "mailcli drafts reconcile --ref <DRAFT_REF> --json",
 		},
 	}
-	return manifest, nil
+	return manifest
 }
 
 func capabilitiesForCommands(selected []string) (capabilityManifest, error) {
-	manifest, err := capabilities()
-	if err != nil {
-		return capabilityManifest{}, err
-	}
+	platform := nativePlatformContract()
 	selectedSet := make(map[string]struct{}, len(selected))
 	for _, id := range selected {
 		selectedSet[id] = struct{}{}
 	}
 	commands := make([]commandCapability, 0, len(selectedSet))
-	for _, command := range manifest.Commands {
-		if _, ok := selectedSet[command.ID]; ok {
-			commands = append(commands, command)
+	for _, contract := range commandContracts {
+		if _, ok := selectedSet[contract.ID]; !ok || !commandIsPublished(contract) {
+			continue
 		}
+		schema, err := readCommandSchema(contract.ID)
+		if err != nil {
+			return capabilityManifest{}, err
+		}
+		commands = append(commands, platform.commandCapabilityFor(contract, schema))
 	}
-	manifest.Commands = commands
+	manifest := platform.manifestForCapabilities(commands)
 	if _, ok := selectedSet["sync"]; !ok {
 		manifest.SyncCheckPolicy = nil
 	}

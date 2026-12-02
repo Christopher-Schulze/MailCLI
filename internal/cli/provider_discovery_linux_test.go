@@ -35,6 +35,10 @@ func TestLinuxDiscoveryAndSetupConsent(t *testing.T) {
 			wantSource: "srv", wantTLS: accounts.TLSImplicit},
 		{name: "domain HTTPS", input: "reader@hosted.example\n\n\n", imap: "imap.provider.example", smtp: "smtp.provider.example",
 			wantSource: "domain_https", wantTLS: accounts.TLSStart, wantQueries: []string{"autoconfig.hosted.example/mail/config-v1.1.xml"}},
+		{name: "split owner domain HTTPS", input: "reader@split.example\n\n\n", imap: "imap.provider.example", smtp: "smtp.provider.example",
+			wantSource: "domain_https", wantTLS: accounts.TLSStart, wantQueries: []string{"autoconfig.split.example/mail/config-v1.1.xml", "split.example/.well-known/autoconfig/mail/config-v1.1.xml"}},
+		{name: "complement partial SRV", input: "reader@mixed.example\n\n\n", imap: "imap.srv.example", smtp: "smtp.provider.example",
+			wantSource: "IMAP: srv, SMTP: domain_https", wantTLS: accounts.TLSStart, wantQueries: []string{"autoconfig.mixed.example/mail/config-v1.1.xml"}},
 		{name: "decline third party", input: "reader@custom.example\nn\n\nsmtp.manual.example\n587\n\n\n\n", smtp: "smtp.manual.example",
 			wantSource: "manual", wantTLS: accounts.TLSStart, wantQueries: []string{"autoconfig.custom.example/mail/config-v1.1.xml", "custom.example/.well-known/autoconfig/mail/config-v1.1.xml"}},
 		{name: "EOF does not consent", input: "reader@custom.example\ny", wantEOF: true,
@@ -61,6 +65,10 @@ func TestLinuxDiscoveryAndSetupConsent(t *testing.T) {
 				}
 				var domain string
 				switch r.Host + r.URL.Path {
+				case "autoconfig.split.example/mail/config-v1.1.xml", "split.example/.well-known/autoconfig/mail/config-v1.1.xml":
+					domain = "split.example"
+				case "autoconfig.mixed.example/mail/config-v1.1.xml":
+					domain = "mixed.example"
 				case "autoconfig.hosted.example/mail/config-v1.1.xml":
 					domain = "hosted.example"
 				case "autoconfig.thunderbird.net/v1.1/hoster.net":
@@ -69,12 +77,22 @@ func TestLinuxDiscoveryAndSetupConsent(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				_, err := fmt.Fprintf(w, `<clientConfig version="1.1"><emailProvider><domain>%s</domain>
+				payload := fmt.Sprintf(`<clientConfig version="1.1"><emailProvider><domain>%s</domain>
 					<incomingServer type="imap"><hostname>imap.provider.example</hostname><port>993</port>
 					<socketType>SSL</socketType><authentication>password-cleartext</authentication><username>%%EMAILADDRESS%%</username></incomingServer>
 					<outgoingServer type="smtp"><hostname>smtp.provider.example</hostname><port>587</port>
 					<socketType>STARTTLS</socketType><authentication>password-cleartext</authentication><username>%%EMAILLOCALPART%%</username></outgoingServer>
 					</emailProvider></clientConfig>`, domain)
+				if domain == "split.example" {
+					if strings.HasPrefix(r.Host, "autoconfig.") {
+						start, end := strings.Index(payload, "<outgoingServer"), strings.Index(payload, "</outgoingServer>")+len("</outgoingServer>")
+						payload = payload[:start] + payload[end:]
+					} else {
+						start, end := strings.Index(payload, "<incomingServer"), strings.Index(payload, "</incomingServer>")+len("</incomingServer>")
+						payload = payload[:start] + payload[end:]
+					}
+				}
+				_, err := io.WriteString(w, payload)
 				if err != nil {
 					t.Error(err)
 				}
@@ -153,7 +171,7 @@ func linuxDiscoveryDNSFixture(t *testing.T) *net.Resolver {
 			}
 			var answer dnsmessage.ResourceBody
 			switch question.Name.String() {
-			case "_imaps._tcp.srv.example.":
+			case "_imaps._tcp.srv.example.", "_imaps._tcp.mixed.example.":
 				answer = &dnsmessage.SRVResource{Target: dnsmessage.MustNewName("imap.srv.example."), Port: 993}
 			case "_submissions._tcp.srv.example.":
 				answer = &dnsmessage.SRVResource{Target: dnsmessage.MustNewName("smtp.srv.example."), Port: 465}

@@ -683,7 +683,7 @@ func runMessagesRaw(ctx context.Context, service *mail.Service, args []string, s
 		}
 		if !utf8.ValidString(raw) {
 			return failProjectedEmpty("messages.raw", true, output, &commandError{
-				code: "raw_source_invalid_utf8", message: "raw source is not valid UTF-8; use --export /absolute/new/path or stream without --json to preserve its exact bytes",
+				code: "raw_source_invalid_utf8", message: "raw source is not valid UTF-8; stream with messages raw --ref REF --human or use --export /absolute/new/path --json to preserve its exact bytes",
 			}, stdout, stderr)
 		}
 		return writeProjectedSuccess(stdout, "messages.raw", responseData{RawSource: &raw}, output)

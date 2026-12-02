@@ -256,6 +256,17 @@ func invalidEmbeddedCommandSchema(path string, cause error) error {
 	}
 }
 
+// readCommandSchema uses the same validation and platform adjustments as the
+// complete inventory for a single already-resolved command.
+func readCommandSchema(id string) (json.RawMessage, error) {
+	info, err := fs.Stat(commandSchemaFiles, "schemas/"+id+".json")
+	if err != nil {
+		return nil, invalidEmbeddedCommandSchema("schemas/"+id+".json", err)
+	}
+	_, schema, err := nativePlatformContract().readEmbeddedCommandSchema(commandSchemaFiles, fs.FileInfoToDirEntry(info), map[string]struct{}{id: {}})
+	return schema, err
+}
+
 func checkedSchemaForCommand(id string) (json.RawMessage, error) {
 	schemas, err := embeddedCommandSchemaCatalog()
 	if err != nil {

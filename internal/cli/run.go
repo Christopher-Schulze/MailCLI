@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+	"sync"
 	"time"
 
 	"mailcli/internal/accounts"
@@ -1062,20 +1063,31 @@ func globalJSONCommandEnd(args, parts []string) int {
 	return 0
 }
 
+// Only IDs from commandContracts are admitted. The published maps are immutable.
+var commandFlagArities sync.Map
+
 func commandGlobalJSONFlagArity(contract *commandContract) map[string]bool {
+	if cached, ok := commandFlagArities.Load(contract.ID); ok {
+		return cached.(map[string]bool)
+	}
+	source, err := readCommandSchema(contract.ID)
+	if err != nil {
+		return nil
+	}
 	var schema struct {
 		Flags []struct {
 			Name       string `json:"name"`
 			TakesValue bool   `json:"takes_value"`
 		} `json:"flags"`
 	}
-	if err := json.Unmarshal(schemaForCommand(contract.ID), &schema); err != nil {
+	if err := json.Unmarshal(source, &schema); err != nil {
 		return nil
 	}
 	flagArity := make(map[string]bool, len(schema.Flags))
 	for _, option := range schema.Flags {
 		flagArity[strings.TrimPrefix(option.Name, "--")] = option.TakesValue
 	}
+	commandFlagArities.Store(contract.ID, flagArity)
 	return flagArity
 }
 

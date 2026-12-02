@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -108,8 +109,11 @@ func (discovery linuxProviderDiscovery) local(ctx context.Context, address linux
 		return providerDiscoveryResult{}
 	}
 	srv, stop := context.WithTimeout(ctx, linuxDiscoveryTimeout)
-	imap := discovery.srvEndpoint(srv, address, "imaps", "imap")
+	var pending sync.WaitGroup
+	var imap *linuxSetupEndpoint
+	pending.Go(func() { imap = discovery.srvEndpoint(srv, address, "imaps", "imap") })
 	smtp := discovery.srvEndpoint(srv, address, "submissions", "submission")
+	pending.Wait()
 	stop()
 	result := providerDiscoveryResult{}
 	if imap != nil || smtp != nil {
@@ -123,13 +127,27 @@ func (discovery linuxProviderDiscovery) local(ctx context.Context, address linux
 		"https://" + address.domain + "/.well-known/autoconfig/mail/config-v1.1.xml",
 	} {
 		found := discovery.autoconfig(ctx, address, address.domain, location)
-		if found.IMAP != nil && found.SMTP != nil {
-			found.Source = "domain_https"
-			return found
+		if found.State == "" {
+			continue
 		}
-		if result.State == "" && found.State != "" {
-			found.Source = "domain_https"
+		found.Source = "domain_https"
+		if result.State == "" {
 			result = found
+		} else if result.AuthMethod == found.AuthMethod && result.OAuthProvider == found.OAuthProvider {
+			if result.IMAP == nil && found.IMAP != nil {
+				result.IMAP = found.IMAP
+				if result.Source != found.Source {
+					result.Source = "IMAP: " + found.Source + ", SMTP: " + result.Source
+				}
+			} else if result.SMTP == nil && found.SMTP != nil {
+				result.SMTP = found.SMTP
+				if result.Source != found.Source {
+					result.Source = "IMAP: " + result.Source + ", SMTP: " + found.Source
+				}
+			}
+		}
+		if result.IMAP != nil && result.SMTP != nil {
+			return result
 		}
 	}
 	return result

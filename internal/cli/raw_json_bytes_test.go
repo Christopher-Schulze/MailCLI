@@ -34,7 +34,7 @@ func TestRawJSONRejectsInvalidUTF8WithoutRepair(t *testing.T) {
 				if code != 1 || stderr != "" || response.OK || response.Error == nil || response.Error.Code != "raw_source_invalid_utf8" || response.Data.RawSource != nil {
 					t.Fatalf("invalid raw bytes silently repaired: code=%d, output=%s, stderr=%s", code, output, stderr)
 				}
-				if response.Error.Guidance.EffectCertainty != mail.EffectNone || response.Error.Guidance.ReplayAllowed || response.Next == nil || response.Next.Do != "fix_input" || !strings.Contains(response.Error.Guidance.Recovery.Instruction, "--export") || strings.Contains(output, "private source") {
+				if response.Error.Guidance.EffectCertainty != mail.EffectNone || response.Error.Guidance.ReplayAllowed || response.Next == nil || response.Next.Do != "fix_input" || !strings.Contains(response.Error.Guidance.Recovery.Instruction, "messages raw --ref REF --human") || !strings.Contains(response.Error.Guidance.Recovery.Instruction, "--export") || strings.Contains(output, "private source") {
 					t.Fatalf("refusal lacks byte-preserving recovery: %s", output)
 				}
 			})

@@ -12,6 +12,7 @@ import (
 	"mime"
 	stdmail "net/mail"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +20,48 @@ import (
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
 )
+
+func TestRawMailPipeRecovery(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_RAW_PIPE_CHILD") == "1" {
+		for index, arg := range os.Args {
+			if arg == "--" {
+				os.Args = append([]string{"mailcli"}, os.Args[index+1:]...)
+				os.Exit(run())
+			}
+		}
+		t.Fatal("missing raw pipe child arguments")
+	}
+	box, raw, _ := createTerminalMailStore(t, "Raw mail", "Reader", "text\r\n\xff\x80\x00")
+	var page struct {
+		Data struct {
+			Page mail.MessagePage `json:"page"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(runTerminalCommand(t, "messages", "list", "--mailbox", box, "--json")), &page); err != nil || len(page.Data.Page.Messages) != 1 {
+		t.Fatalf("fixture page: %+v, %v", page, err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := page.Data.Page.Messages[0].Ref
+	for _, test := range []struct {
+		flags []string
+		exact bool
+	}{{nil, false}, {[]string{"--human"}, true}} {
+		args := append([]string{"-test.run=^TestRawMailPipeRecovery$", "--", "messages", "raw", "--ref", ref}, test.flags...)
+		command := exec.CommandContext(t.Context(), executable, args...)
+		command.Env = append(os.Environ(), "MAILCLI_TEST_RAW_PIPE_CHILD=1", "MAILCLI_OUTPUT=")
+		result, err := command.Output()
+		if test.exact {
+			if err != nil || string(result) != raw {
+				t.Fatalf("byte-preserving raw pipe: %d bytes, %v", len(result), err)
+			}
+		} else if err == nil || !bytes.Contains(result, []byte(`"code":"raw_source_invalid_utf8"`)) || !bytes.Contains(result, []byte("--human")) {
+			t.Fatalf("implicit JSON recovery: %s (%v)", result, err)
+		}
+	}
+}
 
 func TestRunMessageTerminalPresentationAndExactData(t *testing.T) {
 	const subject = "Résumé \x1b]52;c;YQ==\x07末"
