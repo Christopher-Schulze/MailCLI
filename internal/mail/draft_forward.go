@@ -188,7 +188,20 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 	allPaths := make([]string, explicitCount+len(message.Attachments))
 	copy(allPaths, derived.Attachments)
 	runningBytes := draftAttachmentPathBytes(derived.Attachments)
-	stagePart := func(index int, save func(string, int64) error) error {
+	var stageErr error
+	attempts := 0
+	stagePart := func(index int, save func(string, int64) error) (err error) {
+		if stageErr != nil {
+			return stageErr
+		}
+		attempts++
+		defer func() { stageErr = err }()
+		if index < 0 || index >= len(message.Attachments) || save == nil {
+			return errors.New("invalid forwarded attachment callback")
+		}
+		if allPaths[explicitCount+index] != "" {
+			return errors.New("duplicate forwarded attachment callback")
+		}
 		attachment := message.Attachments[index]
 		if err := draftContextError(ctx, "forward"); err != nil {
 			return err
@@ -226,6 +239,12 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 	var streamed bool
 	if source, ok := forwardSource.(ForwardMIMEAttachmentSource); ok && len(message.Attachments) > 1 {
 		streamed, err = source.StageMIMEAttachments(ctx, stagePart)
+		if stageErr != nil && !errors.Is(err, stageErr) {
+			err = errors.Join(stageErr, err)
+		}
+		if err == nil && ((streamed && attempts != len(message.Attachments)) || (!streamed && attempts != 0)) {
+			return Draft{}, errors.New("incomplete forwarded attachment stream")
+		}
 		if err != nil {
 			return Draft{}, classifyDraftContextError(ctx, err, "forward")
 		}

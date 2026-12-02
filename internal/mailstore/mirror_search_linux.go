@@ -23,6 +23,11 @@ import (
 const mirrorSearchHeadersSQL = "mailcli_mirror_search_headers"
 const mirrorSearchFTSTermLimit = 8
 
+const mirrorSearchSourceJoins = ` CROSS JOIN mirror_identity i
+LEFT JOIN mirror_sources s ON s.account_id = m.account_id AND s.sha256 = m.source_hash
+LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256`
+const mirrorJoinedAttachmentCount = "CASE WHEN " + mirrorAttachmentCountVerified + " THEN d.attachment_count END"
+
 const mirrorSearchQualified = `(d.id IS NOT NULL AND d.state = 'complete' AND d.generation = i.index_generation
 AND m.index_generation = i.index_generation AND d.file_stamp = s.file_stamp AND s.health = 'verified'
 AND EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id))`
@@ -178,6 +183,9 @@ func (gateway *LinuxReadGateway) mirrorSearchScope(ctx context.Context, tx *sql.
 		if selector != "" {
 			entry, err := recentMirrorMailbox(profile, catalog, selector)
 			if errors.Is(err, ErrLinuxMirrorNotFound) {
+				if catalog != nil && profile.Enabled {
+					hint.absent++
+				}
 				continue
 			}
 			if err != nil {
@@ -188,8 +196,12 @@ func (gateway *LinuxReadGateway) mirrorSearchScope(ctx context.Context, tx *sql.
 		}
 		names := selectedMirrorMailboxNames(catalog)
 		if len(names) == 0 {
-			if len(catalog) > 0 && profile.Enabled {
-				hint.excluded++
+			if catalog != nil && profile.Enabled {
+				if slices.ContainsFunc(catalog, func(entry mirrorCatalogEntry) bool { return entry.Selectable }) {
+					hint.excluded++
+				} else {
+					hint.absent++
+				}
 			}
 			if selector != "" && len(catalog) == 1 && catalog[0].Selectable && !catalog[0].Selected {
 				complete = false
@@ -377,7 +389,11 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 			return page, operationError("search_count_limit_exceeded", "exact candidate count exceeds --max-messages")
 		}
 	}
-	columns := mirrorReadRowColumns + ", " + gateway.store.attachmentCountSQL() + ", m.rowid AS membership_row, " + plan.headerSQL
+	attachmentCount := gateway.store.attachmentCountSQL()
+	if sourceScan {
+		attachmentCount = mirrorJoinedAttachmentCount
+	}
+	columns := mirrorReadRowColumns + ", " + attachmentCount + ", m.rowid AS membership_row, " + plan.headerSQL
 	from, where := plan.from, plan.where
 	args := slices.Clone(plan.args)
 	fts := ""
@@ -387,9 +403,7 @@ CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END AS qualified_id, CO
 		if len(terms) == 0 {
 			columns += `, ''`
 		}
-		from += ` CROSS JOIN mirror_identity i
-LEFT JOIN mirror_sources s ON s.account_id = m.account_id AND s.sha256 = m.source_hash
-LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256`
+		from += mirrorSearchSourceJoins
 		if fts = mirrorSearchFTSExpression(terms); fts != "" {
 			where += ` AND (NOT ` + mirrorSearchQualified + ` OR d.id IN (SELECT rowid FROM mirror_search_fts WHERE mirror_search_fts MATCH ?))`
 			args = append(args, fts)
@@ -445,6 +459,9 @@ LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_
 			page.Coverage.SourcesComplete = false
 		} else if sourceScan {
 			source.account = member.Key.AccountID
+			if documentID > 0 && len(terms) > 0 && !validSearchBodyStart(indexed.text, indexed.bodyStart) {
+				documentID = 0
+			}
 			remaining := query.MaxBytes - page.Coverage.ScannedBytes
 			if needed := min(source.octets, maximumRFCSourceBytes); documentID == 0 && health == "verified" && needed > remaining {
 				if processed == 0 {
@@ -550,9 +567,9 @@ func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, que
 				// separated characters into a new combining sequence.
 				normalized := newSearchTextRepresentations(norm.NFC.String(body))
 				if strings.Contains(normalized.folded, firstTerm) {
-					scan.snippet = snippetForSearchText(&normalized, firstTerm)
+					scan.snippet = snippetForFoldedSearchText(&normalized, firstTerm)
 				} else {
-					scan.snippet = snippetForSearchText(&representations, firstTerm)
+					scan.snippet = snippetForFoldedSearchText(&representations, firstTerm)
 				}
 			} else {
 				representations.bodyStart = document.bodyStart

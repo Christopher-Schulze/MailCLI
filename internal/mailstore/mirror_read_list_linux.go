@@ -128,7 +128,7 @@ AND b.catalog_state = 'listed' AND b.selectable = 1 GROUP BY b.id`, account, str
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
-	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(rows.Close())) }()
 	counts := make(map[string]mirrorMailboxTotals, len(names))
 	for rows.Next() {
 		var name string
@@ -152,9 +152,9 @@ func selectedMirrorMailboxNames(catalog []mirrorCatalogEntry) []string {
 }
 
 type mirrorFirstRead struct {
-	eligible, excluded int
-	lastAccount        string
-	hasInventory       bool
+	eligible, excluded, absent int
+	lastAccount                string
+	hasInventory               bool
 }
 
 func (hint *mirrorFirstRead) observe(profile accounts.Account) {
@@ -174,8 +174,10 @@ func (hint mirrorFirstRead) guidance(configured int) (string, string) {
 		return "account_setup_required", "mailcli accounts setup"
 	case hint.eligible == 0:
 		return "no_enabled_receiving_account", "mailcli accounts list --json"
-	case hint.excluded == hint.eligible:
+	case hint.excluded > 0 && hint.excluded+hint.absent == hint.eligible:
 		return "mailbox_excluded", ""
+	case hint.absent == hint.eligible:
+		return "", ""
 	case hint.eligible == 1:
 		ref, err := mailref.EncodeAccount(hint.lastAccount)
 		if err == nil {
@@ -235,6 +237,9 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 		unknownCatalog = unknownCatalog || catalog == nil
 		entry, err := recentMirrorMailbox(profile, catalog, selector)
 		if errors.Is(err, ErrLinuxMirrorNotFound) {
+			if catalog != nil && profile.Enabled && profile.IMAP != nil {
+				hint.absent++
+			}
 			continue
 		}
 		if err != nil {
@@ -403,7 +408,7 @@ func readMirrorRow(rows interface{ Scan(...any) error }, extra ...any) (LinuxMir
 }
 
 func (gateway *LinuxReadGateway) readListPage(rows *sql.Rows, boxes map[int64]LinuxMirrorMailbox, limit int, scope string) (page mail.MessagePage, resultErr error) {
-	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(rows.Close())) }()
 	page.Messages = make([]mail.MessageSummary, 0, limit)
 	var last LinuxMirrorMembership
 	for rows.Next() {

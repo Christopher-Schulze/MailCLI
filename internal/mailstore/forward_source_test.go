@@ -67,6 +67,16 @@ func (r *forwardReadCounter) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func TestForwardEmptySelectionAndCallbackError(t *testing.T) {
+	if err := stageForwardMIMEParts(t.Context(), nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("staging interrupted")
+	err := stageForwardMIMEParts(t.Context(), strings.NewReader(buildMultipartForwardFixtureMIME()), []mail.Attachment{{ID: "2"}}, func(int, func(string, int64) error) error { return sentinel })
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("lost callback error: %v", err)
+	}
+}
 func TestForwardExtractionReadsEachMIMEPartOnce(t *testing.T) {
 	for _, count := range []int{1, 4, 16} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {

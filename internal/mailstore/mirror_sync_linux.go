@@ -423,6 +423,16 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 	return processed, gap, nil
 }
 
+// Compare in whole blocks without multiplying the filesystem counters.
+func mirrorSpaceAvailable(fs unix.Statfs_t, reserve, amount uint64) bool {
+	if fs.Bsize <= 0 || amount > ^uint64(0)-reserve {
+		return false
+	}
+	needed := reserve + amount
+	block := uint64(fs.Bsize)
+	return fs.Bavail > needed/block || (fs.Bavail == needed/block && needed%block == 0)
+}
+
 func (store *LinuxMirror) materializeMirrorSource(ctx context.Context, profile accounts.Account, remote *imapclient.MirrorMailbox,
 	mailbox LinuxMirrorMailbox, job mirrorSourceJob) error {
 	key := LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: job.uid}
@@ -440,9 +450,7 @@ func (store *LinuxMirror) materializeMirrorSource(ctx context.Context, profile a
 	if fs.Bsize <= 0 {
 		return ErrLinuxMirrorFilesystem
 	}
-	needed := reserve + uint64(job.octets)
-	blockSize := uint64(fs.Bsize)
-	if fs.Bavail < needed/blockSize || (fs.Bavail == needed/blockSize && needed%blockSize != 0) {
+	if !mirrorSpaceAvailable(fs, reserve, uint64(job.octets)) {
 		if err := store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawDeferred); err != nil {
 			return err
 		}

@@ -67,11 +67,20 @@ func (s *stubForwardSource) SaveAttachmentTo(ctx context.Context, attachmentID s
 	return os.WriteFile(outputPath, data, 0o600)
 }
 
+type streamingForwardTestSource struct {
+	*stubForwardSource
+	visit func(ForwardAttachmentStage) (bool, error)
+}
+
+func (s *streamingForwardTestSource) StageMIMEAttachments(_ context.Context, stage ForwardAttachmentStage) (bool, error) {
+	return s.visit(stage)
+}
+
 type forwardTestGateway struct {
 	gatewayStub
 	accounts       []Account
 	thread         ThreadSource
-	source         *stubForwardSource
+	source         ForwardSource
 	rawSource      []byte
 	rawSourceErr   error
 	writeRawFn     func(ctx context.Context, ref string, w io.Writer) error
@@ -707,6 +716,43 @@ func TestCreateForwardDraftFailureCasesCleanUpAndNeverPublish(t *testing.T) {
 		}
 	})
 
+	for _, tc := range []struct {
+		name     string
+		indexes  []int
+		streamed bool
+		want     string
+	}{
+		{"missing", []int{1}, true, "incomplete"}, {"duplicate", []int{0, 0}, true, "duplicate"}, {"negative", []int{-1}, true, "invalid"},
+		{"too large", []int{2}, true, "invalid"}, {"partial fallback", []int{1}, false, "incomplete"}, {"reverse order", []int{1, 0}, true, ""}, {"clean fallback", nil, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := canonicalTempDir(t)
+			root := filepath.Join(base, "drafts")
+			parts := []Attachment{{ID: "1", Name: "first.txt", Size: 1, SizeKnown: true, Downloaded: true}, {ID: "2", Name: "second.txt", Size: 1, SizeKnown: true, Downloaded: true}}
+			source := &streamingForwardTestSource{stubForwardSource: &stubForwardSource{thread: thread, message: Message{Summary: MessageSummary{Ref: sourceRef}, Attachments: parts}, bodyComplete: true, attachmentsComplete: true, payloads: map[string][]byte{"1": {'a'}, "2": {'b'}}}}
+			source.visit = func(stage ForwardAttachmentStage) (bool, error) {
+				for _, index := range tc.indexes {
+					// A faulty backend may suppress a callback error.
+					if err := stage(index, func(path string, _ int64) error { return source.SaveAttachmentTo(ctx, parts[index].ID, path) }); err != nil {
+						break
+					}
+				}
+				return tc.streamed, nil
+			}
+			svc := NewServiceWithDraftRoot(&forwardTestGateway{accounts: []Account{{Ref: accountRef, EmailAddresses: []string{"sender@example.com"}}}, source: source}, root)
+			draft, err := svc.CreateForwardDraft(ctx, CreateForwardDraftRequest{SourceRef: sourceRef, IncludeAttachments: true, NoSignature: true, Input: DraftInput{To: []Recipient{{Address: "bob@example.com"}}, Body: "Hi"}})
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got %v, want %s", err, tc.want)
+				}
+				assertNoDraftOrStaging(t, base, root)
+				return
+			}
+			if err != nil || len(draft.Attachments) != 2 || draft.Attachments[0].EffectiveFilename() != "first.txt" || draft.Attachments[1].EffectiveFilename() != "second.txt" {
+				t.Fatalf("staging: %+v %v", draft.Attachments, err)
+			}
+		})
+	}
 	t.Run("per-part failure cleans staging and publishes nothing", func(t *testing.T) {
 		base := canonicalTempDir(t)
 		draftRoot := filepath.Join(base, "drafts")

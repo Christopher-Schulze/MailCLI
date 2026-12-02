@@ -141,6 +141,43 @@ func TestLinuxDiscoveryAndSetupConsent(t *testing.T) {
 	}
 }
 
+func TestLinuxDiscoveryCompleteOwnerOAuthReplacesIncompletePassword(t *testing.T) {
+	for _, domain := range []string{"mixed.example", "split.example"} {
+		t.Run(domain, func(t *testing.T) {
+			discovery := newLinuxProviderDiscovery()
+			discovery.resolver = linuxDiscoveryDNSFixture(t)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				imap := "<incomingServer type=\"imap\"><hostname>imap.gmail.com</hostname><port>993</port><socketType>SSL</socketType><authentication>OAuth2</authentication><username>%EMAILADDRESS%</username></incomingServer>"
+				smtp := "<outgoingServer type=\"smtp\"><hostname>smtp.gmail.com</hostname><port>587</port><socketType>STARTTLS</socketType><authentication>OAuth2</authentication><username>%EMAILADDRESS%</username></outgoingServer>"
+				if domain == "split.example" && strings.HasPrefix(r.Host, "autoconfig.") {
+					imap = strings.ReplaceAll(imap, "OAuth2", "password-cleartext")
+					smtp = ""
+				}
+				if _, err := fmt.Fprintf(w, "<clientConfig version=\"1.1\"><emailProvider><domain>%s</domain>%s%s</emailProvider></clientConfig>", domain, imap, smtp); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			transport := server.Client().Transport.(*http.Transport).Clone()
+			transport.Proxy = nil
+			transport.TLSClientConfig.ServerName = "example.com"
+			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+			}
+			defer transport.CloseIdleConnections()
+			discovery.client.Transport = transport
+			address, err := parseLinuxDiscoveryAddress("reader@" + domain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := discovery.local(t.Context(), address)
+			if got.IMAP == nil || got.SMTP == nil || got.IMAP.Host != "imap.gmail.com" || got.SMTP.Host != "smtp.gmail.com" || got.AuthMethod != accounts.AuthOAuth || got.Source != "domain_https" || got.OAuthProvider != "google" {
+				t.Fatalf("discovery: %+v", got)
+			}
+		})
+	}
+}
+
 func linuxDiscoveryDNSFixture(t *testing.T) *net.Resolver {
 	t.Helper()
 	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")

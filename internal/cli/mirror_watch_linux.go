@@ -212,7 +212,7 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 			if ctx.Err() != nil {
 				return nil
 			}
-			if supported && err == nil && changed {
+			if changed {
 				waitLinuxWatch(ctx, linuxWatchMinBackoff)
 				continue
 			}
@@ -222,6 +222,8 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 				watchStatus(result, logger, "backoff", watchFailureCode(err))
 			case !supported:
 				watchWaiting(result, logger, "poll", "idle_unavailable")
+			case time.Since(started) < linuxWatchInterval:
+				watchWaiting(result, logger, "poll", "idle_ended")
 			}
 			waitLinuxWatch(ctx, linuxWatchInterval-time.Since(started))
 			continue

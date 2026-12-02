@@ -219,7 +219,7 @@ func OpenLinuxMirrorForCommand(ctx context.Context, paths statepaths.Paths, writ
 		return nil, nil
 	}
 	if !write && err != nil {
-		return nil, &mirrorDiagnosticFailure{"open local mirror", classifyMirrorError(err)}
+		return nil, mirrorDiagnosticError(ctx, "open local mirror", err)
 	}
 	return store, err
 }

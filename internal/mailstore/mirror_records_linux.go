@@ -307,6 +307,10 @@ func (store *LinuxMirror) Membership(ctx context.Context, key LinuxMirrorMessage
 	return store.readMembership(ctx, store.database, key)
 }
 
+const mirrorAttachmentCountVerified = `m.raw_state = 'complete' AND m.parse_state = 'complete' AND s.health = 'verified'
+AND d.state = 'complete' AND d.file_stamp = s.file_stamp
+AND d.generation = i.index_generation AND m.index_generation = i.index_generation`
+
 // attachmentCountSQL is evaluated against the current membership in the same
 // read snapshot. Older read-only schemas have no derived document table.
 func (store *LinuxMirror) attachmentCountSQL() string {
@@ -317,9 +321,7 @@ func (store *LinuxMirror) attachmentCountSQL() string {
 JOIN mirror_sources s ON s.account_id = d.account_id AND s.sha256 = d.source_hash
 CROSS JOIN mirror_identity i
 WHERE d.account_id = m.account_id AND d.source_hash = m.source_hash
-AND m.raw_state = 'complete' AND m.parse_state = 'complete' AND s.health = 'verified'
-AND d.state = 'complete' AND d.file_stamp = s.file_stamp
-AND d.generation = i.index_generation AND m.index_generation = i.index_generation)`
+AND ` + mirrorAttachmentCountVerified + `)`
 }
 
 func (store *LinuxMirror) readMembership(ctx context.Context, database mirrorQueryer, key LinuxMirrorMessageKey) (LinuxMirrorMembership, error) {

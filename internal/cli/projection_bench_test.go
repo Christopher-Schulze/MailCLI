@@ -28,8 +28,10 @@ func BenchmarkProjectedRawOutput(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				var output bytes.Buffer
-				code := writeProjectedSuccess(&output, "messages.raw", data, options)
-				if code != fixture.want || FinalizeJSON(io.Discard, []string{"messages", "raw", "--json"}, output.Bytes(), code, nil) != fixture.want {
+				tracker := &errorTrackingWriter{writer: &output}
+				counter := &countingWriter{writer: tracker}
+				code := writeProjectedSuccess(counter, "messages.raw", data, options)
+				if tracker.err != nil || counter.written != int64(output.Len()) || code != fixture.want || FinalizeJSON(io.Discard, []string{"messages", "raw", "--json"}, output.Bytes(), code, nil) != fixture.want {
 					b.Fatal("unexpected output status", code)
 				}
 			}

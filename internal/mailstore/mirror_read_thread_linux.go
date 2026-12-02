@@ -44,7 +44,7 @@ func (gateway *LinuxReadGateway) MessageThread(ctx context.Context, request mail
 	}
 	defer func() {
 		if err := transaction.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-			resultErr = errors.Join(resultErr, err)
+			resultErr = errors.Join(resultErr, classifyMirrorError(err))
 		}
 	}()
 	expectedMessageID := target.member.Header.MessageID
@@ -209,7 +209,7 @@ const mirrorThreadChildrenSeek = `SELECT ` + mirrorThreadIdentityFunction + `(m.
 	mirrorThreadMembershipFilter + " AND " + mirrorThreadParentFunction + "(m.headers) = ?"
 
 func scanMirrorThreadGroups(rows *sql.Rows, account string, groups map[string]*mirrorThreadGroup) (resultErr error) {
-	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(rows.Close())) }()
 	for rows.Next() {
 		node := mirrorThreadNode{key: LinuxMirrorMessageKey{AccountID: account}}
 		var object, source string
@@ -238,7 +238,7 @@ func readMirrorThreadChildren(ctx context.Context, statement *sql.Stmt, account,
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
-	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(rows.Close())) }()
 	var children []string
 	for rows.Next() {
 		var id string
@@ -268,12 +268,12 @@ func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed stri
 		if err != nil {
 			return nil, nil, classifyMirrorError(err)
 		}
-		defer func() { resultErr = errors.Join(resultErr, identities.Close()) }()
+		defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(identities.Close())) }()
 		descendants, err = transaction.PrepareContext(ctx, mirrorThreadChildrenSeek)
 		if err != nil {
 			return nil, nil, classifyMirrorError(err)
 		}
-		defer func() { resultErr = errors.Join(resultErr, descendants.Close()) }()
+		defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(descendants.Close())) }()
 	} else {
 		rows, err := transaction.QueryContext(ctx, mirrorThreadGroupRows, expected.AccountID)
 		if err != nil {
@@ -415,7 +415,7 @@ ORDER BY j.key`, string(selected), members[0].key.AccountID)
 	if err != nil {
 		return thread, classifyMirrorError(err)
 	}
-	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(rows.Close())) }()
 	var first, last LinuxMirrorMembership
 	for rows.Next() {
 		var box LinuxMirrorMailbox

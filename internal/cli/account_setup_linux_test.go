@@ -832,6 +832,12 @@ func runLinuxFixtureProcess(t testing.TB, process, root, caPath string, input []
 func captureLinuxFixtureProcess(t testing.TB, process, root, caPath string, input []byte, secrets []string, exit int,
 	timeout time.Duration, fault []string, args ...string) (envelope, []byte) {
 	t.Helper()
+	response, out, _ := measureLinuxFixtureProcess(t, process, root, caPath, input, secrets, exit, timeout, fault, args...)
+	return response, out
+}
+
+func measureLinuxFixtureProcess(t testing.TB, process, root, caPath string, input []byte, secrets []string, exit int, timeout time.Duration, fault []string, args ...string) (envelope, []byte, *os.ProcessState) {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -879,7 +885,7 @@ func captureLinuxFixtureProcess(t testing.TB, process, root, caPath string, inpu
 		if err == nil || ctx.Err() != nil || len(out) != 0 {
 			t.Fatalf("injected process loss did not terminate the CLI before output: %v", err)
 		}
-		return envelope{}, nil
+		return envelope{}, nil, child.ProcessState
 	}
 	if child.ProcessState == nil || child.ProcessState.ExitCode() != exit {
 		t.Fatalf("CLI exit differs: %v; stdout=%s; stderr=%s", err, out, &diagnostics)
@@ -888,7 +894,7 @@ func captureLinuxFixtureProcess(t testing.TB, process, root, caPath string, inpu
 	if err := json.Unmarshal(out, &decoded); err != nil {
 		t.Fatalf("CLI did not emit one JSON envelope: %v", err)
 	}
-	return decoded, out
+	return decoded, out, child.ProcessState
 }
 
 func TestLinuxAccountCLIProcess(t *testing.T) {

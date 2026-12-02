@@ -28,6 +28,12 @@ TEST_ROOT="$(mktemp -d "${TMPDIR:?fixture root is required}/platform.XXXXXXXX")"
 HOST_GO_ENV="$(go env GOENV)"
 TEST_RUNTIME="env XDG_CONFIG_HOME=${TEST_ROOT}/config XDG_DATA_HOME=${TEST_ROOT}/data XDG_STATE_HOME=${TEST_ROOT}/state"
 
+coverage_run() {
+  local revision compiler
+  revision="$(git rev-parse HEAD)" && compiler="$(go version)" || return
+  printf '%s %s %s %s %s\n' "$revision" "$GOARCH" "$compiler" "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-1}"
+}
+
 run_go_tests() {
   # A test executable and any nested build use the host's Go settings.
   GOENV="${HOST_GO_ENV}" go test -exec "${TEST_RUNTIME}" "$@"
@@ -76,6 +82,10 @@ case "${1:-}" in
   --full)
     export CGO_ENABLED=1
     if [[ -n "${MAILCLI_NATIVE_COVERAGE:-}" ]]; then
+      profiles_root="${MAILCLI_NATIVE_COVERAGE}/keyring"
+      current_run="$(coverage_run)"
+      [[ -d "$profiles_root" && -f "$profiles_root/run" && "$(<"$profiles_root/run")" == "$current_run" ]] || { printf 'Missing matching keyring run\n' >&2; exit 1; }
+      mkdir -m 700 "${MAILCLI_NATIVE_COVERAGE}/merge-started"
       local_profile="${MAILCLI_NATIVE_COVERAGE}/core.cover"
       log="${TEST_ROOT}/coverage.log"
       if ! run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 -coverpkg=./... -coverprofile="${local_profile}" -v ./... >"${log}" 2>&1; then
@@ -83,11 +93,18 @@ case "${1:-}" in
         exit 1
       fi
       awk '/^ok[[:space:]]|^\?[[:space:]]|--- SKIP:/{print}' "${log}"
-      profiles=("${MAILCLI_NATIVE_COVERAGE}"/keyring-*.cover)
-      [[ -s "${profiles[0]}" ]] || { printf 'Missing native keyring coverage\n' >&2; exit 1; }
-      awk 'FNR==1 {if ($0 != "mode: set") exit 2; next}
-        {key=$1; size[key]=$2; if ($3) {hit[key]=1; if (FILENAME==ARGV[1]) core[key]=1}}
-        END {for (key in size) {
+      shopt -s nullglob
+      expected=("$profiles_root"/keyring-*.expected)
+      profiles=("$profiles_root"/keyring-*.cover)
+      (( ${#expected[@]} > 0 && ${#expected[@]} == ${#profiles[@]} )) || { printf 'Incomplete native keyring profiles\n' >&2; exit 1; }
+      for marker in "${expected[@]}"; do
+        [[ -d "$marker" && -s "${marker%.expected}.cover" ]] || { printf 'Missing native keyring profile\n' >&2; exit 1; }
+      done
+      awk 'FNR==1 {if ($0 != "mode: set") {bad=1; exit 2}; next}
+        NF != 3 || $1 !~ /:[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[01]$/ {bad=1; exit 2}
+        {key=$1; if ((key in size && size[key]!=$2) || (FILENAME!=ARGV[1] && !(key in size))) {bad=1; exit 2}
+         size[key]=$2; blocks[FILENAME]++; if ($3) {hit[key]=1; if (FILENAME==ARGV[1]) core[key]=1}}
+        END {if (bad) exit 2; for (i=1;i<ARGC;i++) if (!blocks[ARGV[i]]) exit 2; for (key in size) {
           total+=size[key]; base+=size[key]*core[key]; merged+=size[key]*hit[key]
           if (key ~ /\/secret_service_linux\.go:/) {adapter+=size[key]; ab+=size[key]*core[key]; am+=size[key]*hit[key]}
         }
@@ -122,7 +139,9 @@ run_secret_service_fixture() {
     mkdir -m 700 "${FIXTURE_ROOT}/runtime" "${FIXTURE_ROOT}/keyrings" "${FIXTURE_ROOT}/profiles" || return
   local PROFILE_DIR=''
   if [[ -n "${MAILCLI_NATIVE_COVERAGE:-}" && "$1" == adapter ]]; then
-    PROFILE_DIR="${MAILCLI_NATIVE_COVERAGE}"
+    PROFILE_DIR="${MAILCLI_NATIVE_COVERAGE}/keyring"
+    mkdir -m 700 "${PROFILE_DIR}" || return
+    coverage_run >"${PROFILE_DIR}/run" || return
     CGO_ENABLED=1 go test -mod=readonly -tags sqlite_fts5 -coverpkg=./... -c -o "${TEST_BINARY}" "$2" || return
   else
     go test -mod=readonly -c -o "${TEST_BINARY}" "$2" || return

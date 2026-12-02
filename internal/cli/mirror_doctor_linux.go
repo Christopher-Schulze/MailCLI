@@ -138,6 +138,10 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 			continue
 		}
 		if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
+			if mail.ContextErrorCode(err) != "" {
+				checks = append(checks, linuxDoctorMirrorFailure(err, prefix+"restore", "restore marker", ""))
+				continue
+			}
 			detail := statepaths.ErrRestoreAccount.Error()
 			if errors.Is(err, statepaths.ErrRestoreMarker) {
 				detail = statepaths.ErrRestoreMarker.Error()
@@ -168,7 +172,10 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 		}
 		err = errors.Join(err, store.Close())
 	}
-	if errors.Is(err, statepaths.ErrRestoreMarker) {
+	if err == nil {
+		return checks, paths, profiles
+	}
+	if errors.Is(err, statepaths.ErrRestoreMarker) && mail.ContextErrorCode(err) == "" && !doctorConfirmedIntegrity(err) {
 		check := mail.Check{Name: "restore", Status: "fail", Code: "restore_quarantine", Detail: statepaths.ErrRestoreMarker.Error()}
 		if epoch != "" {
 			checks[restoreCheckIndex] = check
@@ -177,21 +184,29 @@ func linuxDoctorLocal(ctx context.Context, accountID string) ([]mail.Check, stat
 		}
 		return checks, paths, nil
 	}
-	if err != nil {
-		checks = append(checks, linuxDoctorMirrorFailure(err, "mirror", "local mirror", "Retry the local mirror check."))
-	}
+	checks = append(checks, linuxDoctorMirrorFailure(err, "mirror", "local mirror", "Retry the local mirror check."))
 	return checks, paths, profiles
+}
+
+func doctorConfirmedIntegrity(err error) bool {
+	var integrity interface{ ConfirmedIntegrityFailure() bool }
+	return errors.As(err, &integrity) && integrity.ConfirmedIntegrityFailure()
 }
 
 func linuxDoctorMirrorFailure(err error, name, phase, fallback string) mail.Check {
 	check := mail.Check{Name: name, Status: "fail", Code: "linux_mail_store_unavailable", Detail: phase + ": " + fallback}
-	if code := mail.ContextErrorCode(err); code != "" {
-		check.Code = code
-		check.Detail = phase + ": the check was interrupted. Retry doctor to complete it."
+	var detail interface {
+		error
+		DiagnosticDetail() string
 	}
-	var detail interface{ DiagnosticDetail() string }
 	if errors.As(err, &detail) {
 		check.Detail = detail.DiagnosticDetail()
+	}
+	if code := mail.ContextErrorCode(err); code != "" && !doctorConfirmedIntegrity(err) {
+		check.Code = code
+		if detail == nil || mail.ContextErrorCode(detail) == "" {
+			check.Detail = phase + ": the check was interrupted. Retry doctor to complete it."
+		}
 	}
 	return check
 }
@@ -386,6 +401,9 @@ func linuxSecretServiceCollectionCheck(err error) mail.Check {
 func linuxLiveCheck(name string, err error) mail.Check {
 	if err == nil {
 		return mail.Check{Name: name, Status: "pass", Detail: "Endpoint authenticated over verified TLS."}
+	}
+	if mail.ContextErrorCode(err) != "" || doctorConfirmedIntegrity(err) {
+		return linuxDoctorMirrorFailure(err, name, "live probe", "")
 	}
 	code := watchFailureCode(err)
 	detail := "Check the configured endpoint and retry its live probe."

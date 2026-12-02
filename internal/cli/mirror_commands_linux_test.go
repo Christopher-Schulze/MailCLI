@@ -44,6 +44,9 @@ const mirrorFixturePassword = "isolated mailbox transport fixture"
 func BenchmarkLinuxMirrorSync(b *testing.B) {
 	for _, name := range []string{"first", "unchanged"} {
 		b.Run(name, func(b *testing.B) {
+			var totalCPU time.Duration
+			var peakRSS int64
+			var totalReads int
 			for range b.N {
 				b.StopTimer()
 				root := b.TempDir()
@@ -65,33 +68,58 @@ func BenchmarkLinuxMirrorSync(b *testing.B) {
 				if setup.Data.AccountChange == nil || setup.Data.AccountChange.InitialSync != "previewed" {
 					b.Fatal("missing initial header preview")
 				}
-				syncAccount := func() envelope {
-					return runLinuxFixtureProcess(b, "TestMirrorCLIProcess", root, ca, nil, []string{priv}, 0, time.Minute, nil, "sync", "--account", setup.Data.AccountChange.Ref, "--unlock-fd", "3", "--json")
+				syncAccount := func() (envelope, *os.ProcessState) {
+					report, _, state := measureLinuxFixtureProcess(b, "TestMirrorCLIProcess", root, ca, nil, []string{priv}, 0, time.Minute, nil, "sync", "--account", setup.Data.AccountChange.Ref, "--unlock-fd", "3", "--json")
+					return report, state
 				}
 				if name == "unchanged" {
-					verifyLinuxFixtureSync(b, syncAccount(), 34)
+					report, _ := syncAccount()
+					verifyLinuxFixtureSync(b, report, 34)
 				}
 				before := fixture.rawReadCount()
-				var start, end syscall.Rusage
-				if err := syscall.Getrusage(syscall.RUSAGE_CHILDREN, &start); err != nil {
-					b.Fatal(err)
-				}
 				b.StartTimer()
-				result := syncAccount()
+				result, state := syncAccount()
 				b.StopTimer()
-				if err := syscall.Getrusage(syscall.RUSAGE_CHILDREN, &end); err != nil {
-					b.Fatal(err)
-				}
+				totalCPU += state.UserTime() + state.SystemTime()
+				usage := state.SysUsage().(*syscall.Rusage)
+				peakRSS = max(peakRSS, usage.Maxrss)
 				verifyLinuxFixtureSync(b, result, 34)
 				reads := fixture.rawReadCount() - before
 				if name == "unchanged" && reads != 0 || name == "first" && reads != 34 {
 					b.Fatalf("unexpected original fetches: %d", reads)
 				}
-				b.ReportMetric(float64(reads), "original_fetches/op")
-				b.ReportMetric(float64(end.Utime.Nano()+end.Stime.Nano()-start.Utime.Nano()-start.Stime.Nano()), "child_cpu_ns/op")
-				b.ReportMetric(float64(end.Maxrss)*1024, "children_peak_B")
+				totalReads += reads
 			}
+			b.ReportMetric(float64(totalReads)/float64(b.N), "original_fetches/op")
+			b.ReportMetric(float64(totalCPU.Nanoseconds())/float64(b.N), "child_cpu_ns/op")
+			b.ReportMetric(float64(peakRSS)*1024, "child_peak_B")
 		})
+	}
+}
+
+func TestLinuxMirrorIdleWithoutArmedCallback(t *testing.T) {
+	root := t.TempDir()
+	fixture, port, ca := newLinuxMirrorFixture(t, root, true)
+	idle := &mirrorFixtureWatch{earlyIdle: "after continuation", idleReady: make(chan struct{}, 1)}
+	fixture.mu.Lock()
+	fixture.watching = idle
+	fixture.mu.Unlock()
+	roots := x509.NewCertPool()
+	pem, err := os.ReadFile(ca)
+	if err != nil || !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("fixture certificate", err)
+	}
+	client := imapclient.New()
+	client.TLSConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	defer func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	config := transport.ImapConfig{Host: "127.0.0.1", Port: port, Username: "reader", Password: mirrorFixturePassword, ProfileID: "fixture", ProfileRevision: 1}
+	supported, changed, err := client.WaitForMirrorIdle(t.Context(), config, "INBOX", time.Second, nil)
+	if !supported || changed || err != nil {
+		t.Fatalf("IDLE: %v %v %v", supported, changed, err)
 	}
 }
 
@@ -926,6 +954,8 @@ type mirrorFixtureSending struct {
 }
 
 type mirrorFixtureWatch struct {
+	earlyIdle  string
+	dropDone   bool
 	idleReady  chan struct{}
 	idleChange chan struct{}
 	idleBox    string
@@ -1271,11 +1301,17 @@ func (fixture *linuxMirrorFixture) serveMirrorIdle(reader *bufio.Reader, writer 
 	if selected != box {
 		return fmt.Errorf("fixture selected %q for IDLE instead of %q", selected, box)
 	}
+	if watch.earlyIdle == "before continuation" {
+		return nil
+	}
 	if _, err := fmt.Fprint(writer, "+ fixture idle\r\n"); err != nil {
 		return err
 	}
 	if err := writer.Flush(); err != nil {
 		return err
+	}
+	if watch.earlyIdle == "after continuation" {
+		return nil
 	}
 	results := make(chan error, 1)
 	go func() {
@@ -1300,7 +1336,11 @@ func (fixture *linuxMirrorFixture) serveMirrorIdle(reader *bufio.Reader, writer 
 		if err := writer.Flush(); err != nil {
 			return err
 		}
-		return <-results
+		err := <-results
+		if err == nil && watch.dropDone {
+			return io.EOF
+		}
+		return err
 	}
 }
 

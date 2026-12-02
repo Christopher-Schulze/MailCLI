@@ -27,6 +27,11 @@ finish_fixture() {
     kill -KILL -- "-${FIXTURE_PID}" 2>/dev/null || true
     wait "${FIXTURE_PID}" 2>/dev/null || true
   fi
+  if [[ "${STATUS}" == 124 || "${STATUS}" == 137 || "${STATUS}" == 143 ]]; then
+    for log in "${FIXTURE_ROOT}"/platform.*/coverage.log; do
+      if [[ -f "$log" ]]; then tail -n 40 -- "$log" >&2; fi
+    done
+  fi
   if [[ -n "${FIXTURE_ROOT}" ]] && ! rm -rf --one-file-system -- "${FIXTURE_ROOT}"; then
     printf 'Could not remove Linux fixture root %s\n' "${FIXTURE_ROOT}" >&2
     [[ "${STATUS}" != 0 ]] || STATUS=1

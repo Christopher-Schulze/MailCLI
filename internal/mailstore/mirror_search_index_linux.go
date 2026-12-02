@@ -76,11 +76,11 @@ type mirrorSearchSource struct {
 }
 
 type mirrorSearchDocument struct {
-	text        string
-	bodyStart   int
-	attachments int
-	state       string
-	stamp       string
+	text, folded string
+	bodyStart    int
+	attachments  int
+	state        string
+	stamp        string
 }
 
 func readMirrorSearchDocument(ctx context.Context, store *LinuxMirror, source mirrorSearchSource, maximum int64) (mirrorSearchDocument, int64, error) {
@@ -140,6 +140,10 @@ UPDATE mirror_identity SET index_generation = index_generation + 1, search_revis
 }
 
 func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile accounts.Account, mailboxID int64) (int, bool, error) {
+	return store.indexMirrorSearchBatchWithSpace(ctx, profile, mailboxID, unix.Fstatfs)
+}
+
+func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, profile accounts.Account, mailboxID int64, statfs func(int, *unix.Statfs_t) error) (int, bool, error) {
 	jobs, err := store.pendingMirrorSearchDocuments(ctx, profile.ID, mailboxID)
 	if err != nil {
 		return 0, false, err
@@ -152,45 +156,55 @@ func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile ac
 	}
 	group := make([]preparedDocument, 0, mirrorIndexGroupCount)
 	var retained int
-	var need uint64
 	reserve := uint64(linuxSyncFreeSpaceReserve)
 	if profile.MailboxPolicy.FreeSpaceReserveBytes != nil {
 		reserve = *profile.MailboxPolicy.FreeSpaceReserveBytes
 	}
 	flush := func() error {
-		if len(group) == 0 {
-			return nil
-		}
-		var committed int
-		var stale bool
-		err := store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			// A busy writer may restart this entire transaction.
-			committed, stale = 0, false
-			var filesystem unix.Statfs_t
-			if err := unix.Fstatfs(int(store.root.Fd()), &filesystem); err != nil {
+		buffer := group
+		for len(group) > 0 {
+			var committed, taken int
+			var stale bool
+			err := store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				// A busy writer may restart this entire transaction.
+				committed, taken, stale = 0, 0, false
+				var filesystem unix.Statfs_t
+				if err := statfs(int(store.root.Fd()), &filesystem); err != nil {
+					return err
+				}
+				if filesystem.Bsize <= 0 {
+					return ErrLinuxMirrorFilesystem
+				}
+				var needed uint64
+				for _, item := range group {
+					needed += uint64(16 * min(item.source.octets, mirrorSearchTextLimit))
+					if !mirrorSpaceAvailable(filesystem, reserve, needed) {
+						if taken == 0 {
+							return ErrLinuxMirrorSpace
+						}
+						break
+					}
+					taken++
+					if err := writeMirrorSearchDocument(ctx, tx, item.source, item.document); errors.Is(err, ErrLinuxMirrorStale) {
+						stale = true
+					} else if err != nil {
+						return err
+					} else if item.document.state == "complete" {
+						committed++
+					}
+				}
+				return nil
+			})
+			if err != nil {
 				return err
 			}
-			if free := filesystem.Bavail * uint64(filesystem.Bsize); free < reserve || free-reserve < need {
-				return ErrLinuxMirrorSpace
-			}
-			for _, item := range group {
-				if err := writeMirrorSearchDocument(ctx, tx, item.source, item.document); errors.Is(err, ErrLinuxMirrorStale) {
-					stale = true
-				} else if err != nil {
-					return err
-				} else if item.document.state == "complete" {
-					committed++
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return err
+			completed += committed
+			pending = pending || stale
+			clear(group[:taken])
+			group = group[taken:]
 		}
-		completed += committed
-		pending = pending || stale
-		clear(group)
-		group, retained, need = group[:0], 0, 0
+		group = buffer[:0]
+		retained = 0
 		return nil
 	}
 	for _, job := range jobs[:min(len(jobs), mirrorSearchBatch)] {
@@ -218,14 +232,17 @@ func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile ac
 			document.state = "partial"
 		}
 		// Decoded text can expand beyond the wire size (for example during charset conversion).
-		if retained > 0 && retained+len(document.text) > mirrorIndexGroupBytes {
+		if document.state == "complete" {
+			document.folded = foldSearchText(document.text)
+		}
+		size := len(document.text) + len(document.folded)
+		if retained > 0 && retained+size > mirrorIndexGroupBytes {
 			if err := flush(); err != nil {
 				return completed, true, err
 			}
 		}
 		group = append(group, preparedDocument{source: job, document: document})
-		retained += len(document.text)
-		need += uint64(16 * min(job.octets, mirrorSearchTextLimit))
+		retained += size
 		if len(group) == mirrorIndexGroupCount || retained >= mirrorIndexGroupBytes {
 			if err := flush(); err != nil {
 				return completed, true, err
@@ -319,8 +336,19 @@ WHERE account_id = ? AND sha256 = ?`, document.stamp, source.account, source.has
 	if err := tx.QueryRowContext(ctx, `INSERT INTO mirror_search_documents
 (account_id, source_hash, file_stamp, generation, original, body_start, attachment_count, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (account_id, source_hash) DO UPDATE SET file_stamp = excluded.file_stamp, generation = excluded.generation,
-original = excluded.original, body_start = excluded.body_start, attachment_count = excluded.attachment_count, state = excluded.state RETURNING id`,
-		source.account, source.hash, document.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state).Scan(&id); err != nil {
+original = excluded.original, body_start = excluded.body_start, attachment_count = excluded.attachment_count, state = excluded.state
+WHERE (file_stamp,generation,original,body_start,attachment_count,state) IS NOT
+(excluded.file_stamp,excluded.generation,excluded.original,excluded.body_start,excluded.attachment_count,excluded.state) RETURNING id`,
+		source.account, source.hash, document.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM mirror_search_documents WHERE account_id=? AND source_hash=?", source.account, source.hash).Scan(&id); err != nil {
+			return err
+		}
+		if document.state == "complete" {
+			if _, err := tx.ExecContext(ctx, "UPDATE mirror_accounts SET search_revision=search_revision+1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM mirror_search_fts_docsize WHERE id=?)", source.account, id); err != nil {
+				return err
+			}
+		}
+	} else if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM mirror_search_fts WHERE rowid = ?`, id); err != nil {
@@ -328,7 +356,7 @@ original = excluded.original, body_start = excluded.body_start, attachment_count
 	}
 	generation := int64(0)
 	if document.state == "complete" {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO mirror_search_fts (rowid, folded) VALUES (?, ?)`, id, foldSearchText(document.text)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO mirror_search_fts (rowid, folded) VALUES (?, ?)`, id, document.folded); err != nil {
 			return err
 		}
 		generation = source.generation

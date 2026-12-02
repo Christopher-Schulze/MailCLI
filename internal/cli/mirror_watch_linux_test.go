@@ -69,6 +69,45 @@ func TestLinuxMirrorWatchOwnsAccountAndRecoversIdleHints(t *testing.T) {
 	run(0, nil, "sync", "--account", account)
 }
 
+func TestLinuxMirrorWatchEarlyIdleCompletionAndFailedTeardown(t *testing.T) {
+	for _, mode := range []string{"before continuation", "after continuation", "dropped DONE"} {
+		t.Run(mode, func(t *testing.T) {
+			root, fixture, run, refs, _ := linuxMutationFixture(t)
+			idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1), earlyIdle: mode, dropDone: mode == "dropped DONE"}
+			fixture.mu.Lock()
+			fixture.watching = idle
+			fixture.mu.Unlock()
+			watch := startLinuxFixtureWatch(t, root, linuxFixtureAccountRef(t, refs[1]))
+			if !idle.dropDone {
+				awaitLinuxWatchFixture(t, watch, watch.stderr.poll)
+				got := stopLinuxFixtureWatch(t, watch).Data.SyncResult
+				if got == nil || len(got.Watch) != 1 || got.Watch[0].WaitMode != "poll" || got.Watch[0].WaitReason != "idle_ended" {
+					t.Fatalf("early completion: %+v", got)
+				}
+				return
+			}
+			awaitLinuxWatchFixture(t, watch, idle.idleReady)
+			fixture.mu.Lock()
+			box := fixture.boxes["INBOX"]
+			box.messages = append(box.messages, mirrorFixtureMail("INBOX", box.next, box.modseq+1))
+			box.next++
+			box.modseq++
+			fixture.mu.Unlock()
+			idle.idleChange <- struct{}{}
+			awaitLinuxWatchFixture(t, watch, idle.idleReady)
+			raw := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
+			var page mail.MessagePage
+			if raw == nil || json.Unmarshal(*raw, &page) != nil || len(page.Messages) != 9 {
+				t.Fatal("teardown failure lost inventory hint")
+			}
+			got := stopLinuxFixtureWatch(t, watch).Data.SyncResult
+			if got == nil || len(got.Watch) != 1 || got.Watch[0].CompletedPasses < 2 {
+				t.Fatalf("missing second inventory: %+v", got)
+			}
+		})
+	}
+}
+
 func TestLinuxMirrorWatchDrainsIndexAndRespectsIdleSelection(t *testing.T) {
 	root, fixture, _, refs, _ := linuxMutationFixture(t)
 	account := linuxFixtureAccountRef(t, refs[1])
@@ -668,9 +707,11 @@ type linuxFixtureWatchProcess struct {
 }
 
 type linuxFixtureWatchDiagnostics struct {
-	buffer bytes.Buffer
-	live   chan struct{}
-	once   sync.Once
+	buffer   bytes.Buffer
+	live     chan struct{}
+	once     sync.Once
+	poll     chan struct{}
+	pollOnce sync.Once
 }
 
 func (diagnostics *linuxFixtureWatchDiagnostics) String() string {
@@ -681,6 +722,9 @@ func (diagnostics *linuxFixtureWatchDiagnostics) Write(payload []byte) (int, err
 	count, err := diagnostics.buffer.Write(payload)
 	if bytes.Contains(diagnostics.buffer.Bytes(), []byte("state=watching")) {
 		diagnostics.once.Do(func() { close(diagnostics.live) })
+	}
+	if bytes.Contains(diagnostics.buffer.Bytes(), []byte("reason=idle_ended")) {
+		diagnostics.pollOnce.Do(func() { close(diagnostics.poll) })
 	}
 	return count, err
 }
@@ -723,7 +767,7 @@ func linuxFixtureWatchInvocation(t *testing.T, root, account string) (string, []
 func startLinuxFixtureWatchProcess(t *testing.T, process *exec.Cmd, cancel context.CancelFunc, stop func() error) *linuxFixtureWatchProcess {
 	t.Helper()
 	watch := &linuxFixtureWatchProcess{process: process, done: make(chan error, 1), stop: stop,
-		stderr: linuxFixtureWatchDiagnostics{live: make(chan struct{})}}
+		stderr: linuxFixtureWatchDiagnostics{live: make(chan struct{}), poll: make(chan struct{})}}
 	process.Stdout, process.Stderr = &watch.output, &watch.stderr
 	if err := process.Start(); err != nil {
 		cancel()

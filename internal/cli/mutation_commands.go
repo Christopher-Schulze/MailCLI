@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
 	"mailcli/internal/transport/imapclient"
 )
 
@@ -230,6 +231,21 @@ func mutationEvidenceSuffix(evidence *mail.ServerMutationEvidence) string {
 	return fmt.Sprintf("\tduplicate_matches=%d", evidence.DuplicateMatches)
 }
 
+func writeLinuxSyncAccount(out io.Writer, account mail.LinuxSyncAccountReport) {
+	if account.IndexedDocuments != nil {
+		writeFormat(out, "%s\tindexed_documents=%d", account.AccountRef, *account.IndexedDocuments)
+	} else {
+		writeFormat(out, "%s\t%d/%d mailboxes observed", account.AccountRef, account.ObservedMailboxes, account.SelectedMailboxes)
+	}
+	if account.Gap != "" {
+		writeFormat(out, "\t%s", account.Gap)
+	}
+	if account.FailureCode != "" {
+		writeFormat(out, "\t%s", account.FailureCode)
+	}
+	writeLine(out)
+}
+
 func runSync(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("sync", stderr)
 	accountRef := flags.String("account", "", "account ref; omit to check all mail")
@@ -278,7 +294,11 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 			return writeSuccess(stdout, "sync", responseData{SyncResult: &result})
 		}
 		for _, account := range result.Watch {
-			writeFormat(stdout, "%s\t%s\tpasses=%d\n", account.AccountID, account.State, account.CompletedPasses)
+			ref, err := mailref.EncodeAccount(account.AccountID)
+			if err != nil {
+				return failCommand("sync", false, err, stdout, stderr)
+			}
+			writeFormat(stdout, "%s\t%s\tpasses=%d\n", ref, account.State, account.CompletedPasses)
 		}
 		return 0
 	}
@@ -345,7 +365,7 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 		if len(result.Linux) != 0 {
 			if !*jsonOutput {
 				for _, account := range result.Linux {
-					writeFormat(stderr, "%s\t%d/%d\t%s\n", account.AccountRef, account.ObservedMailboxes, account.SelectedMailboxes, account.FailureCode)
+					writeLinuxSyncAccount(stderr, account)
 				}
 			}
 			return failCommandWithData("sync", *jsonOutput, responseData{SyncResult: &result}, err, stdout, stderr)
@@ -357,15 +377,7 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	}
 	if linuxMirrorAvailable {
 		for _, account := range result.Linux {
-			if account.IndexedDocuments != nil {
-				if account.Gap != "" {
-					writeFormat(stdout, "%s\tindexed_documents=%d\t%s\n", account.AccountID, *account.IndexedDocuments, account.Gap)
-				} else {
-					writeFormat(stdout, "%s\tindexed_documents=%d\n", account.AccountID, *account.IndexedDocuments)
-				}
-				continue
-			}
-			writeFormat(stdout, "%s\t%d/%d mailboxes observed\n", account.AccountID, account.ObservedMailboxes, account.SelectedMailboxes)
+			writeLinuxSyncAccount(stdout, account)
 			for _, mailbox := range account.Mailboxes {
 				writeFormat(stdout, "%s\theaders=%d\traw=%d\tindexed=%d\t%s\n",
 					mailbox.ServerName, mailbox.HeaderCount, mailbox.RawComplete, mailbox.Indexed, mailbox.Gap)

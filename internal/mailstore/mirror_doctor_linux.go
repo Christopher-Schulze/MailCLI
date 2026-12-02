@@ -51,10 +51,25 @@ type mirrorDiagnosticFailure struct {
 func (e *mirrorDiagnosticFailure) Error() string { return e.phase + ": " + e.cause.Error() }
 func (e *mirrorDiagnosticFailure) Unwrap() error { return e.cause }
 
+func mirrorDiagnosticError(ctx context.Context, phase string, err error) *mirrorDiagnosticFailure {
+	var sqliteError sqlite3.Error
+	if errors.As(err, &sqliteError) && sqliteError.Code == sqlite3.ErrInterrupt && ctx.Err() != nil {
+		err = errors.Join(ctx.Err(), err)
+	}
+	return &mirrorDiagnosticFailure{phase, classifyMirrorError(err)}
+}
+
+func (e *mirrorDiagnosticFailure) ConfirmedIntegrityFailure() bool {
+	var sqliteError sqlite3.Error
+	return errors.Is(e.cause, errMirrorIntegrity) || errors.As(e.cause, &sqliteError) && (sqliteError.Code == sqlite3.ErrCorrupt || sqliteError.Code == sqlite3.ErrNotADB)
+}
+
 func (e *mirrorDiagnosticFailure) DiagnosticDetail() string {
 	guidance := "The local check could not finish. Retry and inspect local storage if it persists."
 	var sqliteError sqlite3.Error
 	switch {
+	case e.ConfirmedIntegrityFailure():
+		guidance = "SQLite reported an integrity failure. Preserve the affected database and verify the backup before restoring."
 	case mail.ContextErrorCode(e.cause) != "":
 		guidance = "The check was interrupted. Retry doctor to complete it."
 	case errors.Is(e.cause, ErrLinuxMirrorBusy):
@@ -63,8 +78,8 @@ func (e *mirrorDiagnosticFailure) DiagnosticDetail() string {
 		guidance = "Use a local filesystem with SQLite locking."
 	case errors.Is(e.cause, ErrLinuxMirrorPermission), errors.Is(e.cause, os.ErrPermission), errors.Is(e.cause, privatefile.ErrUnsafe):
 		guidance = "Verify ownership and private permissions on the mirror path."
-	case errors.Is(e.cause, errMirrorIntegrity), errors.As(e.cause, &sqliteError) && (sqliteError.Code == sqlite3.ErrCorrupt || sqliteError.Code == sqlite3.ErrNotADB):
-		guidance = "SQLite reported an integrity failure. Preserve the affected database and verify the backup before restoring."
+	case errors.As(e.cause, &sqliteError) && sqliteError.Code == sqlite3.ErrInterrupt:
+		guidance = "SQLite interrupted the check. Retry doctor to complete it."
 	case errors.Is(e.cause, ErrLinuxMirrorSchema):
 		guidance = "Verify compatibility between the installed binary and the local mirror schema."
 	}
@@ -81,11 +96,11 @@ func (store *LinuxMirror) LocalDiagnostics(ctx context.Context, profiles []accou
 	}
 	identity, err := store.Identity(ctx)
 	if err != nil {
-		return nil, &mirrorDiagnosticFailure{"mirror identity", err}
+		return nil, mirrorDiagnosticError(ctx, "mirror identity", err)
 	}
 	var integrity string
 	if err := store.database.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&integrity); err != nil {
-		return nil, &mirrorDiagnosticFailure{"SQLite quick_check", errors.Join(ctx.Err(), classifyMirrorError(err))}
+		return nil, mirrorDiagnosticError(ctx, "SQLite quick_check", err)
 	}
 	if integrity != "ok" {
 		return nil, &mirrorDiagnosticFailure{"SQLite quick_check", errMirrorIntegrity}
@@ -113,7 +128,7 @@ func (store *LinuxMirror) LocalDiagnostics(ctx context.Context, profiles []accou
 	for _, profile := range profiles {
 		checks, err = store.appendAccountDiagnostics(ctx, checks, profile, filesystem)
 		if err != nil {
-			return checks, &mirrorDiagnosticFailure{"account diagnostics", classifyMirrorError(err)}
+			return checks, mirrorDiagnosticError(ctx, "account diagnostics", err)
 		}
 	}
 	return checks, nil

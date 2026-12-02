@@ -44,8 +44,12 @@ run_group() {
   printf '\ngroup=%s\ninput=%s\npackage=%s\nregex=%s\nbenchtime=%s\nrepetitions=%d\n' \
     "${NAME}" "${INPUT_SHAPE}" "${PACKAGE}" "${REGEX}" "${BENCHTIME}" "${REPETITIONS}"
   local TAGS=()
+  local GROUP_CGO
+  GROUP_CGO="$(go env CGO_ENABLED)"
+  if [[ "${NAME}" == linux-* ]]; then GROUP_CGO=1; fi
+  printf 'group.cgo_enabled=%s\n' "${GROUP_CGO}"
   if [[ "$(uname -s)" == Linux ]]; then TAGS=(-tags=sqlite_fts5); fi
-  go test ${TAGS[@]+"${TAGS[@]}"} -run '^$' -bench "${REGEX}" -benchmem -benchtime "${BENCHTIME}" \
+  CGO_ENABLED="${GROUP_CGO}" go test ${TAGS[@]+"${TAGS[@]}"} -run '^$' -bench "${REGEX}" -benchmem -benchtime "${BENCHTIME}" \
     -count "${REPETITIONS}" -cpu "${BENCHMARK_CPUS}" -timeout 10m "${PACKAGE}" |
     tee "${RESULT_PATH}"
   summarize_benchmark_results "${RESULT_PATH}" "${REPETITIONS}"
@@ -66,18 +70,19 @@ printf 'environment.goflags=%s\n' "$(go env GOFLAGS)"
 printf 'environment.cgo_enabled=%s\n' "$(go env CGO_ENABLED)"
 printf 'environment.os=%s\n' "$(uname -srv)"
 printf 'environment.arch=%s\n' "$(uname -m)"
-printf 'environment.cpu=%s\n' "$(sysctl -n machdep.cpu.brand_string 2>/dev/null || LC_ALL=C lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*//p' || printf unknown)"
+cpu_model="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || LC_ALL=C lscpu 2>/dev/null | awk -F: '/^Model name:/ && !printed {sub(/^[[:space:]]*/, "", $2); print $2; printed=1}' || true)"
+printf 'environment.cpu=%s\n' "${cpu_model:-unknown}"
 printf 'environment.logical_cpus=%s\n' "$(sysctl -n hw.logicalcpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf unknown)"
 printf 'benchmark_cpus=%d\n' "${BENCHMARK_CPUS}"
 printf 'p95_definition=nearest-rank p95 across repeated benchmark-run ns/op means\n'
 printf 'safety=generated fixtures and loopback fake servers only; no Mail.app, credentials, network providers, or user Mail store\n'
 
 if [[ "$(uname -s)" == Linux ]]; then
-  run_group linux-mirror-sync '34 originals on loopback TLS IMAP, first and unchanged sync in fresh CLI processes; B/op measures parent only' \
+  run_group linux-mirror-sync '34 originals on loopback TLS IMAP, first and unchanged sync in fresh CLI processes; B/op measures parent allocations; child CPU and peak RSS cover the measured sync process' \
     ./internal/cli '^BenchmarkLinuxMirrorSync$' 1x 3
   run_group linux-fts-detail 'two 256-message corpora, positional vs positions-free trigrams and exact final IDs' \
     ./internal/mailstore '^BenchmarkLinuxMirrorFTSDetail$' 10x 3
-  run_group linux-mirror '64 local originals, ordered FTS and metadata pages, binary thread tree, current index and rebuild; warm filesystem' \
+  run_group linux-mirror '64 local originals, ordered FTS and metadata pages, binary thread tree, current index and rebuild; warm filesystem; SQLite/WAL bytes are file-size snapshots, process peak is a lifetime high-water mark' \
     ./internal/mailstore '^BenchmarkLinuxMirror(MailboxCatalog)?$' 1x 3
 fi
 

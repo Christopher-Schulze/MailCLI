@@ -56,34 +56,36 @@ func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapCon
 			if armed && errors.As(err, &network) && network.Timeout() && ctx.Err() == nil {
 				// Discard a timed-out socket. The next periodic inventory
 				// obtains a new authenticated session and proves coverage.
-				return true, false, nil
+				return true, changed, nil
 			}
-			return true, false, wrapCommandIOError(ctx, err, "IMAP IDLE read")
+			return true, changed, wrapCommandIOError(ctx, err, "IMAP IDLE read")
 		}
 		if err := budget.consume(session, wireBytes, false); err != nil {
-			return true, false, err
+			return true, changed, err
 		}
 		if strings.HasPrefix(line, tag+" ") {
 			status, err := parseTaggedCompletionStatus(line, tag)
 			if err != nil {
-				return true, false, malformedTaggedCommandResponse(session, "IDLE", err)
+				return true, changed, malformedTaggedCommandResponse(session, "IDLE", err)
 			}
 			completed = true
 			if status == "NO" || status == "BAD" {
-				return false, false, nil
+				return false, changed, nil
 			}
 			return true, changed, nil
 		}
 		if strings.HasPrefix(line, "+") && !armed {
-			armed = true
-			onArmed()
 			if err := c.setDeadlineFor(ctx, session, interval); err != nil {
-				return true, false, err
+				return true, changed, err
+			}
+			armed = true
+			if onArmed != nil {
+				onArmed()
 			}
 		}
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && fields[0] == "*" && strings.EqualFold(fields[1], "BYE") {
-			return true, false, &transport.TransportError{Code: transport.CodeIMAPConnectFailed, Message: "the IMAP server ended the idle session"}
+			return true, changed, &transport.TransportError{Code: transport.CodeIMAPConnectFailed, Message: "the IMAP server ended the idle session"}
 		}
 		if len(fields) >= 2 && fields[0] == "*" && strings.EqualFold(fields[1], "VANISHED") {
 			changed = true
@@ -96,10 +98,10 @@ func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapCon
 		}
 		if armed && changed {
 			if err := c.setDeadline(ctx, session); err != nil {
-				return true, false, err
+				return true, changed, err
 			}
 			if err := c.writeLine(session, "DONE"); err != nil {
-				return true, false, err
+				return true, changed, err
 			}
 			status, responseText, err := c.readFinal(ctx, session, tag, "IDLE", transport.CodeIMAPConnectFailed)
 			if err != nil {
@@ -112,5 +114,5 @@ func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapCon
 			return true, true, nil
 		}
 	}
-	return true, false, completionResponseLimitExceeded(session, "IDLE response lines", maxFlagResponseCount)
+	return true, changed, completionResponseLimitExceeded(session, "IDLE response lines", maxFlagResponseCount)
 }

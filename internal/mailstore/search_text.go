@@ -141,11 +141,15 @@ func containsAllFoldedSearchTerms(folded string, terms []string) (bool, string) 
 	return len(terms) > 0, first
 }
 
+func validSearchBodyStart(text string, offset int) bool {
+	return offset >= 0 && offset <= len(text) && (offset == 0 || offset == len(text) || text[offset] == ' ')
+}
+
 // snippetForMatch cuts the snippet around the first hit in the message body
 // when the body contains the term; a hit that exists only in the header text
 // (subject, sender, summary, recipients, attachment names) uses that text.
-func snippetForMatch(representations *searchTextRepresentations, term string) string {
-	if term != "" && representations.bodyStart < len(representations.original) {
+func snippetForMatch(representations *searchTextRepresentations, foldedTerm string) string {
+	if foldedTerm != "" && representations.bodyStart < len(representations.original) && validSearchBodyStart(representations.original, representations.bodyStart) {
 		offset := representations.bodyStart
 		if representations.original[offset] == ' ' {
 			offset++
@@ -153,16 +157,19 @@ func snippetForMatch(representations *searchTextRepresentations, term string) st
 		// Header and body are separated by an ASCII space. Folding them at
 		// that boundary is equivalent to folding the entire representation.
 		foldedOffset := len(foldSearchText(representations.original[:offset]))
+		if foldedOffset > len(representations.folded) {
+			return snippetForFoldedSearchText(representations, foldedTerm)
+		}
 		body := searchTextRepresentations{original: representations.original[offset:], folded: representations.folded[foldedOffset:]}
-		if strings.Contains(body.folded, term) {
-			snippet := snippetForSearchText(&body, term)
+		if strings.Contains(body.folded, foldedTerm) {
+			snippet := snippetForFoldedSearchText(&body, foldedTerm)
 			if len(body.original) == len(snippet) && offset > 4096 {
 				return strings.Clone(snippet)
 			}
 			return snippet
 		}
 	}
-	return snippetForSearchText(representations, term)
+	return snippetForFoldedSearchText(representations, foldedTerm)
 }
 
 func snippetFor(value string, term string) string {
@@ -172,6 +179,10 @@ func snippetFor(value string, term string) string {
 }
 
 func snippetForSearchText(representations *searchTextRepresentations, term string) string {
+	return snippetForFoldedSearchText(representations, foldSearchText(term))
+}
+
+func snippetForFoldedSearchText(representations *searchTextRepresentations, foldedTerm string) string {
 	value := representations.original
 	if value == "" {
 		return ""
@@ -179,8 +190,8 @@ func snippetForSearchText(representations *searchTextRepresentations, term strin
 	runeCount := utf8.RuneCountInString(value)
 	foldedRuneCount := utf8.RuneCountInString(representations.folded)
 	start := 0
-	if term != "" {
-		byteIndex := strings.Index(representations.folded, foldSearchText(term))
+	if foldedTerm != "" {
+		byteIndex := strings.Index(representations.folded, foldedTerm)
 		if byteIndex > 0 {
 			start = utf8.RuneCountInString(representations.folded[:byteIndex]) - maximumSnippetRunes/3
 			if start < 0 {

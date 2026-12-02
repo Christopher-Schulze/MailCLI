@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/mattn/go-sqlite3"
+	"golang.org/x/sys/unix"
 
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
@@ -51,6 +52,61 @@ func TestLinuxMirrorDiagnosticIntegrityAndAccess(t *testing.T) {
 	}
 }
 
+func TestLinuxMirrorDiagnosticPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		ctxerr    error
+		integrity bool
+		hint      string
+	}{
+		{"corrupt plus deadline", errors.Join(context.DeadlineExceeded, sqlite3.Error{Code: sqlite3.ErrCorrupt}), context.DeadlineExceeded, true, "Preserve"},
+		{"not a database", sqlite3.Error{Code: sqlite3.ErrNotADB}, nil, true, "Preserve"},
+		{"interrupted", sqlite3.Error{Code: sqlite3.ErrInterrupt}, context.Canceled, false, "interrupted"},
+		{"independent busy", sqlite3.Error{Code: sqlite3.ErrBusy}, nil, false, "busy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			e := mirrorDiagnosticError(ctx, "local mirror", tc.err)
+			if e.ConfirmedIntegrityFailure() != tc.integrity || !strings.Contains(e.DiagnosticDetail(), tc.hint) || (tc.ctxerr != nil && !errors.Is(e, tc.ctxerr)) || (tc.ctxerr == nil && errors.Is(e, context.Canceled)) {
+				t.Fatalf("%v %s", e, e.DiagnosticDetail())
+			}
+		})
+	}
+	e := mirrorDiagnosticError(t.Context(), "quick_check", sqlite3.Error{Code: sqlite3.ErrInterrupt})
+	if !strings.Contains(e.DiagnosticDetail(), "interrupted") || mail.ContextErrorCode(e) != "" {
+		t.Fatal(e)
+	}
+}
+func TestLinuxMirrorIndexSpaceProgress(t *testing.T) {
+	if !mirrorSpaceAvailable(unix.Statfs_t{Bsize: 4096, Bavail: ^uint64(0)}, 10, 1000) || mirrorSpaceAvailable(unix.Statfs_t{Bsize: 4096, Bavail: 1}, 4096, 1) || mirrorSpaceAvailable(unix.Statfs_t{Bsize: 4096, Bavail: 1}, ^uint64(0), 100) || mirrorSpaceAvailable(unix.Statfs_t{}, 0, 0) {
+		t.Fatal("invalid block comparison")
+	}
+	store, _, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 7)
+	msg := searchCorpus()[2]
+	msg.content = strings.Replace(msg.content, "c2VjcmV0YmluYXJ5", strings.Repeat("QUJD", 128<<10), 1)
+	for i := range 8 {
+		msg.subject = fmt.Sprintf("large-%d", i)
+		commitMirrorSearchFixture(t, store, box, uint32(i+1), msg, true)
+	}
+	reserve := uint64(32 << 20)
+	profile.MailboxPolicy.FreeSpaceReserveBytes = &reserve
+	checks := 0
+	n, pending, err := store.indexMirrorSearchBatchWithSpace(t.Context(), profile, 0, func(_ int, fs *unix.Statfs_t) error {
+		checks++
+		fs.Bsize = 4096
+		fs.Bavail = (reserve + 10<<20) / 4096
+		return nil
+	})
+	if checks != 8 {
+		t.Fatalf("expected one disk check per individually fitting document, got %d", checks)
+	}
+	if n != 8 || pending || err != nil {
+		t.Fatalf("space-limited progress: %d %v %v", n, pending, err)
+	}
+}
 func TestLinuxMirrorIndexGroupRollback(t *testing.T) {
 	store, _, profile := seedLinuxReadStore(t)
 	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 7)
@@ -542,6 +598,29 @@ func TestLinuxMirrorFirstReadGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	assert("inbox", ref, "", "")
+	second := profile
+	second.ID = mirrorFixtureAccountB
+	reader.profiles.Accounts = append(reader.profiles.Accounts, second)
+	catalog := func(id string, entries ...transport.MailboxInfo) {
+		p := profile
+		p.ID = id
+		p.MailboxPolicy.Exclude = []string{"Archive"}
+		c, err := buildMirrorCatalog(entries, p.MailboxPolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.writeMirrorCatalog(t.Context(), p, c, 101); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog(profile.ID, transport.MailboxInfo{WireName: "Archive", DisplayPath: []string{"Archive"}})
+	assert("Archive", "", "inventory_unobserved", "mailcli sync --json")
+	catalog(second.ID, transport.MailboxInfo{WireName: "INBOX", DisplayPath: []string{"INBOX"}})
+	assert("Archive", "", "mailbox_excluded", "")
+	catalog(profile.ID, transport.MailboxInfo{WireName: "container", Flags: []string{"\\Noselect"}})
+	catalog(second.ID, transport.MailboxInfo{WireName: "ghost", Flags: []string{"\\Nonexistent"}})
+	assert("", "", "", "")
+	reader.profiles.Accounts = reader.profiles.Accounts[:1]
 	reader.profiles.Accounts[0].Enabled = false
 	assert("", "", "no_enabled_receiving_account", "mailcli accounts list --json")
 	other, err := mailref.EncodeAccount(mirrorFixtureAccountB)
@@ -556,6 +635,131 @@ func TestLinuxMirrorFirstReadGuidance(t *testing.T) {
 	}
 	_, err = reader.SearchMessages(t.Context(), q)
 	requireMirrorReadCode(t, err, "account_not_found")
+}
+
+func TestLinuxMirrorSearchInvalidBodyBoundaryUsesBudgetedSource(t *testing.T) {
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	msg := searchCorpus()[0]
+	for uid := uint32(1); uid <= 2; uid++ {
+		msg.subject = fmt.Sprintf("Mail%d", uid)
+		commitMirrorSearchFixture(t, store, box, uid, msg, true)
+	}
+	if n, _, err := store.indexMirrorSearchBatch(t.Context(), profile, 0); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	for _, bad := range []int{-1, 1, 3} {
+		r := newSearchTextRepresentations("é")
+		r.bodyStart = bad
+		if got := snippetForMatch(&r, "é"); got != "é" {
+			t.Fatalf("boundary %d: %s", bad, got)
+		}
+	}
+	if _, err := store.database.ExecContext(t.Context(), "UPDATE mirror_search_documents SET original='é',body_start=1"); err != nil {
+		t.Fatal(err)
+	}
+	q := mail.Query{Text: "FOOBAR", MailboxRef: "inbox", MaxBytes: 1}
+	prepared, err := mail.PrepareQuery(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reader.SearchMessages(t.Context(), prepared)
+	var budget *searchBudgetTooSmallError
+	if !errors.As(err, &budget) {
+		t.Fatalf("unbudgeted source: %v", err)
+	}
+	q.MaxBytes = int64(len(searchCorpusRFC(msg)))
+	first := runMirrorFixtureSearch(t, reader, q)
+	if len(first.Messages) != 1 || first.NextCursor == "" || first.Coverage.ScannedBytes != q.MaxBytes || !strings.Contains(first.Messages[0].Snippet, "Foobar") {
+		t.Fatalf("first: %+v", first)
+	}
+	q.Cursor = first.NextCursor
+	next := runMirrorFixtureSearch(t, reader, q)
+	if len(next.Messages) != 1 || next.Messages[0].Summary.Ref == first.Messages[0].Summary.Ref || next.NextCursor != "" || next.Coverage.ScannedBytes != q.MaxBytes {
+		t.Fatalf("next: %+v", next)
+	}
+}
+
+func TestLinuxMirrorPostingRepairAndSharedSourceAccountIsolation(t *testing.T) {
+	store, reader, a := seedLinuxReadStore(t)
+	ctx := t.Context()
+	if err := reader.load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b := a
+	b.ID = mirrorFixtureAccountB
+	reader.profiles.Accounts = append(reader.profiles.Accounts, b)
+	cat, err := buildMirrorCatalog([]transport.MailboxInfo{{WireName: "INBOX", DisplayPath: []string{"INBOX"}}}, b.MailboxPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.writeMirrorCatalog(ctx, b, cat, 100); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		box := mirrorFixtureMailbox(t, store, id, "INBOX", 71)
+		for i, msg := range searchCorpus()[1:3] {
+			commitMirrorSearchFixture(t, store, box, uint32(i+1), msg, true)
+		}
+	}
+	if n, _, err := store.indexMirrorSearchBatch(ctx, a, 0); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	aref, err := mailref.EncodeAccount(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bref, err := mailref.EncodeAccount(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{aref, bref} {
+		q := mail.Query{AccountRef: ref, Subject: "Charlie"}
+		p := runMirrorFixtureSearch(t, reader, q)
+		if len(p.Messages) != 1 {
+			t.Fatal(p)
+		}
+		s := p.Messages[0].Summary
+		if ref == aref && (s.AttachmentCount != 1 || s.AttachmentCountState == mail.AttachmentCountUnknown) || ref == bref && s.AttachmentCountState != mail.AttachmentCountUnknown {
+			t.Fatalf("shared hash count crossed accounts: %+v", s)
+		}
+	}
+	if _, err := store.database.ExecContext(ctx, "DELETE FROM mirror_search_fts"); err != nil {
+		t.Fatal(err)
+	}
+	qa, qb := mail.Query{AccountRef: aref, Limit: 1}, mail.Query{AccountRef: bref, Limit: 1}
+	qa.Cursor = runMirrorFixtureSearch(t, reader, qa).NextCursor
+	qb.Cursor = runMirrorFixtureSearch(t, reader, qb).NextCursor
+	if qa.Cursor == "" || qb.Cursor == "" {
+		t.Fatal("expected both cursors")
+	}
+	if _, err := store.database.ExecContext(ctx, "CREATE TRIGGER stop_repair BEFORE UPDATE OF search_revision ON mirror_accounts BEGIN SELECT RAISE(ABORT,'rollback repair'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := store.indexMirrorSearchBatch(ctx, a, 0); n != 0 || err == nil {
+		t.Fatalf("failed repair escaped: %d %v", n, err)
+	}
+	if len(runMirrorFixtureSearch(t, reader, qa).Messages) != 1 {
+		t.Fatal("rollback lost cursor")
+	}
+	if _, err := store.database.ExecContext(ctx, "DROP TRIGGER stop_repair"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := store.indexMirrorSearchBatch(ctx, a, 0); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	pq, err := mail.PrepareQuery(qa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reader.SearchMessages(ctx, pq)
+	requireMirrorReadCode(t, err, "search_cursor_stale")
+	if len(runMirrorFixtureSearch(t, reader, qb).Messages) != 1 {
+		t.Fatal("other account cursor lost")
+	}
+	if n, _, err := store.indexMirrorSearchBatch(ctx, a, 0); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
 }
 
 func TestLinuxMirrorSearchCursorAccountIsolation(t *testing.T) {
@@ -897,6 +1101,30 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := fmt.Sprintf("[%d]", box.ID)
+	for _, test := range []struct {
+		name, projection string
+		subqueries       int
+	}{{"correlated", store.attachmentCountSQL(), 1}, {"joined", mirrorJoinedAttachmentCount, 0}} {
+		rows, err := connection.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT m.uid,s.file_stamp,d.id,"+test.projection+" FROM mirror_memberships m"+mirrorSearchSourceJoins+" WHERE m.mailbox_id=?", box.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		correlated := 0
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(errors.Join(err, rows.Close()))
+			}
+			if strings.Contains(detail, "CORRELATED SCALAR SUBQUERY") {
+				correlated++
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil || correlated != test.subqueries {
+			t.Fatalf("%s subqueries=%d error=%v", test.name, correlated, err)
+		}
+		t.Logf("%s attachment count correlated subqueries=%d", test.name, correlated)
+	}
 	prepared, err := mail.PrepareQuery(mail.Query{Sender: "alice", Recipient: "christopher"})
 	if err != nil {
 		t.Fatal(err)

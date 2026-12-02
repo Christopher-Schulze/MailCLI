@@ -570,6 +570,9 @@ func extractMIMEAttachmentWithEvidence(
 }
 
 func stageForwardMIMEParts(ctx context.Context, source io.ReadSeeker, attachments []mail.Attachment, stage mail.ForwardAttachmentStage) error {
+	if len(attachments) == 0 {
+		return ctx.Err()
+	}
 	if _, err := source.Seek(0, io.SeekStart); err != nil {
 		return err
 	}

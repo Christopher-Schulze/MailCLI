@@ -145,6 +145,8 @@ func (discovery linuxProviderDiscovery) local(ctx context.Context, address linux
 					result.Source = "IMAP: " + result.Source + ", SMTP: " + found.Source
 				}
 			}
+		} else if found.IMAP != nil && found.SMTP != nil {
+			result = found
 		}
 		if result.IMAP != nil && result.SMTP != nil {
 			return result

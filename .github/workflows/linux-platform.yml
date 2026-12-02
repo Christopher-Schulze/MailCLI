@@ -35,7 +35,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends gnome-keyring strace
       - name: Prepare native coverage directory
         if: inputs.performance
-        run: printf 'MAILCLI_NATIVE_COVERAGE=%s\n' "$(mktemp -d "$RUNNER_TEMP/mailcli-coverage.XXXXXXXX")" >> "$GITHUB_ENV"
+        run: |
+          dir="$(mktemp -d "$RUNNER_TEMP/mailcli-coverage.XXXXXXXX")"
+          printf 'MAILCLI_NATIVE_COVERAGE=%s\n' "$dir" >> "$GITHUB_ENV"
       - name: Verify native Linux platform
         env:
           EXPECTED_MACHINE: ${{ matrix.machine }}

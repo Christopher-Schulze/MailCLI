@@ -839,6 +839,12 @@ func (w *countingWriter) Write(payload []byte) (int, error) {
 	return written, err
 }
 
+func (w *countingWriter) WriteString(value string) (int, error) {
+	written, err := io.WriteString(w.writer, value)
+	w.written += int64(written)
+	return written, err
+}
+
 type commandRunner func(context.Context, *mail.Service, []string, io.Writer, io.Writer) int
 
 // invocationStoreProfile carries the opened Mail-store profile into every

@@ -26,7 +26,11 @@ const testKeyringValue = "fixture mail password"
 // Each reexecuted native keyring probe writes its own profile in the owning fixture.
 func TestMain(m *testing.M) {
 	if dir := os.Getenv("MAILCLI_KEYRING_PROFILE_DIR"); dir != "" {
-		os.Args = append(os.Args, "-test.coverprofile="+filepath.Join(dir, "keyring-"+strconv.Itoa(os.Getpid())+".cover"))
+		base := filepath.Join(dir, "keyring-"+strconv.Itoa(os.Getpid()))
+		if err := os.Mkdir(base+".expected", 0700); err != nil {
+			panic(err)
+		}
+		os.Args = append(os.Args, "-test.coverprofile="+base+".cover")
 	}
 	os.Exit(m.Run())
 }

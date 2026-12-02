@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +56,24 @@ func TestRawJSONRoundTripsValidUTF8Exactly(t *testing.T) {
 	}
 }
 
+type shortRawStringWriter struct{ bytes.Buffer }
+
+func (w *shortRawStringWriter) WriteString(s string) (int, error) {
+	return w.Buffer.WriteString(s[:len(s)/2])
+}
+func TestRawCountingWriterForwardsStringsAndErrors(t *testing.T) {
+	var dest shortRawStringWriter
+	track := &errorTrackingWriter{writer: &dest}
+	counter := &countingWriter{writer: track}
+	n, err := io.WriteString(counter, "abcdef")
+	if n != 3 || !errors.Is(err, io.ErrShortWrite) || counter.written != 3 || dest.String() != "abc" {
+		t.Fatalf("write: %d %v %d %q", n, err, counter.written, dest.String())
+	}
+	if _, err := counter.Write([]byte("!")); err != nil || counter.written != 4 || !errors.Is(track.err, io.ErrShortWrite) {
+		t.Fatalf("sticky failure: %v %v %d", err, track.err, counter.written)
+	}
+}
+
 func TestLargeRawResponseBudgetMatchesCanonicalEnvelope(t *testing.T) {
 	for _, raw := range []string{strings.Repeat("x", 65536), strings.Repeat("<a>&李\n\x00\u2028\\\"", 10000)} {
 		data := responseData{RawSource: &raw}
@@ -66,7 +86,12 @@ func TestLargeRawResponseBudgetMatchesCanonicalEnvelope(t *testing.T) {
 		for _, delta := range []int64{-1, 0, 1} {
 			options.maxBytes = int64(len(want)) + delta
 			var out bytes.Buffer
-			code := writeProjectedSuccess(&out, "messages.raw", data, options)
+			track := &errorTrackingWriter{writer: &out}
+			counter := &countingWriter{writer: track}
+			code := writeProjectedSuccess(counter, "messages.raw", data, options)
+			if counter.written != int64(out.Len()) || track.err != nil {
+				t.Fatalf("incorrect count or error: %d %v", counter.written, track.err)
+			}
 			if delta >= 0 {
 				if code != 0 || !bytes.Equal(out.Bytes(), want) {
 					t.Fatalf("boundary %d: status %d, bytes %d vs %d", delta, code, out.Len(), len(want))
