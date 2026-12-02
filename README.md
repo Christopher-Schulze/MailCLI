@@ -8,6 +8,8 @@
 
 Search your mail, save attachments, and review replies before sending them. Use MailCLI from your terminal or with a coding agent. On macOS, it reads mail already downloaded by Apple Mail. On Linux, it syncs directly with your IMAP server and keeps a local copy for offline access.
 
+**[Read the full documentation](docs/documentation.md)**
+
 ## Install
 
 ### Latest release
@@ -73,16 +75,18 @@ The installer puts the skill for your platform in `~/.agents/skills/mailcli`. St
 flowchart LR
     CLI["MailCLI<br/>Terminal or agent"]
 
-    subgraph Mac["macOS · Apple Mail"]
+    subgraph Mac["macOS"]
         Store["Read-only Mail<br/>store adapter"]
         Store -->|"List and search"| Index["Envelope Index"]
         Store -->|"Read originals"| EMLX[".emlx message files"]
         Events["Gated Apple Events"] -->|"Sync or query"| Mail["Running Mail.app"]
         Handoff["AppKit sharing service"] -->|"Hand off draft"| Window["Visible compose window"]
+        Fetch["Fetch a missing body<br/>or attachment"]
     end
     CLI --> Store
     CLI --> Events
     CLI --> Handoff
+    CLI --> Fetch
 
     subgraph Linux["Linux · Local IMAP mirror"]
         Sync["IMAP sync<br/>One pass or watch"] --> Mirror["Local mirror"]
@@ -92,11 +96,21 @@ flowchart LR
     CLI --> Sync
     CLI -->|"Read offline"| Mirror
 
-    subgraph Shared["Both platforms · Drafts and server operations"]
-        Draft["Local draft<br/>and reviewed revision"] -->|"Confirm and send"| SMTP["SMTP submission"]
-        Draft -->|"Check or file<br/>Sent copy"| IMAP["IMAP server"]
+    subgraph Shared["Both platforms"]
+        Draft["Local draft<br/>and reviewed revision"]
+        Check["Check for new mail<br/>or compare mailboxes"]
     end
+    subgraph Provider["Your mail provider (cloud)"]
+        IMAP["IMAP server"]
+        SMTP["SMTP server"]
+    end
+    Fetch -->|"Fetch original"| IMAP
+    Sync -->|"Fetch headers<br/>and originals"| IMAP
+    CLI --> Check
+    Check -->|"messages new / sync --check"| IMAP
     CLI --> Draft
+    Draft -->|"Confirm and send"| SMTP
+    Draft -->|"Check or file<br/>Sent copy"| IMAP
     CLI -->|"Mark, move,<br/>copy, delete"| IMAP
 ```
 
