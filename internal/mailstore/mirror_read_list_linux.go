@@ -226,7 +226,9 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, snapshot mir
 	unknownCatalog := false
 	for _, profile := range profiles {
 		hint.observe(profile)
-		if !explicit && !profile.Enabled {
+		// Without an explicit account only enabled receiving profiles are
+		// expected inventories; a send-only profile has none to complete.
+		if !explicit && (!profile.Enabled || profile.IMAP == nil) {
 			continue
 		}
 		if selector == "" {
