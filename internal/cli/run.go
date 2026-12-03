@@ -130,6 +130,7 @@ type responseData struct {
 	Measured                 string                       `json:"measured,omitempty"`
 	serialization            *serializedProjection        `json:"-"`
 	draftMutationCompleted   bool                         `json:"-"`
+	sendObservationOnly      bool                         `json:"-"` // drafts reconcile --observe-only: routing stays read-only
 	draftRef                 string                       `json:"-"`
 	searchRecoveryArgs       []string                     `json:"-"`
 	readRecoveryArgs         []string                     `json:"-"`
@@ -381,6 +382,10 @@ func (platform platformContract) guidanceForResponse(command string, data respon
 		if result.DraftRef != "" {
 			guidance.Recovery.Command = "drafts.reconcile"
 			guidance.Recovery.Args = []string{"--ref", result.DraftRef, "--json"}
+			if data.sendObservationOnly {
+				// The caller asked to observe only; recovery stays read-only.
+				guidance.Recovery.Args = []string{"--ref", result.DraftRef, "--observe-only", "--json"}
+			}
 		}
 		guidance.ReplayAllowed, guidance.Retryability = false, mail.RetryObserveRequired
 		switch result.Outcome {

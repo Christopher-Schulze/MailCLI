@@ -456,7 +456,11 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 		if draft.SendAttempt == nil {
 			return SendResult{}, &OperationError{Code: "send_reconcile_unavailable", Message: "draft has no send attempt to observe"}
 		}
-		return s.reconcileUnknownViaImap(ctx, lease, root, ref, draft, *draft.SendAttempt, true)
+		// Observation never finalizes claim, draft or spool, so the result is
+		// not reconciled even when the exact Sent copy was confirmed.
+		result, err := s.reconcileUnknownViaImap(ctx, lease, root, ref, draft, *draft.SendAttempt, true)
+		result.Reconciled = false
+		return result, err
 	}
 	if err != nil {
 		var operation *OperationError

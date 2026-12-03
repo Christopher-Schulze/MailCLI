@@ -246,6 +246,13 @@ func attachNextRecovery(next *nextAction, recovery mail.RecoveryGuidance) {
 }
 
 func pendingDraftEvidence(data responseData) *nextAction {
+	if result := data.SendResult; result != nil && data.sendObservationOnly && result.SentCopyObserved &&
+		result.Outcome != mail.SendOutcomeSent && result.Outcome != mail.SendOutcomeObserved && result.DraftRef != "" {
+		return &nextAction{
+			Do: "ask_user", Command: "drafts.reconcile", Args: []string{"--ref", result.DraftRef, "--json"},
+			Why: "Sent copy confirmed. Reconcile would finalize the claim and draft as sent and never resubmit SMTP.",
+		}
+	}
 	if result := data.SendResult; result != nil && result.Outcome != mail.SendOutcomeSent && result.Outcome != mail.SendOutcomeObserved {
 		return pendingDraftAction(result.DraftRef, result.AttemptID != "")
 	}

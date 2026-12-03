@@ -410,6 +410,42 @@ func TestNextActionPendingAndFinalization(t *testing.T) {
 	}
 }
 
+func TestNextActionObserveOnlyNeverRecommendsAWrite(t *testing.T) {
+	observed := mail.SendResult{DraftRef: "draft_ref", AttemptID: "attempt", Outcome: mail.SendOutcomeUnknown, SentStoreObserved: true, SentCopyObserved: true}
+	payload, err := marshalEnvelope(envelope{SchemaVersion: schemaVersion, OK: true, Command: "drafts.reconcile",
+		Data: responseData{SendResult: &observed, sendObservationOnly: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded envelope
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	assertNextContract(t, decoded.Next)
+	if decoded.Next.Do != "ask_user" || decoded.Next.Command != "drafts.reconcile" ||
+		!slices.Equal(decoded.Next.Args, []string{"--ref", "draft_ref", "--json"}) ||
+		!strings.Contains(decoded.Next.Why, "finalize") || !strings.Contains(decoded.Next.Why, "never") {
+		t.Fatalf("confirmed observation next = %+v", decoded.Next)
+	}
+
+	normal, err := marshalEnvelope(envelope{SchemaVersion: schemaVersion, OK: true, Command: "drafts.reconcile",
+		Data: responseData{SendResult: &observed}})
+	if err != nil || json.Unmarshal(normal, &decoded) != nil || decoded.Next == nil || decoded.Next.Do != "check_state" {
+		t.Fatalf("non-observe routing changed: %s %v", normal, err)
+	}
+
+	missing := mail.SendResult{DraftRef: "draft_ref", AttemptID: "attempt", Outcome: mail.SendOutcomeUnknown}
+	var output, stderr bytes.Buffer
+	failCommandWithData("drafts.reconcile", true, responseData{SendResult: &missing, sendObservationOnly: true},
+		&mail.OperationError{Code: "send_outcome_unverifiable", Message: "no Sent copy"}, &output, &stderr)
+	if err := json.Unmarshal(output.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Next == nil || decoded.Next.Command == "drafts.reconcile" && !slices.Contains(decoded.Next.Args, "--observe-only") {
+		t.Fatalf("observe-only failure recommends a write: %s", &output)
+	}
+}
+
 func TestNextActionRetainedHandoffUsesRunnableInspection(t *testing.T) {
 	service, draft := createProjectionHandoffState(t, mail.HandoffOutcomeUnknown, false)
 	var stdout, stderr bytes.Buffer

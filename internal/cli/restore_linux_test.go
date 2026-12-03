@@ -219,9 +219,13 @@ func TestLinuxMirrorRestoreNeverResubmitsHistoricalDrafts(t *testing.T) {
 	if result := start(0, nil, "drafts", "prune", "--older-than", "7", "--confirm").Data.PruneResult; result == nil || len(result.Removed) != 0 {
 		t.Fatalf("prune removed historical send evidence: %+v", result)
 	}
-	missing := start(1, nil, "drafts", "reconcile", pending.Ref, "--observe-only").Data.SendResult
+	missingEnvelope := start(1, nil, "drafts", "reconcile", pending.Ref, "--observe-only")
+	missing := missingEnvelope.Data.SendResult
 	if missing == nil || missing.SentCopyObserved || !missing.DraftRetained || missing.AttemptID != accepted.AttemptID {
 		t.Fatalf("missing Sent evidence incorrectly settled a historical attempt: %+v", missing)
+	}
+	if next := missingEnvelope.Next; next == nil || next.Command == "drafts.reconcile" && !slices.Contains(next.Args, "--observe-only") {
+		t.Fatalf("observe-only failure recommends a finalizing write: %+v", next)
 	}
 	_, delivered := smtp.snapshot()
 	if len(delivered) != 2 {
@@ -230,9 +234,14 @@ func TestLinuxMirrorRestoreNeverResubmitsHistoricalDrafts(t *testing.T) {
 	if err := imap.fileSentMessage(delivered[0].rfc822, false); err != nil {
 		t.Fatal(err)
 	}
-	observed := start(0, nil, "drafts", "reconcile", pending.Ref, "--observe-only").Data.SendResult
-	if observed == nil || !observed.SentCopyObserved || !observed.DraftRetained || observed.AttemptID != accepted.AttemptID {
+	observedEnvelope := start(0, nil, "drafts", "reconcile", pending.Ref, "--observe-only")
+	observed := observedEnvelope.Data.SendResult
+	if observed == nil || !observed.SentCopyObserved || !observed.DraftRetained || observed.AttemptID != accepted.AttemptID || observed.Reconciled {
 		t.Fatalf("observation did not prove the exact Sent copy while retaining the claim: %+v", observed)
+	}
+	if next := observedEnvelope.Next; next == nil || next.Do != "ask_user" || next.Command != "drafts.reconcile" ||
+		!slices.Equal(next.Args, []string{"--ref", pending.Ref, "--json"}) {
+		t.Fatalf("confirmed observation must ask before finalizing: %+v", next)
 	}
 	for _, suffix := range []string{".json", ".send-spool", ".send-claim"} {
 		path := filepath.Join("data", "mailcli", "drafts", pending.Ref+suffix)

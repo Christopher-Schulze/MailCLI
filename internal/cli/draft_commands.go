@@ -129,13 +129,13 @@ func runDraftReconcile(ctx context.Context, service *mail.Service, args []string
 	if err != nil {
 		if result.AttemptID != "" {
 			return failCommandWithData(
-				"drafts.reconcile", *jsonOutput, responseData{SendResult: &result}, err, stdout, stderr,
+				"drafts.reconcile", *jsonOutput, responseData{SendResult: &result, sendObservationOnly: observeOnly}, err, stdout, stderr,
 			)
 		}
 		return failCommand("drafts.reconcile", *jsonOutput, err, stdout, stderr)
 	}
 	if *jsonOutput {
-		return writeSuccess(stdout, "drafts.reconcile", responseData{SendResult: &result})
+		return writeSuccess(stdout, "drafts.reconcile", responseData{SendResult: &result, sendObservationOnly: observeOnly})
 	}
 	writeHumanSendResult(stdout, result)
 	return 0

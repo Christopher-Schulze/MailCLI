@@ -1863,6 +1863,34 @@ func TestReconcileUnknownClaimFindsSentMessage(t *testing.T) {
 	}
 }
 
+func TestObserveUnknownClaimKeepsClaimUnreconciled(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "drafts")
+	service := newTransportService(root, nil, nil, &stubCredentials{password: "secret"})
+	draft := createTransportDraft(t, service)
+	beginUnknownClaim(t, root, draft)
+	service.send.Imap = &reconcileImapStub{
+		mailboxes: []transport.MailboxInfo{{Name: "Sent Messages", Flags: []string{"\\Sent"}}},
+		uid:       42,
+		fetchRaw: []byte("From: sender@icloud.com\r\n" +
+			"To: recipient@example.com\r\n" +
+			"Message-ID: <claim@example.com>\r\n" +
+			"Subject: Send test\r\n" +
+			"Content-Type: text/plain; charset=utf-8\r\n\r\nBody\r\n"),
+	}
+
+	result, err := service.ObserveDraftSend(context.Background(), draft.Ref)
+	if err != nil || result.Reconciled || !result.SentCopyObserved || !result.SentStoreObserved || result.Outcome != SendOutcomeUnknown || result.Receipt != nil {
+		t.Fatalf("ObserveDraftSend() = %+v, error = %v", result, err)
+	}
+	if retained, err := service.GetDraft(draft.Ref); err != nil || retained.SendAttempt == nil || retained.SendAttempt.Outcome != SendOutcomeUnknown {
+		t.Fatalf("observation changed the retained claim: %+v, error = %v", retained.SendAttempt, err)
+	}
+	finalized, err := service.ReconcileDraft(context.Background(), draft.Ref)
+	if err != nil || !finalized.Reconciled || finalized.Outcome != SendOutcomeSent {
+		t.Fatalf("ReconcileDraft() after observation = %+v, error = %v", finalized, err)
+	}
+}
+
 func TestReconcileUnknownClaimRejectsDuplicateMessageID(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := newTransportService(root, nil, nil, &stubCredentials{password: "secret"})
