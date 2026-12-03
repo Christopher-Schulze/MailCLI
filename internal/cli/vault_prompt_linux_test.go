@@ -45,11 +45,19 @@ func TestVaultPTYConfirmationAndRestoration(t *testing.T) {
 		first    string
 		repeated string
 		cancel   bool
+		unlock   bool
+		accept   bool
+		repeat   bool
 	}{
-		{"matching", " vault phrase ", " vault phrase ", false},
-		{"mismatch", " vault phrase ", "vault phrase", false},
-		{"oversized", strings.Repeat("x", maximumVaultTerminalPassphraseBytes+1), "", false},
-		{"canceled", "", "", true},
+		{name: "matching", first: " vault phrase ", repeated: " vault phrase ", accept: true, repeat: true},
+		{name: "mismatch", first: " vault phrase ", repeated: "vault phrase", repeat: true},
+		{name: "oversized", first: strings.Repeat("x", maximumVaultTerminalPassphraseBytes+1)},
+		{name: "canceled", cancel: true},
+		{name: "too short", first: "elevenchars", repeated: "elevenchars"},
+		{name: "minimum", first: "twelve chars", repeated: "twelve chars", accept: true, repeat: true},
+		{name: "multibyte too short", first: strings.Repeat("ä", minimumNewVaultPassphraseRunes-1), repeated: strings.Repeat("ä", minimumNewVaultPassphraseRunes-1)},
+		{name: "multibyte minimum", first: strings.Repeat("ä", minimumNewVaultPassphraseRunes), repeated: strings.Repeat("ä", minimumNewVaultPassphraseRunes), accept: true, repeat: true},
+		{name: "short existing unlock", first: "short", unlock: true, accept: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			master, terminal := openEditorTestTerminal(t)
@@ -62,7 +70,7 @@ func TestVaultPTYConfirmationAndRestoration(t *testing.T) {
 			diagnostics := make(vaultPromptCapture, 8)
 			result := make(chan error, 1)
 			go func() {
-				passphrase, err := readVaultPassphraseFromTerminal(ctx, terminal, diagnostics, true)
+				passphrase, err := readVaultPassphraseFromTerminal(ctx, terminal, diagnostics, !test.unlock)
 				clear(passphrase)
 				result <- err
 			}()
@@ -86,19 +94,30 @@ func TestVaultPTYConfirmationAndRestoration(t *testing.T) {
 				}
 			}
 			err = <-result
-			if (test.name == "matching" && err != nil) || (test.name != "matching" && err == nil) ||
+			if (test.accept && err != nil) || (!test.accept && err == nil) ||
 				(test.cancel && !errors.Is(err, context.Canceled)) {
 				t.Fatalf("confirmation outcome: %v", err)
+			}
+			if strings.HasSuffix(test.name, "too short") && !strings.Contains(err.Error(), "at least 12 characters") {
+				t.Fatalf("short passphrase error: %v", err)
 			}
 			restored, err := unix.IoctlGetTermios(int(terminal.Fd()), unix.TCGETS)
 			if err != nil || *restored != *original {
 				t.Fatalf("terminal settings were not restored: %v", err)
 			}
 			close(diagnostics)
+			repeated := false
 			for output := range diagnostics {
-				if output != "\n" && output != "Repeat vault passphrase: " {
+				switch output {
+				case "\n":
+				case "Repeat vault passphrase: ":
+					repeated = true
+				default:
 					t.Fatal("unexpected vault diagnostic")
 				}
+			}
+			if repeated != test.repeat {
+				t.Fatalf("repeat prompt shown=%v, want %v", repeated, test.repeat)
 			}
 		})
 	}

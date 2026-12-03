@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"unicode/utf8"
 
 	"mailcli/internal/credentials"
 )
@@ -14,6 +15,10 @@ import (
 // Keep the passphrase limit below the Linux canonical line buffer. A line
 // truncated by the terminal can then never be accepted as a passphrase.
 const maximumVaultTerminalPassphraseBytes = 1024
+
+// A new or changed passphrase must resist offline guessing; existing vaults
+// keep unlocking with their current passphrase.
+const minimumNewVaultPassphraseRunes = 12
 
 func readInteractiveVaultKeys(ctx context.Context, confirm bool) (credentials.VaultKeys, error) {
 	passphrase, err := readInteractiveVaultPassphrase(ctx, confirm)
@@ -79,6 +84,10 @@ func readVaultPassphraseFromTerminal(ctx context.Context, terminal *os.File, dia
 		return nil, err
 	}
 	if confirm {
+		if utf8.RuneCount(first) < minimumNewVaultPassphraseRunes {
+			clear(first)
+			return nil, fmt.Errorf("a new vault passphrase must contain at least %d characters", minimumNewVaultPassphraseRunes)
+		}
 		repeated, err := read("Repeat vault passphrase: ")
 		if err != nil {
 			clear(first)
