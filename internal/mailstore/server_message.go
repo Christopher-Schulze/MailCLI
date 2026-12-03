@@ -257,9 +257,9 @@ func (s *Store) messageRecordByHeaderIdentity(ctx context.Context, mailboxRowID 
 		return nil, err
 	}
 	rows, err := s.database.QueryContext(ctx, `
-		SELECT m.ROWID, subject.subject FROM messages m
-		JOIN subjects subject ON subject.ROWID = m.subject
-		JOIN addresses sender ON sender.ROWID = m.sender
+		SELECT m.ROWID, COALESCE(subject.subject, '') FROM messages m
+		LEFT JOIN subjects subject ON subject.ROWID = m.subject
+		LEFT JOIN addresses sender ON sender.ROWID = m.sender
 		WHERE m.deleted = 0 AND m.date_sent = ? AND LOWER(sender.address) = ?
 		  AND (m.mailbox = ? OR m.ROWID IN (SELECT message_id FROM labels WHERE mailbox_id = ?))
 		ORDER BY m.ROWID DESC

@@ -286,7 +286,7 @@ func mailboxCandidateQuery(
 			m.ROWID, COALESCE(m.message_id, 0), COALESCE(m.global_message_id, 0),
 			COALESCE(m.remote_id, 0), COALESCE(m.remote_mailbox, 0),
 			m.mailbox, mb.url,
-			subject.subject, sender.address, sender.comment,
+			COALESCE(subject.subject, ''), COALESCE(sender.address, ''), COALESCE(sender.comment, ''),
 			COALESCE(summary.summary, ''), COALESCE(m.date_sent, 0), m.date_sent IS NULL,
 			COALESCE(m.date_received, 0), m.date_received IS NULL, m.read, m.flagged, m.deleted,
 			EXISTS (
@@ -299,8 +299,8 @@ func mailboxCandidateQuery(
 		FROM membership membership
 		JOIN messages m ON m.ROWID = membership.id
 		JOIN mailboxes mb ON mb.ROWID = m.mailbox
-		JOIN subjects subject ON subject.ROWID = m.subject
-		JOIN addresses sender ON sender.ROWID = m.sender
+		LEFT JOIN subjects subject ON subject.ROWID = m.subject
+		LEFT JOIN addresses sender ON sender.ROWID = m.sender
 		LEFT JOIN summaries summary ON summary.ROWID = m.summary
 		WHERE m.ROWID > ? AND m.deleted = 0 AND subject.subject = ?` + dateClause + senderClause + `
 		ORDER BY m.ROWID DESC

@@ -78,7 +78,7 @@ const messageRecordSelectSQL = `
 			m.ROWID, COALESCE(m.message_id, 0), COALESCE(m.global_message_id, 0),
 			COALESCE(m.remote_id, 0), COALESCE(m.remote_mailbox, 0),
 			m.mailbox, mb.url,
-			subject.subject, sender.address, sender.comment,
+			COALESCE(subject.subject, ''), COALESCE(sender.address, ''), COALESCE(sender.comment, ''),
 			COALESCE(summary.summary, ''), COALESCE(m.date_sent, 0), m.date_sent IS NULL,
 			COALESCE(m.date_received, 0), m.date_received IS NULL, m.read, m.flagged, m.deleted,
 			EXISTS(
@@ -90,8 +90,8 @@ const messageRecordSelectSQL = `
 			COALESCE(m.conversation_id, 0)
 		FROM messages m
 		JOIN mailboxes mb ON mb.ROWID = m.mailbox
-		JOIN subjects subject ON subject.ROWID = m.subject
-		JOIN addresses sender ON sender.ROWID = m.sender
+		LEFT JOIN subjects subject ON subject.ROWID = m.subject
+		LEFT JOIN addresses sender ON sender.ROWID = m.sender
 		LEFT JOIN summaries summary ON summary.ROWID = m.summary`
 
 // messageRecordByServerUID returns the live local row that holds the given
@@ -197,10 +197,10 @@ func (s *Store) messageStillMatches(ctx context.Context, resolved resolvedMessag
 	err := s.database.QueryRowContext(ctx, `
 		SELECT COALESCE(m.message_id, 0), COALESCE(m.global_message_id, 0),
 			COALESCE(m.remote_id, 0), COALESCE(m.remote_mailbox, 0),
-			m.mailbox, mb.url, subject.subject
+			m.mailbox, mb.url, COALESCE(subject.subject, '')
 		FROM messages m
 		JOIN mailboxes mb ON mb.ROWID = m.mailbox
-		JOIN subjects subject ON subject.ROWID = m.subject
+		LEFT JOIN subjects subject ON subject.ROWID = m.subject
 		WHERE m.ROWID = ? AND m.deleted = 0
 	`, resolved.Record.RowID).Scan(&messageID, &globalID, &remoteID, &remoteMailboxID, &mailboxID, &mailboxURL, &subject)
 	if err != nil {

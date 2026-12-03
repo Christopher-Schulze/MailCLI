@@ -344,10 +344,10 @@ func (s *Store) missingByHeaderIdentity(ctx context.Context, mailboxRowID int64,
 	local := map[string][]int64{}
 	if any {
 		rows, err := s.database.QueryContext(ctx, `
-			SELECT m.ROWID, LOWER(sender.address), COALESCE(m.date_sent, 0), subject.subject
+			SELECT m.ROWID, LOWER(COALESCE(sender.address, '')), COALESCE(m.date_sent, 0), COALESCE(subject.subject, '')
 			FROM messages m
-			JOIN subjects subject ON subject.ROWID = m.subject
-			JOIN addresses sender ON sender.ROWID = m.sender
+			LEFT JOIN subjects subject ON subject.ROWID = m.subject
+			LEFT JOIN addresses sender ON sender.ROWID = m.sender
 			WHERE m.deleted = 0 AND m.date_sent BETWEEN ? AND ?
 			  AND (m.mailbox = ? OR m.ROWID IN (SELECT message_id FROM labels WHERE mailbox_id = ?))
 		`, first, last, mailboxRowID, mailboxRowID)

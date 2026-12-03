@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,6 +27,26 @@ type searchPlan struct {
 	// scope binds results of a multi-account selection to the selected
 	// mailbox of their account, keyed by account ID.
 	scope map[string]*mailref.Mailbox
+	// danglingProbeSQL, when set, asks whether the full query scope (no
+	// keyset cursor, no subject or sender predicate) holds a message whose
+	// subject or sender reference has no row: such a message can neither
+	// match nor be proven a non-match, so coverage is not complete.
+	danglingProbeSQL       string
+	danglingProbeArguments []any
+}
+
+// danglingMetadataConditions returns the SQL conditions for messages whose
+// subject or sender value is unknown for an active predicate of that kind.
+// A NULL reference is a legitimately empty value and stays decidable.
+func danglingMetadataConditions(query mail.Query) []string {
+	var conditions []string
+	if query.Subject != "" {
+		conditions = append(conditions, "(m.subject IS NOT NULL AND subject.ROWID IS NULL)")
+	}
+	if query.Sender != "" {
+		conditions = append(conditions, "(m.sender IS NOT NULL AND sender.ROWID IS NULL)")
+	}
+	return conditions
 }
 
 func searchScopeBindings(selected []mail.Mailbox) (map[string]*mailref.Mailbox, error) {
@@ -134,6 +155,15 @@ func (s *Store) SearchMessages(ctx context.Context, prepared mail.PreparedQuery)
 			"Mail's Envelope Index changed during the search; retry the page",
 		)
 	}
+	if plan.danglingProbeSQL != "" {
+		var undecidable bool
+		if err := s.database.QueryRowContext(ctx, plan.danglingProbeSQL, plan.danglingProbeArguments...).Scan(&undecidable); err != nil {
+			return mail.SearchPage{}, fmt.Errorf("probe Envelope Index dangling metadata: %w", err)
+		}
+		if undecidable {
+			page.Coverage.SourcesComplete, page.Coverage.Complete = false, false
+		}
+	}
 	page.Coverage.Consistency = mail.SearchConsistencyBestEffort
 	page.Coverage.IndexRevision = indexRevision
 	return page, nil
@@ -156,8 +186,8 @@ func (s *Store) prepareSearchPlan(
 	from := `
 		FROM messages m
 		JOIN mailboxes mb ON mb.ROWID = m.mailbox
-		JOIN subjects subject ON subject.ROWID = m.subject
-		JOIN addresses sender ON sender.ROWID = m.sender
+		LEFT JOIN subjects subject ON subject.ROWID = m.subject
+		LEFT JOIN addresses sender ON sender.ROWID = m.sender
 		LEFT JOIN summaries summary ON summary.ROWID = m.summary
 	`
 	arguments := make([]any, 0, 16)
@@ -198,15 +228,27 @@ func (s *Store) prepareSearchPlan(
 		where = append(where, clause)
 		arguments = append(arguments, values...)
 	}
+	scopeWhere, scopeArguments := slices.Clone(where), slices.Clone(arguments)
 	appendMetadataFilters(&where, &arguments, prepared)
 	scope, err := searchScopeBindings(prepared.MailboxScope)
 	if err != nil {
 		return searchPlan{}, false, err
 	}
-	return searchPlan{
+	plan := searchPlan{
 		prefixSQL: cte, fromWhereSQL: from + " WHERE " + strings.Join(where, " AND "),
 		arguments: arguments, mailbox: mailbox, scope: scope,
-	}, false, nil
+	}
+	if conditions := danglingMetadataConditions(query); len(conditions) > 0 {
+		// Probe the full scope on every page: the cursor carries no
+		// uncertainty bit, so a later page must rediscover it.
+		probe := prepared
+		probe.Query.Subject, probe.Query.Sender, probe.Cursor = "", "", nil
+		appendMetadataFilters(&scopeWhere, &scopeArguments, probe)
+		scopeWhere = append(scopeWhere, "("+strings.Join(conditions, " OR ")+")")
+		plan.danglingProbeSQL = cte + "SELECT EXISTS (SELECT 1 " + from + " WHERE " + strings.Join(scopeWhere, " AND ") + ")"
+		plan.danglingProbeArguments = scopeArguments
+	}
+	return plan, false, nil
 }
 
 // scopeMailboxRowIDs maps the mailboxes of a multi-account selector to their
@@ -275,10 +317,14 @@ func (s *Store) resolveSearchScope(
 
 func appendMetadataFilters(where *[]string, arguments *[]any, prepared mail.PreparedQuery) {
 	query := prepared.Query
+	// Subject and sender rows are LEFT JOINed: a missing row folds as the
+	// empty string (the fold function takes only text), so it never matches
+	// a non-empty pattern; the plan's dangling probe reports that
+	// undecidable evidence in coverage instead.
 	if query.Sender != "" {
 		*where = append(*where,
-			"("+searchFoldSQL("sender.address")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\' OR "+
-				searchFoldSQL("sender.comment")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\')",
+			"("+searchFoldSQL("COALESCE(sender.address, '')")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\' OR "+
+				searchFoldSQL("COALESCE(sender.comment, '')")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\')",
 		)
 		value := containsLike(query.Sender)
 		*arguments = append(*arguments, value, value)
@@ -295,7 +341,7 @@ func appendMetadataFilters(where *[]string, arguments *[]any, prepared mail.Prep
 		*arguments = append(*arguments, value, value)
 	}
 	if query.Subject != "" {
-		*where = append(*where, searchFoldSQL("subject.subject")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\'")
+		*where = append(*where, searchFoldSQL("COALESCE(subject.subject, '')")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\'")
 		*arguments = append(*arguments, containsLike(query.Subject))
 	}
 	appendScalarFilters(where, arguments, prepared)
