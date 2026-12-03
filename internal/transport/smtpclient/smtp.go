@@ -174,6 +174,9 @@ func sendData(conn net.Conn, ctx context.Context, client *smtp.Client, msg io.Re
 	if err != nil {
 		return "", classifyFinalReplyError(ctx, err)
 	}
+	if text == "" {
+		return strconv.Itoa(code), nil
+	}
 	return fmt.Sprintf("%d %s", code, text), nil
 }
 
@@ -267,6 +270,15 @@ func readCRLFLine(reader *bufio.Reader) (string, error) {
 }
 
 func parseSMTPResponseLine(line string) (int, bool, string, error) {
+	// RFC 5321 section 4.2: Reply-code [ SP textstring ] CRLF, so a bare
+	// three-digit code is a complete final line with empty text.
+	if len(line) == 3 {
+		code, err := strconv.Atoi(line)
+		if err != nil || code < 100 || code > 599 {
+			return 0, false, "", textproto.ProtocolError(fmt.Sprintf("invalid SMTP response code: %q", line))
+		}
+		return code, false, "", nil
+	}
 	if len(line) < 4 || (line[3] != ' ' && line[3] != '-') {
 		return 0, false, "", textproto.ProtocolError(fmt.Sprintf("invalid SMTP response line: %q", line))
 	}

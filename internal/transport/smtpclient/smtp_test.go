@@ -123,6 +123,40 @@ func TestSubmitFinalReplyAcceptsCRLFMultilineResponse(t *testing.T) {
 	}
 }
 
+func TestSubmitFinalReplyAcceptsBareReplyCode(t *testing.T) {
+	cases := []struct {
+		name, reply, response string
+		code                  int
+		guidance              string
+	}{
+		{name: "bare accepted", reply: "250", response: "250"},
+		{name: "multiline ending bare", reply: "250-first accepted line\r\n250", response: "250 first accepted line\n"},
+		{name: "bare permanent", reply: "550", code: 550, guidance: "permanent final rejection"},
+		{name: "bare transient", reply: "451", code: 451, guidance: "transient final rejection"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newFakeSMTPServer(t, func(s *fakeSMTPServer) { s.finalReply = tc.reply })
+			cfg := transport.SubmitConfig{Host: srv.host(), Port: srv.port(), Username: "user", Password: "s3cret-app-pw"}
+
+			ev, err := srv.client().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+			if tc.code == 0 {
+				if err != nil || ev.ServerResponse != tc.response {
+					t.Fatalf("Submit = %q, %v; want %q", ev.ServerResponse, err, tc.response)
+				}
+				return
+			}
+			if got := transport.ErrorCode(err); got != transport.CodeSMTPRejected {
+				t.Fatalf("error code = %q, want %q: %v", got, transport.CodeSMTPRejected, err)
+			}
+			var responseErr *textproto.Error
+			if !errors.As(err, &responseErr) || responseErr.Code != tc.code || !strings.Contains(err.Error(), tc.guidance) {
+				t.Fatalf("error = %v, want code %d with %q", err, tc.code, tc.guidance)
+			}
+		})
+	}
+}
+
 func TestSubmitFinalReplyUncertaintyRetainsUnknownOutcome(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -130,6 +164,10 @@ func TestSubmitFinalReplyUncertaintyRetainsUnknownOutcome(t *testing.T) {
 	}{
 		{name: "dropped", setup: func(s *fakeSMTPServer) { s.dropFinalReply = true }},
 		{name: "malformed", setup: func(s *fakeSMTPServer) { s.finalReplyBytes = []byte("not-an-smtp-response\r\n") }},
+		{name: "two digit code", setup: func(s *fakeSMTPServer) { s.finalReplyBytes = []byte("25\r\n") }},
+		{name: "four digit code", setup: func(s *fakeSMTPServer) { s.finalReplyBytes = []byte("2500\r\n") }},
+		{name: "non-digit code", setup: func(s *fakeSMTPServer) { s.finalReplyBytes = []byte("25a\r\n") }},
+		{name: "out of range bare code", setup: func(s *fakeSMTPServer) { s.finalReplyBytes = []byte("650\r\n") }},
 		{name: "truncated", setup: func(s *fakeSMTPServer) { s.finalReplyBytes = []byte("451 4.3.0 temporary") }},
 		{name: "mismatched multiline", setup: func(s *fakeSMTPServer) {
 			s.finalReply = "451-4.3.0 temporary\r\n550 5.7.1 policy\r\n451 4.3.0 try later"
