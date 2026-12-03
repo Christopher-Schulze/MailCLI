@@ -83,10 +83,13 @@ func TestLinuxDoctorLocalInterruption(t *testing.T) {
 	for _, tc := range interruptedDoctorContexts(t) {
 		checks, _, _ := linuxDoctorLocal(tc.ctx, "")
 		last := checks[len(checks)-1]
-		if last.Name != "restore" || last.Code != tc.code || !strings.Contains(last.Detail, "interrupted") {
+		if last.Name != "restore" || last.Status != "fail" || last.Code != tc.code || !strings.Contains(last.Detail, "interrupted") {
 			t.Fatalf("local restore: %+v", checks)
 		}
-		if check := inspectLinuxSendClaims(tc.ctx, paths); check.Code != tc.code || !strings.Contains(check.Detail, "interrupted") {
+		if mail.IsHealthy(mail.DiagnosticReport{Checks: checks}) {
+			t.Fatalf("interrupted doctor reported healthy: %+v", checks)
+		}
+		if check := inspectLinuxSendClaims(tc.ctx, paths); check.Status != "fail" || check.Code != tc.code || !strings.Contains(check.Detail, "interrupted") {
 			t.Fatalf("opening drafts: %+v", check)
 		}
 		for _, vault := range []accounts.VaultSettings{
@@ -95,7 +98,7 @@ func TestLinuxDoctorLocalInterruption(t *testing.T) {
 		} {
 			profile.Vault = &vault
 			cred := localLinuxCredentialChecks(tc.ctx, paths, profile, "")
-			if cred[0].Code != tc.code || !strings.Contains(cred[0].Detail, "interrupted") || cred[1].Status != "skip" {
+			if cred[0].Status != "fail" || cred[0].Code != tc.code || !strings.Contains(cred[0].Detail, "interrupted") || cred[1].Status != "skip" {
 				t.Fatalf("vault identity %q: %+v", vault.IdentityID, cred)
 			}
 		}
@@ -138,8 +141,28 @@ func TestLinuxDoctorInterruptedDraftScan(t *testing.T) {
 		cancel()
 		return entries, nil
 	}, mail.Check{Name: "draft_claims"})
-	if check.Code != "operation_canceled" || check.Status != "warn" || !strings.Contains(check.Detail, "Retry doctor") {
+	if check.Code != "operation_canceled" || check.Status != "fail" || !strings.Contains(check.Detail, "Retry doctor") {
 		t.Fatalf("incomplete scan: %+v", check)
+	}
+}
+
+func TestLinuxDoctorLiveInterruptedBeforeAccount(t *testing.T) {
+	paths := setLinuxDoctorTestPaths(t)
+	endpoint := &accounts.Endpoint{Host: "imap.example.org", Port: 993, TLSMode: accounts.TLSImplicit,
+		Username: "reader", AuthMethod: accounts.AuthPassword, CredentialID: "imap"}
+	enabled := accounts.Account{ID: "CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC", Enabled: true, IMAP: endpoint}
+	disabled := accounts.Account{ID: "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD", IMAP: endpoint}
+	for _, tc := range interruptedDoctorContexts(t) {
+		checks := linuxDoctorLive(tc.ctx, paths, []accounts.Account{enabled, disabled}, -1, false)
+		if len(checks) != 2 {
+			t.Fatalf("expected one check per account: %+v", checks)
+		}
+		if checks[0].Status != "fail" || checks[0].Code != tc.code || !strings.Contains(checks[0].Detail, "Retry doctor") {
+			t.Fatalf("interrupted live account: %+v", checks[0])
+		}
+		if checks[1].Status != "skip" || checks[1].Code != "" {
+			t.Fatalf("disabled live account: %+v", checks[1])
+		}
 	}
 }
 
@@ -234,13 +257,17 @@ func TestLinuxDoctorSecretServiceCollectionStatus(t *testing.T) {
 		{name: "missing collection", err: credentials.ErrKeyringUnavailable, code: linuxCredentialStoreUnavailableCode, hint: "no default collection"},
 		{name: "locked", err: credentials.ErrLocked, code: linuxCredentialUnlockRequiredCode, hint: "collection is locked"},
 		{name: "denied", err: credentials.ErrKeyringDenied, code: linuxCredentialStoreUnavailableCode, hint: "denied access"},
-		{name: "canceled", err: context.Canceled, code: "operation_canceled", hint: "inspection was interrupted"},
+		{name: "canceled", err: context.Canceled, code: "operation_canceled", hint: "Retry doctor"},
+		{name: "timeout", err: context.DeadlineExceeded, code: "operation_timeout", hint: "Retry doctor"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			check := linuxSecretServiceCollectionCheck(test.err)
 			status := "warn"
-			if test.err == nil {
+			switch {
+			case test.err == nil:
 				status = "pass"
+			case mail.ContextErrorCode(test.err) != "":
+				status = "fail"
 			}
 			if check.Name != "secret_service_collection" || check.Status != status || check.Code != test.code || !strings.Contains(check.Detail, test.hint) {
 				t.Fatalf("unexpected collection diagnostic: %+v", check)

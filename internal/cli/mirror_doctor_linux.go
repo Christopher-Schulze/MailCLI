@@ -303,7 +303,7 @@ func scanLinuxSendClaims(ctx context.Context, readDir func(int) ([]os.DirEntry, 
 	pending := 0
 	for {
 		if err := ctx.Err(); err != nil {
-			check.Status, check.Code, check.Detail = "warn", mail.ContextErrorCode(err), "Draft claim inspection was interrupted. Retry doctor to complete it."
+			check.Status, check.Code, check.Detail = "fail", mail.ContextErrorCode(err), "Draft claim inspection was interrupted. Retry doctor to complete it."
 			return check
 		}
 		entries, err := readDir(128)
@@ -345,8 +345,13 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 			continue
 		}
 		prefix := "account/" + accountRef + "/"
-		if !profile.Enabled || ctx.Err() != nil || profile.IMAP == nil && profile.SMTP == nil {
-			checks = append(checks, mail.Check{Name: prefix + "live", Status: "skip", Detail: "No enabled endpoint was probed within the diagnostic deadline."})
+		if err := ctx.Err(); err != nil && profile.Enabled && (profile.IMAP != nil || profile.SMTP != nil) {
+			checks = append(checks, mail.Check{Name: prefix + "live", Status: "fail", Code: mail.ContextErrorCode(err),
+				Detail: "The live probe was interrupted before this account. Retry doctor to complete it."})
+			continue
+		}
+		if !profile.Enabled || profile.IMAP == nil && profile.SMTP == nil {
+			checks = append(checks, mail.Check{Name: prefix + "live", Status: "skip", Detail: "No enabled endpoint is configured for a live probe."})
 			continue
 		}
 		if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
@@ -399,7 +404,7 @@ func linuxSecretServiceCollectionCheck(err error) mail.Check {
 	if errors.Is(err, credentials.ErrLocked) {
 		check.Code, check.Detail = linuxCredentialUnlockRequiredCode, "The default Secret Service collection is locked."
 	} else if code := mail.ContextErrorCode(err); code != "" {
-		check.Code, check.Detail = code, "The default Secret Service collection inspection was interrupted."
+		check.Status, check.Code, check.Detail = "fail", code, "The default Secret Service collection inspection was interrupted. Retry doctor to complete it."
 	} else {
 		check.Code = linuxCredentialStoreUnavailableCode
 		check.Detail = linuxSecretServiceFailureMessage(err)
