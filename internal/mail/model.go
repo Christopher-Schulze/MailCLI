@@ -961,6 +961,9 @@ type SyncResult struct {
 	Triggered  bool                     `json:"triggered"`
 	Linux      []LinuxSyncAccountReport `json:"linux,omitempty"`
 	Watch      []LinuxWatchAccount      `json:"watch,omitempty"`
+	// IndexOnly marks a local index pass, whose continuation needs neither
+	// network nor credentials.
+	IndexOnly bool `json:"-"`
 }
 
 type LinuxWatchAccount struct {

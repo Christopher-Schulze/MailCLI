@@ -303,6 +303,15 @@ func pendingNextAction(data responseData) *nextAction {
 	if data.ContentComplete != nil && !*data.ContentComplete || data.Message != nil && !data.Message.ContentComplete && len(data.Message.MissingParts) > 0 {
 		return &nextAction{Do: "ask_user", Why: "Content is incomplete; obtain the missing parts through a verified source before claiming completeness."}
 	}
+	if sync := data.SyncResult; sync != nil && sync.IndexOnly {
+		for _, report := range sync.Linux {
+			if report.Gap == "index_pending" {
+				return &nextAction{Do: "check_state", Command: "sync", Args: []string{"--index-only", "--account", report.AccountRef, "--json"},
+					Why: "Local search indexing is pending; continue the local pass. It needs no network or credentials."}
+			}
+		}
+		return nil
+	}
 	if sync := data.SyncResult; sync != nil && sync.Triggered {
 		next := &nextAction{Do: "check_state", Command: "sync", Args: []string{"--check"}, Why: "Synchronization was requested; observe server coverage before claiming it is complete."}
 		if sync.AccountRef != "" {

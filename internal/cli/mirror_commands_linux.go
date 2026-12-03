@@ -304,7 +304,7 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 		return mail.SyncResult{}, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, command.close()) }()
-	result := mail.SyncResult{AccountRef: ref}
+	result := mail.SyncResult{AccountRef: ref, IndexOnly: options.indexOnly}
 	if options.indexOnly {
 		for index, profile := range command.profiles {
 			accountRef, err := mailref.EncodeAccount(profile.ID)
