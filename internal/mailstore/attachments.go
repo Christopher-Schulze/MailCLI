@@ -212,9 +212,6 @@ func mergeAttachmentRecords(
 ) ([]attachmentRecord, error) {
 	byID := make(map[string]attachmentRecord, len(records)+len(parts))
 	for _, record := range records {
-		if _, duplicate := byID[record.ID]; duplicate {
-			return nil, operationError("ambiguous_attachment", "attachment identifier is duplicated")
-		}
 		byID[record.ID] = record
 	}
 	for identifier, part := range parts {
@@ -250,6 +247,10 @@ func (s *Store) attachmentRecords(
 	}
 	defer joinCloseError(&resultErr, rows, "attachment rows")
 	var records []attachmentRecord
+	// The one duplicate rule for every catalog reader: a repeated
+	// identifier cannot select a single attachment, so list, detail and
+	// both save paths fail before any output is opened.
+	seen := make(map[string]struct{})
 	for rows.Next() {
 		var record attachmentRecord
 		if err := rows.Scan(&record.ID, &record.Name); err != nil {
@@ -258,6 +259,10 @@ func (s *Store) attachmentRecords(
 		if !validAttachmentID(record.ID) {
 			return nil, operationError("unsupported_mail_store_schema", "attachment has an unsafe MIME part identifier")
 		}
+		if _, duplicate := seen[record.ID]; duplicate {
+			return nil, operationError("ambiguous_attachment", "attachment identifier is duplicated")
+		}
+		seen[record.ID] = struct{}{}
 		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {
