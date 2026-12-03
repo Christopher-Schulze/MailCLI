@@ -5,6 +5,7 @@ package mailstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -315,10 +316,19 @@ type mirrorUIDReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func visibleMirrorUIDs(ctx context.Context, database mirrorUIDReader, mailbox LinuxMirrorMailbox, lower, upper uint32) (_ map[uint32]struct{}, resultErr error) {
-	rows, err := database.QueryContext(ctx, `SELECT uid FROM mirror_memberships WHERE account_id = ? AND mailbox_id = ?
-AND uid_validity = ? AND uid >= ? AND uid < ? AND present = 1 LIMIT ?`,
-		mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, lower, upper, LinuxMirrorInventoryBatch+1)
+// visibleMirrorUIDsQuery looks up exactly the given UIDs through the
+// membership primary key, so local rows between them cannot crowd them out.
+const visibleMirrorUIDsQuery = `SELECT uid FROM mirror_memberships WHERE account_id = ? AND mailbox_id = ?
+AND uid_validity = ? AND present = 1 AND uid IN (SELECT value FROM json_each(?))`
+
+// visibleMirrorUIDs returns the subset of uids with a present local
+// membership; uids is the bounded server inventory window.
+func visibleMirrorUIDs(ctx context.Context, database mirrorUIDReader, mailbox LinuxMirrorMailbox, uids []uint32) (_ map[uint32]struct{}, resultErr error) {
+	encoded, err := json.Marshal(uids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := database.QueryContext(ctx, visibleMirrorUIDsQuery, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, string(encoded))
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
@@ -423,7 +433,11 @@ func (store *LinuxMirror) NewAccountMessages(ctx context.Context, paths statepat
 			if mailbox.ID != 0 && mailbox.UIDValidity != selection.UIDValidity {
 				result.State, result.Reason = mail.NewMailboxStateUIDValidityChange, "The local mirror has a different mailbox generation."
 			} else if mailbox.ID != 0 && len(batch.Entries) != 0 {
-				known, err = visibleMirrorUIDs(ctx, store.database, mailbox, batch.Entries[0].UID, selection.UIDNext)
+				uids := make([]uint32, 0, len(batch.Entries))
+				for _, entry := range batch.Entries {
+					uids = append(uids, entry.UID)
+				}
+				known, err = visibleMirrorUIDs(ctx, store.database, mailbox, uids)
 				if err != nil {
 					return err
 				}
