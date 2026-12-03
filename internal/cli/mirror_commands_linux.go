@@ -410,16 +410,33 @@ func platformNewMessages(ctx context.Context, _ *mail.Service, request mail.NewM
 		return mail.NewMessagesResult{}, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, command.close()) }()
+	return collectLinuxNewMessages(ctx, command.profiles, request, func(ctx context.Context, profile accounts.Account) (mail.NewMailbox, error) {
+		config, err := command.configure(ctx, profile)
+		if err != nil {
+			return mail.NewMailbox{}, err
+		}
+		return command.store.NewAccountMessages(ctx, command.paths, command.client, profile, config, request)
+	}, command.binding.errorCode)
+}
+
+// collectLinuxNewMessages observes each profile in turn. Caller
+// cancellation stops before the next profile's credential lookup and
+// returns the collected rows with operation_canceled; an elapsed deadline
+// while the caller is live stays a per-account failure.
+func collectLinuxNewMessages(ctx context.Context, profiles []accounts.Account, request mail.NewMessagesRequest,
+	observe func(context.Context, accounts.Account) (mail.NewMailbox, error), classify func(error) string) (mail.NewMessagesResult, error) {
 	result := mail.NewMessagesResult{Mailboxes: []mail.NewMailbox{}, Skipped: []mail.SyncCheckSkip{}, Failures: []mail.NewMessagesFailure{}}
 	var lastFailure error
-	for _, profile := range command.profiles {
-		config, err := command.configure(ctx, profile)
-		var row mail.NewMailbox
-		if err == nil {
-			row, err = command.store.NewAccountMessages(ctx, command.paths, command.client, profile, config, request)
+	for _, profile := range profiles {
+		if canceled := linuxNewMessagesCanceled(ctx, nil); canceled != nil {
+			return result, canceled
 		}
+		row, err := observe(ctx, profile)
 		if err != nil {
-			lastFailure = linuxSyncCommandError(err, command.binding.errorCode)
+			if canceled := linuxNewMessagesCanceled(ctx, err); canceled != nil {
+				return result, canceled
+			}
+			lastFailure = linuxSyncCommandError(err, classify)
 			accountRef, refErr := mailref.EncodeAccount(profile.ID)
 			if refErr != nil {
 				return result, refErr
@@ -442,6 +459,16 @@ func platformNewMessages(ctx context.Context, _ *mail.Service, request mail.NewM
 	}
 	result.Complete = len(result.Failures) == 0
 	return result, nil
+}
+
+// linuxNewMessagesCanceled reports caller cancellation, including a wrapped
+// cancellation cause, like macOS discovery does; a deadline is not one.
+func linuxNewMessagesCanceled(ctx context.Context, err error) error {
+	contextErr := ctx.Err()
+	if contextErr != context.Canceled && (contextErr != nil || !errors.Is(err, context.Canceled)) {
+		return nil
+	}
+	return &commandError{code: "operation_canceled", message: "new-message discovery canceled", cause: errors.Join(context.Canceled, err)}
 }
 
 func initialLinuxMirrorPreview(ctx context.Context, paths statepaths.Paths, profile accounts.Account,
