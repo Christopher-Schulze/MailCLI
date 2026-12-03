@@ -141,7 +141,7 @@ func (c *Client) verifySearchCandidates(
 // returns the SELECT-time info. Repeated read commands on the same mailbox
 // reuse the cached UIDVALIDITY; mutations call ensureSelectedFresh.
 func (c *Client) ensureSelected(ctx context.Context, ps *pooledSession, mailbox string) (selectInfo, error) {
-	if ps.selected == mailbox {
+	if sameMailboxName(ps.selected, mailbox) {
 		return selectInfo{uidvalidity: ps.uidvalidity}, nil
 	}
 	info, err := c.doSelectInfo(ctx, ps.sess, ps.sess.nextTag(), mailbox)
@@ -273,16 +273,16 @@ func (c *Client) readSearchResults(ctx context.Context, sess *session, tag, comm
 			}
 			return nil, rejectedTaggedCompletion(line, tag, command, status)
 		}
-		if strings.HasPrefix(line, "* SEARCH") {
-			if line != "* SEARCH" && !strings.HasPrefix(line, "* SEARCH ") {
+		if len(line) >= len("* SEARCH") && strings.EqualFold(line[:len("* SEARCH")], "* SEARCH") {
+			values, spaced := untaggedResponseText(line, "SEARCH")
+			if !spaced && len(line) != len("* SEARCH") {
 				return nil, malformedSearchResponse(sess, "IMAP "+command+" response has an invalid SEARCH prefix")
 			}
 			if seenSearch {
 				return nil, malformedSearchResponse(sess, "IMAP "+command+" returned multiple SEARCH responses")
 			}
 			seenSearch = true
-			fields := strings.Fields(line)
-			for _, field := range fields[2:] {
+			for _, field := range strings.Fields(values) {
 				uid, parseErr := strconv.ParseUint(field, 10, 32)
 				if parseErr != nil || uid == 0 {
 					return nil, malformedSearchResponse(

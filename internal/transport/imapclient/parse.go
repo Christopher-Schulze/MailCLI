@@ -7,6 +7,23 @@ import (
 	"mailcli/internal/transport"
 )
 
+// untaggedResponseText returns the text after "* KEYWORD " when line is that
+// untagged response; the keyword matches ASCII case-insensitively (RFC 9051).
+func untaggedResponseText(line, keyword string) (string, bool) {
+	prefixLength := len("* ") + len(keyword) + 1
+	if len(line) < prefixLength || !strings.HasPrefix(line, "* ") || line[prefixLength-1] != ' ' ||
+		!strings.EqualFold(line[len("* "):prefixLength-1], keyword) {
+		return "", false
+	}
+	return line[prefixLength:], true
+}
+
+// sameMailboxName compares mailbox names byte-exact, except INBOX, which is
+// case-insensitive in every spelling (RFC 9051 section 5.1).
+func sameMailboxName(left, right string) bool {
+	return left == right || strings.EqualFold(left, "INBOX") && strings.EqualFold(right, "INBOX")
+}
+
 func parseListLine(line string, literals ...[]byte) (string, []string, error) {
 	parsed, err := parseListMailbox(line, transport.MailboxEncodingModifiedUTF7, literals...)
 	if err != nil {
@@ -17,11 +34,10 @@ func parseListLine(line string, literals ...[]byte) (string, []string, error) {
 
 func parseListMailbox(line string, encoding transport.MailboxEncoding, literals ...[]byte) (mailbox, error) {
 	parser := imapValueParser{literals: literals}
-	const prefix = "* LIST "
-	if !strings.HasPrefix(line, prefix) {
+	s, found := untaggedResponseText(line, "LIST")
+	if !found {
 		return mailbox{}, fmt.Errorf("not a LIST response")
 	}
-	s := line[len(prefix):]
 	if !strings.HasPrefix(s, "(") {
 		return mailbox{}, fmt.Errorf("no attribute list")
 	}

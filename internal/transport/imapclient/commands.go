@@ -54,14 +54,15 @@ func (c *Client) collectList(ctx context.Context, sess *session, tag string) ([]
 			}
 			return mailboxes, rejectedTaggedCompletion(line, tag, "LIST", status)
 		}
-		if strings.HasPrefix(line, "* LIST ") && len(mailboxes) >= MaxListOperationMailboxes {
+		_, isList := untaggedResponseText(line, "LIST")
+		if isList && len(mailboxes) >= MaxListOperationMailboxes {
 			return mailboxes, listResponseLimitExceeded(sess, "parsed mailboxes", int64(MaxListOperationMailboxes))
 		}
 		if responseLines >= MaxListOperationResponseLines {
 			return mailboxes, listResponseLimitExceeded(sess, "untagged logical response lines", int64(MaxListOperationResponseLines))
 		}
 		responseLines++
-		if !strings.HasPrefix(line, "* LIST ") {
+		if !isList {
 			continue
 		}
 		parsed, perr := parseListMailbox(line, sess.mailboxEncoding, literals...)

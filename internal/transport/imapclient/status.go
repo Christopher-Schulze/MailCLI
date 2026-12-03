@@ -62,7 +62,7 @@ func (c *Client) doStatus(ctx context.Context, sess *session, tag, mailbox strin
 			}
 			return status, rejectedTaggedCompletion(line, tag, "STATUS", st)
 		}
-		if strings.HasPrefix(line, "* STATUS ") {
+		if _, isStatus := untaggedResponseText(line, "STATUS"); isStatus {
 			if seenStatus {
 				return status, malformedStatusResponse(sess, errors.New("multiple STATUS responses"))
 			}
@@ -70,7 +70,7 @@ func (c *Client) doStatus(ctx context.Context, sess *session, tag, mailbox strin
 			if parseErr != nil {
 				return status, malformedStatusResponse(sess, parseErr)
 			}
-			if parsed.Mailbox != mailbox {
+			if !sameMailboxName(parsed.Mailbox, mailbox) {
 				return status, malformedStatusResponse(
 					sess, fmt.Errorf("STATUS mailbox %q does not match requested mailbox %q", parsed.Mailbox, mailbox),
 				)
@@ -92,12 +92,12 @@ func malformedStatusResponse(sess *session, err error) error {
 }
 
 func parseStatusLine(line string, literals [][]byte) (transport.MailboxStatus, error) {
-	const prefix = "* STATUS "
-	if !strings.HasPrefix(line, prefix) {
+	text, found := untaggedResponseText(line, "STATUS")
+	if !found {
 		return transport.MailboxStatus{}, errors.New("missing STATUS prefix")
 	}
 	parser := imapValueParser{literals: literals}
-	mailbox, rest, err := parser.parse(line[len(prefix):])
+	mailbox, rest, err := parser.parse(text)
 	if err != nil {
 		return transport.MailboxStatus{}, fmt.Errorf("invalid STATUS mailbox: %w", err)
 	}
