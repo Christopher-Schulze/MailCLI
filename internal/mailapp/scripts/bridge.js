@@ -49,22 +49,40 @@ function safe(read, fallback) {
     }
 }
 
-function safeDate(read) {
-    const value = safe(read, null);
+// observe reads one data property; a failed read keeps the compatibility
+// fallback and records the field in target.unobserved, so the caller can
+// tell "could not read" from a real empty, false or zero value.
+function observe(target, field, read, fallback) {
+    try {
+        const value = read();
+        return value === undefined ? fallback : value;
+    } catch (_) {
+        target.unobserved = target.unobserved || [];
+        target.unobserved.push(field);
+        return fallback;
+    }
+}
+
+function observeDate(target, field, read) {
+    const value = observe(target, field, read, null);
     if (value === null || Number.isNaN(value.getTime())) {
         return null;
     }
     return value.toISOString();
 }
 
+// enabledAccounts keeps an account whose enabled or id read failed and
+// reports the failure instead of dropping it as if it were disabled.
 function enabledAccounts(mail) {
     return mail.accounts()
-        .filter(account => safe(() => account.enabled(), false))
-        .map(account => ({
-            object: account,
-            id: String(account.id()),
-            name: safe(() => account.name(), "")
-        }))
+        .map(account => {
+            const entry = {object: account};
+            const enabled = observe(entry, "enabled", () => account.enabled(), null);
+            entry.id = String(observe(entry, "id", () => account.id(), ""));
+            entry.name = observe(entry, "name", () => account.name(), "");
+            return enabled === false ? null : entry;
+        })
+        .filter(entry => entry !== null)
         .sort((left, right) => left.id.localeCompare(right.id));
 }
 
@@ -107,7 +125,11 @@ function resolveMailbox(account, path, resolution) {
     let mailbox = null;
     for (let index = 0; index < path.length; index += 1) {
         const name = path[index];
-        const matches = mailboxes.filter(candidate => safe(() => candidate.name(), "") === name);
+        const names = {};
+        const matches = mailboxes.filter(candidate => observe(names, "name", () => candidate.name(), "") === name);
+        if (matches.length === 0 && names.unobserved) {
+            bridgeError("mail_error", "a mailbox name could not be read; the mailbox may exist");
+        }
         if (matches.length === 0) {
             bridgeError("not_found", "mailbox not found");
         }
@@ -126,22 +148,19 @@ function resolveMailbox(account, path, resolution) {
 }
 
 function messageSummary(message, accountID, mailboxPath) {
-    return {
-        account_id: accountID,
-        mailbox_path: mailboxPath,
-        library_id: String(message.id()),
-        message_id: safe(() => message.messageId(), ""),
-        subject: safe(() => message.subject(), ""),
-        sender: safe(() => message.sender(), ""),
-        date_received: safeDate(() => message.dateReceived()),
-        date_sent: safeDate(() => message.dateSent()),
-        read: safe(() => message.readStatus(), false),
-        flagged: safe(() => message.flaggedStatus(), false),
-        junk: safe(() => message.junkMailStatus(), false),
-        deleted: safe(() => message.deletedStatus(), false),
-        size: safe(() => message.messageSize(), 0),
-        attachment_count: safe(() => message.mailAttachments().length, 0)
-    };
+    const summary = {account_id: accountID, mailbox_path: mailboxPath, library_id: String(message.id())};
+    summary.message_id = observe(summary, "message_id", () => message.messageId(), "");
+    summary.subject = observe(summary, "subject", () => message.subject(), "");
+    summary.sender = observe(summary, "sender", () => message.sender(), "");
+    summary.date_received = observeDate(summary, "date_received", () => message.dateReceived());
+    summary.date_sent = observeDate(summary, "date_sent", () => message.dateSent());
+    summary.read = observe(summary, "read", () => message.readStatus(), false);
+    summary.flagged = observe(summary, "flagged", () => message.flaggedStatus(), false);
+    summary.junk = observe(summary, "junk", () => message.junkMailStatus(), false);
+    summary.deleted = observe(summary, "deleted", () => message.deletedStatus(), false);
+    summary.size = observe(summary, "size", () => message.messageSize(), 0);
+    summary.attachment_count = observe(summary, "attachment_count", () => message.mailAttachments().length, 0);
+    return summary;
 }
 
 function syncMail(mail, request, resolution) {
@@ -195,11 +214,14 @@ function dispatch(mail, request) {
     switch (request.operation) {
     case "accounts.list":
         return {
-            accounts: resolvedAccounts(mail, resolution).map(account => ({
-                id: account.id,
-                name: account.name,
-                email_addresses: safe(() => account.object.emailAddresses(), [])
-            }))
+            accounts: resolvedAccounts(mail, resolution).map(account => {
+                const entry = {id: account.id, name: account.name};
+                if (account.unobserved) {
+                    entry.unobserved = account.unobserved.slice();
+                }
+                entry.email_addresses = observe(entry, "email_addresses", () => account.object.emailAddresses(), []);
+                return entry;
+            })
         };
     case "messages.list":
         return listMessages(mail, request, resolution);

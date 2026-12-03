@@ -495,6 +495,30 @@ func TestClientListAccountsFallsBackOnlyWhenStoreUnavailable(t *testing.T) {
 	}
 }
 
+// catalogFallbackSpy reports catalog completeness like the Mail.app bridge.
+type catalogFallbackSpy struct {
+	*fallbackSpy
+	catalog mail.AccountCatalog
+}
+
+func (spy catalogFallbackSpy) ListAccountCatalog(context.Context) (mail.AccountCatalog, error) {
+	return spy.catalog, nil
+}
+
+func TestClientFallbackCatalogKeepsReportedIncompleteness(t *testing.T) {
+	degraded := mail.Account{Name: "Unknown state", State: "degraded", DegradedReason: "mail_app_property_unreadable",
+		IdentityCoverage: mail.SenderIdentityCoverage{Source: mail.SenderIdentityCoverageSourceMailApp, State: mail.SenderIdentityCoverageStateUnavailable}}
+	spy := catalogFallbackSpy{fallbackSpy: &fallbackSpy{}, catalog: mail.AccountCatalog{Accounts: []mail.Account{degraded}}}
+	client := &Client{storeErr: operationError("mail_store_unavailable", "unavailable"), fallback: spy}
+	catalog, err := client.ListAccountCatalog(context.Background())
+	if err != nil || catalog.Complete || len(catalog.Accounts) != 1 || catalog.Accounts[0].State != "degraded" {
+		t.Fatalf("ListAccountCatalog() = %+v, %v; want the degraded account and complete:false", catalog, err)
+	}
+	if spy.accountCalls != 0 {
+		t.Fatalf("fallback ListAccounts() calls = %d, want the catalog call only", spy.accountCalls)
+	}
+}
+
 func TestMutationUsesHealthyAccountWhenSiblingCatalogDegraded(t *testing.T) {
 	store, inboxRef := newSearchFixture(t)
 	closeTestResource(t, store, "test store")

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -98,6 +99,26 @@ type bridgeAccount struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	EmailAddresses []string `json:"email_addresses"`
+	// Unobserved lists properties whose Mail.app read failed; their values
+	// are compatibility fallbacks, not observations.
+	Unobserved []string `json:"unobserved,omitempty"`
+}
+
+var (
+	unobservableAccountFields = []string{"enabled", "id", "name", "email_addresses"}
+	unobservableMessageFields = []string{"message_id", "subject", "sender", "date_received", "date_sent",
+		"read", "flagged", "junk", "deleted", "size", "attachment_count"}
+)
+
+// validUnobserved rejects a bridge payload that names a field outside the
+// allow-list, so a renamed property can never pass as an observation.
+func validUnobserved(fields, allowed []string) error {
+	for _, field := range fields {
+		if !slices.Contains(allowed, field) {
+			return fmt.Errorf("decode Mail.app bridge response: unknown unobserved field %q", field)
+		}
+	}
+	return nil
 }
 
 type bridgeMessage struct {
@@ -115,6 +136,7 @@ type bridgeMessage struct {
 	Deleted         bool     `json:"deleted"`
 	Size            int64    `json:"size"`
 	AttachmentCount int      `json:"attachment_count"`
+	Unobserved      []string `json:"unobserved,omitempty"`
 }
 
 func NewClient() *Client {
@@ -268,18 +290,33 @@ func (c *Client) Probe(ctx context.Context, live bool) mail.DiagnosticReport {
 }
 
 func (c *Client) ListAccounts(ctx context.Context) ([]mail.Account, error) {
+	catalog, err := c.ListAccountCatalog(ctx)
+	return catalog.Accounts, err
+}
+
+// ListAccountCatalog lists Mail.app's enabled accounts. An account with a
+// failed property read is listed degraded, one whose ID could not be read
+// cannot be listed; either makes the catalog incomplete.
+func (c *Client) ListAccountCatalog(ctx context.Context) (mail.AccountCatalog, error) {
 	response, err := c.invoke(ctx, bridgeRequest{Operation: "accounts.list"})
 	if err != nil {
-		return nil, err
+		return mail.AccountCatalog{}, err
 	}
 
-	accounts := make([]mail.Account, 0, len(response.Accounts))
+	catalog := mail.AccountCatalog{Accounts: make([]mail.Account, 0, len(response.Accounts)), Complete: true}
 	for _, item := range response.Accounts {
+		if err := validUnobserved(item.Unobserved, unobservableAccountFields); err != nil {
+			return mail.AccountCatalog{}, err
+		}
+		if slices.Contains(item.Unobserved, "id") {
+			catalog.Complete = false
+			continue
+		}
 		ref, err := encodeAccountReference(item.ID)
 		if err != nil {
-			return nil, err
+			return mail.AccountCatalog{}, err
 		}
-		accounts = append(accounts, mail.Account{
+		account := mail.Account{
 			Ref: ref, Name: item.Name, Type: mail.AccountTypeUnknown, DisplayName: item.Name,
 			EmailAddresses: item.EmailAddresses, DiscoveredSenderIdentities: append([]string(nil), item.EmailAddresses...),
 			ConfiguredSenderAliases: []string{}, State: "ok",
@@ -287,9 +324,17 @@ func (c *Client) ListAccounts(ctx context.Context) ([]mail.Account, error) {
 				Source: mail.SenderIdentityCoverageSourceMailApp,
 				State:  mail.SenderIdentityCoverageStateComplete,
 			},
-		})
+		}
+		if len(item.Unobserved) > 0 {
+			catalog.Complete = false
+			account.State = "degraded"
+			account.DegradedReason = "mail_app_property_unreadable"
+			account.DegradedRemediation = "Mail.app could not read " + strings.Join(item.Unobserved, ", ") + "; retry once Mail.app has loaded the account"
+			account.IdentityCoverage.State = mail.SenderIdentityCoverageStateUnavailable
+		}
+		catalog.Accounts = append(catalog.Accounts, account)
 	}
-	return accounts, nil
+	return catalog, nil
 }
 
 func (c *Client) ListMessages(ctx context.Context, request mail.ListMessagesRequest) (mail.MessagePage, error) {
@@ -537,6 +582,9 @@ func (c *Client) messagePage(items []bridgeMessage) (mail.MessagePage, error) {
 }
 
 func mapMessageSummary(item bridgeMessage) (mail.MessageSummary, error) {
+	if err := validUnobserved(item.Unobserved, unobservableMessageFields); err != nil {
+		return mail.MessageSummary{}, err
+	}
 	mailboxRef, err := encodeMailboxReference(item.AccountID, item.MailboxPath)
 	if err != nil {
 		return mail.MessageSummary{}, err
@@ -548,11 +596,22 @@ func mapMessageSummary(item bridgeMessage) (mail.MessageSummary, error) {
 	if err != nil {
 		return mail.MessageSummary{}, err
 	}
-	return mail.MessageSummary{
+	summary := mail.MessageSummary{
 		Ref: messageRef, MailboxRef: mailboxRef, MessageID: item.MessageID,
 		Subject: item.Subject, Sender: item.Sender, DateReceived: item.DateReceived,
 		DateSent: item.DateSent, Read: item.Read, Flagged: item.Flagged,
 		Junk: item.Junk, Deleted: item.Deleted,
 		Size: item.Size, AttachmentCount: item.AttachmentCount,
-	}, nil
+	}
+	// A failed read keeps its false or zero fallback, which must not stand
+	// as an observation.
+	for _, field := range item.Unobserved {
+		switch field {
+		case "read", "flagged", "junk", "deleted":
+			summary.FlagsState = mail.MessageServerStateUnverified
+		case "attachment_count":
+			summary.AttachmentCountState = mail.AttachmentCountUnknown
+		}
+	}
+	return summary, nil
 }
