@@ -358,6 +358,32 @@ func mirrorCheckFailure(err error) (code, message string) {
 	}
 }
 
+// newMessagesServerScope returns the scope of the server refs that
+// NewAccountMessages issues, resolved like every reader resolves it, and
+// whether the local mirror may be compared (store present and bound to the
+// profile's receiving endpoint).
+func (store *LinuxMirror) newMessagesServerScope(ctx context.Context, paths statepaths.Paths, profile accounts.Account) (mailref.ServerScope, bool, error) {
+	storeID, err := paths.ReadStoreID(ctx)
+	if err != nil {
+		return mailref.ServerScope{}, false, err
+	}
+	identity, err := linuxReferenceIdentity(ctx, paths, store, storeID)
+	if err != nil {
+		return mailref.ServerScope{}, false, err
+	}
+	scope := mailref.ServerScope{StoreUUID: identity.StoreID, ReferenceEpoch: identity.ReferenceEpoch, Endpoint: mirrorReceivingScope(profile.IMAP)}
+	if store == nil {
+		return scope, false, nil
+	}
+	if err := verifyMirrorCatalogScope(ctx, store.database, profile); err != nil {
+		if !errors.Is(err, errMirrorReceivingScope) {
+			return mailref.ServerScope{}, false, err
+		}
+		return scope, false, nil
+	}
+	return scope, true, nil
+}
+
 // NewAccountMessages compares the bounded recent server window with local
 // membership. The returned server refs remain readable before synchronization.
 func (store *LinuxMirror) NewAccountMessages(ctx context.Context, paths statepaths.Paths, client *imapclient.Client, profile accounts.Account,
@@ -365,27 +391,9 @@ func (store *LinuxMirror) NewAccountMessages(ctx context.Context, paths statepat
 	if request.Limit < 1 || request.Limit > mail.MaximumNewMessagesLimit {
 		return mail.NewMailbox{}, errors.New("invalid Linux recent message limit")
 	}
-	storeID, err := paths.ReadStoreID(ctx)
+	scope, compareLocal, err := store.newMessagesServerScope(ctx, paths, profile)
 	if err != nil {
 		return mail.NewMailbox{}, err
-	}
-	scope := mailref.ServerScope{StoreUUID: storeID, ReferenceEpoch: storeID, Endpoint: mirrorReceivingScope(profile.IMAP)}
-	compareLocal := store != nil
-	if store != nil {
-		identity, err := store.Identity(ctx)
-		if err != nil {
-			return mail.NewMailbox{}, err
-		}
-		if identity.StoreID != storeID {
-			return mail.NewMailbox{}, ErrLinuxMirrorIdentity
-		}
-		scope.ReferenceEpoch = identity.ReferenceEpoch
-		if err := verifyMirrorCatalogScope(ctx, store.database, profile); err != nil {
-			if !errors.Is(err, errMirrorReceivingScope) {
-				return mail.NewMailbox{}, err
-			}
-			compareLocal = false
-		}
 	}
 	listed, err := client.ListMailboxes(ctx, config)
 	if err != nil {

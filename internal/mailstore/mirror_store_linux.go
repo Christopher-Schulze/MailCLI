@@ -252,6 +252,32 @@ func (store *LinuxMirror) Identity(ctx context.Context) (LinuxMirrorIdentity, er
 	return identity, classifyMirrorError(err)
 }
 
+// linuxReferenceIdentity is the one reference identity every Linux
+// server-ref issuer and reader uses: the mirror's identity (with its restore
+// epoch) when a mirror exists, else the restore epoch of a valid restore
+// marker, else the store ID.
+func linuxReferenceIdentity(ctx context.Context, paths statepaths.Paths, store *LinuxMirror, storeID string) (LinuxMirrorIdentity, error) {
+	if store != nil {
+		identity, err := store.Identity(ctx)
+		if err != nil {
+			return LinuxMirrorIdentity{}, err
+		}
+		if identity.StoreID != storeID {
+			return LinuxMirrorIdentity{}, ErrLinuxMirrorIdentity
+		}
+		return identity, nil
+	}
+	identity := LinuxMirrorIdentity{StoreID: storeID, ReferenceEpoch: storeID}
+	epoch, err := paths.RestoreEpoch(ctx)
+	if err != nil {
+		return LinuxMirrorIdentity{}, err
+	}
+	if epoch != "" {
+		identity.ReferenceEpoch = epoch
+	}
+	return identity, nil
+}
+
 func verifyMirrorFilesystem(directory *os.File) error {
 	var filesystem unix.Statfs_t
 	if err := unix.Fstatfs(int(directory.Fd()), &filesystem); err != nil {

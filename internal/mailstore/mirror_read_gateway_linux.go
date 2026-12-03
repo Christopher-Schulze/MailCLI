@@ -93,21 +93,12 @@ func (gateway *LinuxReadGateway) open(ctx context.Context) (resultErr error) {
 			resultErr = errors.Join(resultErr, store.Close())
 		}
 	}()
-	var identity LinuxMirrorIdentity
-	if store == nil {
-		identity = LinuxMirrorIdentity{StoreID: profiles.StoreID, ReferenceEpoch: profiles.StoreID}
-		epoch, err := paths.RestoreEpoch(ctx)
-		if err != nil {
+	identity, err := linuxReferenceIdentity(ctx, paths, store, profiles.StoreID)
+	if err != nil {
+		if store == nil {
 			return err
 		}
-		if epoch != "" {
-			identity.ReferenceEpoch = epoch
-		}
-	} else {
-		identity, err = store.Identity(ctx)
-		if err != nil || identity.StoreID != profiles.StoreID {
-			return operationErrorWithCause(CodeLinuxMirrorStore, "the Linux accounts and mail mirror do not share a store identity", err)
-		}
+		return operationErrorWithCause(CodeLinuxMirrorStore, "the Linux accounts and mail mirror do not share a store identity", err)
 	}
 	client, err := imapclient.NewWithOptions(imapclient.ClientOptions{MutationLockDir: filepath.Join(paths.State, "imap-locks")})
 	if err != nil {
