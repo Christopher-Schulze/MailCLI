@@ -94,7 +94,14 @@ func (store *LinuxMirror) Mailbox(ctx context.Context, accountID, serverName str
 	if err := store.verifyFiles(ctx); err != nil {
 		return LinuxMirrorMailbox{}, err
 	}
-	row := store.database.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
+	return readMirrorMailbox(ctx, store.database, accountID, serverName)
+}
+
+// readMirrorMailbox reads one validated mailbox lookup through database,
+// which may be a read transaction that must share its snapshot with
+// further queries.
+func readMirrorMailbox(ctx context.Context, database mirrorQueryer, accountID, serverName string) (LinuxMirrorMailbox, error) {
+	row := database.QueryRowContext(ctx, `SELECT `+mirrorMailboxColumns+`
 FROM mirror_mailboxes WHERE account_id = ? AND server_name = ?`, accountID, serverName)
 	mailbox, err := scanMirrorMailbox(row)
 	if errors.Is(err, sql.ErrNoRows) {

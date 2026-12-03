@@ -35,6 +35,10 @@ type LinuxReadGateway struct {
 
 	effectStoreMu sync.Mutex
 	effectStore   *LinuxMirror
+
+	// beforeListRows, when set by a test, runs between a list page's scope
+	// selection and its row query.
+	beforeListRows func()
 }
 
 // NewLinuxReadGateway opens no account files, SQLite handles or credentials.

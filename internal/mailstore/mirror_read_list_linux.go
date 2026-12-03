@@ -214,7 +214,9 @@ func (gateway *LinuxReadGateway) readMailboxProfiles(selector, accountRef string
 	return profiles, accountRef != "", nil
 }
 
-func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, accountRef string, hint *mirrorFirstRead) ([]LinuxMirrorMailbox, int, error) {
+// listMailboxes selects the list scope through snapshot, the page's read
+// transaction, or nil when no mirror exists yet.
+func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, snapshot mirrorQueryer, selector, accountRef string, hint *mirrorFirstRead) ([]LinuxMirrorMailbox, int, error) {
 	profiles, explicit, err := gateway.readMailboxProfiles(selector, accountRef)
 	if err != nil {
 		return nil, 0, err
@@ -230,9 +232,12 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 		if selector == "" {
 			scoped++
 		}
-		catalog, err := gateway.store.cachedMirrorCatalog(ctx, profile.ID)
-		if err != nil {
-			return nil, 0, err
+		var catalog []mirrorCatalogEntry
+		if snapshot != nil {
+			catalog, err = readCachedMirrorCatalog(ctx, snapshot, profile.ID)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 		unknownCatalog = unknownCatalog || catalog == nil
 		entry, err := recentMirrorMailbox(profile, catalog, selector)
@@ -255,7 +260,10 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 			}
 			continue
 		}
-		box, err := gateway.store.Mailbox(ctx, profile.ID, entry.ServerName)
+		if !validMirrorName(entry.ServerName) {
+			return nil, 0, errors.New("invalid Linux mailbox lookup")
+		}
+		box, err := readMirrorMailbox(ctx, snapshot, profile.ID, entry.ServerName)
 		if errors.Is(err, ErrLinuxMirrorNotFound) {
 			continue
 		}
@@ -279,7 +287,7 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, selector, ac
 	return boxes, scoped, nil
 }
 
-func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.ListMessagesRequest) (mail.MessagePage, error) {
+func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.ListMessagesRequest) (_ mail.MessagePage, resultErr error) {
 	page := mail.MessagePage{Messages: []mail.MessageSummary{}}
 	if request.Limit < 1 || request.Limit > mail.MaximumPageLimit {
 		return page, &mail.ValidationError{Message: "limit must be between 1 and 200"}
@@ -287,8 +295,28 @@ func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.
 	if err := gateway.load(ctx); err != nil {
 		return page, err
 	}
+	// Scope selection, cursor fingerprint, rows and coverage read one
+	// snapshot: a sync between them must not pair new rows with old coverage.
+	var snapshot mirrorQueryer
+	var transaction *sql.Tx
+	if gateway.store != nil {
+		if err := gateway.store.verifyFiles(ctx); err != nil {
+			return page, err
+		}
+		var err error
+		transaction, err = gateway.store.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return page, classifyMirrorError(err)
+		}
+		defer func() {
+			if err := transaction.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+				resultErr = errors.Join(resultErr, classifyMirrorError(err))
+			}
+		}()
+		snapshot = transaction
+	}
 	var hint mirrorFirstRead
-	boxes, scoped, err := gateway.listMailboxes(ctx, request.MailboxRef, request.AccountRef, &hint)
+	boxes, scoped, err := gateway.listMailboxes(ctx, snapshot, request.MailboxRef, request.AccountRef, &hint)
 	if err != nil {
 		return page, err
 	}
@@ -337,7 +365,10 @@ func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.
 		}
 	}
 	args = append(args, request.Limit+1)
-	rows, err := gateway.store.database.QueryContext(ctx, `SELECT `+mirrorReadRowColumns+", "+gateway.store.attachmentCountSQL()+`
+	if gateway.beforeListRows != nil {
+		gateway.beforeListRows()
+	}
+	rows, err := transaction.QueryContext(ctx, `SELECT `+mirrorReadRowColumns+", "+gateway.store.attachmentCountSQL()+`
 FROM json_each(?) j JOIN mirror_mailboxes b ON b.id = json_extract(j.value, '$.id')
 AND b.uid_validity = json_extract(j.value, '$.generation') AND b.catalog_state = 'listed' AND b.selectable = 1
 JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity
