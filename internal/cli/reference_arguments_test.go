@@ -78,10 +78,10 @@ func TestNormalizeGlobalJSONHonorsReferenceArityAndDelimiter(t *testing.T) {
 		want      []string
 		requested bool
 	}{
-		{name: "global before command", args: []string{"--json", "messages", "get", "msg_ref"}, want: []string{"messages", "get", "msg_ref", "--json"}, requested: true},
-		{name: "global after reference", args: []string{"messages", "get", "msg_ref", "--json"}, want: []string{"messages", "get", "msg_ref", "--json"}, requested: true},
+		{name: "global before command", args: []string{"--json", "messages", "get", "msg_ref"}, want: []string{"messages", "get", "--json", "msg_ref"}, requested: true},
+		{name: "global after reference", args: []string{"messages", "get", "msg_ref", "--json"}, want: []string{"messages", "get", "--json", "msg_ref"}, requested: true},
 		{name: "reference flag consumes json-looking value", args: []string{"messages", "get", "--ref", "--json"}, want: []string{"messages", "get", "--ref", "--json"}},
-		{name: "reference flag consumes terminator token", args: []string{"messages", "get", "--ref", "--", "--json"}, want: []string{"messages", "get", "--ref", "--", "--json"}, requested: true},
+		{name: "reference flag consumes terminator token", args: []string{"messages", "get", "--ref", "--", "--json"}, want: []string{"messages", "get", "--json", "--ref", "--"}, requested: true},
 		{name: "draft subject consumes json-looking value", args: []string{"messages", "reply", "--subject", "--json", "--ref", "msg_ref"}, want: []string{"messages", "reply", "--subject", "--json", "--ref", "msg_ref"}},
 		{name: "json after delimiter is reference", args: []string{"messages", "get", "--", "--json"}, want: []string{"messages", "get", "--", "--json"}},
 		{name: "global json plus delimiter reference", args: []string{"--json", "messages", "get", "--", "--json"}, want: []string{"messages", "get", "--json", "--", "--json"}, requested: true},

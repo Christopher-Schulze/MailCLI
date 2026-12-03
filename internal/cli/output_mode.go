@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,7 +29,12 @@ func ResolveOutputMode(args []string, stdout io.Writer, environment string) ([]s
 		return normalized, jsonOutput, fmt.Errorf("MAILCLI_OUTPUT must be json or human")
 	}
 	if jsonOutput {
-		normalized = append(normalized[:insertion], append([]string{"--json"}, normalized[insertion:]...)...)
+		// Directly after the command words, so a value flag left without its
+		// value cannot consume the synthetic flag as that value.
+		if _, commandEnd, found := globalJSONCommandForArgs(normalized[:insertion]); found {
+			insertion = commandEnd
+		}
+		normalized = slices.Insert(normalized, insertion, "--json")
 	}
 	return normalized, jsonOutput, nil
 }

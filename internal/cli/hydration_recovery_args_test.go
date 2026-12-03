@@ -35,6 +35,8 @@ func TestHydrationRecoveryPreservesParsedInvocation(t *testing.T) {
 			if test.export {
 				tail = append(tail, "--export", exportPath)
 			}
+			// The dispatcher moves the output flag directly after the command words.
+			recovery := append([]string{"--json"}, tail...)
 			tail = append(tail, "--json")
 			subcommand := "get"
 			if test.family == "drafts" {
@@ -53,7 +55,7 @@ func TestHydrationRecoveryPreservesParsedInvocation(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
 				t.Fatal(err)
 			}
-			if response.Error == nil || response.Error.Guidance == nil || !slices.Equal(response.Error.Guidance.Recovery.Args, tail) || response.Next == nil || response.Next.Do != "retry" || !slices.Equal(response.Next.Args, tail) {
+			if response.Error == nil || response.Error.Guidance == nil || !slices.Equal(response.Error.Guidance.Recovery.Args, recovery) || response.Next == nil || response.Next.Do != "retry" || !slices.Equal(response.Next.Args, recovery) {
 				t.Fatalf("recovery lost intent: %s", &stdout)
 			}
 			if test.export {

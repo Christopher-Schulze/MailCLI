@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1044,7 +1045,14 @@ func normalizeCommandGlobalJSON(args []string) ([]string, bool, bool) {
 	if !requested {
 		return args, false, true
 	}
-	beforeDelimiter = append(beforeDelimiter, "--json")
+	// Directly after the command words, like ResolveOutputMode.
+	commandWords := commandEnd
+	for _, argument := range args[:commandEnd] {
+		if argument == "--json" {
+			commandWords--
+		}
+	}
+	beforeDelimiter = slices.Insert(beforeDelimiter, commandWords, "--json")
 	return append(beforeDelimiter, afterDelimiter...), true, true
 }
 
