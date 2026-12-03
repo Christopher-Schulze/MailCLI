@@ -49,7 +49,7 @@ func (s *Store) searchBodies(
 	}
 	maximum := prepared.Query.MaxMessages
 	stream := s.newSearchCandidateStream(ctx, plan)
-	return s.scanSearchRecordsChunked(ctx, prepared, plan.mailbox, stream, total, totalExact, maximum)
+	return s.scanSearchRecordsChunked(ctx, prepared, plan.mailbox, plan.scope, stream, total, totalExact, maximum)
 }
 
 // scanSearchRecordsChunked pulls body-search candidates in chunks and
@@ -58,6 +58,7 @@ func (s *Store) scanSearchRecordsChunked(
 	ctx context.Context,
 	prepared mail.PreparedQuery,
 	mailbox *mailref.Mailbox,
+	scope map[string]*mailref.Mailbox,
 	stream *searchCandidateStream,
 	total int,
 	totalExact bool,
@@ -125,7 +126,7 @@ chunkLoop:
 				if !scan.match {
 					continue
 				}
-				summary, err := s.searchSummary(items[start+index], mailbox)
+				summary, err := s.searchSummary(items[start+index], mailbox, scope)
 				if err != nil {
 					return mail.SearchPage{}, err
 				}
@@ -257,10 +258,11 @@ func (s *Store) mapSearchRecords(
 	items []messageRecord,
 	prepared mail.PreparedQuery,
 	mailbox *mailref.Mailbox,
+	scope map[string]*mailref.Mailbox,
 ) (mail.SearchPage, error) {
 	messages := make([]mail.SearchMessage, 0, len(items))
 	for _, item := range items {
-		summary, err := s.searchSummary(item, mailbox)
+		summary, err := s.searchSummary(item, mailbox, scope)
 		if err != nil {
 			return mail.SearchPage{}, err
 		}
@@ -271,13 +273,19 @@ func (s *Store) mapSearchRecords(
 	return mail.SearchPage{Messages: messages}, nil
 }
 
-func (s *Store) searchSummary(item messageRecord, mailbox *mailref.Mailbox) (mail.MessageSummary, error) {
+// searchSummary binds a result to the fixed selected mailbox, else to the
+// selected mailbox of its account in a multi-account scope, else to its
+// physical location.
+func (s *Store) searchSummary(item messageRecord, mailbox *mailref.Mailbox, scope map[string]*mailref.Mailbox) (mail.MessageSummary, error) {
 	location, err := parseMailboxURL(item.PhysicalURL)
 	if err != nil {
 		return mail.MessageSummary{}, operationError("unsupported_mail_store_schema", err.Error())
 	}
 	accountID := location.AccountID
 	path := location.VisiblePath
+	if mailbox == nil {
+		mailbox = scope[location.AccountID]
+	}
 	if mailbox != nil {
 		accountID = mailbox.AccountID
 		path = mailbox.Path

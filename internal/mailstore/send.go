@@ -247,7 +247,7 @@ func (s *Store) findMailboxCandidate(
 	if len(matches) != 1 {
 		return mail.MessageSummary{}, false, nil
 	}
-	summary, err := s.searchSummary(matches[0], nil)
+	summary, err := s.searchSummary(matches[0], nil, nil)
 	return summary, err == nil, err
 }
 

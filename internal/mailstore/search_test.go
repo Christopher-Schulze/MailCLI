@@ -894,7 +894,7 @@ func monolithicBodySearch(ctx context.Context, store *Store, prepared mail.Prepa
 			if !scan.match {
 				continue
 			}
-			summary, err := store.searchSummary(items[start+index], plan.mailbox)
+			summary, err := store.searchSummary(items[start+index], plan.mailbox, plan.scope)
 			if err != nil {
 				return mail.SearchPage{}, err
 			}
@@ -1501,6 +1501,57 @@ func TestSearchAndFilterAcceptMailboxRolesLikeList(t *testing.T) {
 	if _, err := store.SearchMessages(context.Background(), mustPrepareQuery(t, mail.Query{MailboxRef: "No/Such/Folder", Limit: 10})); err == nil ||
 		!strings.Contains(err.Error(), "not found") {
 		t.Fatalf("unknown selector error = %v, want not_found", err)
+	}
+}
+
+func TestUnifiedSearchBindsResultsToTheSelectedMailboxLikeList(t *testing.T) {
+	t.Parallel()
+	// Message 101 lives physically in Archive and carries an INBOX label; a
+	// second account makes "inbox" a multi-account selection.
+	fixture := createSearchFixtureData(t, 0, true)
+	store, err := Open(context.Background(), Config{MailRoot: fixture.mailRoot, ActiveAccountURLs: fixture.activeAccountURLs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestResource(t, store, "unified search binding fixture store")
+	// Across accounts, list shows the unified inbox (no selector).
+	listed, err := store.ListMessages(context.Background(), mail.ListMessagesRequest{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Subjects are unique in this fixture.
+	listedBySubject := make(map[string]mail.MessageSummary, len(listed.Messages))
+	for _, message := range listed.Messages {
+		listedBySubject[message.Subject] = message
+	}
+	withAttachment := true
+	for name, query := range map[string]mail.Query{
+		"metadata":    {MailboxRef: "inbox", Limit: 10},
+		"source scan": {MailboxRef: "inbox", HasAttachment: &withAttachment, Limit: 10},
+	} {
+		page, err := store.SearchMessages(context.Background(), mustPrepareQuery(t, query))
+		if err != nil {
+			t.Fatalf("%s search: %v", name, err)
+		}
+		labeled := false
+		for _, result := range page.Messages {
+			want, found := listedBySubject[result.Summary.Subject]
+			if !found || result.Summary.Ref != want.Ref || result.Summary.MailboxRef != want.MailboxRef {
+				t.Fatalf("%s search bound %q to %s/%s, list bound it to %s/%s",
+					name, result.Summary.Subject, result.Summary.Ref, result.Summary.MailboxRef, want.Ref, want.MailboxRef)
+			}
+			if result.Summary.MailboxRef != fixture.inboxRef {
+				continue
+			}
+			labeled = labeled || result.Summary.Subject == "Quarterly Report"
+			message, err := store.GetMessage(context.Background(), result.Summary.Ref)
+			if err != nil || message.Summary.MailboxRef != fixture.inboxRef {
+				t.Fatalf("%s follow-up read of %s = %s, %v; want the selected inbox", name, result.Summary.Ref, message.Summary.MailboxRef, err)
+			}
+		}
+		if !labeled {
+			t.Fatalf("%s search did not return the Archive message labeled INBOX in the inbox binding: %+v", name, page.Messages)
+		}
 	}
 }
 

@@ -23,6 +23,24 @@ type searchPlan struct {
 	fromWhereSQL string
 	arguments    []any
 	mailbox      *mailref.Mailbox
+	// scope binds results of a multi-account selection to the selected
+	// mailbox of their account, keyed by account ID.
+	scope map[string]*mailref.Mailbox
+}
+
+func searchScopeBindings(selected []mail.Mailbox) (map[string]*mailref.Mailbox, error) {
+	if len(selected) == 0 {
+		return nil, nil
+	}
+	bindings := make(map[string]*mailref.Mailbox, len(selected))
+	for _, mailbox := range selected {
+		decoded, err := mailref.DecodeMailbox(mailbox.Ref)
+		if err != nil {
+			return nil, err
+		}
+		bindings[decoded.AccountID] = &decoded
+	}
+	return bindings, nil
 }
 
 type candidateScan struct {
@@ -181,9 +199,13 @@ func (s *Store) prepareSearchPlan(
 		arguments = append(arguments, values...)
 	}
 	appendMetadataFilters(&where, &arguments, prepared)
+	scope, err := searchScopeBindings(prepared.MailboxScope)
+	if err != nil {
+		return searchPlan{}, false, err
+	}
 	return searchPlan{
 		prefixSQL: cte, fromWhereSQL: from + " WHERE " + strings.Join(where, " AND "),
-		arguments: arguments, mailbox: mailbox,
+		arguments: arguments, mailbox: mailbox, scope: scope,
 	}, false, nil
 }
 
@@ -363,7 +385,7 @@ func (s *Store) searchMetadata(
 	if hasMore {
 		items = items[:prepared.Query.Limit]
 	}
-	page, err := s.mapSearchRecords(items, prepared, plan.mailbox)
+	page, err := s.mapSearchRecords(items, prepared, plan.mailbox, plan.scope)
 	if err != nil {
 		return mail.SearchPage{}, err
 	}
