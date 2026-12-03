@@ -23,6 +23,7 @@ import (
 const (
 	semanticMIMEFingerprintVersion   = "mime-v1"
 	semanticMIMEFingerprintVersionV2 = "mime-v2"
+	envelopeFingerprintVersionV2     = "envelope-v2"
 	maximumTextAttachmentUTF8Bytes   = int64(1 * 1024 * 1024)
 	maximumMIMEIdentityDepth         = 32
 	maximumMIMEIdentityParts         = 512
@@ -199,6 +200,9 @@ type mimeIdentity struct {
 	unexpectedPart  bool
 }
 
+// envelopeFingerprint is the legacy encoding of claims stored without an
+// envelope policy. Its unframed parts cannot tell recipient roles apart, so new
+// claims use framedEnvelopeFingerprint.
 func envelopeFingerprint(draft Draft, messageID string) string {
 	hash := sha256.New()
 	parts := []string{messageID, draft.AccountRef, draft.From, draft.Subject}
@@ -218,16 +222,85 @@ func envelopeFingerprint(draft Draft, messageID string) string {
 	}
 	return hex.EncodeToString(hash.Sum(nil))
 }
+
+// framedEnvelopeFingerprint is the envelope-v2 encoding: every field carries
+// its role tag and length and every recipient list its count, so moving a
+// recipient between To, Cc and Bcc changes the fingerprint.
+func framedEnvelopeFingerprint(draft Draft, messageID string) string {
+	encoded := appendIdentityField(nil, "version", envelopeFingerprintVersionV2)
+	encoded = appendIdentityField(encoded, "message-id", messageID)
+	encoded = appendIdentityField(encoded, "account", draft.AccountRef)
+	encoded = appendIdentityField(encoded, "from", draft.From)
+	encoded = appendIdentityField(encoded, "subject", draft.Subject)
+	encoded = appendIdentityAddresses(encoded, "to", recipientAddresses(draft.To))
+	encoded = appendIdentityAddresses(encoded, "cc", recipientAddresses(draft.CC))
+	encoded = appendIdentityAddresses(encoded, "bcc", recipientAddresses(draft.BCC))
+	encoded = appendIdentityField(encoded, "body", strings.ReplaceAll(draft.Body, "\r\n", "\n"))
+	return identityDigest(encoded)
+}
+
+// envelopeFingerprintForAttempt recomputes the fingerprint in the encoding the
+// claim recorded; readSendAttempt admits only known policies.
+func envelopeFingerprintForAttempt(draft Draft, attempt SendAttempt) string {
+	if attempt.envelopePolicy == envelopeFingerprintVersionV2 {
+		return framedEnvelopeFingerprint(draft, attempt.MessageID)
+	}
+	return envelopeFingerprint(draft, attempt.MessageID)
+}
+
+func recipientAddresses(values []Recipient) []string {
+	addresses := make([]string, 0, len(values))
+	for _, value := range values {
+		addresses = append(addresses, value.Address)
+	}
+	return addresses
+}
+
 func messageIdentityFingerprint(draft Draft, messageID string) string {
-	parts := []string{
+	return framedMessageIdentity(
 		strings.TrimSpace(messageID),
 		canonicalDraftAddress(draft.From),
 		canonicalDraftAddresses(draft.To),
 		canonicalDraftAddresses(draft.CC),
 		strings.TrimSpace(draft.Subject),
 		normalizeMessageBody(draft.Body),
+	)
+}
+
+// framedMessageIdentity is computed fresh on the draft and the Sent side, so
+// its encoding needs no stored version.
+func framedMessageIdentity(messageID, from string, to, cc []string, subject, body string) string {
+	encoded := appendIdentityField(nil, "message-id", messageID)
+	encoded = appendIdentityField(encoded, "from", from)
+	encoded = appendIdentityAddresses(encoded, "to", to)
+	encoded = appendIdentityAddresses(encoded, "cc", cc)
+	encoded = appendIdentityField(encoded, "subject", subject)
+	encoded = appendIdentityField(encoded, "body", body)
+	return identityDigest(encoded)
+}
+
+// appendIdentityField appends tag, decimal byte length and value, each
+// NUL-terminated, so no field boundary can move without changing the bytes.
+func appendIdentityField(encoded []byte, tag string, value string) []byte {
+	encoded = append(encoded, tag...)
+	encoded = append(encoded, 0)
+	encoded = strconv.AppendInt(encoded, int64(len(value)), 10)
+	encoded = append(encoded, 0)
+	encoded = append(encoded, value...)
+	return append(encoded, 0)
+}
+
+func appendIdentityAddresses(encoded []byte, tag string, addresses []string) []byte {
+	encoded = appendIdentityField(encoded, tag, strconv.Itoa(len(addresses)))
+	for _, address := range addresses {
+		encoded = appendIdentityField(encoded, tag+"-address", address)
 	}
-	return hashMessageIdentity(parts)
+	return encoded
+}
+
+func identityDigest(encoded []byte) string {
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 func draftMIMEFingerprint(draft Draft) (string, error) {
@@ -359,14 +432,14 @@ func rawMessageIdentitiesWithPolicy(source io.Reader, policy string) (string, st
 	if err != nil {
 		return "", "", err
 	}
-	envelope := hashMessageIdentity([]string{
+	envelope := framedMessageIdentity(
 		strings.TrimSpace(message.Header.Get("Message-ID")),
 		from,
 		to,
 		cc,
 		decodeMessageHeader(message.Header.Get("Subject")),
 		normalizeMessageBody(identity.plain),
-	})
+	)
 	return envelope, hashMIMEIdentityWithPolicy(identity, policy), nil
 }
 
@@ -629,20 +702,30 @@ func normalizeMIMEText(value string) string {
 	return strings.Trim(value, "\n")
 }
 
+// canonicalIdentityAddress keeps the case-sensitive local part (RFC 5321) and
+// lowercases only the domain, like recipientAddressKey.
+func canonicalIdentityAddress(address string) string {
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 {
+		return address
+	}
+	return address[:at+1] + strings.ToLower(address[at+1:])
+}
+
 func canonicalDraftAddress(value string) string {
 	parsed, err := stdmail.ParseAddress(strings.TrimSpace(value))
 	if err != nil {
-		return strings.ToLower(strings.TrimSpace(value))
+		return canonicalIdentityAddress(strings.TrimSpace(value))
 	}
-	return strings.ToLower(parsed.Address)
+	return canonicalIdentityAddress(parsed.Address)
 }
 
-func canonicalDraftAddresses(values []Recipient) string {
+func canonicalDraftAddresses(values []Recipient) []string {
 	addresses := make([]string, 0, len(values))
 	for _, value := range values {
 		addresses = append(addresses, canonicalDraftAddress(value.Address))
 	}
-	return strings.Join(addresses, "\x00")
+	return addresses
 }
 
 func canonicalHeaderAddress(value string) (string, error) {
@@ -650,22 +733,22 @@ func canonicalHeaderAddress(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.ToLower(parsed.Address), nil
+	return canonicalIdentityAddress(parsed.Address), nil
 }
 
-func canonicalHeaderAddresses(value string) (string, error) {
+func canonicalHeaderAddresses(value string) ([]string, error) {
 	if strings.TrimSpace(value) == "" {
-		return "", nil
+		return []string{}, nil
 	}
 	parsed, err := stdmail.ParseAddressList(value)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	addresses := make([]string, 0, len(parsed))
 	for _, address := range parsed {
-		addresses = append(addresses, strings.ToLower(address.Address))
+		addresses = append(addresses, canonicalIdentityAddress(address.Address))
 	}
-	return strings.Join(addresses, "\x00"), nil
+	return addresses, nil
 }
 
 func hashMessageIdentity(parts []string) string {

@@ -64,6 +64,7 @@ type sendAttemptOptions struct {
 	Baseline            *SendObservationBaseline
 	MessageID           string
 	EnvelopeFingerprint string
+	EnvelopePolicy      string
 	MIMEFingerprint     string
 	MIMEPolicy          string
 	MIMEAttachments     []sendAttachmentMIME
@@ -95,6 +96,7 @@ func beginSendAttempt(options sendAttemptOptions) (SendAttempt, error) {
 		RecoverySpool:       cloneAcceptedMessageSpool(options.RecoverySpool),
 		RecoveryIdentity:    cloneSendRecoveryIdentity(options.RecoveryIdentity),
 		ObservationBaseline: cloneSendObservationBaseline(options.Baseline),
+		envelopePolicy:      options.EnvelopePolicy,
 		mimePolicy:          options.MIMEPolicy,
 		mimeAttachments:     cloneSendAttachmentMIMEs(options.MIMEAttachments),
 	}
@@ -147,6 +149,7 @@ type storedSendAttempt struct {
 	Version         int                  `json:"version"`
 	DraftRef        string               `json:"draft_ref"`
 	Attempt         SendAttempt          `json:"attempt"`
+	EnvelopePolicy  string               `json:"envelope_policy,omitempty"`
 	MIMEPolicy      string               `json:"mime_policy,omitempty"`
 	MIMEAttachments []sendAttachmentMIME `json:"mime_attachments,omitempty"`
 }
@@ -156,6 +159,7 @@ func encodeSendAttempt(ref string, attempt SendAttempt) ([]byte, error) {
 		Version:         1,
 		DraftRef:        ref,
 		Attempt:         attempt,
+		EnvelopePolicy:  attempt.envelopePolicy,
 		MIMEPolicy:      attempt.mimePolicy,
 		MIMEAttachments: cloneSendAttachmentMIMEs(attempt.mimeAttachments),
 	})
@@ -195,6 +199,7 @@ func readSendAttempt(root string, ref string, storage ...*draftStorage) (*SendAt
 	if !validSendAttempt(stored, ref) {
 		return nil, errors.New("send claim is invalid")
 	}
+	stored.Attempt.envelopePolicy = stored.EnvelopePolicy
 	stored.Attempt.mimePolicy = stored.MIMEPolicy
 	stored.Attempt.mimeAttachments = cloneSendAttachmentMIMEs(stored.MIMEAttachments)
 	return &stored.Attempt, nil
@@ -204,6 +209,9 @@ func validSendAttempt(stored storedSendAttempt, ref string) bool {
 	attempt := stored.Attempt
 	if stored.Version != 1 || stored.DraftRef != ref || attempt.ID == "" ||
 		attempt.StartedAt.IsZero() || attempt.UpdatedAt.IsZero() {
+		return false
+	}
+	if stored.EnvelopePolicy != "" && stored.EnvelopePolicy != envelopeFingerprintVersionV2 {
 		return false
 	}
 	if !validSendAttachmentMIMEs(stored.MIMEPolicy, attempt.MIMEFingerprint, stored.MIMEAttachments) {

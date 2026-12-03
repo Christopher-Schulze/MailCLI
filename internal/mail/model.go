@@ -643,6 +643,7 @@ type SendAttempt struct {
 	Materialized        *SendMaterialization     `json:"materialized,omitempty"`
 	Transport           *TransportEvidence       `json:"transport,omitempty"`
 
+	envelopePolicy  string
 	mimePolicy      string
 	mimeAttachments []sendAttachmentMIME
 }

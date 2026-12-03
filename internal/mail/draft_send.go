@@ -197,7 +197,8 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		Storage:             storage,
 		DraftRevision:       draft.Revision,
 		MessageID:           messageID,
-		EnvelopeFingerprint: envelopeFingerprint(draft, messageID),
+		EnvelopeFingerprint: framedEnvelopeFingerprint(draft, messageID),
+		EnvelopePolicy:      envelopeFingerprintVersionV2,
 		MIMEFingerprint:     mimeFingerprint,
 		MIMEPolicy:          semanticMIMEFingerprintVersionV2,
 		MIMEAttachments:     message.attachmentMIME,
@@ -589,7 +590,7 @@ func (s *Service) reconcileUnknownViaImap(
 	attempt SendAttempt,
 	observeOnly bool,
 ) (SendResult, error) {
-	if attempt.EnvelopeFingerprint != envelopeFingerprint(draft, attempt.MessageID) {
+	if attempt.EnvelopeFingerprint != envelopeFingerprintForAttempt(draft, attempt) {
 		return resultForReconcile(ref, attempt), &OperationError{
 			Code:    "send_fingerprint_mismatch",
 			Message: "the draft no longer matches the claimed send envelope; reconciliation is blocked and retries remain forbidden",

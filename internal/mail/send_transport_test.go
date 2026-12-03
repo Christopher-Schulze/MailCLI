@@ -2024,6 +2024,7 @@ type submitClaimSpec struct {
 	ref           string
 	messageID     string
 	fingerprint   string
+	policy        string
 	outcome       SendOutcome
 	recoverySpool *AcceptedMessageSpool
 }
@@ -2045,8 +2046,8 @@ func (s *claimReadingSubmitter) Submit(
 	if err != nil {
 		s.t.Fatalf("read claim during submit: %v", err)
 	}
-	s.spec.messageID, s.spec.fingerprint, s.spec.outcome =
-		claim.MessageID, claim.EnvelopeFingerprint, claim.Outcome
+	s.spec.messageID, s.spec.fingerprint, s.spec.policy, s.spec.outcome =
+		claim.MessageID, claim.EnvelopeFingerprint, claim.envelopePolicy, claim.Outcome
 	s.spec.recoverySpool = cloneAcceptedMessageSpool(claim.RecoverySpool)
 	return s.result, nil
 }
@@ -2071,8 +2072,8 @@ func TestSendDraftClaimCarriesMessageIDBeforeSubmit(t *testing.T) {
 	if spec.messageID == "" || spec.fingerprint == "" || spec.outcome != SendOutcomeUnknown || spec.recoverySpool == nil {
 		t.Fatalf("claim at submit time = %+v", spec)
 	}
-	if spec.fingerprint != envelopeFingerprint(draft, spec.messageID) {
-		t.Fatalf("claim fingerprint %q does not match the draft envelope", spec.fingerprint)
+	if spec.policy != envelopeFingerprintVersionV2 || spec.fingerprint != framedEnvelopeFingerprint(draft, spec.messageID) {
+		t.Fatalf("claim fingerprint %q (policy %q) does not match the framed draft envelope", spec.fingerprint, spec.policy)
 	}
 }
 
