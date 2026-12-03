@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"html"
 	"io"
@@ -32,6 +33,20 @@ type draftPreview struct {
 	ContentDiagnostics []mail.ContentDiagnostic `json:"content_diagnostics,omitempty"`
 	Attachments        []mail.DraftAttachment   `json:"attachments"`
 	SendBlockers       []string                 `json:"send_blockers"`
+	// export is set after the selected view was written to a file; the
+	// response then carries content_export instead of the body.
+	export *mail.ContentExport
+}
+
+func (preview draftPreview) MarshalJSON() ([]byte, error) {
+	type fields draftPreview
+	if preview.export == nil {
+		return json.Marshal(fields(preview))
+	}
+	return json.Marshal(struct {
+		fields
+		Body *string `json:"body,omitempty"`
+	}{fields: fields(preview)})
 }
 
 type draftHandoffOutcome string
@@ -180,10 +195,11 @@ func runDraftHandoffWithDispatch(
 	return 0
 }
 
-func runDraftPreview(service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
+func runDraftPreview(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("drafts preview", stderr)
 	ref := flags.String("ref", "", "draft ref")
 	view := flags.String("preview-format", "plain", "preview format: plain, source, or html")
+	export := flags.String("export", "", "exclusive absolute path for the complete selected preview")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	maxBytes := flags.Int64("max-bytes", defaultJSONOutputBytes, "maximum JSON response bytes")
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
@@ -192,6 +208,16 @@ func runDraftPreview(service *mail.Service, args []string, stdout io.Writer, std
 	if err := validateOutputByteLimit(*maxBytes); err != nil {
 		return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
 	}
+	exportPath, exportProvided := strings.TrimSpace(*export), false
+	flags.Visit(func(option *flag.Flag) { exportProvided = exportProvided || option.Name == "export" })
+	if exportProvided && exportPath == "" {
+		return failCommand("drafts.preview", *jsonOutput, invalidDraftInput("--export requires an absolute path"), stdout, stderr)
+	}
+	if exportPath != "" {
+		if err := validateContentExportPath(exportPath); err != nil {
+			return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
+		}
+	}
 	draft, err := service.GetDraft(*ref)
 	if err != nil {
 		return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
@@ -199,6 +225,24 @@ func runDraftPreview(service *mail.Service, args []string, stdout io.Writer, std
 	preview, err := makeDraftPreview(draft, strings.ToLower(strings.TrimSpace(*view)))
 	if err != nil {
 		return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
+	}
+	if exportPath != "" {
+		if int64(len(preview.Body)) > maximumContentExportBytes {
+			return failCommand("drafts.preview", *jsonOutput,
+				&commandError{code: "content_export_too_large", message: "draft preview exceeds the 64 MiB export limit"}, stdout, stderr)
+		}
+		value, err := mail.WriteExclusiveContent(ctx, exportPath, func(writer io.Writer) error {
+			_, writeErr := io.WriteString(writer, preview.Body)
+			return writeErr
+		})
+		if err != nil {
+			if value.Path != "" {
+				preview.export = &value
+				return failCommandWithData("drafts.preview", *jsonOutput, responseData{DraftPreview: &preview, ContentExport: &value}, err, stdout, stderr)
+			}
+			return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
+		}
+		preview.export = &value
 	}
 	if *jsonOutput {
 		return writeBoundedDraftPreview(stdout, stderr, preview, *maxBytes)
@@ -209,15 +253,15 @@ func runDraftPreview(service *mail.Service, args []string, stdout io.Writer, std
 
 func writeBoundedDraftPreview(stdout io.Writer, stderr io.Writer, preview draftPreview, maxBytes int64) int {
 	var buffer bytes.Buffer
-	if code := writeSuccess(&buffer, "drafts.preview", responseData{DraftPreview: &preview}); code != 0 {
+	if code := writeSuccess(&buffer, "drafts.preview", responseData{DraftPreview: &preview, ContentExport: preview.export}); code != 0 {
 		return code
 	}
 	payload := buffer.Bytes()
 	if int64(len(payload)) > maxBytes {
 		limitErr := newOutputTooLargeError(int64(len(payload)), maxBytes, outputSizeExact, "draft preview")
 		limitErr.recoveryRoute = fmt.Sprintf(
-			"the complete preview was not returned; inspect/export it with 'mailcli drafts inspect --ref %s --view full --export /absolute/new/path --json'",
-			preview.Ref,
+			"the complete preview was not returned; export the selected view with 'mailcli drafts preview --ref %s --preview-format %s --export /absolute/new/path --json'",
+			preview.Ref, preview.View,
 		)
 		return failCommand("drafts.preview", true, limitErr, stdout, stderr)
 	}
@@ -266,9 +310,13 @@ func writeHumanDraftPreview(writer io.Writer, preview draftPreview) {
 	}
 	writeFormat(writer, "Subject: %s\n", preview.Subject)
 	writeFormat(writer, "Format: %s (%s preview)\n\n", preview.BodyFormat, preview.View)
-	writeRaw(writer, preview.Body)
-	if preview.Body != "" && !strings.HasSuffix(preview.Body, "\n") {
-		writeLine(writer)
+	if preview.export != nil {
+		writeFormat(writer, "Exported: %s (%d bytes)\n", preview.export.Path, preview.export.Size)
+	} else {
+		writeRaw(writer, preview.Body)
+		if preview.Body != "" && !strings.HasSuffix(preview.Body, "\n") {
+			writeLine(writer)
+		}
 	}
 	if len(preview.ContentDiagnostics) > 0 {
 		writeLine(writer, "\nContent transformations:")

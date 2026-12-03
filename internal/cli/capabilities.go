@@ -249,7 +249,7 @@ func (platform platformContract) manifestForCapabilities(commands []commandCapab
 		DefaultJSONBytes:          defaultJSONOutputBytes,
 		MaximumJSONBytes:          maximumJSONOutputBytes,
 		MaximumContentExportBytes: maximumContentExportBytes,
-		ExportCommands:            []string{"messages.get", "messages.raw", "drafts.inspect"},
+		ExportCommands:            []string{"messages.get", "messages.raw", "drafts.inspect", "drafts.preview"},
 	}
 	checkPolicy := &syncCheckPolicy{
 		IncompleteIsSuccessfulResult:      true,

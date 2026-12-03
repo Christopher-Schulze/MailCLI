@@ -987,8 +987,8 @@ func runDraftInspectCommand(ctx context.Context, service *mail.Service, args []s
 	return runDraftInspect(ctx, service, args, stdout, stderr)
 }
 
-func runDraftPreviewCommand(_ context.Context, service *mail.Service, args []string, stdout, stderr io.Writer) int {
-	return runDraftPreview(service, args, stdout, stderr)
+func runDraftPreviewCommand(ctx context.Context, service *mail.Service, args []string, stdout, stderr io.Writer) int {
+	return runDraftPreview(ctx, service, args, stdout, stderr)
 }
 
 func runAttachmentsSaveCommand(ctx context.Context, service *mail.Service, args []string, stdout, stderr io.Writer) int {

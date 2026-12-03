@@ -2,7 +2,7 @@
 
 Use `drafts create` for a new message, or `messages reply` and `messages forward` for an exact source ref. Verify the sender and required headers. `drafts open` inspects a synchronized source draft. `drafts adopt` creates a separate local review draft and requires complete source evidence. Give the user the new local draft ref.
 
-Use `drafts list` to find a ref, `drafts inspect --ref REF --json` to read its state, and `drafts preview` to verify content, recipients and attachments. `drafts update` requires the current revision and authorized changes. Use `drafts edit` when the user wants an interactive editor. Refresh the preview and collect new approval after each changed revision.
+Use `drafts list` to find a ref, `drafts inspect --ref REF --json` to read its state, and `drafts preview` to verify content, recipients and attachments. `drafts update` requires the current revision and authorized changes. Use `drafts edit` when the user wants an interactive editor. Refresh the preview and collect new approval after each changed revision. When a preview overflows, run `drafts preview --ref REF --preview-format VIEW --export /absolute/new/path --json`; it writes exactly that view.
 
 On `drafts create`, omitting or emptying `account_ref` leaves the draft unbound. On `drafts update`, omission keeps the existing binding and an empty value clears it. The editor uses a complete JSON document. In `drafts edit`, either omission or an empty value clears the binding.
 

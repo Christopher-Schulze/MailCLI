@@ -230,8 +230,9 @@ All commands share the [Output contract](#output-contract); the selected capabil
 - `drafts.inspect`: read a local draft; main flags `--ref`, `--view`, `--fields`, `--export`, `--max-bytes`.
   Example: `mailcli drafts inspect --ref DRAFT_REF --view full --json`.
   Output: `draft`, conditional `content_export`.
-- `drafts.preview`: render the reviewed composition without fetching remote resources; main flags `--ref`, `--preview-format`, `--max-bytes`.
-  Example: `mailcli drafts preview --ref DRAFT_REF --json`. Output: `draft_preview`.
+- `drafts.preview`: render the reviewed composition without fetching remote resources; main flags `--ref`, `--preview-format`, `--export`, `--max-bytes`.
+  Example: `mailcli drafts preview --ref DRAFT_REF --json`. Output: `draft_preview`, conditional `content_export`.
+  `--export /absolute/new/path` writes exactly the bytes of the selected `--preview-format` view and the response then omits `body`; an oversized preview names this export command with the same view. `drafts inspect --export` always writes the plain body.
 - `drafts.update`: patch a reviewed local draft; main flags `--ref`, `--expected-revision`, `--input`, `--body-file`.
   Example: `mailcli drafts update --ref DRAFT_REF --expected-revision REVIEWED_REVISION --body-file /absolute/message.txt --json`.
   Output: `draft`.
@@ -399,11 +400,11 @@ Human draft opening keeps the full read, and every draft-open projection continu
 MailCLI measures the complete encoded envelope before writing it; an oversized response returns exit `1` with `error.code:"output_too_large"` and never truncates content.
 The same budget applies to list pages, `drafts list`, `drafts preview` and to `batch --json` as a whole envelope.
 Every `output_too_large` envelope carries `data.required_bytes`, `data.limit_bytes` and `data.measured`: `exact` is the complete requested envelope length including its newline, while early batch-read overflow reports `lower_bound`.
-An oversized list page returns byte evidence and correction guidance without rows or a continuation cursor; an oversized draft list offers a page at half the requested limit that keeps the cursor, fields and any explicit byte budget (at limit 1 no smaller page is offered); an oversized preview offers `drafts inspect --ref REF --view full --export /absolute/new/path --json`.
+An oversized list page returns byte evidence and correction guidance without rows or a continuation cursor; an oversized draft list offers a page at half the requested limit that keeps the cursor, fields and any explicit byte budget (at limit 1 no smaller page is offered); an oversized preview offers `drafts preview --ref REF --preview-format VIEW --export /absolute/new/path --json` for its selected view.
 JSON output uses one encoder with HTML escaping disabled; JSON control characters stay escaped.
 The budget applies to JSON only, not human summaries, and is not a whole-process memory limit.
 
-`messages get`, `messages raw` and `drafts inspect` accept `--export /absolute/new/path`.
+`messages get`, `messages raw`, `drafts inspect` and `drafts preview` accept `--export /absolute/new/path`.
 The exporter creates a mode-0600 file exclusively, writes the complete normalized body or raw RFC 5322 bytes, verifies path identity, size and SHA-256, and reports only `data.content_export` metadata.
 Publication syncs the file and pinned containing directory; copying and digest verification observe caller cancellation between IO steps. A completed export keeps its metadata and `effect_certainty:complete`, `observe_required`, `replay_allowed:false` when output or finalization fails. Failed cleanup that cannot prove removal reports an unknown effect and forbids replay; inspect the destination without deleting a replacement.
 A relative, existing or symlinked destination or a non-directory parent fails before retrieval, incomplete normalized content fails without creating an export, and failed hydration keeps `data.message.hydration` while retaining recovered content only when it was not redirected to an export.

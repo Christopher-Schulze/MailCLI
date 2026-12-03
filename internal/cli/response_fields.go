@@ -51,7 +51,7 @@ var commandDataFields = map[string][]string{
 	"drafts.create":            {"draft"},
 	"drafts.list":              {"drafts", "page"},
 	"drafts.inspect":           {"content_export", "draft"},
-	"drafts.preview":           {"draft_preview"},
+	"drafts.preview":           {"content_export", "draft_preview"},
 	"drafts.edit":              {"draft"},
 	"drafts.handoff":           {"draft_handoff"},
 	"drafts.update":            {"draft"},

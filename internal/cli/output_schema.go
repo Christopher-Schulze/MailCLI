@@ -378,6 +378,8 @@ func outputSuccessFields(command string) [][]string {
 		return [][]string{{"message_state"}}
 	case "drafts.create", "drafts.edit", "drafts.update", "drafts.adopt", "drafts.inspect", "messages.reply", "messages.forward":
 		return [][]string{{"draft"}}
+	case "drafts.preview":
+		return [][]string{{"draft_preview"}}
 	case "drafts.discard":
 		return nil
 	default:
