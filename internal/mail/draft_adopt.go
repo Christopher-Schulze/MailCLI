@@ -102,7 +102,8 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 			if err := stage.verify(); err != nil {
 				return Draft{}, err
 			}
-			name := adoptedAttachmentFileName(index, attachment.Name)
+			visibleName := normalizeDraftAttachmentVisibleName(attachment.Name, index)
+			name := safeManagedAttachmentDiskName(index, visibleName)
 			destination := filepath.Join(stage.path, name)
 			if err := s.reads.SaveAttachmentTo(ctx, ref, attachment.ID, destination); err != nil {
 				return Draft{}, err
@@ -115,9 +116,10 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 				return Draft{}, errors.Join(errors.New("downloaded adoption attachment is not a private regular file"), err)
 			}
 			stage.files = append(stage.files, adoptionStagedFile{
-				name:       name,
-				identity:   identity,
-				draftIndex: index,
+				name:        name,
+				identity:    identity,
+				draftIndex:  index,
+				visibleName: visibleName,
 			})
 			paths = append(paths, destination)
 		}
@@ -478,14 +480,6 @@ func copyAdoptionAttachment(ctx context.Context, stage *adoptionStaging, target 
 }
 
 func adoptedAttachmentDirName(ref string) string { return ref + ".attachments" }
-
-func adoptedAttachmentFileName(index int, name string) string {
-	base := filepath.Base(strings.TrimSpace(name))
-	if base == "" || base == "." || base == string(filepath.Separator) {
-		base = "attachment"
-	}
-	return fmt.Sprintf("%d-%s", index, base)
-}
 
 func normalizeDraftAttachmentVisibleName(raw string, index int) string {
 	cleaned := strings.TrimSpace(raw)

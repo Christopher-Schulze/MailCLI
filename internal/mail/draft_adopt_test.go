@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"mime"
+	"mime/multipart"
+	stdmail "net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,9 +169,47 @@ func TestAdoptStoreDraftWithAttachments(t *testing.T) {
 			t.Fatalf("adopted attachment %d size = %d", index, attachment.Size)
 		}
 	}
-	// Traversal names are rewritten inside the draft-owned directory.
-	if base := filepath.Base(draft.Attachments[1].Path); base != "1-notes.txt" {
+	// Traversal names are rewritten inside the draft-owned directory, while
+	// the visible names stay the normalized originals (as for forward).
+	if base := filepath.Base(draft.Attachments[1].Path); base != "1-_evil_.._notes.txt" {
 		t.Fatalf("sanitized attachment name = %q", base)
+	}
+	if draft.Attachments[0].Filename != "report.pdf" || draft.Attachments[1].Filename != "_evil_.._notes.txt" ||
+		draft.Attachments[0].EffectiveFilename() != "report.pdf" {
+		t.Fatalf("adopted visible names = %q, %q", draft.Attachments[0].Filename, draft.Attachments[1].Filename)
+	}
+	composed, err := composeDraftSpool(context.Background(), draft, "<adopt-names@example.com>")
+	if err != nil {
+		t.Fatalf("composeDraftSpool: %v", err)
+	}
+	defer func() { _ = composed.Remove() }()
+	reader, err := composed.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	parsed, err := stdmail.ReadMessage(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := multipart.NewReader(parsed.Body, params["boundary"])
+	var dispositionNames []string
+	for {
+		part, err := parts.NextPart()
+		if err != nil {
+			break
+		}
+		_, disposition, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		if disposition["filename"] != "" {
+			dispositionNames = append(dispositionNames, disposition["filename"])
+		}
+	}
+	if strings.Join(dispositionNames, ",") != "report.pdf,_evil_.._notes.txt" {
+		t.Fatalf("MIME attachment filenames = %q", dispositionNames)
 	}
 	// Discarding removes the draft-owned attachment bytes too.
 	if err := service.DiscardDraftContext(context.Background(), draft.Ref); err != nil {
