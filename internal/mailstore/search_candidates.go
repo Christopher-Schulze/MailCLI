@@ -2,6 +2,7 @@ package mailstore
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -28,13 +29,9 @@ func (s *Store) newSearchCandidateStream(ctx context.Context, plan searchPlan) *
 	return &searchCandidateStream{store: s, ctx: ctx, plan: plan}
 }
 
-// next returns the next chunk of candidates. Chunk queries stay keyset-only;
-// callers derive default coverage from observed rows and stream exhaustion.
-func (st *searchCandidateStream) next(limit int) (chunk []messageRecord, resultErr error) {
-	if st.done {
-		return nil, nil
-	}
-	query := `SELECT
+// searchRecordColumnsSQL is the one projection of both search candidate
+// queries; scanSearchRecord reads it in the same column order.
+const searchRecordColumnsSQL = `SELECT
 		m.ROWID, COALESCE(m.message_id, 0), COALESCE(m.global_message_id, 0),
 		COALESCE(m.remote_id, 0), COALESCE(m.remote_mailbox, 0),
 		m.mailbox, mb.url,
@@ -42,8 +39,33 @@ func (st *searchCandidateStream) next(limit int) (chunk []messageRecord, resultE
 		COALESCE(summary.summary, ''), COALESCE(m.date_sent, 0), m.date_sent IS NULL,
 		COALESCE(m.date_received, 0), m.date_received IS NULL, m.read, m.flagged, m.deleted,
 		EXISTS (SELECT 1 FROM server_messages sm WHERE sm.message = m.ROWID AND sm.junk_level > 0),
-		m.size, (SELECT count(*) FROM attachments attachment WHERE attachment.message = m.ROWID)
+		m.size, (SELECT count(*) FROM attachments attachment WHERE attachment.message = m.ROWID),
+		COALESCE(m.conversation_id, 0)
 	`
+
+func scanSearchRecord(rows *sql.Rows) (messageRecord, error) {
+	var item messageRecord
+	if err := rows.Scan(
+		&item.RowID, &item.StoreMessageID, &item.StoreGlobalID, &item.RemoteID, &item.RemoteMailboxID,
+		&item.StoreMailboxID,
+		&item.PhysicalURL,
+		&item.Subject, &item.SenderAddress, &item.SenderName, &item.SummaryText,
+		&item.DateSent, &item.DateSentNull, &item.DateReceived, &item.DateReceivedNull,
+		&item.Read, &item.Flagged, &item.Deleted,
+		&item.Junk, &item.Size, &item.AttachmentCount, &item.ConversationID,
+	); err != nil {
+		return messageRecord{}, fmt.Errorf("scan Envelope Index search candidate: %w", err)
+	}
+	return item, nil
+}
+
+// next returns the next chunk of candidates. Chunk queries stay keyset-only;
+// callers derive default coverage from observed rows and stream exhaustion.
+func (st *searchCandidateStream) next(limit int) (chunk []messageRecord, resultErr error) {
+	if st.done {
+		return nil, nil
+	}
+	query := searchRecordColumnsSQL
 	arguments := append([]any(nil), st.plan.arguments...)
 	if st.haveLast {
 		// Keyset on the RAW (m.date_received, m.ROWID) DESC order the query
@@ -76,17 +98,9 @@ func (st *searchCandidateStream) next(limit int) (chunk []messageRecord, resultE
 	var items []messageRecord
 	lastDateNull := false
 	for rows.Next() {
-		var item messageRecord
-		if err := rows.Scan(
-			&item.RowID, &item.StoreMessageID, &item.StoreGlobalID, &item.RemoteID, &item.RemoteMailboxID,
-			&item.StoreMailboxID,
-			&item.PhysicalURL,
-			&item.Subject, &item.SenderAddress, &item.SenderName, &item.SummaryText,
-			&item.DateSent, &item.DateSentNull, &item.DateReceived, &item.DateReceivedNull,
-			&item.Read, &item.Flagged, &item.Deleted,
-			&item.Junk, &item.Size, &item.AttachmentCount,
-		); err != nil {
-			return nil, fmt.Errorf("scan Envelope Index search candidate: %w", err)
+		item, err := scanSearchRecord(rows)
+		if err != nil {
+			return nil, err
 		}
 		// Only the chunk's last row seeds the next keyset cursor; preserve
 		// its raw NULL state independently of the coalesced timestamp.

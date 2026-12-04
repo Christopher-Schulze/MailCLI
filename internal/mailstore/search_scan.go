@@ -215,16 +215,7 @@ func (s *Store) querySearchRecords(
 	plan searchPlan,
 	limit int,
 ) (result []messageRecord, resultErr error) {
-	query := `SELECT
-		m.ROWID, COALESCE(m.message_id, 0), COALESCE(m.global_message_id, 0),
-		COALESCE(m.remote_id, 0), COALESCE(m.remote_mailbox, 0),
-		m.mailbox, mb.url,
-		COALESCE(subject.subject, ''), COALESCE(sender.address, ''), COALESCE(sender.comment, ''),
-		COALESCE(summary.summary, ''), COALESCE(m.date_sent, 0), m.date_sent IS NULL,
-		COALESCE(m.date_received, 0), m.date_received IS NULL, m.read, m.flagged, m.deleted,
-		EXISTS (SELECT 1 FROM server_messages sm WHERE sm.message = m.ROWID AND sm.junk_level > 0),
-		m.size, (SELECT count(*) FROM attachments attachment WHERE attachment.message = m.ROWID)
-	` + plan.fromWhereSQL + " ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?"
+	query := searchRecordColumnsSQL + plan.fromWhereSQL + " ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?"
 	query = plan.prefixSQL + query
 	arguments := append(append([]any(nil), plan.arguments...), limit)
 	rows, err := s.database.QueryContext(ctx, query, arguments...)
@@ -234,17 +225,9 @@ func (s *Store) querySearchRecords(
 	defer joinCloseError(&resultErr, rows, "search candidate rows")
 	var items []messageRecord
 	for rows.Next() {
-		var item messageRecord
-		if err := rows.Scan(
-			&item.RowID, &item.StoreMessageID, &item.StoreGlobalID, &item.RemoteID, &item.RemoteMailboxID,
-			&item.StoreMailboxID,
-			&item.PhysicalURL,
-			&item.Subject, &item.SenderAddress, &item.SenderName, &item.SummaryText,
-			&item.DateSent, &item.DateSentNull, &item.DateReceived, &item.DateReceivedNull,
-			&item.Read, &item.Flagged, &item.Deleted,
-			&item.Junk, &item.Size, &item.AttachmentCount,
-		); err != nil {
-			return nil, fmt.Errorf("scan Envelope Index search candidate: %w", err)
+		item, err := scanSearchRecord(rows)
+		if err != nil {
+			return nil, err
 		}
 		items = append(items, item)
 	}
