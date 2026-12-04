@@ -88,6 +88,9 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
 	}
+	if explicitZeroRevision(flags) {
+		return failCommand(command, *jsonOutput, explicitZeroRevisionError(), stdout, stderr)
+	}
 	options := linuxSetupOptions{requestedBackend: *backend, input: *secretInput, interactive: !*jsonOutput, rekeyVault: *rekey, recoverVault: *recoverVault}
 	if *mode != "" || *recipient != "" || *credentialName != "" {
 		options.vault = &accounts.VaultSettings{Mode: accounts.VaultMode(*mode), Recipient: *recipient, CredentialName: *credentialName}
@@ -246,6 +249,21 @@ func loadLinuxSelectedAccount(ctx context.Context, accountRef string, expected u
 	return paths, profile, err
 }
 
+// explicitZeroRevision reports an explicitly supplied --expected-revision 0.
+// The schemas require at least 1, and the parsed 0 would otherwise read as an
+// omitted flag and skip the concurrent-change check.
+func explicitZeroRevision(flags *flag.FlagSet) bool {
+	zero := false
+	flags.Visit(func(option *flag.Flag) {
+		zero = zero || (option.Name == "expected-revision" && option.Value.String() == "0")
+	})
+	return zero
+}
+
+func explicitZeroRevisionError() error {
+	return &commandError{code: "invalid_argument", message: "--expected-revision must be at least 1"}
+}
+
 func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []string, stdout, stderr io.Writer) int {
 	const command = "accounts.remove"
 	flags := newFlagSet("accounts remove", stderr)
@@ -256,6 +274,9 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 	jsonOutput := flags.Bool("json", false, "emit JSON without prompting")
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
+	}
+	if explicitZeroRevision(flags) {
+		return failCommand(command, *jsonOutput, explicitZeroRevisionError(), stdout, stderr)
 	}
 	if *ref == "" || !*confirm || (*unlock != -1 && *unlock < 3) {
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "account removal requires --account and --confirm and a valid unlock descriptor when supplied"}, stdout, stderr)

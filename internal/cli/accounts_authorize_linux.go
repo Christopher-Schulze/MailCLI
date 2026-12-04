@@ -59,6 +59,9 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
 	}
+	if explicitZeroRevision(flags) {
+		return failCommand(command, options.jsonOutput, explicitZeroRevisionError(), stdout, stderr)
+	}
 	interactive := !options.jsonOutput
 	if (options.account == "") == (options.address == "") || (options.account == "") != (options.expected == 0) ||
 		(options.unlock != -1 && options.unlock < 3) || options.callbackPort < 0 || options.callbackPort > 65535 ||

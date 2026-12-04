@@ -9,6 +9,34 @@ import (
 	"mailcli/internal/mailref"
 )
 
+func TestLinuxExplicitZeroExpectedRevisionIsRejectedAtEntry(t *testing.T) {
+	account, err := mailref.EncodeAccount("fixture-account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"accounts", "remove", "--account", account, "--expected-revision", "0", "--confirm"},
+		{"accounts", "remove", "--account", account, "--expected-revision=0", "--confirm"},
+		{"accounts", "setup", "--account", account, "--expected-revision", "0", "--input", "-"},
+		{"accounts", "setup", "--expected-revision=0", "--input", "-"},
+		{"accounts", "authorize", "--account", account, "--expected-revision", "0", "--show-challenge"},
+		{"accounts", "authorize", "--address", "fixture@example.invalid", "--expected-revision", "0", "--show-challenge"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			root := t.TempDir()
+			result := runLinuxFixtureProcess(t, "TestLinuxAccountCLIProcess", root, "/dev/null", nil, nil, 2, 6*time.Second, nil,
+				append(args, "--json")...)
+			if result.OK || result.Error == nil || result.Error.Code != "invalid_argument" ||
+				result.Error.Message != "--expected-revision must be at least 1" {
+				t.Fatalf("explicit --expected-revision 0 was not rejected at entry: %+v", result.Error)
+			}
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+				t.Fatalf("the command touched the application roots before rejecting the revision: %v", err)
+			}
+		})
+	}
+}
+
 func TestLinuxCredentialFlagsRequireAnInheritedSourceBeforeMailAccess(t *testing.T) {
 	account, err := mailref.EncodeAccount("fixture-account")
 	if err != nil {
