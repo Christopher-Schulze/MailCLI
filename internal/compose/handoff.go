@@ -147,7 +147,10 @@ func handoffWithDispatch(ctx context.Context, request Request, observer Dispatch
 			}
 			return Result{State: StateOutcomeUnknown}, errors.Join(outcomeUnknownError(), parseErr, invokeErr)
 		}
-		if parseErr != nil && observer != nil {
+		// A typed native outcome keeps its state with or without an observer;
+		// only an undecodable response after the dispatch mark is unknown.
+		var typed *Error
+		if parseErr != nil && observer != nil && !errors.As(parseErr, &typed) {
 			return Result{State: StateOutcomeUnknown}, errors.Join(parseErr, outcomeUnknownError(), invokeErr)
 		}
 		if parseErr != nil && invokeErr != nil {

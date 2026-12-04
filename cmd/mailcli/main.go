@@ -23,6 +23,12 @@ import (
 	"mailcli/internal/transport/smtpclient"
 )
 
+// init pins the main goroutine to the initial OS thread, which AppKit
+// requires; commands that do not need it release the thread early.
+func init() {
+	runtime.LockOSThread()
+}
+
 func main() {
 	os.Exit(run())
 }
@@ -50,9 +56,8 @@ func runWithConfigFactory(
 		}
 		return 2
 	}
-	if cli.RequiresMainThread(args) {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
+	if !cli.RequiresMainThread(args) {
+		runtime.UnlockOSThread()
 	}
 	ctx := context.Background()
 	stopSignals := func() {}

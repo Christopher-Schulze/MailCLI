@@ -158,3 +158,32 @@ func TestHandoffWithDispatchTreatsMalformedResultAsUnknownAfterDispatch(t *testi
 		t.Fatalf("HandoffWithDispatch() = result=%+v err=%v compose error=%+v, want retained uncertainty", result, err, composeErr)
 	}
 }
+
+// A typed native outcome keeps its state when the dispatch observer ran;
+// only an undecodable response becomes unknown.
+func TestHandoffWithDispatchKeepsTypedNativeOutcomeWithObserver(t *testing.T) {
+	original := invokeNativeCompose
+	t.Cleanup(func() { invokeNativeCompose = original })
+	for _, tc := range []struct {
+		name, response, code string
+		state                State
+		dispatched           bool
+	}{
+		{"confirmed failure", `{"ok":false,"code":"handoff_failed","message":"refused","dispatched":true}`, "handoff_failed", StateConfirmedFailure, true},
+		{"pre-dispatch failure", `{"ok":false,"code":"compose_service_unavailable","message":"no service","dispatched":false}`, "compose_service_unavailable", StateConfirmedFailure, false},
+		{"canceled before dispatch", `{"ok":false,"code":"handoff_canceled_before_dispatch","message":"not dispatched","dispatched":false}`, "handoff_canceled_before_dispatch", StateCanceledBeforeDispatch, false},
+		{"native unknown", `{"ok":false,"code":"handoff_outcome_unknown","message":"no confirmation","dispatched":true}`, "handoff_outcome_unknown", StateOutcomeUnknown, true},
+		{"malformed", `{"ok":`, "handoff_outcome_unknown", StateOutcomeUnknown, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invokeNativeCompose = func(string, <-chan struct{}) (string, error) { return tc.response, nil }
+			observed := 0
+			result, err := exerciseNativeHandoff(context.Background(), Request{}, func() error { observed++; return nil })
+			var composeErr *Error
+			if observed != 1 || !errors.As(err, &composeErr) || composeErr.Code != tc.code || composeErr.State != tc.state ||
+				composeErr.DispatchedToNative() != tc.dispatched || result.State != tc.state {
+				t.Fatalf("observed=%d result=%+v err=%v compose=%+v, want %s/%s dispatched=%t", observed, result, err, composeErr, tc.code, tc.state, tc.dispatched)
+			}
+		})
+	}
+}
