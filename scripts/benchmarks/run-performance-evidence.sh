@@ -7,20 +7,34 @@ BENCHMARK_CPUS=4
 RESULT_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/mailcli-performance-evidence.XXXXXX")"
 SELECTED_GROUP=""
 SELECTED_GROUP_FOUND=false
+COMPLETE=false
+LIST=false
 trap 'rm -rf "${RESULT_DIRECTORY}"' EXIT
 source "${MAILCLI_ROOT}/scripts/benchmarks/summarize-performance-evidence.sh"
 
 usage() {
   printf '%s\n' \
-    'Usage: run-performance-evidence.sh [--group NAME]' \
+    'Usage: run-performance-evidence.sh [--complete] [--group NAME]' \
+    '       run-performance-evidence.sh --list' \
     '       run-performance-evidence.sh --help' \
-    'Run the complete matrix by default, or select one named group.'
+    'Run the everyday matrix by default, every deterministic benchmark with --complete,' \
+    'or one named group. --list prints each group with its package and regex.' \
+    'Store benchmarks read a generated fixture; MAILCLI_BENCH_PERSONAL_STORE=1 reads the local Mail store.'
 }
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }
   usage
   exit 0
+fi
+if [[ "${1:-}" == "--list" ]]; then
+  [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }
+  LIST=true
+  shift
+fi
+if [[ "${1:-}" == "--complete" ]]; then
+  COMPLETE=true
+  shift
 fi
 if [[ "$#" -gt 0 ]]; then
   [[ "$#" -eq 2 && "$1" == "--group" && -n "$2" ]] || { usage >&2; exit 2; }
@@ -36,6 +50,10 @@ run_group() {
   local REPETITIONS="${6:-${BENCHMARK_REPETITIONS}}"
   local RESULT_PATH="${RESULT_DIRECTORY}/${NAME}.txt"
 
+  if [[ "${LIST}" == true ]]; then
+    printf '%s\t%s\t%s\n' "${NAME}" "${PACKAGE}" "${REGEX}"
+    return 0
+  fi
   if [[ -n "${SELECTED_GROUP}" && "${NAME}" != "${SELECTED_GROUP}" ]]; then
     return 0
   fi
@@ -55,29 +73,39 @@ run_group() {
   summarize_benchmark_results "${RESULT_PATH}" "${REPETITIONS}"
 }
 
-cd "${MAILCLI_ROOT}"
-source "${MAILCLI_ROOT}/scripts/utils/check-go-toolchain.sh"
-check_go_toolchain "${MAILCLI_ROOT}"
-GIT_WORKTREE_STATE=clean
-if ! git diff --quiet || ! git diff --cached --quiet || [[ -n "$(git ls-files --others --exclude-standard)" ]]; then
-  GIT_WORKTREE_STATE=dirty
-fi
-printf 'MailCLI deterministic performance evidence\n'
-printf 'environment.git_head=%s\n' "$(git rev-parse HEAD)"
-printf 'environment.git_worktree=%s\n' "${GIT_WORKTREE_STATE}"
-printf 'environment.go=%s\n' "$(go version)"
-printf 'environment.goflags=%s\n' "$(go env GOFLAGS)"
-printf 'environment.cgo_enabled=%s\n' "$(go env CGO_ENABLED)"
-printf 'environment.os=%s\n' "$(uname -srv)"
-printf 'environment.arch=%s\n' "$(uname -m)"
-cpu_model="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || LC_ALL=C lscpu 2>/dev/null | awk -F: '/^Model name:/ && !printed {sub(/^[[:space:]]*/, "", $2); print $2; printed=1}' || true)"
-printf 'environment.cpu=%s\n' "${cpu_model:-unknown}"
-printf 'environment.logical_cpus=%s\n' "$(sysctl -n hw.logicalcpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf unknown)"
-printf 'benchmark_cpus=%d\n' "${BENCHMARK_CPUS}"
-printf 'p95_definition=nearest-rank p95 across repeated benchmark-run ns/op means\n'
-printf 'safety=generated fixtures and loopback fake servers only; no Mail.app, credentials, network providers, or user Mail store\n'
+print_environment() {
+  source "${MAILCLI_ROOT}/scripts/utils/check-go-toolchain.sh"
+  check_go_toolchain "${MAILCLI_ROOT}"
+  local GIT_WORKTREE_STATE=clean
+  if ! git diff --quiet || ! git diff --cached --quiet || [[ -n "$(git ls-files --others --exclude-standard)" ]]; then
+    GIT_WORKTREE_STATE=dirty
+  fi
+  printf 'MailCLI deterministic performance evidence\n'
+  printf 'environment.git_head=%s\n' "$(git rev-parse HEAD)"
+  printf 'environment.git_worktree=%s\n' "${GIT_WORKTREE_STATE}"
+  printf 'environment.go=%s\n' "$(go version)"
+  printf 'environment.goflags=%s\n' "$(go env GOFLAGS)"
+  printf 'environment.cgo_enabled=%s\n' "$(go env CGO_ENABLED)"
+  printf 'environment.os=%s\n' "$(uname -srv)"
+  printf 'environment.arch=%s\n' "$(uname -m)"
+  local cpu_model
+  cpu_model="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || LC_ALL=C lscpu 2>/dev/null | awk -F: '/^Model name:/ && !printed {sub(/^[[:space:]]*/, "", $2); print $2; printed=1}' || true)"
+  printf 'environment.cpu=%s\n' "${cpu_model:-unknown}"
+  printf 'environment.logical_cpus=%s\n' "$(sysctl -n hw.logicalcpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf unknown)"
+  printf 'benchmark_cpus=%d\n' "${BENCHMARK_CPUS}"
+  printf 'p95_definition=nearest-rank p95 across repeated benchmark-run ns/op means\n'
+  if [[ "${COMPLETE}" == true ]]; then printf 'mode=complete\n'; else printf 'mode=everyday\n'; fi
+  if [[ "${MAILCLI_BENCH_PERSONAL_STORE:-}" == 1 ]]; then
+    printf '%s\n' "safety=store benchmarks read the local Mail store read-only (MAILCLI_BENCH_PERSONAL_STORE=1); results depend on this machine's mail"
+  else
+    printf 'safety=generated fixtures and loopback fake servers only; no Mail.app, credentials, network providers, or user Mail store\n'
+  fi
+}
 
-if [[ "$(uname -s)" == Linux ]]; then
+cd "${MAILCLI_ROOT}"
+[[ "${LIST}" == true ]] || print_environment
+
+if [[ "$(uname -s)" == Linux || "${LIST}" == true ]]; then
   run_group linux-mirror-sync '34 originals on loopback TLS IMAP, first and unchanged sync in fresh CLI processes; B/op measures parent allocations; child CPU and peak RSS cover the measured sync process' \
     ./internal/cli '^BenchmarkLinuxMirrorSync$' 1x 3
   run_group linux-fts-detail 'two 256-message corpora, positional vs positions-free trigrams and exact final IDs' \
@@ -238,6 +266,68 @@ run_group \
   ./internal/transport/imapclient \
   '^Benchmark(IndependentStatusConcurrency|FetchConcurrency)$' \
   20x
+
+# --complete adds every remaining deterministic benchmark; a named group runs
+# without the flag. The benchmark summary test checks that each benchmark
+# function belongs to exactly one listed group.
+if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; then
+  run_group \
+    cli-dispatch \
+    'version JSON and help through the real command dispatcher' \
+    ./internal/cli \
+    '^BenchmarkRun(VersionJSON|Help)$' \
+    50x \
+    5
+  run_group \
+    mail-text \
+    'plain fragments, bounded thread excerpts, header unfolding, unbalanced link tails and search cursor encoding' \
+    ./internal/mail \
+    '^Benchmark(PlainFragmentParagraphs|BoundedThreadExcerpt|HeaderUnfolding|SplitLinkTailUnbalancedClosings|SearchCursorEncoding)$' \
+    50x \
+    5
+  run_group \
+    draft-maintenance \
+    '10000 generated draft names through the legacy multi-scan and one-pass prune inventories; mutation directory sizing' \
+    ./internal/mail \
+    '^Benchmark(DraftPruneLegacyMultiScan10K|DraftPruneOnePassInventory10K|DraftMutationDirectorySize)$' \
+    1x \
+    5
+  run_group \
+    reference-encoding \
+    'compact versus legacy JSON message reference encoding' \
+    ./internal/mailref \
+    '^BenchmarkReferenceEncoding$' \
+    50x \
+    5
+  run_group \
+    store-parsing \
+    'mailbox cache XML, mailbox URLs, list cursors, sync worker limits, HTML text, MIME aggregate budget and search text representations' \
+    ./internal/mailstore \
+    '^Benchmark(ParseMailboxCacheXML|ParseMailboxURL|ListCursorEncoding|SyncStatusWorkerLimits|HTMLToText|ParseMIMEAggregateBudget|SearchTextRepresentations)$' \
+    5x \
+    5
+  run_group \
+    sender-identities \
+    '50000 generated sender identities; bounded and unbounded account listing and identity loading' \
+    ./internal/mailstore \
+    '^Benchmark(ListAccountsSenderIdentity50K|LoadSenderIdentities50K)(Unbounded)?$' \
+    1x \
+    5
+  run_group \
+    store-reads \
+    'generated 600-message two-account store (local Mail store with MAILCLI_BENCH_PERSONAL_STORE=1); account, mailbox and INBOX lists, metadata and body search, exact count and retained heap' \
+    ./internal/mailstore \
+    '^Benchmark(ListAccounts|ListMailboxesGmail|ListMessagesGmailINBOX25|SearchMetadataSubject|SearchBodySmallINBOX|SearchBodySmallINBOXExactCount|SearchBodyLargeStore|SearchBodyHeapRebound)$' \
+    3x \
+    5
+  run_group \
+    mirror-source \
+    '64-byte and 40 MiB mirror source readers over 8 MiB partial fetches, and a 128 KiB whole-message FETCH, on a loopback fake server' \
+    ./internal/transport/imapclient \
+    '^Benchmark(MirrorSourceReader40MiB|MirrorSourceReaderSmall|FetchMessageUnaffected)$' \
+    1x \
+    5
+fi
 
 if [[ -n "${SELECTED_GROUP}" && "${SELECTED_GROUP_FOUND}" != true ]]; then
   printf 'Unknown performance evidence group: %s\n' "${SELECTED_GROUP}" >&2

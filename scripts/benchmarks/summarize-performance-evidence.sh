@@ -75,7 +75,7 @@ summarize_benchmark_results() {
       exit failed
     }
   ' "${RESULT_PATH}" |
-    LC_ALL=C sort -t $'\t' -k1,1 -k2,2 -k6,6n |
+    LC_ALL=C sort -t $'\t' -k1,1 -k2,2 -k6,6g |
     awk -F '\t' -v expected="${EXPECTED_REPETITIONS}" '
       function percentile_metric(values, samples, rank, ordered, sample, position, value) {
         for (sample = 1; sample <= samples; sample++) {

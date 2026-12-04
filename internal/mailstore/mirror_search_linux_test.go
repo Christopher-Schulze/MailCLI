@@ -245,6 +245,25 @@ func BenchmarkLinuxMirror(b *testing.B) {
 	seed := first.Messages[0].Summary.Ref
 	for _, name := range []string{"fts-first", "fts-next", "metadata", "exact", "thread", "rebuild", "current-index"} {
 		b.Run(name, func(b *testing.B) {
+			// The search query and its expected subjects are set up once,
+			// outside the timed loop.
+			q := query
+			highest, step := 62, 2
+			switch name {
+			case "fts-next":
+				q.Cursor = first.NextCursor
+				highest = 46
+			case "metadata":
+				q.Text = ""
+				q.Subject = "mail-"
+				highest, step = 63, 1
+			case "exact":
+				q.ExactCount = true
+			}
+			wantSubjects := make([]string, 8)
+			for i := range wantSubjects {
+				wantSubjects[i] = fmt.Sprintf("mail-%02d", highest-step*i)
+			}
 			var before, after syscall.Rusage
 			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &before); err != nil {
 				b.Fatal(err)
@@ -266,25 +285,12 @@ func BenchmarkLinuxMirror(b *testing.B) {
 						b.Fatalf("thread evidence: %+v %v", page, err)
 					}
 				default:
-					q := query
-					highest, step := 62, 2
-					switch name {
-					case "fts-next":
-						q.Cursor = first.NextCursor
-						highest = 46
-					case "metadata":
-						q.Text = ""
-						q.Subject = "mail-"
-						highest, step = 63, 1
-					case "exact":
-						q.ExactCount = true
-					}
 					page := search(b, q)
-					if len(page.Messages) != 8 || page.NextCursor == "" {
+					if len(page.Messages) != len(wantSubjects) || page.NextCursor == "" {
 						b.Fatal("incorrect search page length or continuation")
 					}
 					for i, hit := range page.Messages {
-						if hit.Summary.Subject != fmt.Sprintf("mail-%02d", highest-step*i) {
+						if hit.Summary.Subject != wantSubjects[i] {
 							b.Fatalf("unexpected %s at %d", hit.Summary.Subject, i)
 						}
 					}
@@ -317,8 +323,10 @@ func BenchmarkLinuxMirrorMailboxCatalog(b *testing.B) {
 	store, reader, profile := seedLinuxReadStore(b)
 	const folders = 64
 	entries := make([]transport.MailboxInfo, 0, folders)
+	names := make([]string, 0, folders)
 	for i := range folders {
 		name := fmt.Sprintf("Folder%02d", i)
+		names = append(names, name)
 		entries = append(entries, transport.MailboxInfo{WireName: name, Delimiter: "/", DisplayPath: []string{name}})
 		mirrorFixtureMailbox(b, store, profile.ID, name, 61)
 	}
@@ -337,7 +345,7 @@ func BenchmarkLinuxMirrorMailboxCatalog(b *testing.B) {
 			b.Fatalf("folders=%d, error=%v", len(rows), err)
 		}
 		for i, row := range rows {
-			if row.Name != fmt.Sprintf("Folder%02d", i) || row.MessageCount != 0 {
+			if row.Name != names[i] || row.MessageCount != 0 {
 				b.Fatalf("wrong mailbox: %+v", row)
 			}
 		}

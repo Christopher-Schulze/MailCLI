@@ -24,19 +24,34 @@ import (
 	"mailcli/internal/transport"
 )
 
-// openBenchmarkStore opens the real local Mail store read-only. The store is
-// never mutated, Mail.app is not started, and no Apple Events are sent: these
-// benchmarks exercise SQLite reads and .emlx source streaming only.
+// personalStoreBenchmarkVariable opts the store benchmarks into the real local
+// Mail store; without it they read the generated two-account fixture.
+const personalStoreBenchmarkVariable = "MAILCLI_BENCH_PERSONAL_STORE"
+
+// openBenchmarkStore opens the generated 600-message SQLite/EMLX fixture by
+// default, so results are reproducible and the benchmarks always run. With
+// MAILCLI_BENCH_PERSONAL_STORE=1 it opens the real local Mail store read-only:
+// the store is never mutated, Mail.app is not started, and no Apple Events
+// are sent.
 func openBenchmarkStore(b *testing.B) *Store {
 	b.Helper()
+	ctx := context.Background()
+	if os.Getenv(personalStoreBenchmarkVariable) != "1" {
+		store := openGeneratedStoreFixture(b, newGeneratedStoreFixture(b))
+		b.Cleanup(func() {
+			if err := store.Close(); err != nil {
+				b.Fatalf("close generated benchmark store: %v", err)
+			}
+		})
+		return store
+	}
 	config, err := DefaultConfig()
 	if err != nil {
 		b.Fatalf("load default config: %v", err)
 	}
-	ctx := context.Background()
 	store, err := Open(ctx, config)
 	if err != nil {
-		b.Skipf("local Mail store unavailable: %v", err)
+		b.Skipf("%s=1 but the local Mail store is unavailable: %v", personalStoreBenchmarkVariable, err)
 	}
 	b.Cleanup(func() {
 		if err := store.Close(); err != nil {
@@ -44,6 +59,14 @@ func openBenchmarkStore(b *testing.B) *Store {
 		}
 	})
 	return store
+}
+
+// benchmarkINBOX pairs an INBOX with the account that owns it.
+type benchmarkINBOX struct {
+	accountRef string
+	mailboxRef string
+	messages   int
+	gmail      bool
 }
 
 // resolveGmailINBOX locates the Gmail account's INBOX mailbox so benchmarks
@@ -56,45 +79,69 @@ func resolveGmailINBOX(b *testing.B, store *Store) (accountRef, mailboxRef strin
 	if err != nil {
 		b.Fatalf("list accounts: %v", err)
 	}
-	gmail := ""
-	fallback := ""
-	bestCount := -1
-	fallbackRef := ""
+	var inboxes []benchmarkINBOX
 	for _, account := range accounts {
+		gmail := false
 		for _, address := range account.EmailAddresses {
-			if gmail == "" && containsFold(address, "@gmail.com") {
-				gmail = account.Ref
-			}
-		}
-		if fallback == "" {
-			fallback = account.Ref
+			gmail = gmail || containsFold(address, "@gmail.com")
 		}
 		mailboxes, err := store.ListMailboxes(ctx, mail.ListMailboxesRequest{AccountRef: account.Ref})
 		if err != nil {
-			continue
-		}
-		for _, mailbox := range mailboxes {
-			if len(mailbox.Path) == 1 && mailbox.Path[0] == "INBOX" && mailbox.MessageCount > bestCount {
-				bestCount = mailbox.MessageCount
-				fallbackRef = mailbox.Ref
-			}
-		}
-	}
-	if gmail != "" {
-		mailboxes, err := store.ListMailboxes(ctx, mail.ListMailboxesRequest{AccountRef: gmail})
-		if err != nil {
-			b.Fatalf("list gmail mailboxes: %v", err)
+			b.Fatalf("list mailboxes of %s: %v", account.Ref, err)
 		}
 		for _, mailbox := range mailboxes {
 			if len(mailbox.Path) == 1 && mailbox.Path[0] == "INBOX" {
-				return gmail, mailbox.Ref
+				inboxes = append(inboxes, benchmarkINBOX{
+					accountRef: account.Ref, mailboxRef: mailbox.Ref, messages: mailbox.MessageCount, gmail: gmail,
+				})
 			}
 		}
 	}
-	if fallbackRef == "" {
-		b.Skip("no INBOX mailbox found in local store")
+	chosen, found := chooseBenchmarkINBOX(inboxes)
+	if !found {
+		b.Fatal("benchmark store has no INBOX mailbox")
 	}
-	return fallback, fallbackRef
+	return chosen.accountRef, chosen.mailboxRef
+}
+
+// chooseBenchmarkINBOX prefers the first Gmail INBOX, otherwise the largest
+// INBOX; account and mailbox always come from the same candidate.
+func chooseBenchmarkINBOX(inboxes []benchmarkINBOX) (benchmarkINBOX, bool) {
+	for _, inbox := range inboxes {
+		if inbox.gmail {
+			return inbox, true
+		}
+	}
+	best, found := benchmarkINBOX{}, false
+	for _, inbox := range inboxes {
+		if !found || inbox.messages > best.messages {
+			best, found = inbox, true
+		}
+	}
+	return best, found
+}
+
+func TestChooseBenchmarkINBOXKeepsAccountAndMailboxTogether(t *testing.T) {
+	small := benchmarkINBOX{accountRef: "acct_first", mailboxRef: "mbx_first", messages: 3}
+	large := benchmarkINBOX{accountRef: "acct_second", mailboxRef: "mbx_second", messages: 9}
+	gmail := benchmarkINBOX{accountRef: "acct_gmail", mailboxRef: "mbx_gmail", messages: 1, gmail: true}
+	for _, test := range []struct {
+		name    string
+		inboxes []benchmarkINBOX
+		want    benchmarkINBOX
+		found   bool
+	}{
+		{name: "larger inbox in second account", inboxes: []benchmarkINBOX{small, large}, want: large, found: true},
+		{name: "gmail wins over size", inboxes: []benchmarkINBOX{large, gmail}, want: gmail, found: true},
+		{name: "no inbox", found: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, found := chooseBenchmarkINBOX(test.inboxes)
+			if got != test.want || found != test.found {
+				t.Fatalf("chooseBenchmarkINBOX = %+v, %t; want %+v, %t", got, found, test.want, test.found)
+			}
+		})
+	}
 }
 
 func containsFold(haystack, needle string) bool {

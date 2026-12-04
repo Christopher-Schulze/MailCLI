@@ -59,4 +59,39 @@ if summarize_benchmark_results "${MISSING_COUNTERS}" 3 >/dev/null 2>&1; then
 fi
 set -o pipefail
 
-printf 'benchmark_summary=passed\n'
+# Custom metrics in mixed notation keep numeric order: the median of 8e-2,
+# 0.1 and 2e2 is 0.1; a plain numeric sort reads 8 and 2 and picks 2e2.
+printf '%s\n' \
+  'BenchmarkNotation-4 1 100 ns/op 200 B/op 20 allocs/op 2e2 ratio' \
+  'BenchmarkNotation-4 1 100 ns/op 200 B/op 20 allocs/op 8e-2 ratio' \
+  'BenchmarkNotation-4 1 100 ns/op 200 B/op 20 allocs/op 0.1 ratio' \
+  >"${MISSING_COUNTERS}"
+NOTATION="$(summarize_benchmark_results "${MISSING_COUNTERS}" 3)"
+if [[ "${NOTATION}" != *' ratio=0.1' ]]; then
+  printf 'Mixed-notation median is wrong: %s\n' "${NOTATION}" >&2
+  exit 1
+fi
+
+# Every benchmark function in the product belongs to exactly one listed group
+# of its own package, so --complete runs all of them.
+GROUPS_LIST="$("${MAILCLI_ROOT}/scripts/benchmarks/run-performance-evidence.sh" --list)"
+BENCHMARK_COUNT=0
+while IFS=: read -r FILE _ DECLARATION; do
+  NAME="${DECLARATION#func }"
+  NAME="${NAME%%(*}"
+  PACKAGE="./$(dirname "${FILE}")"
+  MATCHES=0
+  while IFS=$'\t' read -r _ GROUP_PACKAGE GROUP_REGEX; do
+    if [[ "${GROUP_PACKAGE}" == "${PACKAGE}" && "${NAME}" =~ ${GROUP_REGEX} ]]; then
+      MATCHES=$((MATCHES + 1))
+    fi
+  done <<<"${GROUPS_LIST}"
+  if [[ "${MATCHES}" != 1 ]]; then
+    printf 'Benchmark %s in %s belongs to %d performance evidence groups, want 1\n' "${NAME}" "${PACKAGE}" "${MATCHES}" >&2
+    exit 1
+  fi
+  BENCHMARK_COUNT=$((BENCHMARK_COUNT + 1))
+done < <(cd "${MAILCLI_ROOT}" && grep -rnE --include='*_test.go' '^func Benchmark[A-Za-z0-9_]*\(b \*testing\.B\)' cmd internal | LC_ALL=C sort)
+[[ "${BENCHMARK_COUNT}" -gt 0 ]] || { printf 'No benchmark functions found\n' >&2; exit 1; }
+
+printf 'benchmark_summary=passed benchmark_groups_cover=%d\n' "${BENCHMARK_COUNT}"
