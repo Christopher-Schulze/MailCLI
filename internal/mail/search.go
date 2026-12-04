@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"mailcli/internal/mailref"
@@ -117,6 +118,11 @@ func (s *Service) SearchMessages(ctx context.Context, query Query) (SearchPage, 
 }
 
 func PrepareQuery(query Query) (PreparedQuery, error) {
+	return prepareQueryWithLocation(query, time.Local)
+}
+
+// prepareQueryWithLocation resolves YYYY-MM-DD bounds at midnight in location.
+func prepareQueryWithLocation(query Query, location *time.Location) (PreparedQuery, error) {
 	limit, err := normalizeLimit(query.Limit)
 	if err != nil {
 		return PreparedQuery{}, err
@@ -138,11 +144,11 @@ func PrepareQuery(query Query) (PreparedQuery, error) {
 			"max bytes must be between 1 and %d", MaximumSearchMaxBytes,
 		))
 	}
-	after, err := parseQueryTime(query.After)
+	after, err := parseQueryTime(query.After, location)
 	if err != nil {
 		return PreparedQuery{}, validationError(fmt.Sprintf("invalid after date: %v", err))
 	}
-	before, err := parseQueryTime(query.Before)
+	before, err := parseQueryTime(query.Before, location)
 	if err != nil {
 		return PreparedQuery{}, validationError(fmt.Sprintf("invalid before date: %v", err))
 	}
@@ -152,6 +158,12 @@ func PrepareQuery(query Query) (PreparedQuery, error) {
 	fingerprint, err := queryFingerprint(query)
 	if err != nil {
 		return PreparedQuery{}, err
+	}
+	// A YYYY-MM-DD bound depends on the local time zone, so its resolved
+	// instants join the fingerprint; queries without one keep the plain query
+	// fingerprint, which keeps their existing cursors valid.
+	if dateOnlyQueryTime(query.After) || dateOnlyQueryTime(query.Before) {
+		fingerprint = resolvedBoundsFingerprint(fingerprint, after, before)
 	}
 	prepared := PreparedQuery{
 		Query: query, AfterUnix: after, BeforeUnix: before, Fingerprint: fingerprint,
@@ -268,19 +280,40 @@ func isLegacyJSONPayload(payload []byte) bool {
 	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
-func parseQueryTime(value string) (*int64, error) {
+func parseQueryTime(value string, location *time.Location) (*int64, error) {
 	if value == "" {
 		return nil, nil
 	}
 	parsed, err := time.Parse(time.RFC3339, value)
 	if err != nil {
-		parsed, err = time.ParseInLocation(time.DateOnly, value, time.Local)
+		parsed, err = time.ParseInLocation(time.DateOnly, value, location)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("use RFC 3339 or YYYY-MM-DD")
 	}
 	timestamp := parsed.Unix()
 	return &timestamp, nil
+}
+
+// dateOnlyQueryTime reports a present bound that is not an RFC 3339 instant;
+// parseQueryTime has already accepted it as YYYY-MM-DD.
+func dateOnlyQueryTime(value string) bool {
+	if value == "" {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339, value)
+	return err != nil
+}
+
+func resolvedBoundsFingerprint(fingerprint string, after *int64, before *int64) string {
+	bound := func(value *int64) string {
+		if value == nil {
+			return "-"
+		}
+		return strconv.FormatInt(*value, 10)
+	}
+	digest := sha256.Sum256([]byte(fingerprint + "\x00" + bound(after) + "\x00" + bound(before)))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
 }
 
 func queryFingerprint(query Query) (string, error) {

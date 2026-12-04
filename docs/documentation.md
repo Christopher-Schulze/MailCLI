@@ -720,7 +720,7 @@ Date filters compare received timestamps in whole Unix seconds: `--after` is inc
 Omitted bounds are unbounded; `1970-01-01T00:00:00Z` is a real boundary and negative timestamps work.
 RFC 3339 offsets select that instant; `YYYY-MM-DD` selects local midnight.
 With both bounds, after must be strictly earlier than before; NULL received dates match only without date bounds.
-Keep the same date strings when continuing with a cursor.
+Keep the same date strings when continuing with a cursor. A cursor for a query with a `YYYY-MM-DD` bound also binds the instants that bound resolved to, so continuing under another local time zone fails with `invalid_cursor`; start over without `--cursor`. RFC 3339 bounds resolve identically in every time zone. Cursors issued before this binding stay valid without a `YYYY-MM-DD` bound and are rejected with `invalid_cursor` with one.
 
 `messages search --query TEXT` runs an on-demand, stateless MIME scan over the metadata candidates in scope and keeps no corpus after exit.
 Two bounded workers stream each `.emlx` source, decode text/plain or text/html, and skip decoding non-text bodies so attachment names stay searchable.

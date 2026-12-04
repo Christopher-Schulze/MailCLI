@@ -29,7 +29,7 @@ func TestParseQueryTimeTable(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := parseQueryTime(test.value)
+			got, err := parseQueryTime(test.value, time.Local)
 			if (err != nil) != test.wantErr || (got != nil) != test.present {
 				t.Fatalf("parseQueryTime(%q) = %v, %v; want presence %t, wantErr %t", test.value, got, err, test.present, test.wantErr)
 			}

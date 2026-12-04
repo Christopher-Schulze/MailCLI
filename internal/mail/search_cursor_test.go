@@ -3,7 +3,9 @@ package mail
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
 	"mailcli/internal/mailref"
 )
@@ -344,7 +346,7 @@ func TestQueryFingerprintDiffersForDifferentQueries(t *testing.T) {
 }
 
 func TestParseQueryTimeRFC3339(t *testing.T) {
-	got, err := parseQueryTime("2026-01-15T10:30:00Z")
+	got, err := parseQueryTime("2026-01-15T10:30:00Z", time.Local)
 	if err != nil {
 		t.Fatalf("parseQueryTime error = %v", err)
 	}
@@ -354,7 +356,7 @@ func TestParseQueryTimeRFC3339(t *testing.T) {
 }
 
 func TestParseQueryTimeDateOnly(t *testing.T) {
-	got, err := parseQueryTime("2026-01-15")
+	got, err := parseQueryTime("2026-01-15", time.Local)
 	if err != nil {
 		t.Fatalf("parseQueryTime error = %v", err)
 	}
@@ -364,7 +366,7 @@ func TestParseQueryTimeDateOnly(t *testing.T) {
 }
 
 func TestParseQueryTimeEmpty(t *testing.T) {
-	got, err := parseQueryTime("")
+	got, err := parseQueryTime("", time.Local)
 	if err != nil {
 		t.Fatalf("parseQueryTime error = %v", err)
 	}
@@ -374,8 +376,70 @@ func TestParseQueryTimeEmpty(t *testing.T) {
 }
 
 func TestParseQueryTimeInvalid(t *testing.T) {
-	_, err := parseQueryTime("not-a-date")
+	_, err := parseQueryTime("not-a-date", time.Local)
 	if err == nil {
 		t.Fatal("parseQueryTime error = nil, want invalid date error")
+	}
+}
+
+// A cursor binds the instants its YYYY-MM-DD bounds resolved to, so a time
+// zone change between pages is rejected; RFC 3339 bounds and queries without
+// a date-only bound keep the plain query fingerprint.
+func TestSearchCursorBindsResolvedDateOnlyBounds(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursorFor := func(query Query, location *time.Location) string {
+		t.Helper()
+		prepared, err := prepareQueryWithLocation(query, location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cursor, err := EncodeSearchCursorWithRevision(prepared.Fingerprint, "store", "revision", 1, false, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cursor
+	}
+	continueWith := func(query Query, cursor string, location *time.Location) error {
+		query.Cursor = cursor
+		_, err := prepareQueryWithLocation(query, location)
+		return err
+	}
+	dateOnly := Query{Text: "report", After: "2026-01-15", Before: "2026-02-01"}
+	err = continueWith(dateOnly, cursorFor(dateOnly, time.UTC), berlin)
+	var validation *ValidationError
+	if !errors.As(err, &validation) || validation.Code != "invalid_cursor" {
+		t.Fatalf("time zone change between pages = %v, want invalid_cursor", err)
+	}
+	if err := continueWith(dateOnly, cursorFor(dateOnly, berlin), berlin); err != nil {
+		t.Fatalf("same time zone continuation: %v", err)
+	}
+	instant := Query{Text: "report", After: "2026-01-15T00:00:00Z", Before: "2026-02-01T00:00:00+02:00"}
+	if err := continueWith(instant, cursorFor(instant, time.UTC), berlin); err != nil {
+		t.Fatalf("RFC 3339 bounds across time zones: %v", err)
+	}
+	// Cursors from before resolved-bound binding carry the plain query
+	// fingerprint: still valid without date-only bounds, stale with them.
+	for _, test := range []struct {
+		query Query
+		valid bool
+	}{
+		{Query{Text: "report"}, true},
+		{instant, true},
+		{dateOnly, false},
+	} {
+		legacyFingerprint, err := queryFingerprint(test.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy, err := EncodeSearchCursorWithRevision(legacyFingerprint, "store", "revision", 1, false, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := continueWith(test.query, legacy, time.UTC); (err == nil) != test.valid {
+			t.Fatalf("legacy cursor for %+v: error = %v, want valid %t", test.query, err, test.valid)
+		}
 	}
 }
