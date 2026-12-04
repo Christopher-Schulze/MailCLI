@@ -1,8 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -21,18 +25,23 @@ type listedModule struct {
 }
 
 type listedPackage struct {
-	Dir          string
-	ImportPath   string
-	Name         string
-	GoFiles      []string
-	ForTest      string
-	Imports      []string
-	TestImports  []string
-	XTestImports []string
-	Module       *listedModule
-	Incomplete   bool
-	Error        *packageError
-	DepsErrors   []*packageError
+	Dir             string
+	ImportPath      string
+	Name            string
+	GoFiles         []string
+	TestGoFiles     []string
+	XTestGoFiles    []string
+	EmbedFiles      []string
+	TestEmbedFiles  []string
+	XTestEmbedFiles []string
+	ForTest         string
+	Imports         []string
+	TestImports     []string
+	XTestImports    []string
+	Module          *listedModule
+	Incomplete      bool
+	Error           *packageError
+	DepsErrors      []*packageError
 }
 
 type checkPlan struct {
@@ -47,6 +56,7 @@ type checkPlan struct {
 func selectChecks(root string, baseline, staged []listedPackage, rawPaths []byte) (checkPlan, error) {
 	plan := checkPlan{Packages: []string{}, ShellChecks: []string{}, ChangedPaths: []string{}}
 	seeds := make(map[string]bool)
+	testOnly := make(map[string]bool)
 	checks := make(map[string]bool)
 	for _, path := range strings.Split(string(rawPaths), "\x00") {
 		if path == "" {
@@ -56,14 +66,18 @@ func selectChecks(root string, baseline, staged []listedPackage, rawPaths []byte
 			return plan, fmt.Errorf("changed path escapes the product: %q", path)
 		}
 		plan.ChangedPaths = append(plan.ChangedPaths, path)
-		seedOwner(root, path, baseline, seeds)
-		seedOwner(root, path, staged, seeds)
-		routePath(path, &plan, checks)
+		target := seeds
+		if testOnlyChange(root, path, baseline, staged) {
+			target = testOnly
+		}
+		seedOwner(root, path, baseline, target)
+		seedOwner(root, path, staged, target)
+		routePath(root, path, &plan, checks)
 	}
 	if plan.VerifyModules {
 		seedModuleChanges(baseline, staged, seeds)
 	}
-	plan.Packages = reverseClosure(baseline, staged, seeds)
+	plan.Packages = reverseClosure(baseline, staged, seeds, testOnly)
 	for check := range checks {
 		plan.ShellChecks = append(plan.ShellChecks, check)
 	}
@@ -88,6 +102,41 @@ func ordinaryPackage(pkg listedPackage) bool {
 
 func localPackage(pkg listedPackage) bool {
 	return ordinaryPackage(pkg) && pkg.Module != nil && pkg.Module.Main
+}
+
+// testOnlyChange reports whether path is an ordinary test file of its own
+// package: a local package lists it as a test file in either graph and no
+// package embeds it. Such a file builds only into that package's test binary,
+// so no reverse dependency can observe it. A test file excluded by build
+// constraints in both graphs stays a production-like change.
+func testOnlyChange(root, path string, graphs ...[]listedPackage) bool {
+	if !strings.HasSuffix(path, "_test.go") {
+		return false
+	}
+	listed := false
+	for _, packages := range graphs {
+		for _, pkg := range packages {
+			directory, err := filepath.Rel(root, pkg.Dir)
+			if err != nil {
+				continue
+			}
+			for _, files := range [][]string{pkg.EmbedFiles, pkg.TestEmbedFiles, pkg.XTestEmbedFiles} {
+				for _, file := range files {
+					if filepath.ToSlash(filepath.Join(directory, file)) == path {
+						return false
+					}
+				}
+			}
+			if !localPackage(pkg) || filepath.ToSlash(filepath.Join(directory, filepath.Base(path))) != path {
+				continue
+			}
+			base := filepath.Base(path)
+			if slices.Contains(pkg.TestGoFiles, base) || slices.Contains(pkg.XTestGoFiles, base) {
+				listed = true
+			}
+		}
+	}
+	return listed
 }
 
 func seedOwner(root, path string, packages []listedPackage, seeds map[string]bool) {
@@ -130,7 +179,9 @@ func reverseEdges(baseline, staged []listedPackage) map[string][]string {
 	return reverse
 }
 
-func reverseClosure(baseline, staged []listedPackage, seeds map[string]bool) []string {
+// reverseClosure selects the seeds with every reverse dependency, plus the
+// test-only packages themselves.
+func reverseClosure(baseline, staged []listedPackage, seeds, testOnly map[string]bool) []string {
 	reverse := reverseEdges(baseline, staged)
 	queue := make([]string, 0, len(seeds))
 	for seed := range seeds {
@@ -146,7 +197,7 @@ func reverseClosure(baseline, staged []listedPackage, seeds map[string]bool) []s
 	}
 	result := []string{}
 	for _, pkg := range staged {
-		if localPackage(pkg) && seeds[pkg.ImportPath] {
+		if localPackage(pkg) && (seeds[pkg.ImportPath] || testOnly[pkg.ImportPath]) {
 			result = append(result, pkg.ImportPath)
 		}
 	}
@@ -186,7 +237,7 @@ func seedModuleChanges(baseline, staged []listedPackage, seeds map[string]bool) 
 	}
 }
 
-func routePath(path string, plan *checkPlan, checks map[string]bool) {
+func routePath(root, path string, plan *checkPlan, checks map[string]bool) {
 	if path == "go.mod" || path == "go.sum" {
 		plan.VerifyModules = true
 	}
@@ -209,10 +260,16 @@ func routePath(path string, plan *checkPlan, checks map[string]bool) {
 	if strings.HasPrefix(path, "skills/") {
 		checks["scripts/tests/test-skill-drift.sh"] = true
 	}
-	if strings.HasPrefix(path, "scripts/tests/test-") && strings.HasSuffix(path, ".sh") {
+	if strings.HasPrefix(path, "scripts/tests/test-") && strings.HasSuffix(path, ".sh") && !deletedPath(root, path) {
+		// A deleted test leaves the registry in the same patch; nothing runs it.
 		checks[path] = true
 	}
 	routeTooling(path, plan, checks)
+}
+
+func deletedPath(root, path string) bool {
+	_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path)))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 func routeTooling(path string, plan *checkPlan, checks map[string]bool) {
@@ -238,8 +295,18 @@ func routeTooling(path string, plan *checkPlan, checks map[string]bool) {
 		checks["scripts/tests/test-install-local.sh"] = true
 		checks["scripts/tests/test-build-output.sh"] = true
 		checks["scripts/tests/test-skill-drift.sh"] = true
+	case strings.HasPrefix(path, "scripts/benchmarks/"):
+		// The summary test runs the summarizer the evidence runner calls.
+		checks["scripts/tests/test-benchmark-summary.sh"] = true
 	case strings.HasPrefix(path, "scripts/release/"):
 		checks["scripts/tests/test-release-authority.sh"] = true
+		if path == "scripts/release/install.sh" {
+			checks["scripts/tests/test-install-skill-ownership.sh"] = true
+			checks["scripts/tests/test-install-local.sh"] = true
+		}
+		if path == "scripts/release/install-latest.sh" {
+			checks["scripts/tests/test-bootstrap.sh"] = true
+		}
 		if path == "scripts/release/verify-install-linux.sh" {
 			checks["scripts/tests/test-linux-installer-json.sh"] = true
 		}

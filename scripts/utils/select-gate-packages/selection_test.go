@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +29,7 @@ func TestSelectionIncludesTransitiveReverseAndTestImports(t *testing.T) {
 		path string
 	}{
 		{name: "go source", path: "leaf/value.go"},
-		{name: "test source", path: "leaf/value_test.go"},
+		{name: "unlisted test source", path: "leaf/value_test.go"},
 		{name: "embedded asset", path: "leaf/assets/template.js"},
 		{name: "test data", path: "leaf/testdata/input.txt"},
 	}
@@ -37,6 +39,41 @@ func TestSelectionIncludesTransitiveReverseAndTestImports(t *testing.T) {
 			want := []string{"example/consumer", "example/externaltest", "example/leaf", "example/testconsumer"}
 			if err != nil || !slices.Equal(plan.Packages, want) {
 				t.Fatalf("packages = %v, error = %v; want %v", plan.Packages, err, want)
+			}
+		})
+	}
+}
+
+// A listed test file reaches only its own package's test binary; an embedded
+// one stays a production input with every reverse dependency.
+func TestTestOnlyChangeSelectsOnlyItsPackage(t *testing.T) {
+	all := []string{"example/consumer", "example/externaltest", "example/leaf", "example/testconsumer"}
+	for _, test := range []struct {
+		name    string
+		path    string
+		prepare func(baseline, staged []listedPackage)
+		want    []string
+	}{
+		{name: "internal test file", path: "leaf/value_test.go", prepare: func(baseline, staged []listedPackage) {
+			baseline[0].TestGoFiles, staged[0].TestGoFiles = []string{"value_test.go"}, []string{"value_test.go"}
+		}, want: []string{"example/leaf"}},
+		{name: "added external test file", path: "leaf/new_test.go", prepare: func(_, staged []listedPackage) {
+			staged[0].XTestGoFiles = []string{"new_test.go"}
+		}, want: []string{"example/leaf"}},
+		{name: "embedded test file", path: "leaf/value_test.go", prepare: func(baseline, staged []listedPackage) {
+			baseline[0].TestGoFiles, staged[0].TestGoFiles = []string{"value_test.go"}, []string{"value_test.go"}
+			staged[0].TestEmbedFiles = []string{"value_test.go"}
+		}, want: all},
+		{name: "test file listed by another directory", path: "leaf/value_test.go", prepare: func(_, staged []listedPackage) {
+			staged[1].TestGoFiles = []string{"value_test.go"}
+		}, want: all},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			baseline, staged := fixtureGraph(), fixtureGraph()
+			test.prepare(baseline, staged)
+			plan, err := selectChecks("/product", baseline, staged, []byte(test.path+"\x00"))
+			if err != nil || !slices.Equal(plan.Packages, test.want) {
+				t.Fatalf("packages = %v, error = %v; want %v", plan.Packages, err, test.want)
 			}
 		})
 	}
@@ -113,10 +150,22 @@ func TestDocumentationAndToolingRoutes(t *testing.T) {
 		{path: "scripts/release/check-package-links.sh", check: "scripts/tests/test-release.sh"},
 		{path: "scripts/release/pack-release-archive.sh", check: "scripts/tests/test-release.sh"},
 		{path: "scripts/tests/report-release-state.sh", check: "scripts/tests/test-release-state.sh"},
+		{path: "scripts/benchmarks/summarize-performance-evidence.sh", check: "scripts/tests/test-benchmark-summary.sh"},
+		{path: "scripts/benchmarks/run-performance-evidence.sh", check: "scripts/tests/test-benchmark-summary.sh"},
+		{path: "scripts/release/install.sh", check: "scripts/tests/test-install-skill-ownership.sh"},
+		{path: "scripts/release/install.sh", check: "scripts/tests/test-install-local.sh"},
+		{path: "scripts/release/install-latest.sh", check: "scripts/tests/test-bootstrap.sh"},
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "scripts", "tests"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", "tests", "test-bootstrap.sh"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	for _, test := range cases {
 		t.Run(test.path, func(t *testing.T) {
-			plan, err := selectChecks("/product", fixtureGraph(), fixtureGraph(), []byte(test.path+"\x00"))
+			plan, err := selectChecks(root, fixtureGraph(), fixtureGraph(), []byte(test.path+"\x00"))
 			if err != nil || plan.Documentation != test.docs || (test.check != "" && !slices.Contains(plan.ShellChecks, test.check)) {
 				t.Fatalf("route = %+v, %v", plan, err)
 			}
@@ -124,6 +173,15 @@ func TestDocumentationAndToolingRoutes(t *testing.T) {
 				t.Fatalf("non-Go path unexpectedly selected packages: %v", plan.Packages)
 			}
 		})
+	}
+}
+
+// A shell test deleted by the patch leaves the registry with it, so the plan
+// never selects it.
+func TestDeletedShellTestIsNotSelected(t *testing.T) {
+	plan, err := selectChecks(t.TempDir(), fixtureGraph(), fixtureGraph(), []byte("scripts/tests/test-removed.sh\x00"))
+	if err != nil || len(plan.ShellChecks) != 0 {
+		t.Fatalf("deleted test route = %+v, %v", plan, err)
 	}
 }
 

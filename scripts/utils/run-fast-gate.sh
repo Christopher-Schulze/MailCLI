@@ -30,11 +30,13 @@ PRODUCT_ROOT="$(cd "${PRODUCT_ROOT}" && pwd -P)"
 git -C "${PRODUCT_ROOT}" checkout -q --detach "${BASELINE_HEAD}"
 source "${PRODUCT_ROOT}/scripts/utils/check-go-toolchain.sh"
 cd "${PRODUCT_ROOT}"
-(unset GOTOOLCHAIN; check_go_toolchain "${PRODUCT_ROOT}" >&2; go list -mod=readonly -deps -test -e -json ./...) >"${TEST_ROOT}/baseline-packages"
+# Exactly the fields select-gate-packages decodes (listedPackage).
+PACKAGE_FIELDS=Dir,ImportPath,Name,GoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,ForTest,Imports,TestImports,XTestImports,Module,Incomplete,Error,DepsErrors
+(unset GOTOOLCHAIN; check_go_toolchain "${PRODUCT_ROOT}" >&2; go list -mod=readonly -deps -test -e -json="${PACKAGE_FIELDS}" ./...) >"${TEST_ROOT}/baseline-packages"
 git read-tree --reset -u "${INDEX_TREE}"
 check_go_toolchain "${PRODUCT_ROOT}"
 PRODUCT_REFS="$(git for-each-ref --format='%(refname) %(objectname)')"
-go list -mod=readonly -deps -test -e -json ./... >"${TEST_ROOT}/staged-packages"
+go list -mod=readonly -deps -test -e -json="${PACKAGE_FIELDS}" ./... >"${TEST_ROOT}/staged-packages"
 git diff --name-only -z --no-renames "${BASELINE_HEAD}" "${INDEX_TREE}" -- >"${TEST_ROOT}/changed-paths"
 go run -mod=readonly ./scripts/utils/select-gate-packages "${PRODUCT_ROOT}" \
   "${TEST_ROOT}/baseline-packages" "${TEST_ROOT}/staged-packages" "${TEST_ROOT}/changed-paths" >"${TEST_ROOT}/plan"
