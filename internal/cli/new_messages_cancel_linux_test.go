@@ -98,4 +98,9 @@ func TestLinuxNewMessagesKeepsPartialResultOnDeadline(t *testing.T) {
 	if err != nil || len(result.Mailboxes) != 1 || len(result.Failures) != 2 || result.Complete || calls != 3 {
 		t.Fatalf("deadline result = %+v, error = %v, calls = %d; want a partial result with two failures", result, err, calls)
 	}
+	for _, failure := range result.Failures {
+		if failure.Code != "operation_timeout" {
+			t.Fatalf("deadline failure = %+v, want operation_timeout", failure)
+		}
+	}
 }

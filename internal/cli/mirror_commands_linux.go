@@ -531,8 +531,10 @@ func linuxSyncCommandError(err error, classify func(error) string) error {
 	case "disk_space":
 		failure.code, failure.message = "disk_space", "insufficient disk space to commit the Linux mail checkpoint"
 	default:
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			failure.code, failure.message = "operation_canceled", "synchronization was interrupted; committed progress is retained"
+		if code := mail.ContextErrorCode(err); code == "operation_canceled" {
+			failure.code, failure.message = code, "synchronization was canceled; committed progress is retained"
+		} else if code == "operation_timeout" {
+			failure.code, failure.message = code, "synchronization ran out of time; committed progress is retained"
 		} else if code := transport.ErrorCode(err); code != "" {
 			failure.code, failure.message = code, err.Error()
 		}

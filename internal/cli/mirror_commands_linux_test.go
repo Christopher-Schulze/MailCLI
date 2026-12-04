@@ -863,6 +863,56 @@ func testLinuxMirrorConcurrentObservation(t *testing.T, fixture *linuxMirrorFixt
 			t.Fatal("the remote comparison did not finish after release")
 		}
 	})
+	for _, test := range []struct {
+		name     string
+		deadline bool
+		want     string
+	}{
+		{name: "caller cancellation", want: "operation_canceled"},
+		{name: "elapsed deadline", deadline: true, want: "operation_timeout"},
+	} {
+		t.Run("sync "+test.name+" after the account lock", func(t *testing.T) {
+			operation, stop := context.WithCancel(ctx)
+			if test.deadline {
+				operation, stop = context.WithTimeout(ctx, 2*time.Second)
+			}
+			defer stop()
+			block := &mirrorFixturePause{ready: make(chan struct{}), release: make(chan struct{})}
+			fixture.mu.Lock()
+			fixture.pause = block
+			fixture.mu.Unlock()
+			var once sync.Once
+			release := func() { once.Do(func() { close(block.release) }) }
+			defer release()
+			done := make(chan error, 1)
+			go func() {
+				_, err := store.SyncAccount(operation, paths, client, profile, config, mail.LinuxSyncRefresh)
+				done <- err
+			}()
+			select {
+			case <-block.ready:
+			case err := <-done:
+				t.Fatalf("refresh ended before the IMAP inventory inside the account lock: %v", err)
+			case <-ctx.Done():
+				t.Fatal("refresh never reached the IMAP inventory inside the account lock")
+			}
+			if !test.deadline {
+				stop()
+			}
+			<-operation.Done()
+			release()
+			var syncErr error
+			select {
+			case syncErr = <-done:
+			case <-ctx.Done():
+				t.Fatal("the interrupted refresh did not return")
+			}
+			failure := linuxSyncCommandError(syncErr, mailstore.LinuxMirrorErrorCode)
+			if code := errorCode(failure); code != test.want || !strings.Contains(failure.Error(), "committed progress is retained") {
+				t.Fatalf("interrupted sync = %q (%v) from %v, want %s", code, failure, syncErr, test.want)
+			}
+		})
+	}
 }
 
 func fixtureMailboxReport(t *testing.T, response envelope, name string) mail.LinuxSyncMailboxReport {
