@@ -12,6 +12,7 @@ SHELL_TESTS=(
   scripts/tests/test-benchmark-summary.sh
   scripts/tests/test-install-local.sh
   scripts/tests/test-install-skill-ownership.sh
+  scripts/tests/test-linux-installer-json.sh
   scripts/tests/test-skill-drift.sh
   scripts/tests/test-write-coordination.sh
   scripts/tests/test-commit-authority.sh
@@ -204,6 +205,7 @@ run_shell_lane() {
   run_shell_test scripts/tests/test-benchmark-summary.sh
   run_shell_test scripts/tests/test-install-local.sh
   run_shell_test scripts/tests/test-install-skill-ownership.sh
+  run_shell_test scripts/tests/test-linux-installer-json.sh
   run_shell_test scripts/tests/test-skill-drift.sh
   run_shell_test scripts/tests/test-write-coordination.sh
   run_shell_test scripts/tests/test-commit-authority.sh

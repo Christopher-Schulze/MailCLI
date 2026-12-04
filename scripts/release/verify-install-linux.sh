@@ -60,14 +60,29 @@ stop_spinner() {
   fi
 }
 
+# cleanup_all also guarantees the single JSON answer for an exit that no
+# handled path reported, such as a command stopped by set -e.
 cleanup_all() {
+  _exit_status=$?
+  _failed_step="$CURRENT_STEP"
   stop_spinner
+  if [ "$_exit_status" -ne 0 ] && [ "$JSON_MODE" -eq 1 ] && [ "$EMITTED_JSON" -eq 0 ]; then
+    emit_json false operation_failed "The installer stopped with status $_exit_status${_failed_step:+ while: $_failed_step}. Inspect the reported step and rerun the installer." || true
+  fi
   [ -z "${WORK:-}" ] || rm -rf -- "$WORK"
 }
+on_signal() {
+  _signal_step="$CURRENT_STEP"
+  step_fail
+  if [ "$JSON_MODE" -eq 1 ]; then
+    emit_json false operation_canceled "The installation was interrupted${_signal_step:+ while: $_signal_step}. Rerun the installer." || true
+  fi
+  exit "$1"
+}
 trap cleanup_all 0
-trap 'step_fail; exit 130' INT
-trap 'step_fail; exit 143' TERM
-trap 'step_fail; exit 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 
 step_begin() {
   stop_spinner
@@ -408,6 +423,11 @@ while [ "$#" -gt 0 ]; do
       OPT_SKILL_ONLY=1
       shift
       ;;
+    -h|--help)
+      printf 'Usage: sh verify-install-linux.sh [--public-key BASE64] [--json] --latest [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]\n'
+      printf '       sh verify-install-linux.sh [--public-key BASE64] [--json] DOWNLOAD_DIRECTORY ARCHIVE_NAME [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]\n'
+      exit 0
+      ;;
     -*)
       fail_args "Unknown option: $1"
       ;;
@@ -440,6 +460,11 @@ if [ "$OPT_PREFIX_SET" -eq 1 ] && [ -n "${MAILCLI_BINARY_DESTINATION:-}" ] &&
   [ "$MAILCLI_BINARY_DESTINATION" != "$OPT_PREFIX/bin/mailcli" ]; then
   fail_args 'Cannot combine --prefix with a different MAILCLI_BINARY_DESTINATION'
 fi
+if [ "$OPT_PREFIX_SET" -eq 1 ]; then
+  case "$OPT_PREFIX" in /*) ;; *) fail_args '--prefix requires an absolute path' ;; esac
+fi
+case "${MAILCLI_BINARY_DESTINATION:-/}" in /*) ;; *) fail_args 'MAILCLI_BINARY_DESTINATION must be an absolute path' ;; esac
+case "${MAILCLI_SKILL_DESTINATION:-/}" in /*) ;; *) fail_args 'MAILCLI_SKILL_DESTINATION must be an absolute path' ;; esac
 
 [ "$(uname -s)" = Linux ] || fail_install 'Run the native Linux installer on a Linux host'
 case "$(uname -m)" in
