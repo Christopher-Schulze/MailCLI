@@ -20,7 +20,7 @@ func runPlatformSendSetup(ctx context.Context, service *mail.Service, args []str
 	if service != nil {
 		invalidateCredentials = service.InvalidateCredentials
 		bindings = service.AccountBindingStore()
-		listAccounts = service.ListAccounts
+		listAccounts = service.ListAccountCatalog
 	}
 	if bindings == nil {
 		bindings = sendSetupBindings()

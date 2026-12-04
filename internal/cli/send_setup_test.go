@@ -117,7 +117,9 @@ func stubSendSetupCatalog(t *testing.T, accounts ...mail.Account) mail.AccountBi
 	t.Helper()
 	bindings := mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "account-bindings.json"))
 	previousAccounts, previousBindings := sendSetupAccounts, sendSetupBindings
-	sendSetupAccounts = func(context.Context) ([]mail.Account, error) { return accounts, nil }
+	sendSetupAccounts = func(context.Context) (mail.AccountCatalog, error) {
+		return mail.AccountCatalog{Accounts: accounts, Complete: true}, nil
+	}
 	sendSetupBindings = func() mail.AccountBindingStore { return bindings }
 	t.Cleanup(func() { sendSetupAccounts, sendSetupBindings = previousAccounts, previousBindings })
 	return bindings
@@ -129,15 +131,21 @@ func setupCatalogAccount(t *testing.T, accountID string, addresses ...string) ma
 	if err != nil {
 		t.Fatalf("EncodeAccount() error = %v", err)
 	}
-	return mail.Account{Ref: ref, Type: mail.AccountTypeIMAP, EmailAddresses: addresses, State: "ok"}
+	return mail.Account{Ref: ref, Type: mail.AccountTypeIMAP, EmailAddresses: addresses, State: "ok",
+		IdentityCoverage: mail.SenderIdentityCoverage{State: mail.SenderIdentityCoverageStateComplete}}
 }
 
-// setupAccountLister returns a catalog of one account owning addresses for
-// direct runSendSetup calls.
-func setupAccountLister(t *testing.T, addresses ...string) func(context.Context) ([]mail.Account, error) {
+// setupAccountLister returns a complete catalog of one account owning
+// addresses for direct runSendSetup calls.
+func setupAccountLister(t *testing.T, addresses ...string) func(context.Context) (mail.AccountCatalog, error) {
 	t.Helper()
-	account := setupCatalogAccount(t, "ACCOUNT-1", addresses...)
-	return func(context.Context) ([]mail.Account, error) { return []mail.Account{account}, nil }
+	return setupCatalogLister(true, setupCatalogAccount(t, "ACCOUNT-1", addresses...))
+}
+
+func setupCatalogLister(complete bool, accounts ...mail.Account) func(context.Context) (mail.AccountCatalog, error) {
+	return func(context.Context) (mail.AccountCatalog, error) {
+		return mail.AccountCatalog{Accounts: accounts, Complete: complete}, nil
+	}
 }
 
 func setupTestBindings(t *testing.T) mail.AccountBindingStore {
@@ -259,15 +267,34 @@ func TestSendSetupWithoutResolvableAccountFailsBeforeEffects(t *testing.T) {
 	catalogErr := errors.New("store unreadable")
 	tests := []struct {
 		name     string
-		accounts func(context.Context) ([]mail.Account, error)
+		accounts func(context.Context) (mail.AccountCatalog, error)
 		wantCode string
+		wantText string
 	}{
 		{name: "catalog unavailable", wantCode: "account_catalog_incomplete"},
-		{name: "catalog error", accounts: func(context.Context) ([]mail.Account, error) { return nil, catalogErr }, wantCode: "account_catalog_incomplete"},
+		{name: "catalog error", accounts: func(context.Context) (mail.AccountCatalog, error) { return mail.AccountCatalog{}, catalogErr }, wantCode: "account_catalog_incomplete"},
 		{name: "no owner", accounts: setupAccountLister(t, "other@icloud.com"), wantCode: "account_identity_missing"},
-		{name: "several owners", accounts: func(context.Context) ([]mail.Account, error) {
-			return []mail.Account{setupCatalogAccount(t, "ACCOUNT-1", "alice@icloud.com"), setupCatalogAccount(t, "ACCOUNT-2", "alice@icloud.com")}, nil
-		}, wantCode: "account_binding_ambiguous"},
+		{name: "several owners", accounts: setupCatalogLister(true,
+			setupCatalogAccount(t, "ACCOUNT-1", "alice@icloud.com"), setupCatalogAccount(t, "ACCOUNT-2", "alice@icloud.com"),
+		), wantCode: "account_binding_ambiguous"},
+		{name: "single owner in an incomplete catalog", accounts: setupCatalogLister(false,
+			setupCatalogAccount(t, "ACCOUNT-1", "alice@icloud.com"),
+		), wantCode: "account_catalog_incomplete", wantText: "catalog is incomplete"},
+	}
+	for _, state := range []mail.SenderIdentityCoverageState{
+		mail.SenderIdentityCoverageStateBounded, mail.SenderIdentityCoverageStateNotObserved, mail.SenderIdentityCoverageStateNoValidSender,
+		mail.SenderIdentityCoverageStateNoSentMailbox, mail.SenderIdentityCoverageStateUnavailable,
+	} {
+		other := setupCatalogAccount(t, "ACCOUNT-2", "bob@icloud.com")
+		other.IdentityCoverage.State = state
+		tests = append(tests, struct {
+			name     string
+			accounts func(context.Context) (mail.AccountCatalog, error)
+			wantCode string
+			wantText string
+		}{name: "single owner beside " + string(state) + " coverage", accounts: setupCatalogLister(true,
+			setupCatalogAccount(t, "ACCOUNT-1", "alice@icloud.com"), other,
+		), wantCode: "account_catalog_incomplete", wantText: other.Ref})
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -280,7 +307,8 @@ func TestSendSetupWithoutResolvableAccountFailsBeforeEffects(t *testing.T) {
 			t.Cleanup(func() { sendSetupCredentials, sendSetupStdin = previousCredentials, previousStdin })
 			var stdout, stderr bytes.Buffer
 			code := runSendSetup(context.Background(), []string{"--from", "alice@icloud.com", "--json"}, &stdout, &stderr, nil, mail.NewAccountBindingStore(path), test.accounts)
-			if code == 0 || !strings.Contains(stdout.String(), `"code":"`+test.wantCode+`"`) || !strings.Contains(stdout.String(), "--account ACCOUNT_REF") {
+			if code == 0 || !strings.Contains(stdout.String(), `"code":"`+test.wantCode+`"`) || !strings.Contains(stdout.String(), "--account ACCOUNT_REF") ||
+				!strings.Contains(stdout.String(), test.wantText) {
 				t.Fatalf("code = %d, stdout = %q", code, stdout.String())
 			}
 			if reader.reads != 0 || len(credentials.stored) != 0 {

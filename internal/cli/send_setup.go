@@ -29,7 +29,7 @@ var sendSetupStdin io.Reader = osStdin
 // sendSetupAccounts lists the Mail account catalog when setup runs without a
 // Mail service; it is nil in production, where the service provides it, and
 // overridable in tests.
-var sendSetupAccounts func(context.Context) ([]mail.Account, error)
+var sendSetupAccounts func(context.Context) (mail.AccountCatalog, error)
 
 // sendSetupResult reports one keychain mutation for the send.setup command.
 type sendSetupResult struct {
@@ -126,7 +126,7 @@ func runSendSetup(
 	stderr io.Writer,
 	invalidateCredentials func(string),
 	bindings mail.AccountBindingStore,
-	listAccounts func(context.Context) ([]mail.Account, error),
+	listAccounts func(context.Context) (mail.AccountCatalog, error),
 ) int {
 	flags, options := newSendSetupFlags(stderr)
 	from, accountRef, credentialAccount := options.from, options.accountRef, options.credentialAccount
@@ -291,20 +291,20 @@ func runSendSetup(
 // reply and account-scoped drafts require before they can be sent.
 func resolveSendSetupAccount(
 	ctx context.Context,
-	listAccounts func(context.Context) ([]mail.Account, error),
+	listAccounts func(context.Context) (mail.AccountCatalog, error),
 	sender string,
 ) (string, string, error) {
 	const remediation = "; pass --account ACCOUNT_REF from 'mailcli accounts list --json'"
 	if listAccounts == nil {
 		return "", "", &commandError{code: "account_catalog_incomplete", message: "the Mail account catalog is unavailable to bind " + sender + remediation}
 	}
-	accounts, err := listAccounts(ctx)
+	catalog, err := listAccounts(ctx)
 	if err != nil {
 		return "", "", &commandError{code: "account_catalog_incomplete", message: "cannot read the Mail account catalog to bind " + sender + ": " + err.Error() + remediation, cause: err}
 	}
-	var refs []string
+	var refs, unproven []string
 	accountID := ""
-	for _, candidate := range accounts {
+	for _, candidate := range catalog.Accounts {
 		owned := false
 		for _, address := range candidate.EmailAddresses {
 			if strings.EqualFold(mail.MailboxAddrSpec(address), sender) {
@@ -313,6 +313,9 @@ func resolveSendSetupAccount(
 			}
 		}
 		if !owned {
+			if state := candidate.IdentityCoverage.State; state != mail.SenderIdentityCoverageStateComplete && state != mail.SenderIdentityCoverageStateConfigured {
+				unproven = append(unproven, candidate.Ref)
+			}
 			continue
 		}
 		ref, err := mailref.DecodeAccount(candidate.Ref)
@@ -324,6 +327,14 @@ func resolveSendSetupAccount(
 	}
 	switch len(refs) {
 	case 1:
+		// Another account whose sender identities were not fully observed
+		// could also own the address; a permanent binding needs proof.
+		if !catalog.Complete {
+			return "", "", &commandError{code: "account_catalog_incomplete", message: "the Mail account catalog is incomplete, so " + sender + " cannot be bound automatically" + remediation}
+		}
+		if len(unproven) > 0 {
+			return "", "", &commandError{code: "account_catalog_incomplete", message: "accounts " + strings.Join(unproven, ", ") + " have incomplete sender identity coverage, so " + sender + " cannot be bound automatically" + remediation}
+		}
 		return accountID, refs[0], nil
 	case 0:
 		return "", "", &commandError{code: "account_identity_missing", message: "no Mail account has a provable sender identity " + sender + remediation}
