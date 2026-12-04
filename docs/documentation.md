@@ -1668,7 +1668,7 @@ After an installation attempt, errors keep `data.update_result` with `binary_pat
 `updated:true` and `effect_certainty:"complete"` require a verified installed version; an installer or verification error without it reports `unknown`, while cleanup or lock errors after verification report `complete`.
 Recovery inspects `mailcli version --json` and never reruns the installer or assumes rollback.
 
-Installer, updater, preflight and release-state version probes set `MAILCLI_OUTPUT=human` locally, so plain `mailcli MAJOR.MINOR.PATCH` checks work across old and new binaries.
+Installer, updater and release-state version probes set `MAILCLI_OUTPUT=human` locally, so plain `mailcli MAJOR.MINOR.PATCH` checks work across old and new binaries.
 To upgrade through an older updater or installer, run `MAILCLI_OUTPUT=human mailcli update` or `MAILCLI_OUTPUT=human /absolute/path/install.sh`; an old updater without that setting may reject the new piped JSON version output.
 
 A shared version string does not establish artifact identity: HEAD, `origin/main`, local `dist/`, the checkout binary, the installed binary and both skills can differ.
@@ -1793,8 +1793,7 @@ Its one ARM64 job on `macos-26` asserts Darwin/arm64, runs `go build ./...`, and
 Actions use immutable commit SHAs, the exact `go.mod` toolchain is restored and verified, and the job holds only `contents: read` with no push, tag, release or GitHub API step.
 Use focused checks during development; the final integrated local full proof runs when the owner requests it, and online CI is requested explicitly for an independent environment check.
 
-`scripts/utils/mailcli-preflight.sh capabilities` caches a valid `capabilities` envelope in an owner-only cache keyed by binary SHA-256, schema and selected command set; `invalidate` removes the entries for the current binary.
-`doctor` results use the same identity with a five-minute freshness bound for healthy checks, failed envelopes are never cached, and `doctor --live` always runs immediately before an Apple Events operation.
+Query the contract directly and scoped: `mailcli capabilities --for ID,ID --json` (add `--schemas` for parameters) answers in milliseconds and always matches the installed binary, so MailCLI ships no capabilities or doctor cache. Run `mailcli doctor --json` directly when a check is needed; `doctor --live` runs immediately before an Apple Events operation. A `mailcli/preflight` directory under `XDG_CACHE_HOME` or `~/Library/Caches`, left by an earlier helper script, is unused and can be deleted manually.
 
 `scripts/benchmarks/run-performance-evidence.sh` runs the reproducible performance matrix: MIME composition, attachment verification and streaming, search parsing, generated-store list, filter, search and lifecycle, mailbox-list query plans, rich-content preparation, draft pagination, raw-source building, mutation-account resolution and loopback IMAP STATUS/FETCH concurrency.
 It fixes `GOMAXPROCS=4`, input shapes and repetitions, prints the environment and raw `ns/op`, `B/op` and `allocs/op`, and reports p50 and p95; `--group NAME` runs one group.

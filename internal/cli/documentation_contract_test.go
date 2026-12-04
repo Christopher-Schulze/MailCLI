@@ -771,11 +771,6 @@ var documentedBounds = []documentedBound{
 			boundCheck("docs/documentation.md", `wait at most (\d+) seconds`, 1),
 			boundCheck("skills/mailcli/references/setup.md", `Direct wait <=(\d+) s`, 1),
 		}},
-	{name: "preflight doctor cache", expected: 300, unit: "seconds",
-		checks: []documentedBoundCheck{
-			boundCheck("scripts/utils/mailcli-preflight.sh", `DOCTOR_TTL_SECONDS=(\d+)`, 1),
-			boundCheck("docs/documentation.md", `(\w+)-minute freshness`, 60),
-		}},
 	{name: "transport command budget", expected: int64(transport.TransferCommandBudget / time.Second), unit: "seconds",
 		checks: []documentedBoundCheck{
 			boundCheck("docs/documentation.md", `final replies use a (\d+)-second`, 1),
