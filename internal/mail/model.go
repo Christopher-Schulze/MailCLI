@@ -1045,6 +1045,15 @@ type LinuxSyncMailboxReport struct {
 	CheckedSources    int      `json:"checked_sources,omitempty"`
 	Indexed           int      `json:"indexed"`
 	Gap               string   `json:"gap,omitempty"`
+	// ComparedThroughUID and ComparedUpperUID are set on every sync --check
+	// row of a selected mailbox: the UIDs from ComparedThroughUID through
+	// ComparedUpperUID were confirmed identical; 0 means none was confirmed.
+	// The comparison is complete only at ComparedThroughUID 1.
+	ComparedThroughUID *uint32 `json:"compared_through_uid,omitempty"`
+	ComparedUpperUID   *uint32 `json:"compared_upper_uid,omitempty"`
+	// ResumeCursor continues a comparison stopped only by its per-invocation
+	// bound: sync --check --mailbox MAILBOX_REF --cursor RESUME_CURSOR.
+	ResumeCursor string `json:"resume_cursor,omitempty"`
 }
 
 // MailboxDeltaState describes how a mailbox identity was covered by a sync
@@ -1105,6 +1114,14 @@ type SyncCheckSkip struct {
 	Account string `json:"account"`
 	Mailbox string `json:"mailbox,omitempty"`
 	Reason  string `json:"reason"`
+}
+
+// SyncCheckRequest narrows a Linux sync --check to one mailbox selector
+// (mailbox ref, role or exact path) and optionally continues its bounded UID
+// comparison from a resume cursor.
+type SyncCheckRequest struct {
+	MailboxRef string
+	Cursor     string
 }
 
 // SyncCheckFailure records one skipped account or mailbox: the check ran,

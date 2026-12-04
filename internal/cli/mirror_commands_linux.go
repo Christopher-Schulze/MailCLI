@@ -31,7 +31,7 @@ const (
 type LinuxMirrorBackend interface {
 	SyncAccount(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.LinuxSyncMode) (mail.LinuxSyncAccountReport, error)
 	RefreshSearchIndex(context.Context, statepaths.Paths, accounts.Account, bool) (int, bool, error)
-	CheckAccount(context.Context, *imapclient.Client, accounts.Account, transport.ImapConfig) (mail.SyncCheckResult, error)
+	CheckAccount(context.Context, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.SyncCheckRequest) (mail.SyncCheckResult, error)
 	NewAccountMessages(context.Context, statepaths.Paths, *imapclient.Client, accounts.Account, transport.ImapConfig, mail.NewMessagesRequest) (mail.NewMailbox, error)
 	Close() error
 }
@@ -376,11 +376,27 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 }
 
 func platformSyncCheck(ctx context.Context, _ *mail.Service, ref string, options mirrorCommandOptions) (_ mail.SyncCheckResult, resultErr error) {
+	request := mail.SyncCheckRequest{MailboxRef: options.checkMailbox, Cursor: options.checkCursor}
+	if strings.HasPrefix(request.MailboxRef, "mbx_") {
+		mailbox, err := mailref.DecodeMailbox(request.MailboxRef)
+		if err != nil {
+			return mail.SyncCheckResult{}, &commandError{code: "invalid_argument", message: "invalid mailbox reference", cause: err}
+		}
+		accountRef, err := mailref.EncodeAccount(mailbox.AccountID)
+		if err != nil || (ref != "" && ref != accountRef) {
+			return mail.SyncCheckResult{}, &commandError{code: "invalid_argument", message: "mailbox and account references must match", cause: err}
+		}
+		ref = accountRef
+	}
 	command, err := openMirrorCommand(ctx, ref, options, false)
 	if err != nil {
 		return mail.SyncCheckResult{}, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, command.close()) }()
+	if request.MailboxRef != "" && len(command.profiles) != 1 {
+		return mail.SyncCheckResult{}, &commandError{code: "invalid_argument",
+			message: "--mailbox with a role or path needs --account when several accounts are enabled"}
+	}
 	result := mail.SyncCheckResult{AccountRef: ref, Mailboxes: []mail.MailboxDelta{}}
 	var lastFailure error
 	observed := false
@@ -388,7 +404,7 @@ func platformSyncCheck(ctx context.Context, _ *mail.Service, ref string, options
 		config, err := command.configure(ctx, profile)
 		var captured mail.SyncCheckResult
 		if err == nil {
-			captured, err = command.store.CheckAccount(ctx, command.client, profile, config)
+			captured, err = command.store.CheckAccount(ctx, command.client, profile, config, request)
 		}
 		result.Mailboxes = append(result.Mailboxes, captured.Mailboxes...)
 		result.Failures = append(result.Failures, captured.Failures...)

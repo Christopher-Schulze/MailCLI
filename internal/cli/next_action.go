@@ -280,6 +280,9 @@ func pendingNextAction(data responseData) *nextAction {
 		return next
 	}
 	if check := data.SyncCheck; check != nil && !check.Complete {
+		if next := syncCheckResumeAction(check); next != nil {
+			return next
+		}
 		return &nextAction{Do: "ask_user", Why: "Synchronization coverage is incomplete; resolve the reported inaccessible or unresolved identities."}
 	} else if check != nil && !check.CountsMatch {
 		next := &nextAction{Do: "check_state", Command: "sync", Args: []string{"--check"}, Why: "Local and server counts differ; the cause is unverified. Observe counts again before further action."}
@@ -323,6 +326,24 @@ func pendingNextAction(data responseData) *nextAction {
 		}
 		next.Args = append(next.Args, "--json")
 		return next
+	}
+	return nil
+}
+
+// syncCheckResumeAction continues a check whose only gaps are UID
+// comparisons stopped at their per-invocation bound.
+func syncCheckResumeAction(check *mail.SyncCheckResult) *nextAction {
+	for _, failure := range check.Failures {
+		if failure.Code != "uid_comparison_incomplete" {
+			return nil
+		}
+	}
+	for _, mailbox := range check.Mailboxes {
+		if mailbox.Linux != nil && mailbox.Linux.ResumeCursor != "" {
+			return &nextAction{Do: "check_state", Command: "sync",
+				Args: []string{"--check", "--mailbox", mailbox.MailboxRef, "--cursor", mailbox.Linux.ResumeCursor, "--json"},
+				Why:  "The UID comparison stopped at its per-invocation bound; continue it below compared_through_uid."}
+		}
 	}
 	return nil
 }

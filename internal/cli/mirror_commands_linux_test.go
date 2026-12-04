@@ -824,7 +824,7 @@ func testLinuxMirrorConcurrentObservation(t *testing.T, fixture *linuxMirrorFixt
 		}
 		done := make(chan observation, 1)
 		go func() {
-			result, err := store.CheckAccount(comparison, independent, profile, config)
+			result, err := store.CheckAccount(comparison, independent, profile, config, mail.SyncCheckRequest{})
 			done <- observation{result: result, err: err}
 		}()
 		defer release()
@@ -1933,4 +1933,192 @@ func (fixture *linuxMirrorFixture) writeMutation(writer *bufio.Writer, tag, sour
 	}
 	_, err := fmt.Fprintf(writer, "%s OK %sdone\r\n", tag, response)
 	return err
+}
+
+// A mailbox deeper than one invocation's UID comparison bound is compared
+// completely by cursor continuations; every continuation is bound to the
+// account, mailbox, UIDVALIDITY and check revision of the first call.
+func TestLinuxMirrorCheckResumesDeepHistory(t *testing.T) {
+	root := t.TempDir()
+	fixture, port, ca := newLinuxMirrorFixture(t, root, false)
+	const deepest = 17000
+	inbox := &mirrorFixtureBox{validity: 71, next: deepest + 1, modseq: 50}
+	for uid := 1; uid <= deepest; uid++ {
+		if uid != 3 {
+			inbox.messages = append(inbox.messages, mirrorFixtureMail("INBOX", uid, 50))
+		}
+	}
+	fixture.mu.Lock()
+	fixture.boxes["INBOX"] = inbox
+	fixture.mu.Unlock()
+	public, private, err := credentials.GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(linuxSetupDocument{
+		SchemaVersion: 1, PrimarySender: "reader@example.invalid",
+		IMAP: &linuxSetupEndpoint{Host: "127.0.0.1", Port: port, Username: "reader", TLSMode: accounts.TLSImplicit},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, input, []string{mirrorFixturePassword, private}, 0, 60*time.Second, nil,
+		"accounts", "setup", "--input", "-", "--credential-store", "vault", "--vault-mode", "service", "--vault-recipient", public,
+		"--credential-fd", "3", "--unlock-fd", "4", "--json")
+	if !setup.OK || setup.Data.AccountChange == nil {
+		t.Fatalf("setup failed: %+v", setup.Error)
+	}
+	account, err := mailref.DecodeAccount(setup.Data.AccountChange.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := statepaths.Paths{
+		Data: filepath.Join(root, "data", "mailcli"), Config: filepath.Join(root, "config", "mailcli"),
+		State: filepath.Join(root, "state", "mailcli"), Cache: filepath.Join(root, "cache", "mailcli"),
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	catalog, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := catalog.Find(account.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := transport.ImapConfig{
+		Host: profile.IMAP.Host, Port: profile.IMAP.Port, Username: profile.IMAP.Username, Password: mirrorFixturePassword,
+		ProfileID: profile.ID, ProfileRevision: profile.Revision,
+	}
+	pemBytes, err := os.ReadFile(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("fixture CA is unreadable")
+	}
+	client, err := newLinuxMirrorClient(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.TLSConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	store, err := mailstore.OpenLinuxMirror(ctx, paths, mailstore.LinuxMirrorOpenExisting)
+	if err != nil {
+		t.Fatal(errors.Join(err, client.Close()))
+	}
+	defer func() {
+		if err := errors.Join(store.Close(), client.Close()); err != nil {
+			t.Error(err)
+		}
+	}()
+	for start := 0; start < len(inbox.messages); start += mailstore.LinuxMirrorInventoryBatch {
+		mailbox, err := store.Mailbox(ctx, profile.ID, "INBOX")
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := make([]mailstore.LinuxMirrorHeader, 0, mailstore.LinuxMirrorInventoryBatch)
+		for _, item := range inbox.messages[start:min(start+mailstore.LinuxMirrorInventoryBatch, len(inbox.messages))] {
+			size, date := int64(len(item.source)), int64(1793534400)
+			headers = append(headers, mailstore.LinuxMirrorHeader{UID: uint32(item.uid), Headers: []byte(item.header),
+				DeclaredOctets: &size, InternalDate: &date, MessageID: mail.NewMessageFromHeader("", []byte(item.header), false).MessageID})
+		}
+		if err := store.CommitInventory(ctx, mailbox, headers, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(selected accounts.Account, request mail.SyncCheckRequest) (mail.SyncCheckResult, error) {
+		t.Helper()
+		return store.CheckAccount(ctx, client, selected, config, request)
+	}
+	inboxRow := func(result mail.SyncCheckResult) mail.MailboxDelta {
+		t.Helper()
+		for _, row := range result.Mailboxes {
+			if row.ServerName == "INBOX" && row.Linux != nil && row.Linux.ComparedThroughUID != nil && row.Linux.ComparedUpperUID != nil {
+				return row
+			}
+		}
+		t.Fatalf("no INBOX row with comparison bounds: %+v", result.Mailboxes)
+		return mail.MailboxDelta{}
+	}
+	bounded := func() mail.MailboxDelta {
+		t.Helper()
+		result, err := check(profile, mail.SyncCheckRequest{MailboxRef: "inbox"})
+		if err != nil || result.Complete || len(result.Failures) != 1 || result.Failures[0].Code != "uid_comparison_incomplete" {
+			t.Fatalf("bounded first check = %+v, %v", result, err)
+		}
+		row := inboxRow(result)
+		if *row.Linux.ComparedUpperUID != deepest || *row.Linux.ComparedThroughUID != deepest+1-64*mailstore.LinuxMirrorInventoryBatch ||
+			row.Linux.ResumeCursor == "" || row.IdentityMatches != nil {
+			t.Fatalf("bounded row = %+v identity %v", *row.Linux, row.IdentityMatches)
+		}
+		return row
+	}
+	rejected := func(name string, selected accounts.Account, request mail.SyncCheckRequest) {
+		t.Helper()
+		_, err := check(selected, request)
+		var operation *mail.OperationError
+		if !errors.As(err, &operation) || operation.Code != "invalid_argument" {
+			t.Fatalf("%s cursor = %v; want invalid_argument", name, err)
+		}
+	}
+
+	first := bounded()
+	all, err := check(profile, mail.SyncCheckRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := inboxRow(all); row.Linux.ResumeCursor == "" {
+		t.Fatalf("the multi-mailbox check did not offer a resume cursor: %+v", *row.Linux)
+	}
+	for _, row := range all.Mailboxes {
+		if row.ServerName == "Sent" && (row.Linux == nil || row.Linux.ComparedThroughUID == nil || row.Linux.ComparedUpperUID == nil || row.Linux.ResumeCursor != "") {
+			t.Fatalf("Sent row must carry bounds and no cursor: %+v", row.Linux)
+		}
+	}
+	cursor := first.Linux.ResumeCursor
+	rejected("other mailbox", profile, mail.SyncCheckRequest{MailboxRef: "sent", Cursor: cursor})
+	other := profile
+	other.ID = "99999999-9999-4999-8999-999999999999"
+	rejected("other account", other, mail.SyncCheckRequest{MailboxRef: "inbox", Cursor: cursor})
+	rejected("foreign version", profile, mail.SyncCheckRequest{MailboxRef: "inbox", Cursor: "B" + cursor[1:]})
+
+	resumed, err := check(profile, mail.SyncCheckRequest{MailboxRef: "inbox", Cursor: cursor})
+	row := inboxRow(resumed)
+	if err != nil || !resumed.Complete || len(resumed.Failures) != 0 || row.IdentityMatches == nil || !*row.IdentityMatches ||
+		*row.Linux.ComparedThroughUID != 1 || *row.Linux.ComparedUpperUID != deepest || row.Linux.ResumeCursor != "" {
+		t.Fatalf("continuation did not complete the comparison: %+v %+v, %v", resumed, *row.Linux, err)
+	}
+
+	// A difference below the first call's window is found by the continuation.
+	cursor = bounded().Linux.ResumeCursor
+	fixture.mu.Lock()
+	for index := range inbox.messages {
+		if inbox.messages[index].uid == 5 {
+			inbox.messages[index].uid = 3
+		}
+	}
+	slices.SortFunc(inbox.messages, func(left, right mirrorFixtureMessage) int { return left.uid - right.uid })
+	fixture.mu.Unlock()
+	differing, err := check(profile, mail.SyncCheckRequest{MailboxRef: "inbox", Cursor: cursor})
+	row = inboxRow(differing)
+	if err != nil || row.IdentityMatches == nil || *row.IdentityMatches || row.Linux.ResumeCursor != "" {
+		t.Fatalf("continuation missed an old-range difference: %+v, %v", row, err)
+	}
+
+	cursor = bounded().Linux.ResumeCursor
+	mailbox, err := store.Mailbox(ctx, profile.ID, "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ObserveMailbox(ctx, mailbox); err != nil {
+		t.Fatal(err)
+	}
+	rejected("changed revision", profile, mail.SyncCheckRequest{MailboxRef: "inbox", Cursor: cursor})
+
+	cursor = bounded().Linux.ResumeCursor
+	fixture.mu.Lock()
+	inbox.validity = 72
+	fixture.mu.Unlock()
+	rejected("changed UIDVALIDITY", profile, mail.SyncCheckRequest{MailboxRef: "inbox", Cursor: cursor})
 }

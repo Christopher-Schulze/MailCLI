@@ -21,6 +21,10 @@ type mirrorCommandOptions struct {
 	indexOnly    bool
 	rebuildIndex bool
 	connections  int
+	// checkMailbox and checkCursor narrow a Linux sync --check to one
+	// mailbox and continue its bounded UID comparison.
+	checkMailbox string
+	checkCursor  string
 }
 
 func mirrorUnlockFlag(flags *flag.FlagSet) *int {
@@ -255,7 +259,10 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	unlock := mirrorUnlockFlag(flags)
 	var indexOnly, rebuildIndex, watch bool
 	var connections int
+	var checkMailbox, checkCursor string
 	if linuxMirrorAvailable {
+		flags.StringVar(&checkMailbox, "mailbox", "", "mailbox ref, role, or exact path to check alone; requires --check")
+		flags.StringVar(&checkCursor, "cursor", "", "resume_cursor of an earlier --check of the same --mailbox")
 		flags.BoolVar(&indexOnly, "index-only", false, "refresh the search index using only retained local sources")
 		flags.BoolVar(&rebuildIndex, "rebuild-index", false, "reset the derived search index and start a local rebuild; requires --index-only")
 		flags.BoolVar(&watch, "watch", false, "run foreground synchronization until stopped")
@@ -281,7 +288,12 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	if watch && (*checkOnly || indexOnly) {
 		return failCommand("sync", *jsonOutput, &mail.ValidationError{Message: "--watch excludes --check and --index-only"}, stdout, stderr)
 	}
-	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput, indexOnly: indexOnly, rebuildIndex: rebuildIndex, connections: connections}
+	if (checkMailbox != "" && !*checkOnly) || (checkCursor != "" && checkMailbox == "") {
+		return failCommand("sync", *jsonOutput, &commandError{code: "invalid_argument",
+			message: "--mailbox requires --check; --cursor requires --mailbox"}, stdout, stderr)
+	}
+	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput, indexOnly: indexOnly, rebuildIndex: rebuildIndex,
+		connections: connections, checkMailbox: checkMailbox, checkCursor: checkCursor}
 	if watch {
 		if buffered, ok := stderr.(*commandDiagnosticBuffer); ok {
 			stderr = buffered.processOutput
@@ -340,6 +352,9 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 				mbx.Delta, mbx.Unseen, mbx.ServerName)
 			if mbx.IdentityMatches != nil {
 				writeFormat(stdout, "uid_identity\t%s\t%t\n", mbx.Name, *mbx.IdentityMatches)
+			}
+			if mbx.Linux != nil && mbx.Linux.ResumeCursor != "" {
+				writeFormat(stdout, "resume_cursor\t%s\t%s\t%s\n", mbx.Name, mbx.MailboxRef, mbx.Linux.ResumeCursor)
 			}
 		}
 		if len(checkResult.Skipped) > 0 {
