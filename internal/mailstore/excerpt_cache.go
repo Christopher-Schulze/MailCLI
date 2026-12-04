@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,27 +153,86 @@ func (cache excerptCache) store(key string, entry cachedExcerpt) error {
 	return cache.pruneDaily()
 }
 
+// pruneDaily removes expired entries and stale temporary files the cache
+// itself wrote; every other name, directory or symlink is left alone. The
+// marker is claimed before the scan so another writer skips it.
 func (cache excerptCache) pruneDaily() error {
 	marker := filepath.Join(cache.dir, excerptCachePruneMarker)
 	if info, err := os.Lstat(marker); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) < 24*time.Hour {
 		return nil
 	}
-	entries, err := os.ReadDir(cache.dir)
+	if err := replaceFile(cache.dir, marker); err != nil {
+		return err
+	}
+	directory, err := os.Open(cache.dir)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
-			continue
+	for {
+		entries, err := directory.ReadDir(256)
+		for _, entry := range entries {
+			name := entry.Name()
+			if !excerptCacheOwnedName(name) || !entry.Type().IsRegular() {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || time.Since(info.ModTime()) <= excerptCacheTTL {
+				continue
+			}
+			if err := os.Remove(filepath.Join(cache.dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
 		}
-		info, err := entry.Info()
-		if err == nil && time.Since(info.ModTime()) > excerptCacheTTL {
-			errs = append(errs, os.Remove(filepath.Join(cache.dir, entry.Name())))
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			errs = append(errs, err)
+			break
 		}
 	}
-	errs = append(errs, replaceFile(cache.dir, marker))
+	errs = append(errs, directory.Close())
 	return errors.Join(errs...)
+}
+
+// excerptCacheOwnedName accepts exactly the names the cache creates: an entry
+// "<sha256 hex>.json", an entry temporary ".<sha256 hex>.<digits>" and a
+// marker temporary ".marker.<digits>" (os.CreateTemp patterns).
+func excerptCacheOwnedName(name string) bool {
+	if key, isEntry := strings.CutSuffix(name, ".json"); isEntry {
+		return lowercaseSHA256Hex(key)
+	}
+	if suffix, isMarker := strings.CutPrefix(name, ".marker."); isMarker {
+		return decimalDigits(suffix)
+	}
+	rest, hidden := strings.CutPrefix(name, ".")
+	key, suffix, found := strings.Cut(rest, ".")
+	return hidden && found && lowercaseSHA256Hex(key) && decimalDigits(suffix)
+}
+
+func lowercaseSHA256Hex(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		if character := value[index]; (character < '0' || character > '9') && (character < 'a' || character > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func decimalDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		if value[index] < '0' || value[index] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // replaceFile publishes an empty regular file at path through a temporary file

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"mailcli/internal/mail"
 )
 
@@ -145,5 +147,81 @@ func assertFIFOReadReturnsPromptly(t *testing.T, path string, read func()) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("FIFO reader did not exit after being unblocked")
+	}
+}
+
+// Pruning removes only expired names the cache itself writes; foreign files,
+// directories and symlinks with matching suffixes survive, and the claimed
+// marker skips a second prune.
+func TestExcerptCachePruneRemovesOnlyOwnExpiredEntries(t *testing.T) {
+	directory := t.TempDir()
+	cache := excerptCache{dir: directory}
+	old := time.Now().Add(-excerptCacheTTL - time.Hour)
+	ownKey := strings.Repeat("a", 64)
+	otherKey := strings.Repeat("b", 64)
+	write := func(name string) string {
+		t.Helper()
+		path := filepath.Join(directory, name)
+		if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	age := func(path string) {
+		t.Helper()
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expiredEntry := write(ownKey + ".json")
+	age(expiredEntry)
+	expiredTemporary := write("." + ownKey + ".123456")
+	age(expiredTemporary)
+	expiredMarkerTemporary := write(".marker.987")
+	age(expiredMarkerTemporary)
+	freshEntry := write(otherKey + ".json")
+	survivors := []string{freshEntry}
+	for _, name := range []string{"manual.json", strings.Repeat("F", 64) + ".json", "." + ownKey + ".tmp", "notes.txt"} {
+		path := write(name)
+		age(path)
+		survivors = append(survivors, path)
+	}
+	foreignDirectory := filepath.Join(directory, strings.Repeat("c", 64)+".json")
+	if err := os.Mkdir(foreignDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	age(foreignDirectory)
+	target := write("target")
+	age(target)
+	link := filepath.Join(directory, strings.Repeat("d", 64)+".json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	linkTimes := []unix.Timespec{unix.NsecToTimespec(old.UnixNano()), unix.NsecToTimespec(old.UnixNano())}
+	if err := unix.UtimesNanoAt(unix.AT_FDCWD, link, linkTimes, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		t.Fatal(err)
+	}
+	survivors = append(survivors, foreignDirectory, target, link)
+
+	if err := cache.pruneDaily(); err != nil {
+		t.Fatal(err)
+	}
+	for _, removed := range []string{expiredEntry, expiredTemporary, expiredMarkerTemporary} {
+		if _, err := os.Lstat(removed); !os.IsNotExist(err) {
+			t.Fatalf("expired own file %s survived: %v", filepath.Base(removed), err)
+		}
+	}
+	for _, kept := range survivors {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Fatalf("prune touched foreign or fresh %s: %v", filepath.Base(kept), err)
+		}
+	}
+	second := write(strings.Repeat("e", 64) + ".json")
+	age(second)
+	if err := cache.pruneDaily(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(second); err != nil {
+		t.Fatalf("fresh marker did not skip the second prune: %v", err)
 	}
 }
