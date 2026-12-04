@@ -50,7 +50,7 @@ func wireCommandFailureCases() []wireCommandFailureCase {
 func taggedRejectionCommandCases() []wireCommandFailureCase {
 	commands := wireCommandFailureCases()
 	return append(commands,
-		wireCommandFailureCase{name: "LOGIN", command: "LOGIN", rejectionCode: transport.CodeIMAPAuthFailed, call: func(ctx context.Context, client *Client, sess *session) error {
+		wireCommandFailureCase{name: "LOGIN", command: "LOGIN", rejectionCode: transport.CodeIMAPAuthUnavailable, call: func(ctx context.Context, client *Client, sess *session) error {
 			return client.doLogin(ctx, sess, "A001", transport.ImapConfig{Username: "user", Password: "pass"})
 		}},
 		wireCommandFailureCase{name: "APPEND continuation", command: "APPEND", rejectionCode: transport.CodeIMAPCommandRejected, call: func(ctx context.Context, client *Client, sess *session) error {

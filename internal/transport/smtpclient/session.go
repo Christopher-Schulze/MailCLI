@@ -155,6 +155,11 @@ func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, re
 		if errors.As(err, &boundedReply) {
 			failure.Err = boundedReply
 		} else if errors.As(err, &reply) {
+			if reply.Code >= 400 && reply.Code < 500 {
+				// RFC 4954 454: a temporary authentication failure, not a
+				// rejected credential.
+				failure.Code = transport.CodeSMTPAuthUnavailable
+			}
 			safe := &textproto.Error{Code: reply.Code}
 			status, _, _ := strings.Cut(reply.Msg, " ")
 			switch status {

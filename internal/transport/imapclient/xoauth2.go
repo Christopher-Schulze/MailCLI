@@ -73,8 +73,11 @@ func (c *Client) authenticateXOAUTH2(ctx context.Context, sess *session, cfg tra
 			}
 		case strings.HasPrefix(line, tag+" "):
 			status, err := parseTaggedCompletionStatus(line, tag)
-			if err != nil || status != "OK" || !sent || failed {
+			if err != nil || !sent {
 				return imapXOAUTH2Error("IMAP XOAUTH2 was rejected")
+			}
+			if status != "OK" || failed {
+				return imapAuthenticateRejection(line, tag, status, "IMAP XOAUTH2 was rejected")
 			}
 			if err := sess.readStatusCapabilities(line, tag, "AUTHENTICATE"); err != nil {
 				return imapXOAUTH2Error("invalid authenticated IMAP capabilities")

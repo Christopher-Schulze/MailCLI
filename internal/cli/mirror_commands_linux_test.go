@@ -1012,9 +1012,11 @@ type mirrorFixtureWatch struct {
 	timeout    time.Duration
 	logins     int
 	authReject bool
-	listFails  int
-	lists      []time.Time
-	rawPause   *mirrorFixturePause
+	// authUnavailable answers that many LOGINs with NO [UNAVAILABLE].
+	authUnavailable int
+	listFails       int
+	lists           []time.Time
+	rawPause        *mirrorFixturePause
 }
 
 type mirrorFixtureMutations struct {
@@ -1193,12 +1195,25 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 				return errors.New("fixture received the wrong credentials")
 			}
 			fixture.mu.Lock()
-			reject := false
+			reject, unavailable := false, false
 			if fixture.watching != nil {
 				fixture.watching.logins++
 				reject = fixture.watching.authReject
+				if fixture.watching.authUnavailable > 0 {
+					fixture.watching.authUnavailable--
+					unavailable = true
+				}
 			}
 			fixture.mu.Unlock()
+			if unavailable {
+				if _, err := fmt.Fprintf(writer, "%s NO [UNAVAILABLE] fixture authentication backend is down\r\n", tag); err != nil {
+					return err
+				}
+				if err := writer.Flush(); err != nil {
+					return err
+				}
+				continue
+			}
 			if reject {
 				if _, err := fmt.Fprintf(writer, "%s NO [AUTHENTICATIONFAILED] fixture revoked the login\r\n", tag); err != nil {
 					return err

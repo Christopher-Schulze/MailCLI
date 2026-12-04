@@ -44,6 +44,7 @@ type fakeSMTPServer struct {
 	authUser              string
 	authPass              string
 	authFail              bool
+	authFailReply         string
 	authAdvertisement     string
 	loginPrematureSuccess bool
 	loginExtraChallenge   bool
@@ -240,7 +241,11 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 			decoded, decErr := base64.StdEncoding.DecodeString(payload)
 			parts := strings.SplitN(string(decoded), "\x00", 3)
 			if decErr != nil || len(parts) != 3 || parts[1] != s.authUser || parts[2] != s.authPass || s.authFail {
-				if !writeLine(conn, "535 5.7.8 Error: authentication failed") {
+				reply := "535 5.7.8 Error: authentication failed"
+				if s.authFailReply != "" {
+					reply = s.authFailReply
+				}
+				if !writeLine(conn, reply) {
 					return
 				}
 				continue

@@ -228,6 +228,36 @@ func TestLinuxMirrorWatchStopsAuthenticationAfterRejection(t *testing.T) {
 	}
 }
 
+func TestLinuxMirrorWatchBacksOffAfterTemporaryAuthenticationUnavailability(t *testing.T) {
+	root, fixture, _, refs, _ := linuxMutationFixture(t)
+	account := linuxFixtureAccountRef(t, refs[1])
+	fixture.mu.Lock()
+	fixture.watching = &mirrorFixtureWatch{authUnavailable: 1}
+	fixture.mu.Unlock()
+	watch := startLinuxFixtureWatch(t, root, account)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for {
+		fixture.mu.Lock()
+		logins := fixture.watching.logins
+		fixture.mu.Unlock()
+		if logins >= 2 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("watch blocked after a temporary authentication failure (%d logins)", logins)
+		case err := <-watch.done:
+			t.Fatalf("watch exited after a temporary authentication failure: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	result := stopLinuxFixtureWatch(t, watch)
+	if result.Data.SyncResult == nil || len(result.Data.SyncResult.Watch) != 1 || result.Data.SyncResult.Watch[0].State == "blocked" {
+		t.Fatalf("temporary authentication failure was reported as blocking: %+v", result.Data.SyncResult)
+	}
+}
+
 func TestLinuxMirrorWatchRetiresRotatedProfiles(t *testing.T) {
 	root, fixture, _, refs, _ := linuxMutationFixture(t)
 	account := linuxFixtureAccountRef(t, refs[1])

@@ -57,7 +57,47 @@ func TestAuthenticatedIMAPCapabilitiesReplaceGreeting(t *testing.T) {
 	}
 }
 
+func TestIMAPLoginClassifiesTemporaryUnavailability(t *testing.T) {
+	for _, test := range []struct{ completion, want string }{
+		{"<tag> NO [UNAVAILABLE] authentication backend unavailable", transport.CodeIMAPAuthUnavailable},
+		{"<tag> NO [unavailable] authentication backend unavailable", transport.CodeIMAPAuthUnavailable},
+		{"<tag> NO [AUTHENTICATIONFAILED] invalid credentials", transport.CodeIMAPAuthFailed},
+		{"<tag> NO invalid credentials", transport.CodeIMAPAuthFailed},
+	} {
+		t.Run(test.completion, func(t *testing.T) {
+			server := newFakeServer(t, fakeServerConfig{authOK: true, loginResponse: test.completion})
+			client, cfg := newFakeClient(t, server)
+			err := client.Probe(t.Context(), cfg)
+			if code := transport.ErrorCode(err); code != test.want {
+				t.Fatalf("LOGIN rejection code = %q (%v), want %q", code, err, test.want)
+			}
+			if transport.IsTransientReadFailure(err) != (test.want == transport.CodeIMAPAuthUnavailable) ||
+				transport.IsConfigurationFailure(err) != (test.want == transport.CodeIMAPAuthFailed) {
+				t.Fatalf("LOGIN rejection %q has the wrong retry classification", test.want)
+			}
+			if err := client.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestIMAPPasswordQueriesUnknownCapabilitiesBeforeChoosingLogin(t *testing.T) {
+	for _, test := range []struct{ completion, want string }{
+		{"OK [CAPABILITY IMAP4rev1] authenticated", ""},
+		{"NO [UNAVAILABLE] authentication backend unavailable", transport.CodeIMAPAuthUnavailable},
+		{"NO [AUTHENTICATIONFAILED] invalid credentials", transport.CodeIMAPAuthFailed},
+	} {
+		t.Run(test.completion, func(t *testing.T) {
+			if code := transport.ErrorCode(probeLoginDisabledIMAP(t, test.completion)); code != test.want {
+				t.Fatalf("SASL PLAIN completion %q returned %q, want %q", test.completion, code, test.want)
+			}
+		})
+	}
+}
+
+func probeLoginDisabledIMAP(t *testing.T, completion string) error {
+	t.Helper()
 	certificate := generateTestCert(t)
 	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
 	if err != nil {
@@ -126,8 +166,16 @@ func TestIMAPPasswordQueriesUnknownCapabilitiesBeforeChoosingLogin(t *testing.T)
 			if decoded, err := base64.StdEncoding.DecodeString(strings.TrimRight(line, "\r\n")); err != nil || string(decoded) != "\x00user\x00pass" {
 				return errors.New("unexpected SASL PLAIN credentials")
 			}
-			if _, err := fmt.Fprintf(wire, "%s OK [CAPABILITY IMAP4rev1] authenticated\r\n", tag); err != nil {
+			if _, err := fmt.Fprintf(wire, "%s %s\r\n", tag, completion); err != nil {
 				return err
+			}
+			if !strings.HasPrefix(completion, "OK ") {
+				// A rejected session ends with LOGOUT or a closed connection.
+				line, err := reader.ReadString('\n')
+				if err == nil && !strings.HasSuffix(strings.TrimRight(line, "\r\n"), " LOGOUT") {
+					return fmt.Errorf("the IMAP peer received %q after a rejected authentication", line)
+				}
+				return nil
 			}
 			_, err = command("LOGOUT")
 			return err
@@ -135,16 +183,15 @@ func TestIMAPPasswordQueriesUnknownCapabilitiesBeforeChoosingLogin(t *testing.T)
 	}()
 	client := New()
 	client.TLSConfig = &tls.Config{RootCAs: roots}
-	if err := client.Probe(t.Context(), transport.ImapConfig{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port,
-		Username: "user", Password: "pass"}); err != nil {
-		t.Fatalf("authentication behind LOGINDISABLED failed: %v", err)
-	}
+	probeErr := client.Probe(t.Context(), transport.ImapConfig{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port,
+		Username: "user", Password: "pass"})
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-peer; err != nil {
 		t.Fatal(err)
 	}
+	return probeErr
 }
 
 func TestIMAPUTF8PasswordUsesVerifiedPlainAuthentication(t *testing.T) {

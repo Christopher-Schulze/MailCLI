@@ -161,8 +161,9 @@ func GuidanceForError(command string, err error) OperationGuidance {
 			return guidanceForRead()
 		}
 		switch code {
-		case transport.CodeIMAPAuthFailed:
-			// Preserve the existing credential-correction guidance below.
+		case transport.CodeIMAPAuthFailed, transport.CodeIMAPAuthUnavailable:
+			// Preserve the existing credential-correction and transient
+			// guidance below.
 		case transport.CodeIMAPMailboxNotFound:
 			return guidanceForReadCorrection("Correct the requested mailbox on the IMAP server, then retry the operation.")
 		case transport.CodeIMAPQuotaExceeded:
@@ -314,6 +315,9 @@ func GuidanceForError(command string, err error) OperationGuidance {
 			}
 		}
 		return guidanceForUnknown(defaultPhase(command))
+	case code == transport.CodeSMTPAuthUnavailable:
+		// AUTH precedes MAIL FROM, so a temporary AUTH failure sent nothing.
+		return OperationGuidance{Phase: OperationPhaseSubmission, EffectCertainty: EffectNone, Retryability: RetrySafe, ReplayAllowed: true, Recovery: RecoveryGuidance{Action: RecoveryRetry}}
 	case code == "operation_canceled" || code == "draft_operation_canceled" || code == "draft_operation_timeout" || code == "operation_timeout" || transport.IsTransientTransportFailure(err):
 		if effectfulCommand(command) {
 			return guidanceForUnknown(defaultPhase(command))

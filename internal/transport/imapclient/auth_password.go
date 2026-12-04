@@ -77,7 +77,7 @@ func (c *Client) authenticatePassword(ctx context.Context, sess *session, cfg tr
 				return malformedTaggedCommandResponse(sess, "AUTHENTICATE", err)
 			}
 			if status != "OK" {
-				return &transport.TransportError{Code: transport.CodeIMAPAuthFailed, Message: "IMAP SASL PLAIN authentication was rejected"}
+				return imapAuthenticateRejection(line, tag, status, "IMAP SASL PLAIN authentication was rejected")
 			}
 			if !sent {
 				return malformedTaggedCommandResponse(sess, "AUTHENTICATE", errors.New("authentication completed before the SASL response"))

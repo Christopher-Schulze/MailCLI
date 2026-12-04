@@ -369,7 +369,7 @@ func taggedCommandRejection(command, status, responseText string) *transport.Tra
 	}
 	code := transport.CodeIMAPCommandRejected
 	if command == "LOGIN" && status == "NO" {
-		code = transport.CodeIMAPAuthFailed
+		code = imapAuthRejectionCode(responseCode)
 	}
 	if status == "NO" && responseCode != nil {
 		switch {
@@ -383,6 +383,29 @@ func taggedCommandRejection(command, status, responseText string) *transport.Tra
 		Code: code, Message: "IMAP " + command + " was rejected with " + status,
 		IMAPRejection: evidence,
 	}
+}
+
+// imapAuthRejectionCode classifies a NO completion of LOGIN or AUTHENTICATE:
+// RFC 5530 UNAVAILABLE is a temporary provider failure, everything else
+// rejects the credential.
+func imapAuthRejectionCode(responseCode *string) string {
+	if responseCode != nil && *responseCode == "UNAVAILABLE" {
+		return transport.CodeIMAPAuthUnavailable
+	}
+	return transport.CodeIMAPAuthFailed
+}
+
+// imapAuthenticateRejection reports a rejected AUTHENTICATE completion without
+// retaining the server text.
+func imapAuthenticateRejection(line, tag, status, message string) error {
+	code := transport.CodeIMAPAuthFailed
+	if status == "NO" {
+		code = imapAuthRejectionCode(leadingTaggedResponseCode(taggedCompletionText(line, tag)))
+	}
+	if code == transport.CodeIMAPAuthUnavailable {
+		message = "IMAP authentication is temporarily unavailable"
+	}
+	return &transport.TransportError{Code: code, Message: message}
 }
 
 func leadingTaggedResponseCode(responseText string) *string {

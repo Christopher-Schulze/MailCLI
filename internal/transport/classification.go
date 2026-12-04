@@ -24,7 +24,8 @@ func IsTimeout(err error) bool {
 
 // IsTransientReadFailure reports an IMAP-side transient failure that is safe
 // to retry unchanged: non-TLS-verification connect failures, cancellation,
-// disconnect, timeout, or FETCH failures with a preserved network cause.
+// disconnect, timeout, a temporarily unavailable authentication service, or
+// FETCH failures with a preserved network cause.
 func IsTransientReadFailure(err error) bool {
 	switch ErrorCode(err) {
 	case CodeIMAPConnectFailed:
@@ -37,7 +38,7 @@ func IsTransientReadFailure(err error) bool {
 		var network net.Error
 		return errors.As(fetch.Err, &network) || errors.Is(fetch.Err, io.EOF) ||
 			errors.Is(fetch.Err, io.ErrUnexpectedEOF) || errors.Is(fetch.Err, net.ErrClosed)
-	case CodeIMAPCanceled, CodeIMAPDisconnected, CodeIMAPTimeout:
+	case CodeIMAPCanceled, CodeIMAPDisconnected, CodeIMAPTimeout, CodeIMAPAuthUnavailable:
 		return true
 	}
 	return false

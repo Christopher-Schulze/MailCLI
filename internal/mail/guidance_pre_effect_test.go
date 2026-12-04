@@ -1,6 +1,10 @@
 package mail
 
-import "testing"
+import (
+	"testing"
+
+	"mailcli/internal/transport"
+)
 
 func TestPreEffectCodesClassifyWithoutEffect(t *testing.T) {
 	tests := []struct {
@@ -30,6 +34,33 @@ func TestPreEffectCodesClassifyWithoutEffect(t *testing.T) {
 			if guidance.EffectCertainty != EffectNone || guidance.ReplayAllowed || guidance.Phase != test.phase ||
 				guidance.Retryability != test.retryability || guidance.Recovery.Action != test.action {
 				t.Fatalf("guidance = %+v", guidance)
+			}
+		})
+	}
+}
+
+func TestTemporaryAuthenticationFailuresAllowReplay(t *testing.T) {
+	unavailable := "UNAVAILABLE"
+	authenticationFailed := "AUTHENTICATIONFAILED"
+	for _, test := range []struct {
+		command string
+		err     *transport.TransportError
+		replay  bool
+	}{
+		{"drafts.send", &transport.TransportError{Code: transport.CodeSMTPAuthUnavailable, Message: "AUTH PLAIN rejected"}, true},
+		{"messages.get", &transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "IMAP authentication is temporarily unavailable"}, true},
+		{"messages.list", &transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "IMAP LOGIN was rejected with NO",
+			IMAPRejection: &transport.IMAPCommandRejection{Command: "LOGIN", Status: "NO", ResponseCode: &unavailable}}, true},
+		{"drafts.send", &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "AUTH PLAIN rejected"}, false},
+		{"messages.list", &transport.TransportError{Code: transport.CodeIMAPAuthFailed, Message: "IMAP LOGIN was rejected with NO",
+			IMAPRejection: &transport.IMAPCommandRejection{Command: "LOGIN", Status: "NO", ResponseCode: &authenticationFailed}}, false},
+	} {
+		t.Run(test.command+"/"+test.err.Code, func(t *testing.T) {
+			guidance := GuidanceForError(test.command, test.err)
+			safe := guidance.EffectCertainty == EffectNone && guidance.ReplayAllowed && guidance.Retryability == RetrySafe &&
+				guidance.Recovery.Action == RecoveryRetry
+			if safe != test.replay {
+				t.Fatalf("guidance = %+v, want safe replay %t", guidance, test.replay)
 			}
 		})
 	}

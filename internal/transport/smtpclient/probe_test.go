@@ -24,6 +24,7 @@ func TestProbeAuthenticatesOnVerifiedTLSWithoutSubmitting(t *testing.T) {
 		refuseTLS  bool
 		serverName string
 		rejectAuth bool
+		authReply  string
 		wantAuth   int
 		wantCode   string
 	}{
@@ -36,10 +37,15 @@ func TestProbeAuthenticatesOnVerifiedTLSWithoutSubmitting(t *testing.T) {
 		{name: "wrong upgraded identity", serverName: "wrong.example", wantCode: transport.CodeSMTPTLSFailed},
 		{name: "advertised STARTTLS refused", refuseTLS: true, wantCode: transport.CodeSMTPTLSFailed},
 		{name: "auth denied", rejectAuth: true, wantAuth: 1, wantCode: transport.CodeSMTPAuthFailed},
+		{name: "auth temporarily unavailable", rejectAuth: true, authReply: "454 4.7.0 Temporary authentication failure", wantAuth: 1,
+			wantCode: transport.CodeSMTPAuthUnavailable},
+		{name: "auth permanently rejected", rejectAuth: true, authReply: "535 5.7.8 Authentication credentials invalid", wantAuth: 1,
+			wantCode: transport.CodeSMTPAuthFailed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := newFakeSMTPServer(t, func(s *fakeSMTPServer) {
 				s.implicitTLS, s.noStartTLS, s.authFail = test.implicit, test.noUpgrade, test.rejectAuth
+				s.authFailReply = test.authReply
 				if test.refuseTLS {
 					s.replyOverrides = map[string]string{"STARTTLS": "454 TLS unavailable"}
 				}
