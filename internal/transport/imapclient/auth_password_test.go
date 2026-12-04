@@ -57,6 +57,96 @@ func TestAuthenticatedIMAPCapabilitiesReplaceGreeting(t *testing.T) {
 	}
 }
 
+func TestIMAPPasswordQueriesUnknownCapabilitiesBeforeChoosingLogin(t *testing.T) {
+	certificate := generateTestCert(t)
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	deadline := time.Now().Add(6 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	peer := make(chan error, 1)
+	go func() {
+		peer <- func() (resultErr error) {
+			raw, err := listener.Accept()
+			if err != nil {
+				return err
+			}
+			defer func() { resultErr = errors.Join(resultErr, raw.Close()) }()
+			if err := raw.SetDeadline(deadline); err != nil {
+				return err
+			}
+			wire := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{certificate}})
+			reader := bufio.NewReader(wire)
+			command := func(want string) (string, error) {
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					return "", err
+				}
+				tag, value, found := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+				if !found || value != want {
+					return "", fmt.Errorf("the IMAP peer received %q, want %q", value, want)
+				}
+				return tag, nil
+			}
+			if _, err := io.WriteString(wire, "* OK fixture ready\r\n"); err != nil {
+				return err
+			}
+			tag, err := command("CAPABILITY")
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(wire, "* CAPABILITY IMAP4rev1 LOGINDISABLED AUTH=PLAIN\r\n%s OK capabilities\r\n", tag); err != nil {
+				return err
+			}
+			tag, err = command("AUTHENTICATE PLAIN")
+			if err != nil {
+				return err
+			}
+			if _, err := io.WriteString(wire, "+ \r\n"); err != nil {
+				return err
+			}
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return err
+			}
+			if decoded, err := base64.StdEncoding.DecodeString(strings.TrimRight(line, "\r\n")); err != nil || string(decoded) != "\x00user\x00pass" {
+				return errors.New("unexpected SASL PLAIN credentials")
+			}
+			if _, err := fmt.Fprintf(wire, "%s OK [CAPABILITY IMAP4rev1] authenticated\r\n", tag); err != nil {
+				return err
+			}
+			_, err = command("LOGOUT")
+			return err
+		}()
+	}()
+	client := New()
+	client.TLSConfig = &tls.Config{RootCAs: roots}
+	if err := client.Probe(t.Context(), transport.ImapConfig{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port,
+		Username: "user", Password: "pass"}); err != nil {
+		t.Fatalf("authentication behind LOGINDISABLED failed: %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIMAPUTF8PasswordUsesVerifiedPlainAuthentication(t *testing.T) {
 	for _, scenario := range []struct {
 		name                string
