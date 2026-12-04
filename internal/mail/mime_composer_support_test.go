@@ -17,7 +17,7 @@ func BuildMessage(draft Draft, messageID string) (payload []byte, resultErr erro
 	if messageID == "" {
 		return nil, &ComposerError{Message: "message id is required"}
 	}
-	message, err := composeDraftSpool(context.Background(), draft, messageID)
+	message, err := composeDraftSpool(context.Background(), draft, messageID, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -8,11 +8,13 @@ import (
 	"mailcli/internal/transport"
 )
 
-func composeDraftSpool(ctx context.Context, draft Draft, messageID string) (*ComposedMessage, error) {
+// composeDraftSpool composes into a temporary file, or into draft storage
+// when placement is set (the send path, whose recovery spool links it).
+func composeDraftSpool(ctx context.Context, draft Draft, messageID string, placement *spoolPlacement) (*ComposedMessage, error) {
 	if err := preflightDraftAttachmentsContext(ctx, draft.Attachments); err != nil {
 		return nil, err
 	}
-	return ComposeMessageSpoolContext(ctx, draft, messageID)
+	return composeMessageSpoolContext(ctx, draft, messageID, openVerifiedAttachment, placement)
 }
 
 func submitComposedMessage(

@@ -130,6 +130,29 @@ func BenchmarkSendAttachmentDoubleRead64MiB(b *testing.B) {
 	}
 }
 
+// BenchmarkSendTextAttachment1MiB composes a 1 MiB UTF-8 .txt attachment,
+// the classified branch that reads the verified bytes into memory.
+func BenchmarkSendTextAttachment1MiB(b *testing.B) {
+	payload := bytes.Repeat([]byte("plain text line\n"), 1<<16)
+	path := filepath.Join(b.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		b.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	attachment := DraftAttachment{Path: path, Size: int64(len(payload)), SHA256: hex.EncodeToString(sum[:])}
+	draft := benchmarkDraft(benchmarkBody(4*1024), attachment)
+	b.ReportAllocs()
+	for b.Loop() {
+		message, err := composeDraftSpool(context.Background(), draft, "<benchmark@mailcli>", nil)
+		if err != nil {
+			b.Fatalf("compose draft spool: %v", err)
+		}
+		if err := message.Remove(); err != nil {
+			b.Fatalf("remove message spool: %v", err)
+		}
+	}
+}
+
 // BenchmarkSendAttachmentStreaming64MiB measures the production send
 // composition path: metadata preflight, one source read, final hashing, and
 // bounded MIME spooling without buffering the attachment in memory.
@@ -140,7 +163,7 @@ func BenchmarkSendAttachmentStreaming64MiB(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		message, err := composeDraftSpool(context.Background(), draft, "<benchmark@mailcli>")
+		message, err := composeDraftSpool(context.Background(), draft, "<benchmark@mailcli>", nil)
 		if err != nil {
 			b.Fatalf("compose draft spool: %v", err)
 		}

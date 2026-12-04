@@ -199,7 +199,7 @@ func TestAdoptStoreDraftWithAttachments(t *testing.T) {
 		draft.Attachments[0].EffectiveFilename() != "report.pdf" {
 		t.Fatalf("adopted visible names = %q, %q", draft.Attachments[0].Filename, draft.Attachments[1].Filename)
 	}
-	composed, err := composeDraftSpool(context.Background(), draft, "<adopt-names@example.com>")
+	composed, err := composeDraftSpool(context.Background(), draft, "<adopt-names@example.com>", nil)
 	if err != nil {
 		t.Fatalf("composeDraftSpool: %v", err)
 	}

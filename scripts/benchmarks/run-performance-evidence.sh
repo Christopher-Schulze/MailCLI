@@ -118,9 +118,9 @@ fi
 
 run_group \
   mime-small \
-  '4 KiB body with no attachment, 64 KiB attachment, and 1 MiB attachment' \
+  '4 KiB body with no attachment, 64 KiB attachment, 1 MiB attachment, and a 1 MiB UTF-8 text attachment composed for sending' \
   ./internal/mail \
-  '^BenchmarkBuildMessage(Plain4KiB|Attachment64KiB|Attachment1MiB)$' \
+  '^Benchmark(BuildMessage(Plain4KiB|Attachment64KiB|Attachment1MiB)|SendTextAttachment1MiB)$' \
   50x
 run_group \
   body-large \
@@ -233,9 +233,9 @@ run_group \
   5x
 run_group \
   draft-list \
-  '1-byte and 1 MiB draft bodies; full-record baseline, streaming summary, and paginated service; 25-entry pages over 1 and 2049 records; file bytes and serialized output are separate metrics' \
+  '1-byte and 1 MiB draft bodies; full-record baseline, streaming summary, and paginated service; 25-entry pages over 1 and 2049 records; inspect reads of 1-byte and 4 MiB bodies; file bytes and serialized output are separate metrics' \
   ./internal/mail \
-  '^BenchmarkDraft(SummaryBodies|SummaryBuffer|ListPage)$' \
+  '^BenchmarkDraft(SummaryBodies|SummaryBuffer|ListPage|InspectRead)$' \
   5x
 run_group \
   draft-directory \

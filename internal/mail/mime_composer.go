@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -54,6 +55,7 @@ func (e *ComposerError) Unwrap() error { return e.Err }
 type ComposedMessage struct {
 	path            string
 	size            int64
+	sha256          string // hex digest of the spool, set when composed into draft storage
 	messageID       string
 	attachmentMIME  []sendAttachmentMIME
 	file            *os.File
@@ -119,19 +121,30 @@ func (r *composedMessageReader) Close() error {
 }
 
 func ComposeMessageSpoolContext(ctx context.Context, draft Draft, messageID string) (*ComposedMessage, error) {
-	return composeMessageSpoolContext(ctx, draft, messageID, func(path string) (io.ReadCloser, error) {
-		file, _, err := openRegularAttachment(path)
-		return file, err
-	})
+	return composeMessageSpoolContext(ctx, draft, messageID, openVerifiedAttachment, nil)
+}
+
+func openVerifiedAttachment(path string) (io.ReadCloser, error) {
+	file, _, err := openRegularAttachment(path)
+	return file, err
 }
 
 type attachmentOpener func(string) (io.ReadCloser, error)
+
+// spoolPlacement composes into a private temporary file of draft storage,
+// named as the recovery spool's temporary file, so the recovery spool can
+// link the composed file instead of copying it (see persistAcceptedMessageSpool).
+type spoolPlacement struct {
+	storage *draftStorage
+	ref     string
+}
 
 func composeMessageSpoolContext(
 	ctx context.Context,
 	draft Draft,
 	messageID string,
 	openAttachment attachmentOpener,
+	placement *spoolPlacement,
 ) (*ComposedMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -161,16 +174,38 @@ func composeMessageSpoolContext(
 	}
 	header.WriteString(composerCRLF)
 
-	file, err := os.CreateTemp("", "mailcli-message-")
-	if err != nil {
-		return nil, &ComposerError{Message: "create private message spool", Err: err}
-	}
-	path := file.Name()
-	storageName := path
-	storage := &draftStorage{}
-	identity, err := file.Stat()
-	if err != nil {
-		return nil, &ComposerError{Message: "stat message spool", Err: errors.Join(err, file.Close())}
+	var (
+		file        *os.File
+		path        string
+		storageName string
+		storage     *draftStorage
+		identity    os.FileInfo
+		digest      hash.Hash
+	)
+	if placement != nil {
+		temporaryPath, err := attachmentTemporaryPath(placement.storage.absolute(placement.ref + ".send-spool"))
+		if err != nil {
+			return nil, &ComposerError{Message: "create private message spool", Err: err}
+		}
+		storage, storageName, path = placement.storage, filepath.Base(temporaryPath), temporaryPath
+		file, identity, err = storage.openFile(storageName, nil, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, &ComposerError{Message: "create private message spool", Err: err}
+		}
+		digest = sha256.New()
+	} else {
+		var err error
+		file, err = os.CreateTemp("", "mailcli-message-")
+		if err != nil {
+			return nil, &ComposerError{Message: "create private message spool", Err: err}
+		}
+		path = file.Name()
+		storageName = path
+		storage = &draftStorage{}
+		identity, err = file.Stat()
+		if err != nil {
+			return nil, &ComposerError{Message: "stat message spool", Err: errors.Join(err, file.Close())}
+		}
 	}
 	cleanup := func() {
 		_ = file.Close()
@@ -184,7 +219,13 @@ func composeMessageSpoolContext(
 	if len(draft.Body) >= composerLargeBufferBytes || len(draft.BodyHTML) >= composerLargeBufferBytes {
 		bufferBytes = composerLargeBufferBytes
 	}
-	writer := bufio.NewWriterSize(file, bufferBytes)
+	// A draft-storage spool is hashed as it is written, so the recovery
+	// spool needs no second read.
+	destination := io.Writer(file)
+	if digest != nil {
+		destination = io.MultiWriter(file, digest)
+	}
+	writer := bufio.NewWriterSize(destination, bufferBytes)
 	write := func(value string) error {
 		if _, err := io.WriteString(writer, value); err != nil {
 			return err
@@ -303,10 +344,14 @@ func composeMessageSpoolContext(
 		cleanup()
 		return nil, &ComposerError{Message: "stat message spool", Err: errors.New("message spool identity changed while composing")}
 	}
-	return &ComposedMessage{
+	message := &ComposedMessage{
 		path: path, size: stat.Size(), messageID: messageID, attachmentMIME: attachmentMIME,
 		file: file, storage: storage, storageName: storageName, storageIdentity: identity,
-	}, nil
+	}
+	if digest != nil {
+		message.sha256 = hex.EncodeToString(digest.Sum(nil))
+	}
+	return message, nil
 }
 
 func (m *ComposedMessage) Open() (io.ReadSeekCloser, error) {
@@ -418,18 +463,34 @@ func readVerifiedAttachmentBytesContext(
 			resultErr = errors.Join(resultErr, err)
 		}
 	}()
+	// One allocation of the reviewed size; a one-byte EOF probe detects a
+	// file that grew, a short read one that shrank.
+	changed := validationError("draft attachment " + filename + " changed after review; update the draft before sending")
 	hash := sha256.New()
-	limited := io.LimitReader(file, attachment.Size+1)
-	raw, readErr := io.ReadAll(io.TeeReader(contextReader{ctx: ctx, reader: limited}, hash))
-	if readErr != nil {
-		return nil, &ComposerError{Message: "read draft attachment " + filename, Err: readErr}
-	}
+	reader := io.TeeReader(contextReader{ctx: ctx, reader: file}, hash)
+	raw := make([]byte, attachment.Size)
+	_, readErr := io.ReadFull(reader, raw)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	actualHash := hex.EncodeToString(hash.Sum(nil))
-	if int64(len(raw)) != attachment.Size || !strings.EqualFold(actualHash, attachment.SHA256) {
-		return nil, validationError("draft attachment " + filename + " changed after review; update the draft before sending")
+	if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return nil, changed
+	}
+	if readErr != nil {
+		return nil, &ComposerError{Message: "read draft attachment " + filename, Err: readErr}
+	}
+	extra, probeErr := io.Copy(io.Discard, io.LimitReader(reader, 1))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if probeErr != nil {
+		return nil, &ComposerError{Message: "read draft attachment " + filename, Err: probeErr}
+	}
+	if extra > 0 {
+		return nil, changed
+	}
+	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), attachment.SHA256) {
+		return nil, changed
 	}
 	return raw, nil
 }

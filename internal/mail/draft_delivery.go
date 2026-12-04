@@ -175,7 +175,7 @@ func DeliverViaTransport(ctx context.Context, send SendTransport, draft Draft) (
 	if err != nil {
 		return TransportEvidence{}, err
 	}
-	message, err := composeDraftSpool(ctx, draft, messageID)
+	message, err := composeDraftSpool(ctx, draft, messageID, nil)
 	if err != nil {
 		return TransportEvidence{}, err
 	}

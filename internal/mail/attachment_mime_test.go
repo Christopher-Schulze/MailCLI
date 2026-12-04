@@ -233,22 +233,44 @@ func TestOutboundAttachmentMIMETypesAndRoundTrip(t *testing.T) {
 }
 
 func TestAttachmentMIMEPinnedBytesTOCTOURejectedBeforeHeaders(t *testing.T) {
-	dir := t.TempDir()
-	att := makeAttachmentFixture(t, dir, "note.txt", []byte("original utf-8"))
-	if err := os.WriteFile(att.Path, []byte("mutated  utf-8"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, test := range []struct {
+		name     string
+		replaced string
+	}{
+		{name: "same size", replaced: "mutated  utf-8"},
+		{name: "grown", replaced: "original utf-8 and more"},
+		{name: "shrunk", replaced: "original"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			att := makeAttachmentFixture(t, dir, "note.txt", []byte("original utf-8"))
+			if err := os.WriteFile(att.Path, []byte(test.replaced), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			draft := Draft{
+				From:        "sender@example.com",
+				To:          []Recipient{{Address: "recipient@example.com"}},
+				Subject:     "TOCTOU",
+				Body:        "Body",
+				Attachments: []DraftAttachment{att},
+			}
+			_, err := ComposeMessageSpoolContext(context.Background(), draft, "<toctou@example.com>")
+			if errorCode(err) != "invalid_argument" || !strings.Contains(err.Error(), "changed after review") {
+				t.Fatalf("ComposeMessageSpoolContext(%s text) error = %v, want changed after review", test.name, err)
+			}
+		})
 	}
-	draft := Draft{
-		From:        "sender@example.com",
-		To:          []Recipient{{Address: "recipient@example.com"}},
-		Subject:     "TOCTOU",
-		Body:        "Body",
-		Attachments: []DraftAttachment{att},
-	}
-	_, err := ComposeMessageSpoolContext(context.Background(), draft, "<toctou@example.com>")
-	if errorCode(err) != "invalid_argument" || !strings.Contains(err.Error(), "changed after review") {
-		t.Fatalf("ComposeMessageSpoolContext(mutated text) error = %v, want changed after review", err)
-	}
+	t.Run("cancelled", func(t *testing.T) {
+		att := makeAttachmentFixture(t, t.TempDir(), "note.txt", []byte("original utf-8"))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := readVerifiedAttachmentBytesContext(ctx, att, "note.txt", func(path string) (io.ReadCloser, error) {
+			return os.Open(path)
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("readVerifiedAttachmentBytesContext(cancelled) error = %v, want context.Canceled", err)
+		}
+	})
 }
 
 func TestMIMEV2ClaimReconciliationAfterAttachmentRemovalAndMutationRejection(t *testing.T) {

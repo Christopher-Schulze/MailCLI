@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -159,15 +160,12 @@ func loadDraftDocument(root string, ref string, storage ...*draftStorage) (Draft
 	if err != nil {
 		return Draft{}, fmt.Errorf("read draft: %w", err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
+	// One Unmarshal over the bounded payload keeps the v1 semantics and the
+	// unknown-field rejection of a v1 Decoder without its growing read
+	// buffer; trailing data after the one object is rejected as before.
 	var document storedDraftDocument
-	if err := decoder.Decode(&document); err != nil {
+	if err := jsonv2.Unmarshal(payload, &document, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true)); err != nil {
 		return Draft{}, fmt.Errorf("decode draft: %w", err)
-	}
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return Draft{}, errors.New("draft must contain exactly one JSON object")
 	}
 	draft := document.Draft
 	if document.RestoreEpoch != "" && !mailref.ValidUUID(document.RestoreEpoch) {
@@ -237,13 +235,18 @@ func readBoundedRegularFile(name string, expected os.FileInfo, maximum int64, st
 	if err != nil {
 		return nil, err
 	}
-	payload, readErr := io.ReadAll(io.LimitReader(file, maximum+1))
+	// The checked size presizes the buffer; bytes.Buffer.ReadFrom keeps
+	// bytes.MinRead free, so a file that did not grow is read without a
+	// reallocation, and growth past maximum is still detected.
+	var payload bytes.Buffer
+	payload.Grow(int(min(expected.Size(), maximum)) + bytes.MinRead)
+	_, readErr := payload.ReadFrom(io.LimitReader(file, maximum+1))
 	closeErr := file.Close()
 	if readErr != nil || closeErr != nil {
 		return nil, errors.Join(readErr, closeErr)
 	}
-	if int64(len(payload)) > maximum {
+	if int64(payload.Len()) > maximum {
 		return nil, errors.New("file exceeds maximum size")
 	}
-	return payload, nil
+	return payload.Bytes(), nil
 }

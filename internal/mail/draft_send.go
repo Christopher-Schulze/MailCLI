@@ -152,7 +152,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	if err != nil {
 		return SendResult{}, err
 	}
-	message, err := composeDraftSpool(ctx, draft, messageID)
+	message, err := composeDraftSpool(ctx, draft, messageID, &spoolPlacement{storage: storage, ref: ref})
 	if err != nil {
 		return SendResult{}, err
 	}

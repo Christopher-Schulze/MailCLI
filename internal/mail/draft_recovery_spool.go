@@ -38,6 +38,9 @@ func persistAcceptedMessageSpool(ctx context.Context, root string, ref string, m
 		return nil, errors.New("accepted message spool exceeds its byte limit")
 	}
 	name := ref + ".send-spool"
+	if message.storage == state && message.sha256 != "" {
+		return linkAcceptedMessageSpool(ctx, name, message, state)
+	}
 	temporaryPath, err := attachmentTemporaryPath(state.absolute(name))
 	if err != nil {
 		return nil, err
@@ -87,6 +90,37 @@ func persistAcceptedMessageSpool(ctx context.Context, root string, ref string, m
 		return nil, fmt.Errorf("persist recovery spool directory: %w", err)
 	}
 	return &AcceptedMessageSpool{Size: written, SHA256: hex.EncodeToString(hash.Sum(nil))}, nil
+}
+
+// linkAcceptedMessageSpool publishes a message composed into this draft
+// storage (see spoolPlacement) as the recovery spool without copying it: the
+// composed file is synced, checked to be the unchanged composed inode, and
+// hard-linked under name. Removing the composed message later drops only its
+// temporary name.
+func linkAcceptedMessageSpool(ctx context.Context, name string, message *ComposedMessage, state *draftStorage) (*AcceptedMessageSpool, error) {
+	message.lifecycleMu.Lock()
+	defer message.lifecycleMu.Unlock()
+	if message.removed || message.file == nil {
+		return nil, errors.New("composed message spool was removed before recovery publication")
+	}
+	if err := message.file.Sync(); err != nil {
+		return nil, fmt.Errorf("sync recovery spool: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	current, err := state.lstat(message.storageName)
+	if err != nil || !current.Mode().IsRegular() ||
+		!os.SameFile(message.storageIdentity, current) || current.Size() != message.size {
+		return nil, errors.Join(errors.New("composed message spool changed before recovery publication"), err)
+	}
+	if err := state.apply(draftStorageLink, message.storageName, name, 0); err != nil {
+		return nil, fmt.Errorf("publish recovery spool: %w", err)
+	}
+	if err := state.apply(draftStorageSync, "", "", 0); err != nil {
+		return nil, fmt.Errorf("persist recovery spool directory: %w", err)
+	}
+	return &AcceptedMessageSpool{Size: message.size, SHA256: message.sha256}, nil
 }
 
 // recoverUnclaimedAcceptedMessageSpool removes only the canonical private

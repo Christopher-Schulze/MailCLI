@@ -145,7 +145,7 @@ func TestReconcileLargeSentCandidateStreamsAttachments(t *testing.T) {
 				candidate.Attachments = append([]DraftAttachment(nil), draft.Attachments...)
 				candidate.Attachments[0].SHA256 = hex.EncodeToString(hash.Sum(nil))
 			}
-			message, err := composeDraftSpool(context.Background(), candidate, messageID)
+			message, err := composeDraftSpool(context.Background(), candidate, messageID, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

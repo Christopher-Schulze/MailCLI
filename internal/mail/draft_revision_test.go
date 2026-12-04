@@ -14,6 +14,33 @@ import (
 	"mailcli/internal/transport"
 )
 
+// BenchmarkDraftInspectRead measures the `drafts inspect` read: bounded load,
+// strict decode, structural validation and revision hash.
+func BenchmarkDraftInspectRead(b *testing.B) {
+	for _, fixture := range []struct {
+		name string
+		size int
+	}{{"1B", 1}, {"4MiB", 4 << 20}} {
+		b.Run(fixture.name, func(b *testing.B) {
+			root := filepath.Join(b.TempDir(), "drafts")
+			service := NewServiceWithDraftRoot(nil, root)
+			draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+				To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Inspect", Body: strings.Repeat("x", fixture.size),
+			}})
+			if err != nil {
+				b.Fatal(err)
+			}
+			ctx := context.Background()
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := service.GetDraftContext(ctx, draft.Ref); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestDraftRevisionCoversReviewedFields(t *testing.T) {
 	for _, test := range []struct {
 		name   string

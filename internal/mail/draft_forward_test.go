@@ -504,7 +504,7 @@ func TestCreateForwardDraftAttachmentsOwnershipDuplicatesUnsafeNamesUpdateAndSen
 	}
 
 	// Verify controlled MIME composition + TASK 820 deterministic typing uses EffectiveFilename()!
-	composed, err := composeDraftSpool(ctx, updated, "<send-1@example.com>")
+	composed, err := composeDraftSpool(ctx, updated, "<send-1@example.com>", nil)
 	if err != nil {
 		t.Fatalf("composeDraftSpool: %v", err)
 	}

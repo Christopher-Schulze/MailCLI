@@ -189,7 +189,7 @@ func TestComposeMessageSpoolReadsAttachmentOnceAndChecksFinalHash(t *testing.T) 
 	message, err := composeMessageSpoolContext(context.Background(), draft, "<once@example.com>", func(string) (io.ReadCloser, error) {
 		opens++
 		return reader, nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("composeMessageSpoolContext() error = %v", err)
 	}
@@ -216,7 +216,7 @@ func TestComposeMessageSpoolRejectsMutationDuringFinalRead(t *testing.T) {
 	_, err := composeMessageSpoolContext(context.Background(), draft, "<changed@example.com>", func(string) (io.ReadCloser, error) {
 		opens++
 		return reader, nil
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "changed after review") {
 		t.Fatalf("composeMessageSpoolContext() error = %v, want mutation rejection", err)
 	}
@@ -760,6 +760,63 @@ func TestPersistAcceptedMessageSpoolUsesPinnedComposition(t *testing.T) {
 	}
 	if string(persisted) != string(original) || retained.Size != int64(len(original)) {
 		t.Fatalf("recovery spool did not preserve pinned bytes: size %d, bytes_equal %t", retained.Size, string(persisted) == string(original))
+	}
+}
+
+func TestDraftStorageSpoolBecomesRecoverySpoolWithoutCopy(t *testing.T) {
+	root := t.TempDir()
+	ref := "draft_123456789012345678901234"
+	pinnedRoot, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.Open(root)
+	if err != nil {
+		_ = pinnedRoot.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = pinnedRoot.Close()
+		_ = directory.Close()
+	})
+	state := &draftStorage{rootName: root, root: pinnedRoot, directory: directory}
+	draft := Draft{
+		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
+		Subject: "Linked", Body: strings.Repeat("linked body line\n", 4096),
+	}
+	message, err := composeDraftSpool(context.Background(), draft, "<linked@example.com>", &spoolPlacement{storage: state, ref: ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	composedName := message.storageName
+	if ref, known := draftTemporaryRef(composedName); !known || ref != "draft_123456789012345678901234" {
+		t.Fatalf("composed spool %q is not a recognized draft temporary file", composedName)
+	}
+	retained, err := persistAcceptedMessageSpool(context.Background(), root, ref, message, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoolPath := filepath.Join(root, ref+".send-spool")
+	spoolInfo, err := os.Lstat(spoolPath)
+	if err != nil || !os.SameFile(spoolInfo, message.storageIdentity) {
+		t.Fatalf("recovery spool is not the composed file: %v", err)
+	}
+	persisted, err := os.ReadFile(spoolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(persisted)
+	if retained.Size != int64(len(persisted)) || retained.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("recovery spool evidence = %+v, want size %d and the file digest", retained, len(persisted))
+	}
+	if err := message.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, composedName)); !os.IsNotExist(err) {
+		t.Fatalf("composed temporary name survived removal: %v", err)
+	}
+	if after, err := os.ReadFile(spoolPath); err != nil || string(after) != string(persisted) {
+		t.Fatalf("recovery spool changed after the composed message was removed: %v", err)
 	}
 }
 

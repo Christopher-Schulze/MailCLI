@@ -54,6 +54,43 @@ func TestDraftStateSizeDependsOnSizeNotCharacterClass(t *testing.T) {
 	}
 }
 
+// The stored document keeps the strictness of a v1 Decoder with
+// DisallowUnknownFields: v1 name matching and whitespace, one object only.
+func TestDraftDocumentDecodeKeepsV1Strictness(t *testing.T) {
+	service, path, draft := createSizedDraft(t, DraftBodyPlain, "strict")
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := strings.TrimSpace(string(payload))
+	for _, test := range []struct {
+		name     string
+		document string
+		valid    bool
+	}{
+		{name: "stored", document: stored, valid: true},
+		{name: "surrounding whitespace", document: "\n " + stored + " \n\n", valid: true},
+		{name: "v1 case-insensitive member name", document: strings.Replace(stored, `"subject":`, `"Subject":`, 1), valid: true},
+		{name: "unknown member", document: strings.Replace(stored, `{`, `{"unexpected":1,`, 1)},
+		{name: "second object", document: stored + "\n{}"},
+		{name: "trailing garbage", document: stored + "x"},
+		{name: "truncated", document: stored[:len(stored)-1]},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(test.document), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := service.GetDraft(draft.Ref)
+			if test.valid && (err != nil || loaded.Revision != draft.Revision) {
+				t.Fatalf("GetDraft() revision %q (want %q), error = %v", loaded.Revision, draft.Revision, err)
+			}
+			if !test.valid && err == nil {
+				t.Fatalf("GetDraft() accepted %q", test.name)
+			}
+		})
+	}
+}
+
 func TestDraftStateKeepsHTMLCharactersRawAndReadsLegacyEscapes(t *testing.T) {
 	service, path, draft := createSizedDraft(t, DraftBodyPlain, "Tom & Jerry <tom@example.com> -> done")
 	payload, err := os.ReadFile(path)

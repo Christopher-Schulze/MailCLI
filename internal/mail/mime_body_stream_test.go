@@ -118,7 +118,7 @@ func BenchmarkLargeBodySpool(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				message, err := composeDraftSpool(context.Background(), draft, "<perf@example.com>")
+				message, err := composeDraftSpool(context.Background(), draft, "<perf@example.com>", nil)
 				if err != nil {
 					b.Fatal(err)
 				}

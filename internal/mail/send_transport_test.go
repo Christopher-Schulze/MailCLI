@@ -1602,7 +1602,7 @@ func TestSendDraftPreservesClaimedRecoverySpool(t *testing.T) {
 		}
 	}()
 	messageID := "<claimed@icloud.com>"
-	message, err := composeDraftSpool(context.Background(), draft, messageID)
+	message, err := composeDraftSpool(context.Background(), draft, messageID, nil)
 	if err != nil {
 		t.Fatalf("composeDraftSpool() error = %v", err)
 	}
