@@ -91,6 +91,16 @@ func linuxPasswordEndpoint(input *linuxSetupEndpoint, sender string, protocol st
 	return endpoint
 }
 
+// linuxOAuthSetupChoice reports an accepted OAuth offer: interactive setup
+// continues with the authorization flow instead of a password document.
+type linuxOAuthSetupChoice struct {
+	provider, address, protocol string
+}
+
+func (choice *linuxOAuthSetupChoice) Error() string {
+	return "OAuth setup was accepted for " + choice.provider
+}
+
 func promptLinuxSetup(ctx context.Context, stderr io.Writer) (document linuxSetupDocument, resultErr error) {
 	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
@@ -140,6 +150,7 @@ func readLinuxSetup(ctx context.Context, terminal io.Reader, stderr io.Writer, d
 		}
 	}
 	if candidate.State != "" {
+		candidate = completeLinuxDiscovery(candidate, sender)
 		if err := writeLinuxDiscovery(stderr, candidate); err != nil {
 			return document, err
 		}
@@ -153,7 +164,7 @@ func readLinuxSetup(ctx context.Context, terminal io.Reader, stderr io.Writer, d
 		}
 		if linuxSetupYes(answer, true) {
 			if candidate.AuthMethod == accounts.AuthOAuth {
-				return document, &commandError{code: "invalid_argument", message: "run accounts authorize --provider " + candidate.OAuthProvider + " --address with the selected email address"}
+				return document, &linuxOAuthSetupChoice{provider: candidate.OAuthProvider, address: sender, protocol: candidate.OAuthProtocol}
 			}
 			document.IMAP, document.SMTP = candidate.IMAP, candidate.SMTP
 		}

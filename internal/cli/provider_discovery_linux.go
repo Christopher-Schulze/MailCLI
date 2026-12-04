@@ -277,14 +277,27 @@ func (discovery linuxProviderDiscovery) autoconfig(ctx context.Context, address 
 		if passwordIMAP != nil && passwordSMTP != nil {
 			return providerDiscoveryResult{State: "candidate", AuthMethod: accounts.AuthPassword, IMAP: passwordIMAP, SMTP: passwordSMTP}
 		}
+		var single providerDiscoveryResult
 		for _, name := range []mailoauth.ProviderName{mailoauth.Google, mailoauth.Microsoft} {
-			if mailoauth.MailEndpoint(name, linuxPasswordEndpoint(oauthIMAP, address.address, "IMAP", ""), false) &&
-				mailoauth.MailEndpoint(name, linuxPasswordEndpoint(oauthSMTP, address.address, "SMTP", ""), true) {
+			imap := mailoauth.MailEndpoint(name, linuxPasswordEndpoint(oauthIMAP, address.address, "IMAP", ""), false)
+			smtp := mailoauth.MailEndpoint(name, linuxPasswordEndpoint(oauthSMTP, address.address, "SMTP", ""), true)
+			if imap && smtp {
 				return providerDiscoveryResult{State: "candidate", AuthMethod: accounts.AuthOAuth, OAuthProvider: string(name), IMAP: oauthIMAP, SMTP: oauthSMTP}
+			}
+			if (imap || smtp) && single.State == "" {
+				single = providerDiscoveryResult{State: "candidate", AuthMethod: accounts.AuthOAuth, OAuthProvider: string(name)}
+				if imap {
+					single.IMAP = oauthIMAP
+				} else {
+					single.SMTP = oauthSMTP
+				}
 			}
 		}
 		if passwordIMAP != nil || passwordSMTP != nil {
 			return providerDiscoveryResult{State: "candidate", AuthMethod: accounts.AuthPassword, IMAP: passwordIMAP, SMTP: passwordSMTP}
+		}
+		if single.State != "" {
+			return single
 		}
 	}
 	return providerDiscoveryResult{}
@@ -356,6 +369,7 @@ func reportLinuxDiscovery(ctx context.Context, sender, lookup string, jsonOutput
 	if result.State == "" {
 		result.State = "unknown_provider"
 	}
+	result = completeLinuxDiscovery(result, address.address)
 	if jsonOutput {
 		return writeSuccess(stdout, command, responseData{ProviderDiscovery: &result})
 	}
@@ -387,8 +401,26 @@ func writeLinuxDiscovery(output io.Writer, result providerDiscoveryResult) error
 		}
 	}
 	if result.OAuthProvider != "" {
-		_, err := fmt.Fprintf(output, "Use accounts authorize --provider %s --address EMAIL.\n", result.OAuthProvider)
+		_, err := fmt.Fprintf(output, "Authorize with: mailcli accounts authorize %s\n", strings.Join(result.authorizeArgs(), " "))
 		return err
 	}
 	return nil
+}
+
+// completeLinuxDiscovery binds a candidate to the address it was discovered
+// for and records which protocols an OAuth candidate authorizes.
+func completeLinuxDiscovery(result providerDiscoveryResult, address string) providerDiscoveryResult {
+	if result.AuthMethod != accounts.AuthOAuth {
+		return result
+	}
+	result.address = address
+	switch {
+	case result.IMAP != nil && result.SMTP != nil:
+		result.OAuthProtocol = "both"
+	case result.IMAP != nil:
+		result.OAuthProtocol = "imap"
+	default:
+		result.OAuthProtocol = "smtp"
+	}
+	return result
 }

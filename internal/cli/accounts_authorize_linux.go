@@ -75,6 +75,18 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 	if err != nil {
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
+	return authorizeLinuxAccount(ctx, command, paths, before, options, stdout, stderr)
+}
+
+// linuxSetupAuthorize runs the authorization flow for an OAuth offer accepted
+// during interactive setup; tests replace it to observe the handoff.
+var linuxSetupAuthorize = authorizeLinuxAccount
+
+// authorizeLinuxAccount runs one OAuth authorization after the command
+// validated options and captured descriptor inputs.
+func authorizeLinuxAccount(ctx context.Context, command string, paths statepaths.Paths, before accounts.Account,
+	options linuxOAuthOptions, stdout, stderr io.Writer) int {
+	interactive := !options.jsonOutput
 	profile, provider, imap, smtp, err := prepareLinuxOAuthAccount(ctx, paths, options, before)
 	if err != nil {
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"mailcli/internal/accounts"
+	"mailcli/internal/statepaths"
 )
 
 func TestLinuxDiscoveryAndSetupConsent(t *testing.T) {
@@ -177,6 +178,82 @@ func TestLinuxDiscoveryCompleteOwnerOAuthReplacesIncompletePassword(t *testing.T
 			}
 		})
 	}
+}
+
+func TestLinuxAcceptedOAuthOfferContinuesWithAuthorization(t *testing.T) {
+	imap := "<incomingServer type=\"imap\"><hostname>imap.gmail.com</hostname><port>993</port><socketType>SSL</socketType><authentication>OAuth2</authentication><username>%EMAILADDRESS%</username></incomingServer>"
+	smtp := "<outgoingServer type=\"smtp\"><hostname>smtp.gmail.com</hostname><port>587</port><socketType>STARTTLS</socketType><authentication>OAuth2</authentication><username>%EMAILADDRESS%</username></outgoingServer>"
+	for _, test := range []struct {
+		protocol, servers string
+	}{{"both", imap + smtp}, {"imap", imap}, {"smtp", smtp}} {
+		t.Run(test.protocol, func(t *testing.T) {
+			discovery := newLinuxProviderDiscovery()
+			discovery.resolver = linuxDiscoveryDNSFixture(t)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := fmt.Fprintf(w, "<clientConfig version=\"1.1\"><emailProvider><domain>hosted.example</domain>%s</emailProvider></clientConfig>", test.servers); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			transport := server.Client().Transport.(*http.Transport).Clone()
+			transport.Proxy = nil
+			transport.TLSClientConfig.ServerName = "example.com"
+			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+			}
+			defer transport.CloseIdleConnections()
+			discovery.client.Transport = transport
+			var stderr bytes.Buffer
+			_, err := readLinuxSetup(t.Context(), strings.NewReader("reader@hosted.example\n\n"), &stderr, discovery)
+			var choice *linuxOAuthSetupChoice
+			if !errors.As(err, &choice) || *choice != (linuxOAuthSetupChoice{provider: "google", address: "reader@hosted.example", protocol: test.protocol}) {
+				t.Fatalf("accepted OAuth offer = %+v, %v; %s", choice, err, &stderr)
+			}
+			command := "Authorize with: mailcli accounts authorize --provider google --address reader@hosted.example --protocol " + test.protocol
+			if !strings.Contains(stderr.String(), command) {
+				t.Fatalf("offer omitted the complete authorization command: %s", &stderr)
+			}
+			address, err := parseLinuxDiscoveryAddress("reader@hosted.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := completeLinuxDiscovery(discovery.local(t.Context(), address), address.address)
+			next := pendingNextAction(responseData{ProviderDiscovery: &result})
+			want := []string{"--provider", "google", "--address", "reader@hosted.example", "--protocol", test.protocol}
+			if result.OAuthProtocol != test.protocol || next == nil || next.Do != "ask_user" || next.Command != "accounts.authorize" || !slices.Equal(next.Args, want) {
+				t.Fatalf("discovery = %+v, next = %+v", result, next)
+			}
+		})
+	}
+	t.Run("handoff", func(t *testing.T) {
+		original := linuxSetupAuthorize
+		t.Cleanup(func() { linuxSetupAuthorize = original })
+		var calls []linuxOAuthOptions
+		linuxSetupAuthorize = func(_ context.Context, command string, _ statepaths.Paths, before accounts.Account,
+			options linuxOAuthOptions, _, _ io.Writer) int {
+			if command != "accounts.setup" || before.ID != "" {
+				t.Errorf("authorization ran for %s on %q", command, before.ID)
+			}
+			calls = append(calls, options)
+			return 0
+		}
+		vault := accounts.VaultSettings{Mode: accounts.VaultService, Recipient: "age1recipient"}
+		secrets := linuxCredentialInput{shared: -1, imap: -1, smtp: -1, unlock: 5, previousUnlock: -1}
+		choice := &linuxOAuthSetupChoice{provider: "google", address: "reader@hosted.example", protocol: "imap"}
+		options := linuxSetupOptions{requestedBackend: "vault", vault: &vault, input: secrets, interactive: true}
+		var stdout, stderr bytes.Buffer
+		if code := continueLinuxOAuthSetup(t.Context(), "accounts.setup", statepaths.Paths{}, accounts.Account{}, choice, options, &stdout, &stderr); code != 0 {
+			t.Fatalf("handoff exit %d: %s", code, &stderr)
+		}
+		want := linuxOAuthOptions{address: "reader@hosted.example", provider: "google", protocol: "imap", backend: "vault", unlock: 5, vault: vault}
+		if len(calls) != 1 || calls[0] != want {
+			t.Fatalf("authorization calls = %+v, want one %+v", calls, want)
+		}
+		options.input.shared = 4
+		if code := continueLinuxOAuthSetup(t.Context(), "accounts.setup", statepaths.Paths{}, accounts.Account{}, choice, options, &stdout, &stderr); code == 0 || len(calls) != 1 {
+			t.Fatalf("a password descriptor reached OAuth authorization: exit %d, calls %d", code, len(calls))
+		}
+	})
 }
 
 func linuxDiscoveryDNSFixture(t *testing.T) *net.Resolver {

@@ -166,6 +166,10 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		document, err = scopedLinuxSMTPSetup(ctx, *input, before, *removeSMTP)
 	case *input == "" && before.ID == "" && options.interactive:
 		document, err = promptLinuxSetup(ctx, stderr)
+		var choice *linuxOAuthSetupChoice
+		if errors.As(err, &choice) {
+			return continueLinuxOAuthSetup(ctx, command, paths, before, choice, options, stdout, stderr)
+		}
 	default:
 		document, err = loadLinuxSetupDocument(ctx, *input, before)
 	}
@@ -193,6 +197,22 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		state = "smtp_removed"
 	}
 	return writeLinuxAccountChange(command, state, *jsonOutput, outcome, err, stdout, stderr)
+}
+
+// continueLinuxOAuthSetup completes an accepted OAuth offer of interactive
+// setup with the authorization flow for the discovered provider and legs.
+func continueLinuxOAuthSetup(ctx context.Context, command string, paths statepaths.Paths, before accounts.Account,
+	choice *linuxOAuthSetupChoice, options linuxSetupOptions, stdout, stderr io.Writer) int {
+	secrets := options.input
+	if secrets.shared != -1 || secrets.imap != -1 || secrets.smtp != -1 || options.rekeyVault || options.recoverVault {
+		return failCommand(command, false, &mail.ValidationError{Message: "OAuth setup accepts no provider password descriptor, --rekey-vault or --recover-vault"}, stdout, stderr)
+	}
+	authorize := linuxOAuthOptions{address: choice.address, provider: choice.provider, protocol: choice.protocol,
+		backend: options.requestedBackend, unlock: secrets.unlock}
+	if options.vault != nil {
+		authorize.vault = *options.vault
+	}
+	return linuxSetupAuthorize(ctx, command, paths, before, authorize, stdout, stderr)
 }
 
 func linuxSetupCredentialFlags(flags *flag.FlagSet) *linuxCredentialInput {

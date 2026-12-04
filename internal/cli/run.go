@@ -65,8 +65,16 @@ type providerDiscoveryResult struct {
 	Source        string              `json:"source,omitempty"`
 	AuthMethod    accounts.AuthMethod `json:"auth_method,omitempty"`
 	OAuthProvider string              `json:"oauth_provider,omitempty"`
+	OAuthProtocol string              `json:"oauth_protocol,omitempty"`
 	IMAP          *linuxSetupEndpoint `json:"imap,omitempty"`
 	SMTP          *linuxSetupEndpoint `json:"smtp,omitempty"`
+	address       string
+}
+
+// authorizeArgs is the complete accounts authorize invocation for an OAuth
+// candidate.
+func (result providerDiscoveryResult) authorizeArgs() []string {
+	return []string{"--provider", result.OAuthProvider, "--address", result.address, "--protocol", result.OAuthProtocol}
 }
 
 // responseData is the flat per-command payload union. The field set is

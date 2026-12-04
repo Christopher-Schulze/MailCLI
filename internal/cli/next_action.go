@@ -289,6 +289,10 @@ func pendingNextAction(data responseData) *nextAction {
 		next.Args = append(next.Args, "--json")
 		return next
 	}
+	if discovery := data.ProviderDiscovery; discovery != nil && discovery.OAuthProvider != "" && discovery.address != "" {
+		return &nextAction{Do: "ask_user", Command: "accounts.authorize", Args: discovery.authorizeArgs(),
+			Why: "The provider requires OAuth; the user approves the authorization in a browser or on another device."}
+	}
 	if result := data.NewMessages; result != nil {
 		switch {
 		case !result.Complete:
