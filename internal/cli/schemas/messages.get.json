@@ -10,7 +10,7 @@
       "default": "240",
       "minimum": 1,
       "maximum": 1000,
-      "description": "maximum excerpt runes; effective only when excerpt is requested"
+      "description": "maximum excerpt runes (1-1000); takes effect only when an excerpt is requested (--with-excerpt for pages, --fields excerpt for single messages)"
     },
     {
       "name": "--ref",

@@ -181,7 +181,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
   Example: `mailcli messages search --query invoice --json`. Output: `page`.
 - Reply metadata on list, filter and search pages is opt-in and read-only.
   `--with-threading` fills `summary.in_reply_to[]`, `summary.references[]` (bracketed msg-ids in header order), `summary.from{name,address}` and `summary.threading_complete` from the bounded header block (local or IMAP `BODY.PEEK[HEADER]`).
-  `--with-excerpt` fills `summary.excerpt`, `summary.excerpt_complete` and `summary.excerpt_source` (`local`, `imap-partial`, `unavailable`); `--excerpt-length` defaults to 240 runes (1 to 1000).
+  `--with-excerpt` fills `summary.excerpt`, `summary.excerpt_complete` and `summary.excerpt_source` (`local`, `imap-partial`, `unavailable`); `--excerpt-length` defaults to 240 runes (1 to 1000) and takes effect only when an excerpt is requested (`--with-excerpt` for pages, `--fields excerpt` for `messages get`); alone it is accepted and changes nothing, and search recovery arguments name it only together with `--with-excerpt`.
   The reply-metadata and excerpt keys appear only when their flag (or `--fields`) asked for them; without the flag they are absent, not empty. `message_id` is omitted while unknown.
   Human output shows the same data: with either flag, list, filter and search print one tab-separated row per message followed by indented `excerpt:` (one paragraph, with `source=` and `incomplete` qualifiers), `thread:` (`in_reply_to` and the `references` count) and `enrichment_error:` lines instead of a table. Without the flags the output is unchanged.
 - Excerpts prefer text/plain over HTML text, drop `>` quote lines and a signature after an exact `-- ` line, collapse whitespace and cut at a rune boundary.
@@ -250,12 +250,13 @@ All commands share the [Output contract](#output-contract); the selected capabil
   Output: no command-specific data field.
 - `drafts.prune`: list stale never-sent drafts, expired send receipts and orphaned claim, spool and snapshot artifacts, then optionally delete them; main flags `--older-than`, `--confirm`.
   Example: `mailcli drafts prune --older-than 30 --json`. Output: `prune`.
-- `signatures.set`: create or replace one per-account, per-sender draft signature in `signatures.json`; main flags `--input`, `--account`, `--from`, `--format`, `--body`, `--body-file`.
+- `signatures.set`: create or replace one per-account, per-sender draft signature in `signatures.json`; main flags `--input`, `--account`, `--from`, `--format`, `--body`, `--body-file`, `--fields`.
   Example: `mailcli signatures set --account ACCOUNT_REF --from sender@example.com --format plain --body-file /absolute/signature.txt --json`.
   Output: `signature`.
-- `signatures.show`: inspect configured per-sender draft signatures, optionally filtered by account or sender; main flags `--account`, `--from`.
-  Example: `mailcli signatures show --account ACCOUNT_REF --json`. Output: `signatures`.
-- `signatures.remove`: remove one normalized per-account, per-sender signature entry from `signatures.json`; main flags `--account`, `--from`.
+- `signatures.show`: inspect configured per-sender draft signatures, optionally filtered by account or sender; main flags `--account`, `--from`, `--fields`.
+  Example: `mailcli signatures show --account ACCOUNT_REF --fields account_id --json`. Output: `signatures`.
+  `--fields` (signature list target, `output_projection.signature_list_fields`) on show, set and remove always keeps `account_id`, `from` and `format` and adds `body` only when named; `all` or no `--fields` returns every field.
+- `signatures.remove`: remove one normalized per-account, per-sender signature entry from `signatures.json`; main flags `--account`, `--from`, `--fields`.
   Example: `mailcli signatures remove --account ACCOUNT_REF --from sender@example.com --json`.
   Output: `signature`.
 

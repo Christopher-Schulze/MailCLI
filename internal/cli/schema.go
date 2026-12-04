@@ -309,6 +309,8 @@ func projectionTargetForCommand(id string) (projectionTarget, bool) {
 		return projectionTargetListPage, true
 	case "messages.search", "messages.filter":
 		return projectionTargetSearchPage, true
+	case "signatures.show", "signatures.set", "signatures.remove":
+		return projectionTargetSignatureList, true
 	default:
 		return "", false
 	}

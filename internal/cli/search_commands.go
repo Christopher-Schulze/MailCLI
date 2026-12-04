@@ -151,9 +151,8 @@ func buildSearchRecoveryArgs(query mail.Query, enrichment mail.MessageEnrichment
 		args = append(args, "--with-threading")
 	}
 	if enrichment.Excerpt {
-		args = append(args, "--with-excerpt")
+		args = append(args, "--with-excerpt", "--excerpt-length", strconv.Itoa(enrichment.ExcerptLength))
 	}
-	args = append(args, "--excerpt-length", strconv.Itoa(enrichment.ExcerptLength))
 	args = appendSearchStringArg(args, "--fields", fields)
 	args = append(args, "--max-bytes", strconv.FormatInt(maxOutputBytes, 10))
 	if jsonOutput {

@@ -313,6 +313,10 @@ func outputFieldType(owner reflect.Type, name string, original reflect.Type) ref
 			return reflect.TypeFor[*[]attachmentProjection]()
 		case "drafts":
 			return reflect.TypeFor[*[]draftListEntryProjection]()
+		case "signature":
+			return reflect.TypeFor[*signatureProjection]()
+		case "signatures":
+			return reflect.TypeFor[*[]signatureProjection]()
 		case "batch_result":
 			return reflect.TypeFor[*batchResultProjection]()
 		case "thread":

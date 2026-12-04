@@ -190,14 +190,40 @@ func TestEnrichSummariesPassesThePageSourceBudgetAndEveryRow(t *testing.T) {
 	}
 }
 
-func TestExcerptLengthHelpNamesTheCommandsSelector(t *testing.T) {
-	for command, want := range map[string]string{"get": "requires --fields excerpt", "search": "requires --with-excerpt", "list": "requires --with-excerpt"} {
+// --excerpt-length carries one contract in every help text and schema: it
+// takes effect only when an excerpt is requested, and alone it is valid.
+func TestExcerptLengthCarriesOneContractEverywhere(t *testing.T) {
+	for _, command := range []string{"get", "search", "filter", "list"} {
 		var stdout, stderr bytes.Buffer
 		Run(context.Background(), newTestService(), []string{"messages", command, "--help"}, &stdout, &stderr)
-		help := stdout.String() + stderr.String()
-		if !strings.Contains(help, want) || (command == "get" && strings.Contains(help, "--with-excerpt")) {
-			t.Fatalf("messages %s help lacks %q: %s", command, want, help)
+		if help := strings.Join(strings.Fields(stdout.String()+stderr.String()), " "); !strings.Contains(strings.ToLower(help), strings.ToLower(excerptLengthContract)) {
+			t.Fatalf("messages %s help lacks the excerpt-length contract: %s", command, help)
 		}
+		var schema struct {
+			Flags []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"flags"`
+		}
+		source, err := commandSchemaFiles.ReadFile("schemas/messages." + command + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(source, &schema); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, flag := range schema.Flags {
+			if flag.Name == "--excerpt-length" {
+				found = flag.Description == excerptLengthContract
+			}
+		}
+		if !found {
+			t.Fatalf("messages.%s schema --excerpt-length description differs from the help contract", command)
+		}
+	}
+	if output := captureOutputFixture(t, newTestService(), "messages", "list", "--excerpt-length", "50"); bytes.Contains(output, []byte(`"excerpt"`)) {
+		t.Fatalf("an unrequested excerpt appeared: %s", output)
 	}
 }
 

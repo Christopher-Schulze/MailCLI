@@ -44,6 +44,9 @@ const (
 	projectionTargetDraftList  projectionTarget = "draft list"
 	projectionTargetListPage   projectionTarget = "list page"
 	projectionTargetSearchPage projectionTarget = "search page"
+	// projectionTargetSignatureList selects signature entries of
+	// signatures show, set and remove.
+	projectionTargetSignatureList projectionTarget = "signature list"
 )
 
 type outputFlagState struct {
@@ -81,6 +84,8 @@ type serializedProjection struct {
 	draft       *draftProjection
 	attachments *[]attachmentProjection
 	drafts      *[]draftListEntryProjection
+	signature   *signatureProjection
+	signatures  *[]signatureProjection
 	batch       *batchResultProjection
 	thread      *messageThreadProjection
 	hideRaw     bool
@@ -679,6 +684,8 @@ func projectionRegistry(target projectionTarget) projectionFieldRegistry {
 	case projectionTargetListPage:
 		return projectionFieldRegistry{core: []string{"ref"},
 			optional: []string{"account", "attachment_count", "conversation_id", "date_received", "date_sent", "deleted", "excerpt", "excerpt_complete", "excerpt_source", "flagged", "flags_state", "from", "in_reply_to", "junk", "mailbox_ref", "message_id", "read", "references", "sender", "server_truth", "size", "staleness_note", "subject", "threading_complete"}}
+	case projectionTargetSignatureList:
+		return projectionFieldRegistry{core: []string{"account_id", "format", "from"}, optional: []string{"body"}}
 	case projectionTargetSearchPage:
 		return projectionFieldRegistry{core: []string{"ref"},
 			optional: []string{"account", "attachment_count", "conversation_id", "date_received", "date_sent", "deleted", "excerpt", "excerpt_complete", "excerpt_source", "flagged", "flags_state", "from", "in_reply_to", "junk", "mailbox_ref", "message_id", "read", "references", "sender", "server_truth", "size", "snippet", "staleness_note", "subject", "threading_complete"}}
@@ -1184,6 +1191,43 @@ func projectedMessageThreadData(data responseData, thread mail.MessageThread, fi
 	return data
 }
 
+// signatureProjection keeps the signature identity; the body appears only
+// when named or with all.
+type signatureProjection struct {
+	AccountID string               `json:"account_id"`
+	From      string               `json:"from"`
+	Format    mail.DraftBodyFormat `json:"format"`
+	Body      *string              `json:"body,omitempty"`
+}
+
+func projectedSignatureData(data responseData, options outputOptions) responseData {
+	if !options.fieldsProvided {
+		return data
+	}
+	data.Projection = &projectionInfo{View: "custom", Fields: projectionFields(projectionTargetSignatureList, options, false)}
+	project := func(entry mail.Signature) signatureProjection {
+		projected := signatureProjection{AccountID: entry.AccountID, From: entry.From, Format: entry.Format}
+		if options.includes("body") {
+			projected.Body = &entry.Body
+		}
+		return projected
+	}
+	serialization := &serializedProjection{}
+	if data.Signature != nil {
+		projected := project(*data.Signature)
+		serialization.signature = &projected
+	}
+	if data.Signatures != nil {
+		values := make([]signatureProjection, len(*data.Signatures))
+		for index, entry := range *data.Signatures {
+			values[index] = project(entry)
+		}
+		serialization.signatures = &values
+	}
+	data.serialization = serialization
+	return data
+}
+
 func projectedDraftListData(data responseData, entries []draftListEntry, options outputOptions) responseData {
 	if !options.fieldsProvided {
 		return data
@@ -1576,6 +1620,16 @@ func (data responseData) MarshalJSON() ([]byte, error) {
 			*responseDataAlias
 			Drafts *[]draftListEntryProjection `json:"drafts,omitempty"`
 		}{&copy, projection.drafts})
+	case data.Signature != nil && projection.signature != nil:
+		return marshalCLIJSON(struct {
+			*responseDataAlias
+			Signature *signatureProjection `json:"signature,omitempty"`
+		}{&copy, projection.signature})
+	case data.Signatures != nil && projection.signatures != nil:
+		return marshalCLIJSON(struct {
+			*responseDataAlias
+			Signatures *[]signatureProjection `json:"signatures,omitempty"`
+		}{&copy, projection.signatures})
 	case data.BatchResult != nil && projection.batch != nil:
 		return marshalCLIJSON(struct {
 			*responseDataAlias

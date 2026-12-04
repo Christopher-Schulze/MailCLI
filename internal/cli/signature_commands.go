@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -31,9 +32,14 @@ func runSignaturesSet(ctx context.Context, service *mail.Service, args []string,
 	flags.Var(&formatValue, "format", "signature format: plain, markdown, or html")
 	flags.Var(&body, "body", "signature body")
 	flags.Var(&bodyFile, "body-file", "signature body file or - for standard input")
+	fieldsValue := signatureFieldsFlag(flags)
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
+	}
+	output, err := signatureOutputOptions(flags, *fieldsValue)
+	if err != nil {
+		return failCommand("signatures.set", *jsonOutput, err, stdout, stderr)
 	}
 
 	native := accountRef.set || from.set || formatValue.set || body.set || bodyFile.set
@@ -100,7 +106,7 @@ func runSignaturesSet(ctx context.Context, service *mail.Service, args []string,
 		return failCommand("signatures.set", *jsonOutput, err, stdout, stderr)
 	}
 	if *jsonOutput {
-		return writeSuccess(stdout, "signatures.set", responseData{Signature: &saved})
+		return writeSuccess(stdout, "signatures.set", projectedSignatureData(responseData{Signature: &saved}, output))
 	}
 	writeFormat(stdout, "saved\t%s\t%s\t%s\n", saved.AccountID, saved.From, saved.Format)
 	return 0
@@ -110,9 +116,14 @@ func runSignaturesShow(ctx context.Context, service *mail.Service, args []string
 	flags := newFlagSet("signatures show", stderr)
 	accountRef := flags.String("account", "", "optional account ref filter")
 	from := flags.String("from", "", "optional sender address filter")
+	fieldsValue := signatureFieldsFlag(flags)
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
+	}
+	output, err := signatureOutputOptions(flags, *fieldsValue)
+	if err != nil {
+		return failCommand("signatures.show", *jsonOutput, err, stdout, stderr)
 	}
 
 	accountID := ""
@@ -138,7 +149,7 @@ func runSignaturesShow(ctx context.Context, service *mail.Service, args []string
 	}
 	entries := mail.FilterSignatures(doc, accountID, normalizedFrom)
 	if *jsonOutput {
-		return writeSuccess(stdout, "signatures.show", responseData{Signatures: &entries})
+		return writeSuccess(stdout, "signatures.show", projectedSignatureData(responseData{Signatures: &entries}, output))
 	}
 	if len(entries) == 0 {
 		writeLine(stdout, "no signatures configured")
@@ -154,9 +165,14 @@ func runSignaturesRemove(ctx context.Context, service *mail.Service, args []stri
 	flags := newFlagSet("signatures remove", stderr)
 	accountRef := flags.String("account", "", "account ref")
 	from := flags.String("from", "", "sender address")
+	fieldsValue := signatureFieldsFlag(flags)
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
+	}
+	output, err := signatureOutputOptions(flags, *fieldsValue)
+	if err != nil {
+		return failCommand("signatures.remove", *jsonOutput, err, stdout, stderr)
 	}
 	if strings.TrimSpace(*accountRef) == "" {
 		return failCommand("signatures.remove", *jsonOutput, invalidDraftInput("missing required --account"), stdout, stderr)
@@ -178,10 +194,29 @@ func runSignaturesRemove(ctx context.Context, service *mail.Service, args []stri
 		return failCommand("signatures.remove", *jsonOutput, err, stdout, stderr)
 	}
 	if *jsonOutput {
-		return writeSuccess(stdout, "signatures.remove", responseData{Signature: &removed})
+		return writeSuccess(stdout, "signatures.remove", projectedSignatureData(responseData{Signature: &removed}, output))
 	}
 	writeFormat(stdout, "removed\t%s\t%s\n", removed.AccountID, removed.From)
 	return 0
+}
+
+func signatureFieldsFlag(flags *flag.FlagSet) *string {
+	return flags.String("fields", "", "comma-separated signature fields; account_id, from and format are retained, body only when named; all or no --fields returns everything")
+}
+
+// signatureOutputOptions selects signature JSON fields; without --fields or
+// with all, entries keep their body.
+func signatureOutputOptions(flags *flag.FlagSet, value string) (outputOptions, error) {
+	output := outputOptions{target: projectionTargetSignatureList}
+	flags.Visit(func(option *flag.Flag) {
+		output.fieldsProvided = output.fieldsProvided || option.Name == "fields"
+	})
+	if !output.fieldsProvided {
+		return output, nil
+	}
+	fields, err := parseProjectionFields(projectionTargetSignatureList, value)
+	output.fields, output.view = fields, "custom"
+	return output, err
 }
 
 func signatureStoreFor(service *mail.Service) mail.SignatureStore {

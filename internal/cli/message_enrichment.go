@@ -13,13 +13,13 @@ func addMessageEnrichmentFlags(flags *flag.FlagSet, page bool) *mail.MessageEnri
 		flags.BoolVar(&request.Threading, "with-threading", false, "read bounded RFC headers for reply IDs and structured sender; disclose threading_complete")
 		flags.BoolVar(&request.Excerpt, "with-excerpt", false, "read at most 256 KiB of local RFC source or a 64 KiB IMAP text prefix per message for an excerpt; disclose source and completeness")
 	}
-	requirement := "requires --fields excerpt"
-	if page {
-		requirement = "requires --with-excerpt"
-	}
-	flags.IntVar(&request.ExcerptLength, "excerpt-length", mail.DefaultExcerptLength, "maximum excerpt runes (1-1000); "+requirement)
+	flags.IntVar(&request.ExcerptLength, "excerpt-length", mail.DefaultExcerptLength, excerptLengthContract)
 	return request
 }
+
+// excerptLengthContract is the one description of --excerpt-length in every
+// help text and schema: the flag alone is valid and has no effect.
+const excerptLengthContract = "maximum excerpt runes (1-1000); takes effect only when an excerpt is requested (--with-excerpt for pages, --fields excerpt for single messages)"
 
 func validateMessageEnrichment(request mail.MessageEnrichmentRequest) error {
 	if request.ExcerptLength < 1 || request.ExcerptLength > mail.MaximumExcerptLength {

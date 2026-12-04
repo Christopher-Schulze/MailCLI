@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -242,5 +243,83 @@ func TestSignatureCLILifecycleDraftFlowAndDoctor(t *testing.T) {
 			!strings.Contains(stdout.String(), `"signature_config_invalid"`) {
 			t.Fatalf("macOS doctor code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 		}
+	}
+}
+
+// signatures show, set and remove return bodies only when named or without
+// --fields; account_id, from and format always remain.
+func TestSignatureFieldsProjectIdentityWithoutBodies(t *testing.T) {
+	base := canonicalCLITempDir(t)
+	acctID := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	acctRef, err := mailref.EncodeAccount(acctID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addresses := []string{"a@example.com", "b@example.com", "c@example.com"}
+	gateway := cliSignatureGateway{accounts: []mail.Account{{Ref: acctRef, Name: "Primary", EmailAddresses: addresses}}}
+	service := mail.NewServiceWithTransport(gateway, filepath.Join(base, "drafts"), mail.SendTransport{Signatures: mail.NewSignatureStore(filepath.Join(base, "config"))})
+	run := func(wantCode int, args ...string) map[string]json.RawMessage {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := Run(t.Context(), service, append(args, "--json"), &stdout, &stderr); code != wantCode {
+			t.Fatalf("Run(%v) code=%d want %d\nstdout=%s\nstderr=%s", args, code, wantCode, stdout.String(), stderr.String())
+		}
+		var response struct {
+			Data  map[string]json.RawMessage `json:"data"`
+			Error *struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Error != nil {
+			return map[string]json.RawMessage{"error_code": json.RawMessage(`"` + response.Error.Code + `"`), "error_message": json.RawMessage(`"` + response.Error.Message + `"`)}
+		}
+		return response.Data
+	}
+	keys := func(raw json.RawMessage) []string {
+		t.Helper()
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(entry))
+		for name := range entry {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return names
+	}
+	identity, full := []string{"account_id", "format", "from"}, []string{"account_id", "body", "format", "from"}
+	for _, address := range addresses {
+		saved := run(0, "signatures", "set", "--account", acctRef, "--from", address, "--body", "Body of "+address, "--fields", "from")
+		if got := keys(saved["signature"]); !slices.Equal(got, identity) {
+			t.Fatalf("set --fields from keys = %v", got)
+		}
+	}
+	for selector, want := range map[string][]string{"account_id": identity, "body": full, "all": full, "": full} {
+		args := []string{"signatures", "show"}
+		if selector != "" {
+			args = append(args, "--fields", selector)
+		}
+		var entries []json.RawMessage
+		if err := json.Unmarshal(run(0, args...)["signatures"], &entries); err != nil || len(entries) != len(addresses) {
+			t.Fatalf("show %q entries = %d, %v", selector, len(entries), err)
+		}
+		for _, entry := range entries {
+			if got := keys(entry); !slices.Equal(got, want) {
+				t.Fatalf("show --fields %q keys = %v, want %v", selector, got, want)
+			}
+		}
+	}
+	removed := run(0, "signatures", "remove", "--account", acctRef, "--from", addresses[0], "--fields", "account_id")
+	if got := keys(removed["signature"]); !slices.Equal(got, identity) {
+		t.Fatalf("remove --fields account_id keys = %v", got)
+	}
+	invalid := run(2, "signatures", "show", "--fields", "updated_at")
+	if string(invalid["error_code"]) != `"invalid_argument"` || !strings.Contains(string(invalid["error_message"]), "account_id, format, from, body, all") {
+		t.Fatalf("invalid field = %s %s", invalid["error_code"], invalid["error_message"])
 	}
 }
