@@ -45,12 +45,18 @@ func (s *emlxSource) Reader() io.Reader {
 }
 
 func (s *Store) openMessageSource(ctx context.Context, ref string) (resolvedMessage, *emlxSource, error) {
+	return s.openMessageSourceWith(ctx, ref, messageRecordSelectSQL)
+}
+
+// openMessageSourceWith resolves ref through selectSQL (see
+// resolveMessageWith) and opens its revalidated local source.
+func (s *Store) openMessageSourceWith(ctx context.Context, ref, selectSQL string) (resolvedMessage, *emlxSource, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		resolved, err := s.resolveMessage(ctx, ref)
+		resolved, err := s.resolveMessageWith(ctx, ref, selectSQL)
 		if err != nil {
 			return resolvedMessage{}, nil, err
 		}
-		source, err := s.openResolvedSource(resolved)
+		source, err := s.openResolvedSource(ctx, resolved)
 		if err != nil {
 			return resolvedMessage{}, nil, err
 		}
@@ -94,6 +100,25 @@ const messageRecordSelectSQL = `
 		LEFT JOIN subjects subject ON subject.ROWID = m.subject
 		LEFT JOIN addresses sender ON sender.ROWID = m.sender
 		LEFT JOIN summaries summary ON summary.ROWID = m.summary`
+
+// messageIdentitySelectSQL has the column order of messageRecordSelectSQL but
+// reads only the fields resolveMessage checks; the others are zero. It serves
+// callers that discard the record, such as opening a search candidate.
+const messageIdentitySelectSQL = `
+		SELECT
+			m.ROWID, COALESCE(m.message_id, 0), COALESCE(m.global_message_id, 0),
+			COALESCE(m.remote_id, 0), COALESCE(m.remote_mailbox, 0),
+			m.mailbox, mb.url,
+			COALESCE(subject.subject, ''), '', '',
+			'', 0, 0,
+			0, 0, 0, 0, m.deleted,
+			0,
+			0,
+			0,
+			0
+		FROM messages m
+		JOIN mailboxes mb ON mb.ROWID = m.mailbox
+		LEFT JOIN subjects subject ON subject.ROWID = m.subject`
 
 // messageRecordByServerUID returns the live local row that holds the given
 // server UID in the local mailbox row, or nil when there is none. The Apple
@@ -159,6 +184,12 @@ func (s *Store) messageRecordByServerUID(ctx context.Context, mailboxRowID int64
 }
 
 func (s *Store) resolveMessage(ctx context.Context, value string) (resolvedMessage, error) {
+	return s.resolveMessageWith(ctx, value, messageRecordSelectSQL)
+}
+
+// resolveMessageWith resolves value through selectSQL, either
+// messageRecordSelectSQL or messageIdentitySelectSQL.
+func (s *Store) resolveMessageWith(ctx context.Context, value, selectSQL string) (resolvedMessage, error) {
 	ref, err := mailref.DecodeMessage(value)
 	if err != nil {
 		return resolvedMessage{}, &mail.ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("invalid message ref: %v", err)}
@@ -172,7 +203,7 @@ func (s *Store) resolveMessage(ctx context.Context, value string) (resolvedMessa
 	if ref.ExpectedStoreUUID != s.storeUUID {
 		return resolvedMessage{}, operationError("stale_reference", "message Mail store identity changed")
 	}
-	row := s.database.QueryRowContext(ctx, messageRecordSelectSQL+`
+	row := s.database.QueryRowContext(ctx, selectSQL+`
 		WHERE m.ROWID = ? AND m.deleted = 0
 	`, ref.LibraryID)
 	record, err := scanMessageRecord(row)
@@ -267,7 +298,7 @@ func (s *Store) messageStillMatches(ctx context.Context, resolved resolvedMessag
 	return s.referenceMembershipMatches(ctx, resolved.Reference)
 }
 
-func (s *Store) openResolvedSource(resolved resolvedMessage) (*emlxSource, error) {
+func (s *Store) openResolvedSource(ctx context.Context, resolved resolvedMessage) (*emlxSource, error) {
 	base, err := s.messageBasePath(resolved.PhysicalLocation, resolved.Record.RowID)
 	if err != nil {
 		return nil, err
@@ -307,7 +338,7 @@ func (s *Store) openResolvedSource(resolved resolvedMessage) (*emlxSource, error
 		info = partialInfo
 		partial = true
 	}
-	length, err := validateEMLXFrame(file, info.Size())
+	length, err := validateEMLXFrame(ctx, file, info.Size())
 	if err != nil {
 		resultErr := err
 		joinCloseError(&resultErr, file, "EMLX source")
@@ -350,7 +381,7 @@ func messageBucket(rowID int64) []string {
 	return parts
 }
 
-func validateEMLXFrame(file *os.File, fileSize int64) (int64, error) {
+func validateEMLXFrame(ctx context.Context, file *os.File, fileSize int64) (int64, error) {
 	if fileSize < emlxPrefixBytes {
 		return 0, operationError("invalid_emlx", "EMLX source is shorter than its framing prefix")
 	}
@@ -379,7 +410,13 @@ func validateEMLXFrame(file *os.File, fileSize int64) (int64, error) {
 	if trailerSize < 1 || trailerSize > maximumPlistBytes {
 		return 0, operationError("invalid_emlx", "EMLX plist trailer size is invalid")
 	}
-	if err := validateXMLPlist(io.NewSectionReader(file, trailerOffset, trailerSize)); err != nil {
+	// The trailer may be up to 16 MiB; read it through the caller's context
+	// so a deadline stops the validation between reads.
+	trailer := mimeContextReader{ctx: ctx, reader: io.NewSectionReader(file, trailerOffset, trailerSize)}
+	if err := validateXMLPlist(trailer); err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return 0, contextErr
+		}
 		return 0, err
 	}
 	return length, nil

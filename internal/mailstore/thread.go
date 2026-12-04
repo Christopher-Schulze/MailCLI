@@ -143,14 +143,14 @@ func (s *Store) threadPageRecords(ctx context.Context, seed messageRecord, curso
 	if cursor.older {
 		boundary = records[len(records)-1]
 	}
-	opposite, err := s.conversationRecords(ctx, seed.ConversationID, threadCursorFor(boundary, !cursor.older), 1)
+	opposite, err := s.conversationHasMember(ctx, seed.ConversationID, threadCursorFor(boundary, !cursor.older))
 	if err != nil {
 		return nil, false, false, err
 	}
 	if cursor.older {
-		return records, hasMore, len(opposite) > 0, nil
+		return records, hasMore, opposite, nil
 	}
-	return records, len(opposite) > 0, hasMore, nil
+	return records, opposite, hasMore, nil
 }
 
 func (s *Store) seedThreadRecords(ctx context.Context, seed messageRecord, limit int) ([]messageRecord, bool, bool, error) {
@@ -195,14 +195,15 @@ func (s *Store) conversationRecords(
 	cursor *threadCursor,
 	limit int,
 ) (result []messageRecord, resultErr error) {
-	activeSQL, arguments := s.threadAccountSQL()
+	// Thread output never shows the summary text, so it is not read.
+	filterSQL, arguments := s.conversationFilterSQL(conversationID, cursor)
 	query := `
 		SELECT
 			m.ROWID, COALESCE(m.message_id, 0), COALESCE(m.global_message_id, 0),
 			COALESCE(m.remote_id, 0), COALESCE(m.remote_mailbox, 0),
 			m.mailbox, mb.url,
 			COALESCE(subject.subject, ''), COALESCE(sender.address, ''), COALESCE(sender.comment, ''),
-			COALESCE(summary.summary, ''), COALESCE(m.date_sent, 0), m.date_sent IS NULL,
+			'', COALESCE(m.date_sent, 0), m.date_sent IS NULL,
 			COALESCE(m.date_received, 0), m.date_received IS NULL, m.read, m.flagged, m.deleted,
 			EXISTS(
 				SELECT 1 FROM server_messages sm
@@ -215,24 +216,7 @@ func (s *Store) conversationRecords(
 		JOIN mailboxes mb ON mb.ROWID = m.mailbox
 		LEFT JOIN subjects subject ON subject.ROWID = m.subject
 		LEFT JOIN addresses sender ON sender.ROWID = m.sender
-		LEFT JOIN summaries summary ON summary.ROWID = m.summary
-		WHERE m.conversation_id = ? AND m.deleted = 0 AND ` + activeSQL
-	arguments = append([]any{conversationID}, arguments...)
-	if cursor != nil {
-		if cursor.older && cursor.dateReceivedNull {
-			query += ` AND m.date_received IS NULL AND m.ROWID < ?`
-			arguments = append(arguments, cursor.rowID)
-		} else if cursor.older {
-			query += ` AND (m.date_received IS NULL OR m.date_received < ? OR (m.date_received = ? AND m.ROWID < ?))`
-			arguments = append(arguments, cursor.dateReceived, cursor.dateReceived, cursor.rowID)
-		} else if cursor.dateReceivedNull {
-			query += ` AND ((m.date_received IS NULL AND m.ROWID > ?) OR m.date_received IS NOT NULL)`
-			arguments = append(arguments, cursor.rowID)
-		} else {
-			query += ` AND (m.date_received > ? OR (m.date_received = ? AND m.ROWID > ?))`
-			arguments = append(arguments, cursor.dateReceived, cursor.dateReceived, cursor.rowID)
-		}
-	}
+		` + filterSQL
 	if cursor != nil && cursor.older {
 		query += ` ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?`
 	} else {
@@ -259,6 +243,45 @@ func (s *Store) conversationRecords(
 		slices.Reverse(items)
 	}
 	return items, nil
+}
+
+// conversationHasMember reports whether the conversation holds a visible
+// member beyond cursor, without reading the member.
+func (s *Store) conversationHasMember(ctx context.Context, conversationID int64, cursor *threadCursor) (bool, error) {
+	filterSQL, arguments := s.conversationFilterSQL(conversationID, cursor)
+	var exists bool
+	err := s.database.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM messages m JOIN mailboxes mb ON mb.ROWID = m.mailbox `+filterSQL+`)`,
+		arguments...,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("probe Envelope Index conversation members: %w", err)
+	}
+	return exists, nil
+}
+
+// conversationFilterSQL returns the WHERE clause selecting the visible
+// members of a conversation beyond cursor, for messages m joined to mailboxes mb.
+func (s *Store) conversationFilterSQL(conversationID int64, cursor *threadCursor) (string, []any) {
+	activeSQL, arguments := s.threadAccountSQL()
+	query := `WHERE m.conversation_id = ? AND m.deleted = 0 AND ` + activeSQL
+	arguments = append([]any{conversationID}, arguments...)
+	if cursor != nil {
+		if cursor.older && cursor.dateReceivedNull {
+			query += ` AND m.date_received IS NULL AND m.ROWID < ?`
+			arguments = append(arguments, cursor.rowID)
+		} else if cursor.older {
+			query += ` AND (m.date_received IS NULL OR m.date_received < ? OR (m.date_received = ? AND m.ROWID < ?))`
+			arguments = append(arguments, cursor.dateReceived, cursor.dateReceived, cursor.rowID)
+		} else if cursor.dateReceivedNull {
+			query += ` AND ((m.date_received IS NULL AND m.ROWID > ?) OR m.date_received IS NOT NULL)`
+			arguments = append(arguments, cursor.rowID)
+		} else {
+			query += ` AND (m.date_received > ? OR (m.date_received = ? AND m.ROWID > ?))`
+			arguments = append(arguments, cursor.dateReceived, cursor.dateReceived, cursor.rowID)
+		}
+	}
+	return query, arguments
 }
 
 func encodeThreadCursor(

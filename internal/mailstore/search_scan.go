@@ -101,8 +101,10 @@ chunkLoop:
 		chunkSize = candidateChunkSize
 		for start := 0; start < len(items) && len(results) < prepared.Query.Limit; {
 			matchesBefore := len(results)
-			remaining := prepared.Query.Limit - len(results)
-			end := min(start+min(batchSize, remaining), len(items))
+			// The batch evaluates batchSize candidates even when fewer
+			// results remain; matches after the page fills are discarded
+			// below so the cursor and coverage end at the last kept match.
+			end := min(start+batchSize, len(items))
 			scans, budgetLimited, err := s.scanSearchBatch(
 				ctx, items[start:end], terms, prepared.Query.HasAttachment,
 				prepared.Query.MaxBytes, &reservedBytes,
@@ -110,10 +112,13 @@ chunkLoop:
 			if err != nil {
 				return mail.SearchPage{}, err
 			}
-			if budgetLimited {
-				coverage.Complete = false
-			}
 			for index, scan := range scans {
+				if len(results) == prepared.Query.Limit {
+					// Dispatch stops at a byte-limited candidate, so one
+					// in this discarded tail lies after the filled page.
+					budgetLimited = false
+					break
+				}
 				if scan.processed && chunkStart+start+index+1 > progressCount {
 					progressCount = chunkStart + start + index + 1
 					lastScanned = &items[start+index]
@@ -132,6 +137,9 @@ chunkLoop:
 				}
 				summary.AttachmentCount = scan.attachments
 				results = append(results, mail.SearchMessage{Summary: summary, Snippet: scan.snippet})
+			}
+			if budgetLimited {
+				coverage.Complete = false
 			}
 			start = end
 			if len(results) == matchesBefore {
@@ -411,7 +419,8 @@ func (s *Store) openSearchCandidate(ctx context.Context, item messageRecord) (*e
 	}
 	// Re-resolve and revalidate the store-bound identity before opening the
 	// source so a moved or replaced Envelope Index row cannot become a hit.
-	_, source, err := s.openMessageSource(ctx, messageRef)
+	// The candidate row is already loaded, so only identity fields are read.
+	_, source, err := s.openMessageSourceWith(ctx, messageRef, messageIdentitySelectSQL)
 	if err != nil {
 		if isUnavailableSearchSourceError(err) {
 			return nil, candidateScan{missing: true}, nil

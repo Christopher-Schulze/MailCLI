@@ -84,6 +84,30 @@ func localIdentityHeader(t *testing.T, store *Store, rowID int64) []byte {
 	return []byte(fmt.Sprintf("From: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%d@example.com>\r\n\r\n", address, subject, time.Unix(sent, 0).UTC().Format(time.RFC1123Z), rowID))
 }
 
+// BenchmarkMissingByHeaderIdentityOldDate compares two server headers, one of
+// them with a very old date, against a 600-message label-backed mailbox.
+func BenchmarkMissingByHeaderIdentityOldDate(b *testing.B) {
+	store, _ := newSearchFixture(b, 600)
+	var inboxRowID, newest int64
+	if err := store.database.QueryRow(`SELECT mailbox, MAX(date_sent) FROM messages WHERE deleted = 0 GROUP BY mailbox ORDER BY COUNT(*) DESC LIMIT 1`).Scan(&inboxRowID, &newest); err != nil {
+		b.Fatal(err)
+	}
+	header := func(sent int64) []byte {
+		return fmt.Appendf(nil, "From: absent@example.com\r\nSubject: Absent\r\nDate: %s\r\nMessage-ID: <absent-%d@example.com>\r\n\r\n",
+			time.Unix(sent, 0).UTC().Format(time.RFC1123Z), sent)
+	}
+	messages := []transport.RecentMessage{{UID: 1, Header: header(newest)}, {UID: 2, Header: header(1)}}
+	path := []string{"INBOX"}
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		missing, err := store.missingByHeaderIdentity(ctx, inboxRowID, testAccountID, path, messages)
+		if err != nil || len(missing) != 2 {
+			b.Fatalf("missing = %d, error %v", len(missing), err)
+		}
+	}
+}
+
 func moveFixtureMessagesToAll(t *testing.T, store *Store, rowIDs ...int64) {
 	t.Helper()
 	inbox, err := parseMailboxURL("imap://" + testAccountID + "/INBOX")

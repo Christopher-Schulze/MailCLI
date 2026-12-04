@@ -205,6 +205,28 @@ func TestFindExternalAttachmentBoundsHashedAmbiguityCandidates(t *testing.T) {
 		}
 	})
 
+	t.Run("different sizes are ambiguous without hashing", func(t *testing.T) {
+		store, _, _, directory := newExternalAttachmentFixture(t)
+		createExternalAttachmentCandidates(t, directory, 2, false)
+		if err := os.WriteFile(filepath.Join(directory, "candidate-0002.bin"), []byte("longer candidate bytes!!"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		budget := &externalAttachmentDiscoveryBudget{}
+		files := make([]externalAttachment, 0, 3)
+		for index := range 3 {
+			path := filepath.Join(directory, fmt.Sprintf("candidate-%04d.bin", index))
+			info, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, externalAttachment{Path: path, Size: info.Size(), identity: info, budget: budget})
+		}
+		_, available, err := store.selectIdenticalAttachment(context.Background(), files)
+		if errorCodeForTest(err) != "ambiguous_attachment" || available || budget.hashedAmbiguityCandidates != 0 || budget.hashBytes != 0 {
+			t.Fatalf("selectIdenticalAttachment() = %t, %v, budget %+v; want ambiguity before hashing", available, err, budget)
+		}
+	})
+
 	t.Run("different bytes remain ambiguous", func(t *testing.T) {
 		store, _, resolved, directory := newExternalAttachmentFixture(t)
 		createExternalAttachmentCandidates(t, directory, 2, true)
@@ -233,21 +255,21 @@ func TestExternalAttachmentHashBudgetStopsBeforeCumulativeLimit(t *testing.T) {
 			budget.hashBytes, maximumExternalAttachmentHashBytes)
 	}
 
+	// Two equal-size candidates (different sizes are rejected before
+	// hashing) whose sizes together exceed the cumulative limit by two bytes.
 	store, _, resolved, directory := newExternalAttachmentFixture(t)
-	if err := os.WriteFile(filepath.Join(directory, "a-small.bin"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("WriteFile(small candidate) error = %v", err)
-	}
-	largePath := filepath.Join(directory, "b-large.bin")
-	largeFile, err := os.OpenFile(largePath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatalf("OpenFile(large candidate) error = %v", err)
-	}
-	if err := largeFile.Truncate(maximumExternalAttachmentHashBytes); err != nil {
-		_ = largeFile.Close()
-		t.Fatalf("Truncate(large candidate) error = %v", err)
-	}
-	if err := largeFile.Close(); err != nil {
-		t.Fatalf("Close(large candidate) error = %v", err)
+	for _, name := range []string{"a-half.bin", "b-half.bin"} {
+		halfFile, err := os.OpenFile(filepath.Join(directory, name), os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatalf("OpenFile(%s) error = %v", name, err)
+		}
+		if err := halfFile.Truncate(maximumExternalAttachmentHashBytes/2 + 1); err != nil {
+			_ = halfFile.Close()
+			t.Fatalf("Truncate(%s) error = %v", name, err)
+		}
+		if err := halfFile.Close(); err != nil {
+			t.Fatalf("Close(%s) error = %v", name, err)
+		}
 	}
 	selected, available, err := store.findExternalAttachment(
 		context.Background(), resolved, attachmentRecord{ID: "2", Name: "invoice.pdf"},

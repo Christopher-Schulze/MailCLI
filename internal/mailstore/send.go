@@ -507,7 +507,7 @@ func (s *Store) recordContentMatchesDraft(
 		return false, operationError("unsupported_mail_store_schema", err.Error())
 	}
 	resolved := s.resolveCandidate(record, location)
-	source, err := s.openResolvedSource(resolved)
+	source, err := s.openResolvedSource(ctx, resolved)
 	if err != nil {
 		return false, candidateSourcePending(err)
 	}

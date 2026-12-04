@@ -3,6 +3,7 @@ package imapclient
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -129,22 +130,142 @@ func (c *Client) verifySearchCandidates(
 	return exactUID, exactMatches, nil
 }
 
+// messageIDCandidateGroup bounds one grouped Message-ID header FETCH.
+const messageIDCandidateGroup = 32
+
 // exactCandidateMatches checks every SEARCH candidate's bounded Message-ID
-// header and returns the last exact UID with the exact match count.
+// header and returns the last exact UID with the exact match count. A single
+// candidate keeps the one-UID FETCH; larger sets use one FETCH per group.
 func (c *Client) exactCandidateMatches(ctx context.Context, sess *session, uids []uint32, messageID string) (uint32, int, error) {
 	var exactUID uint32
 	exactMatches := 0
-	for _, candidateUID := range uids {
-		matched, err := c.checkMessageIDNormalized(ctx, sess, candidateUID, messageID)
+	if len(uids) == 1 {
+		matched, err := c.checkMessageIDNormalized(ctx, sess, uids[0], messageID)
+		if err != nil || !matched {
+			return 0, 0, err
+		}
+		return uids[0], 1, nil
+	}
+	for group := range slices.Chunk(uids, messageIDCandidateGroup) {
+		headers, err := c.fetchMessageIDHeaders(ctx, sess, group)
 		if err != nil {
 			return 0, 0, err
 		}
-		if matched {
-			exactUID = candidateUID
-			exactMatches++
+		for _, candidateUID := range group {
+			matched, err := messageIDHeaderMatches(headers[candidateUID], candidateUID, messageID)
+			if err != nil {
+				return 0, 0, err
+			}
+			if matched {
+				exactUID = candidateUID
+				exactMatches++
+			}
 		}
 	}
 	return exactUID, exactMatches, nil
+}
+
+// fetchMessageIDHeaders fetches the Message-ID header block of every UID in
+// one UID FETCH without setting Seen. Every requested UID must answer exactly
+// once with exactly the requested section; a missing UID fails the whole
+// verification as the one-UID FETCH does.
+func (c *Client) fetchMessageIDHeaders(ctx context.Context, sess *session, uids []uint32) (map[uint32][]byte, error) {
+	headers := make(map[uint32][]byte, len(uids))
+	set := make([]string, 0, len(uids))
+	for _, uid := range uids {
+		if err := validateMessageUID(uid); err != nil {
+			return nil, err
+		}
+		if _, requested := headers[uid]; !requested {
+			headers[uid] = nil
+			set = append(set, strconv.FormatUint(uint64(uid), 10))
+		}
+	}
+	const section = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]"
+	expectedSection := strings.Replace(section, "BODY.PEEK[", "BODY[", 1)
+	payloadLimit := excerptPayloadLimit(maxMessageIDHeaderBytes, len(set))
+	tag := sess.nextTag()
+	if err := c.setTransferDeadline(ctx, sess, payloadLimit); err != nil {
+		return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP Message-ID FETCH deadline")
+	}
+	cmd := fmt.Sprintf("%s UID FETCH %s (UID %s)", tag, strings.Join(set, ","), section)
+	if err := c.writeLine(sess, cmd); err != nil {
+		return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP Message-ID FETCH write")
+	}
+	readLiteral := func(size int) ([]byte, error) {
+		source, err := readFetchSourceLiteral(ctx, sess.br, size, false)
+		if err != nil {
+			return nil, err
+		}
+		return source.data, nil
+	}
+	answered := make(map[uint32]bool, len(set))
+	var mismatchedUID uint32
+	mismatchSeen := false
+	budget := responseBudget{payloadLimit: payloadLimit}
+	for range maxFlagResponseCount {
+		if err := ctx.Err(); err != nil {
+			return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP Message-ID FETCH read")
+		}
+		line, literals, _, err := c.readLogicalLineWithLiteralReaderCounted(
+			sess, maxMessageIDHeaderBytes, fetchResponseLimit(maxMessageIDHeaderBytes), maxFetchLiteralCount, readLiteral, &budget,
+		)
+		if err != nil {
+			return nil, fetchReadError(ctx, err, maxMessageIDHeaderBytes)
+		}
+		if err := validateFetchResponseValidity(line, tag, 0); err != nil {
+			sess.dirty = true
+			return nil, err
+		}
+		if line == tag || strings.HasPrefix(line, tag+" ") {
+			status, statusErr := parseTaggedCompletionStatus(line, tag)
+			if statusErr != nil {
+				return nil, malformedTaggedCommandResponse(sess, "FETCH", statusErr)
+			}
+			if status != "OK" {
+				return nil, &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Message: "IMAP FETCH failed: " + status, Err: rejectedTaggedCompletion(line, tag, "FETCH", status)}
+			}
+			if len(answered) == len(set) {
+				return headers, nil
+			}
+			if mismatchSeen {
+				sess.dirty = true
+				return nil, &transport.TransportError{
+					Code:    transport.CodeIMAPMessageUIDMismatch,
+					Message: fmt.Sprintf("IMAP FETCH returned unrequested UID %d for a Message-ID candidate group", mismatchedUID),
+				}
+			}
+			return nil, &transport.TransportError{Code: transport.CodeIMAPMessageNotFound, Message: "message not returned by IMAP FETCH"}
+		}
+		if !isFetchResponseCandidate(line) {
+			continue
+		}
+		parsed, err := parseFetchResponse(line, literals)
+		if err != nil {
+			sess.dirty = true
+			return nil, &transport.TransportError{Code: transport.CodeIMAPResponseMalformed, Message: "IMAP FETCH response malformed", Err: err}
+		}
+		if !parsed.bodyPresent {
+			continue
+		}
+		if _, requested := headers[parsed.uid]; !parsed.uidPresent || !requested {
+			if !mismatchSeen {
+				mismatchedUID, mismatchSeen = parsed.uid, true
+			}
+			continue
+		}
+		if answered[parsed.uid] {
+			sess.dirty = true
+			return nil, &transport.TransportError{Code: transport.CodeIMAPResponseMalformed, Message: "IMAP FETCH returned duplicate BODY values for the requested UID"}
+		}
+		if len(parsed.sections) != 1 || parsed.sections[0].name != expectedSection {
+			sess.dirty = true
+			return nil, &transport.TransportError{Code: transport.CodeIMAPResponseMalformed, Message: "IMAP FETCH did not return the exact requested BODY section"}
+		}
+		answered[parsed.uid] = true
+		headers[parsed.uid] = parsed.sections[0].data
+	}
+	return nil, completionResponseLimitExceeded(sess, "command response lines", maxFlagResponseCount)
 }
 
 // ensureSelected switches the pooled session to mailbox when needed and

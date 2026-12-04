@@ -701,7 +701,7 @@ Without that evidence, resolution requires an independent source-derived or refe
 Absent both supported identities, `imap_message_uid_unknown` stops before remote dispatch and asks for Mail.app synchronization and a fresh reference. Ambiguity returns `imap_ambiguous_message_id`, stale evidence `stale_reference`, and a renamed server mailbox stays `imap_mailbox_not_found`.
 Successful hydration updates the returned reference with the verified UID and UIDVALIDITY.
 
-Message-ID resolution treats UID SEARCH as candidate discovery, then fetches each candidate's `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]` and counts only exact normalized headers.
+Message-ID resolution treats UID SEARCH as candidate discovery, then fetches each candidate's `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]`, up to 32 candidates per `UID FETCH`, and counts only exact normalized headers; every requested UID must answer exactly once with exactly that section, otherwise the whole verification fails.
 Substring candidates are discarded; missing, duplicate or malformed Message-ID headers fail closed, and duplicate matches return `imap_ambiguous_message_id` before any UID becomes a target.
 Malformed, zero, overflowing or duplicate UIDs, or more than one SEARCH response, return `imap_response_malformed` and discard the session; a tagged OK without a SEARCH response is an empty result.
 Message-ID inputs are normalized once: a bare identifier receives angle brackets, while partially bracketed, empty, whitespace-containing, control-containing or unbalanced input returns `invalid_imap_value` before connecting.

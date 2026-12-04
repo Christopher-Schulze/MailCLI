@@ -303,9 +303,9 @@ if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; t
     5
   run_group \
     store-parsing \
-    'mailbox cache XML, mailbox URLs, list cursors, sync worker limits, HTML text, MIME aggregate budget and search text representations' \
+    'mailbox cache XML, mailbox URLs, list cursors, sync worker limits, HTML text, MIME aggregate budget, search text representations and the header identity comparison of messages new' \
     ./internal/mailstore \
-    '^Benchmark(ParseMailboxCacheXML|ParseMailboxURL|ListCursorEncoding|SyncStatusWorkerLimits|HTMLToText|ParseMIMEAggregateBudget|SearchTextRepresentations)$' \
+    '^Benchmark(ParseMailboxCacheXML|ParseMailboxURL|ListCursorEncoding|SyncStatusWorkerLimits|HTMLToText|ParseMIMEAggregateBudget|SearchTextRepresentations|MissingByHeaderIdentityOldDate)$' \
     5x \
     5
   run_group \
@@ -317,9 +317,9 @@ if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; t
     5
   run_group \
     store-reads \
-    'generated 600-message two-account store (local Mail store with MAILCLI_BENCH_PERSONAL_STORE=1); account, mailbox and INBOX lists, metadata and body search, exact count and retained heap' \
+    'generated 600-message two-account store (local Mail store with MAILCLI_BENCH_PERSONAL_STORE=1); account, mailbox and INBOX lists, metadata and body search, a one-result search for an absent term, exact count and retained heap' \
     ./internal/mailstore \
-    '^Benchmark(ListAccounts|ListMailboxesGmail|ListMessagesGmailINBOX25|SearchMetadataSubject|SearchBodySmallINBOX|SearchBodySmallINBOXExactCount|SearchBodyLargeStore|SearchBodyHeapRebound)$' \
+    '^Benchmark(ListAccounts|ListMailboxesGmail|ListMessagesGmailINBOX25|SearchMetadataSubject|SearchBodySmallINBOX|SearchBodySmallINBOXExactCount|SearchBodyLargeStore|SearchBodyRareLimitOne|SearchBodyHeapRebound)$' \
     3x \
     5
   run_group \
@@ -328,6 +328,13 @@ if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; t
     ./internal/transport/imapclient \
     '^Benchmark(MirrorSourceReader40MiB|MirrorSourceReaderSmall|FetchMessageUnaffected)$' \
     1x \
+    5
+  run_group \
+    mailbox-resolution \
+    'one local path against a 1000-folder IMAP catalog, and every path of a 512-folder account as sync --check resolves them' \
+    ./internal/transport \
+    '^BenchmarkResolveMailboxPath$' \
+    5x \
     5
 fi
 

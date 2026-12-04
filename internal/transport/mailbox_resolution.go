@@ -2,6 +2,7 @@ package transport
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -193,7 +194,7 @@ func mailboxRoleForPath(path []string) (mailboxRole, bool) {
 }
 
 func matchingMailboxNames(mailboxes []MailboxInfo, predicate func(MailboxInfo) bool) []string {
-	matches := make([]string, 0, len(mailboxes))
+	var matches []string
 	for _, mailbox := range mailboxes {
 		if mailboxWireName(mailbox) != "" && predicate(mailbox) {
 			matches = append(matches, mailboxWireName(mailbox))
@@ -203,48 +204,78 @@ func matchingMailboxNames(mailboxes []MailboxInfo, predicate func(MailboxInfo) b
 	return matches
 }
 
+// legacyMailboxNames lists the wire names a legacy mailbox may carry for path.
+// They are built once per resolution, not once per candidate.
+func legacyMailboxNames(path []string) []string {
+	names := []string{strings.Join(path, "/")}
+	if len(path) > 1 {
+		names = append(names, strings.Join(path, "."))
+	}
+	return names
+}
+
 func exactMailboxPathMatches(mailboxes []MailboxInfo, path []string) []string {
+	legacyNames := legacyMailboxNames(path)
 	return matchingMailboxNames(mailboxes, func(mailbox MailboxInfo) bool {
-		for _, candidate := range mailboxDisplayPaths(mailbox) {
-			if equalMailboxPath(candidate, path) {
-				return true
-			}
+		if mailboxHasDisplayPath(mailbox, path, false) {
+			return true
 		}
-		if mailboxLegacy(mailbox) {
-			legacyNames := []string{strings.Join(path, "/")}
-			if len(path) > 1 {
-				legacyNames = append(legacyNames, strings.Join(path, "."))
-			}
-			for _, name := range legacyNames {
-				if mailboxWireName(mailbox) == name {
-					return true
-				}
+		return mailboxLegacy(mailbox) && slices.Contains(legacyNames, mailboxWireName(mailbox))
+	})
+}
+
+func canonicalMailboxPathMatches(mailboxes []MailboxInfo, path []string) []string {
+	legacyNames := legacyMailboxNames(path)
+	canonicalPath := make([]string, len(path))
+	for index, segment := range path {
+		canonicalPath[index] = norm.NFC.String(segment)
+	}
+	return matchingMailboxNames(mailboxes, func(mailbox MailboxInfo) bool {
+		if mailboxHasDisplayPath(mailbox, canonicalPath, true) {
+			return true
+		}
+		if !mailboxLegacy(mailbox) {
+			return false
+		}
+		for _, name := range legacyNames {
+			if equalFoldedCanonicalMailboxName(mailboxWireName(mailbox), name) {
+				return true
 			}
 		}
 		return false
 	})
 }
 
-func canonicalMailboxPathMatches(mailboxes []MailboxInfo, path []string) []string {
-	return matchingMailboxNames(mailboxes, func(mailbox MailboxInfo) bool {
-		for _, candidate := range mailboxDisplayPaths(mailbox) {
-			if equalCanonicalMailboxPath(candidate, path) {
-				return true
-			}
-		}
-		if mailboxLegacy(mailbox) {
-			legacyNames := []string{strings.Join(path, "/")}
-			if len(path) > 1 {
-				legacyNames = append(legacyNames, strings.Join(path, "."))
-			}
-			for _, name := range legacyNames {
-				if equalFoldedCanonicalMailboxName(mailboxWireName(mailbox), name) {
-					return true
-				}
-			}
-		}
+// mailboxHasDisplayPath compares path with the mailbox's display paths (see
+// mailboxDisplayPaths) without copying them. A canonical comparison expects
+// path already in NFC.
+func mailboxHasDisplayPath(mailbox MailboxInfo, path []string, canonical bool) bool {
+	var single [1]string
+	display := mailbox.DisplayPath
+	if len(display) == 0 {
+		single[0] = mailboxDisplayName(mailbox)
+		display = single[:]
+	}
+	// Direct calls keep single on the stack.
+	if canonical {
+		return equalCanonicalSegments(display, path) ||
+			len(display) > 1 && display[0] == "[Gmail]" && equalCanonicalSegments(display[1:], path)
+	}
+	return equalMailboxPath(display, path) || len(display) > 1 && display[0] == "[Gmail]" && equalMailboxPath(display[1:], path)
+}
+
+// equalCanonicalSegments compares candidate segments in NFC with segments
+// that are already in NFC.
+func equalCanonicalSegments(candidate, canonical []string) bool {
+	if len(candidate) != len(canonical) {
 		return false
-	})
+	}
+	for index := range candidate {
+		if norm.NFC.String(candidate[index]) != canonical[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveInboxMailbox(mailboxes []MailboxInfo) (string, error) {
@@ -344,18 +375,6 @@ func equalMailboxPath(left, right []string) bool {
 	}
 	for index := range left {
 		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
-}
-
-func equalCanonicalMailboxPath(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if norm.NFC.String(left[index]) != norm.NFC.String(right[index]) {
 			return false
 		}
 	}

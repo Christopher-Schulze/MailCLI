@@ -1046,6 +1046,24 @@ func BenchmarkSearchBodyLargeStore(b *testing.B) {
 	}
 }
 
+// BenchmarkSearchBodyRareLimitOne measures `messages search --limit 1` with a
+// term no message contains, so every candidate is scanned for one result.
+func BenchmarkSearchBodyRareLimitOne(b *testing.B) {
+	store := openBenchmarkStore(b)
+	ctx := context.Background()
+	prepared, err := mail.PrepareQuery(mail.Query{Text: "qzxv-absent-term", Limit: 1})
+	if err != nil {
+		b.Fatalf("prepare query: %v", err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		page, err := store.SearchMessages(ctx, prepared)
+		if err != nil || len(page.Messages) != 0 {
+			b.Fatalf("search rare term = %d messages, error %v", len(page.Messages), err)
+		}
+	}
+}
+
 // BenchmarkSearchBodyHeapRebound verifies the body-search path retains no
 // heap: it runs repeated full body searches, forces GC, and reports retained
 // heap growth per iteration. A persistent index or leaked scan state would

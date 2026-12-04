@@ -414,6 +414,15 @@ func (s *Store) selectIdenticalAttachment(ctx context.Context, files []externalA
 		files[index].budget = budget
 	}
 	sort.Slice(files, func(left int, right int) bool { return files[left].Path < files[right].Path })
+	// Files of different pinned sizes cannot hold the same bytes; hashing
+	// them would only spend the discovery budget.
+	for _, file := range files[1:] {
+		if file.Size != files[0].Size {
+			return externalAttachment{}, false, operationError(
+				"ambiguous_attachment", "multiple external attachment files have different sizes",
+			)
+		}
+	}
 	var expected [sha256.Size]byte
 	for index, file := range files {
 		if err := ctx.Err(); err != nil {

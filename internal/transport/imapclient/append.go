@@ -232,6 +232,12 @@ func (c *Client) checkMessageIDNormalized(
 	if err != nil {
 		return false, err
 	}
+	return messageIDHeaderMatches(raw, uid, normalizedMessageID)
+}
+
+// messageIDHeaderMatches reports whether one fetched header block carries
+// exactly the requested normalized Message-ID.
+func messageIDHeaderMatches(raw []byte, uid uint32, normalizedMessageID string) (bool, error) {
 	message, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
 		return false, messageIDNotFoundError(uid, normalizedMessageID)

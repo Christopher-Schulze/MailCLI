@@ -867,65 +867,68 @@ func (s *fakeServer) handle(conn net.Conn) {
 					}
 					continue
 				}
-				uid := 0
+				// A comma-separated UID set is answered UID by UID in one
+				// response stream; a missing UID yields no untagged line.
+				set := []string{"0"}
 				if len(args) > 1 {
-					uid, _ = strconv.Atoi(args[1])
+					set = strings.Split(args[1], ",")
 				}
-				if s.messageMissing(selectedMailbox, uint32(uid)) {
-					s.writeLine(bw, tag+" OK FETCH completed")
-					continue
-				}
-				if len(args) == 3 && strings.EqualFold(args[2], "(UID FLAGS)") {
-					s.mu.Lock()
-					flags := append([]string(nil), s.messageFlags[uint32(uid)]...)
-					s.mu.Unlock()
-					s.writeLine(bw, fmt.Sprintf("* 1 FETCH (UID %d FLAGS (%s))", uid, strings.Join(flags, " ")))
-					s.writeLine(bw, tag+" OK FETCH completed")
-					continue
-				}
-				if s.claimHugeFetch() {
-					s.writeLine(bw, fmt.Sprintf("* 1 FETCH (UID %d BODY[] {%d}", uid, s.config.hugeFetchBytes))
-					return
-				}
-				payload := s.config.fetchPayload
-				if byUID, ok := s.config.fetchPayloadByUID[uint32(uid)]; ok {
-					payload = byUID
-				}
-				if len(payload) == 0 {
-					messageID := s.config.searchMatchID
-					s.mu.Lock()
-					if copied := s.copiedMessageIDs[selectedMailbox][uint32(uid)]; copied != "" {
-						messageID = copied
+				for _, item := range set {
+					uid, _ := strconv.Atoi(item)
+					if s.messageMissing(selectedMailbox, uint32(uid)) {
+						continue
 					}
-					s.mu.Unlock()
-					if messageID == "" {
+					if len(args) == 3 && strings.EqualFold(args[2], "(UID FLAGS)") {
 						s.mu.Lock()
-						messageID = s.appendedMessageID
+						flags := append([]string(nil), s.messageFlags[uint32(uid)]...)
 						s.mu.Unlock()
+						s.writeLine(bw, fmt.Sprintf("* 1 FETCH (UID %d FLAGS (%s))", uid, strings.Join(flags, " ")))
+						continue
 					}
-					if messageID != "" {
-						payload = []byte("Message-ID: " + messageID + "\r\n\r\nBody\r\n")
-					} else {
-						payload = []byte("From: test@example.com\r\nSubject: Test\r\n\r\nBody\r\n")
+					if s.claimHugeFetch() {
+						s.writeLine(bw, fmt.Sprintf("* 1 FETCH (UID %d BODY[] {%d}", uid, s.config.hugeFetchBytes))
+						return
 					}
-				}
-				responseUID := s.config.fetchResponseUID
-				if responseUID == 0 {
-					responseUID = uint32(uid)
-				}
-				section := "BODY[]"
-				if len(args) > 2 {
-					if start := strings.Index(args[2], "BODY.PEEK["); start >= 0 {
-						if end := strings.IndexByte(args[2][start:], ']'); end >= 0 {
-							section = strings.Replace(args[2][start:start+end+1], "BODY.PEEK[", "BODY[", 1)
+					payload := s.config.fetchPayload
+					if byUID, ok := s.config.fetchPayloadByUID[uint32(uid)]; ok {
+						payload = byUID
+					}
+					if len(payload) == 0 {
+						messageID := s.config.searchMatchID
+						s.mu.Lock()
+						if copied := s.copiedMessageIDs[selectedMailbox][uint32(uid)]; copied != "" {
+							messageID = copied
+						}
+						s.mu.Unlock()
+						if messageID == "" {
+							s.mu.Lock()
+							messageID = s.appendedMessageID
+							s.mu.Unlock()
+						}
+						if messageID != "" {
+							payload = []byte("Message-ID: " + messageID + "\r\n\r\nBody\r\n")
+						} else {
+							payload = []byte("From: test@example.com\r\nSubject: Test\r\n\r\nBody\r\n")
 						}
 					}
+					responseUID := s.config.fetchResponseUID
+					if responseUID == 0 {
+						responseUID = uint32(uid)
+					}
+					section := "BODY[]"
+					if len(args) > 2 {
+						if start := strings.Index(args[2], "BODY.PEEK["); start >= 0 {
+							if end := strings.IndexByte(args[2][start:], ']'); end >= 0 {
+								section = strings.Replace(args[2][start:start+end+1], "BODY.PEEK[", "BODY[", 1)
+							}
+						}
+					}
+					s.writeLine(bw, fmt.Sprintf("* 1 FETCH (UID %d %s {%d}", responseUID, section, len(payload)))
+					if _, err := bw.Write(payload); err != nil {
+						return
+					}
+					s.writeLine(bw, ")")
 				}
-				s.writeLine(bw, fmt.Sprintf("* 1 FETCH (UID %d %s {%d}", responseUID, section, len(payload)))
-				if _, err := bw.Write(payload); err != nil {
-					return
-				}
-				s.writeLine(bw, ")")
 				s.writeLine(bw, tag+" OK FETCH completed")
 			default:
 				s.writeLine(bw, tag+" BAD unsupported UID sub-command")

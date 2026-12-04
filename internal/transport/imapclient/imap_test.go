@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1273,6 +1275,40 @@ func TestSearchUIDRejectsUniqueMetadataWithoutMessageID(t *testing.T) {
 	uid, _, matches, err := client.SearchUID(context.Background(), cfg, "INBOX", "<requested@example.com>")
 	if transport.ErrorCode(err) != transport.CodeIMAPMessageNotFound || uid != 0 || matches != 0 {
 		t.Fatalf("SearchUID() = %d/%d, error=%v, want no identity despite unique metadata", uid, matches, err)
+	}
+}
+
+func TestSearchUIDVerifiesCandidatesInGroupedFetches(t *testing.T) {
+	const candidates = messageIDCandidateGroup + 8
+	uids := make([]string, candidates)
+	payloads := make(map[uint32][]byte, candidates)
+	for index := range candidates {
+		uid := uint32(100 + index)
+		uids[index] = strconv.Itoa(int(uid))
+		payloads[uid] = fmt.Appendf(nil, "Message-ID: <other-%d@example.com>\r\n\r\n", uid)
+	}
+	payloads[135] = []byte("Message-ID: <wanted@example.com>\r\n\r\n")
+	search := []string{"* SEARCH " + strings.Join(uids, " "), "<tag> OK SEARCH completed"}
+
+	srv := newFakeServer(t, fakeServerConfig{
+		authOK: true, otherMboxes: []string{"INBOX"}, uidSearchResponse: search, fetchPayloadByUID: payloads,
+	})
+	client, cfg := newFakeClient(t, srv)
+	uid, _, matches, err := client.SearchUID(context.Background(), cfg, "INBOX", "<wanted@example.com>")
+	if err != nil || uid != 135 || matches != 1 {
+		t.Fatalf("SearchUID() = %d/%d, error=%v, want UID 135 with one exact match", uid, matches, err)
+	}
+	if commands := protocolCommands(srv.Commands()); !slices.Equal(commands, []string{"SELECT", "UID SEARCH", "UID FETCH", "UID FETCH"}) {
+		t.Fatalf("protocol commands = %q, want two grouped UID FETCH round trips for %d candidates", commands, candidates)
+	}
+
+	missing := newFakeServer(t, fakeServerConfig{
+		authOK: true, otherMboxes: []string{"INBOX"}, uidSearchResponse: search, fetchPayloadByUID: payloads,
+		missingUIDs: []uint32{110},
+	})
+	client, cfg = newFakeClient(t, missing)
+	if _, _, _, err := client.SearchUID(context.Background(), cfg, "INBOX", "<wanted@example.com>"); transport.ErrorCode(err) != transport.CodeIMAPMessageNotFound {
+		t.Fatalf("SearchUID() with a vanished candidate error = %v, want %s", err, transport.CodeIMAPMessageNotFound)
 	}
 }
 

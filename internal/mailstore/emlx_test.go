@@ -47,7 +47,7 @@ func TestValidateEMLXFrameExposesOnlyDeclaredSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat() error = %v", err)
 	}
-	length, err := validateEMLXFrame(file, info.Size())
+	length, err := validateEMLXFrame(context.Background(), file, info.Size())
 	if err != nil {
 		t.Fatalf("validateEMLXFrame() error = %v", err)
 	}
@@ -87,10 +87,51 @@ func TestValidateEMLXFrameRejectsInvalidInput(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Stat() error = %v", err)
 			}
-			if _, err := validateEMLXFrame(file, info.Size()); err == nil {
+			if _, err := validateEMLXFrame(context.Background(), file, info.Size()); err == nil {
 				t.Fatal("validateEMLXFrame() error = nil")
 			}
 		})
+	}
+}
+
+// expiringContext reports its deadline after a fixed number of Err calls, so
+// it expires in the middle of a read sequence.
+type expiringContext struct {
+	context.Context
+	remaining int
+}
+
+func (c *expiringContext) Err() error {
+	if c.remaining == 0 {
+		return context.DeadlineExceeded
+	}
+	c.remaining--
+	return nil
+}
+
+func TestValidateEMLXFrameStopsAtDeadlineInsideLargePlist(t *testing.T) {
+	t.Parallel()
+	entry := "<key>k</key><string>" + strings.Repeat("v", 1000) + "</string>"
+	trailer := []byte(`<?xml version="1.0"?><plist version="1.0"><dict>` + strings.Repeat(entry, 4096) + `</dict></plist>`)
+	path := writeTestEMLX(t, []byte("Subject: Test\n\nBody\n"), trailer)
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestResource(t, file, "EMLX fixture")
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateEMLXFrame(context.Background(), file, info.Size()); err != nil {
+		t.Fatalf("validateEMLXFrame(live context) error = %v", err)
+	}
+	ctx := &expiringContext{Context: context.Background(), remaining: 8}
+	if _, err := validateEMLXFrame(ctx, file, info.Size()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("validateEMLXFrame(expiring context) error = %v, want deadline", err)
+	}
+	if ctx.remaining != 0 {
+		t.Fatalf("context checks left = %d, want the validation to stop at the deadline", ctx.remaining)
 	}
 }
 

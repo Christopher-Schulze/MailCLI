@@ -326,32 +326,30 @@ func headerIdentityKey(identity mail.HeaderIdentity) string {
 func (s *Store) missingByHeaderIdentity(ctx context.Context, mailboxRowID int64, accountID string, mailboxPath []string, messages []transport.RecentMessage) ([]transport.RecentMessage, error) {
 	identities := make([]mail.HeaderIdentity, len(messages))
 	known := make([]bool, len(messages))
-	var first, last int64
-	any := false
+	// Only the observed send times are read, so one old date among the
+	// server headers cannot widen the read to the whole mailbox. The list is
+	// bounded by newMessagesWindow.
+	seen := make(map[int64]bool, len(messages))
+	var arguments []any
 	for index, message := range messages {
 		identity, ok := mail.ParseHeaderIdentity(message.Header)
 		identities[index], known[index] = identity, ok
-		if !ok {
-			continue
+		if ok && !seen[identity.SentUnix] {
+			seen[identity.SentUnix] = true
+			arguments = append(arguments, identity.SentUnix)
 		}
-		if !any || identity.SentUnix < first {
-			first = identity.SentUnix
-		}
-		if !any || identity.SentUnix > last {
-			last = identity.SentUnix
-		}
-		any = true
 	}
 	local := map[string][]int64{}
-	if any {
+	if len(arguments) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(arguments)), ",")
 		rows, err := s.database.QueryContext(ctx, `
 			SELECT m.ROWID, COALESCE(sender.address, ''), COALESCE(m.date_sent, 0), COALESCE(subject.subject, '')
 			FROM messages m
 			LEFT JOIN subjects subject ON subject.ROWID = m.subject
 			LEFT JOIN addresses sender ON sender.ROWID = m.sender
-			WHERE m.deleted = 0 AND m.date_sent BETWEEN ? AND ?
+			WHERE m.deleted = 0 AND m.date_sent IN (`+placeholders+`)
 			  AND (m.mailbox = ? OR m.ROWID IN (`+labelMembersSQL("= ?")+`))
-		`, first, last, mailboxRowID, mailboxRowID)
+		`, append(arguments, mailboxRowID, mailboxRowID)...)
 		if err != nil {
 			return nil, fmt.Errorf("read local header identities: %w", err)
 		}
