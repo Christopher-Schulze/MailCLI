@@ -1627,7 +1627,7 @@ Installer, updater, preflight and release-state version probes set `MAILCLI_OUTP
 To upgrade through an older updater or installer, run `MAILCLI_OUTPUT=human mailcli update` or `MAILCLI_OUTPUT=human /absolute/path/install.sh`; an old updater without that setting may reject the new piped JSON version output.
 
 A shared version string does not establish artifact identity: HEAD, `origin/main`, local `dist/`, the checkout binary, the installed binary and both skills can differ.
-`scripts/tests/report-release-state.sh` compares the source version, HEAD, local and optional origin tag, current-version `dist/` assets, checkout and installed binary, installed skill and optional GitHub release independently and read-only; `--strict` makes drift fail and `--remote-required` includes the live GitHub release.
+`scripts/tests/report-release-state.sh` compares the source version, HEAD, local and optional origin tag, current-version `dist/` assets, checkout and installed binary, installed skill and optional GitHub release independently and read-only; `--strict` makes drift fail and `--remote-required` includes the live GitHub release. It verifies `SHA256SUMS.sig` with `mailcli-release-sign verify` against the pinned release key (`MAILCLI_RELEASE_PUBLIC_KEY` names another key). It compares the installed binary with `bin/mailcli` of the dist archive whose digest the verified manifest lists, and otherwise reports `reference_unavailable`. It follows the installation receipt for the skill: an opt-out receipt expects no skill, and a managed receipt must match the installed tree digest. `MAILCLI_INSTALL_HOME` selects the inspected installation home.
 
 ## Architecture
 

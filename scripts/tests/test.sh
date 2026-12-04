@@ -22,6 +22,7 @@ SHELL_TESTS=(
   scripts/tests/test-verification-policy.sh
   scripts/tests/test-fast-gate.sh
   scripts/tests/test-release.sh
+  scripts/tests/test-release-state.sh
 )
 LIVE_SHELL_TESTS=(scripts/tests/test-live-responsiveness.sh)
 case "${1:-}" in
@@ -218,6 +219,7 @@ run_shell_lane() {
   local REFS_BEFORE REFS_AFTER
   REFS_BEFORE="$(git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes refs/tags)"
   run_shell_test scripts/tests/test-release.sh
+  run_shell_test scripts/tests/test-release-state.sh
   REFS_AFTER="$(git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes refs/tags)"
   if [[ "${REFS_AFTER}" != "${REFS_BEFORE}" ]]; then
     printf 'Local release verification changed branch, remote-tracking, or tag refs\n' >&2

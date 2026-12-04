@@ -3,8 +3,11 @@ set -euo pipefail
 
 MAILCLI_ROOT="${MAILCLI_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 DIST_DIRECTORY="${MAILCLI_DIST_DIRECTORY:-${MAILCLI_ROOT}/dist}"
-BINARY_DESTINATION="${MAILCLI_BINARY_DESTINATION:-${HOME}/.local/bin/mailcli}"
-SKILL_DESTINATION="${MAILCLI_SKILL_DESTINATION:-${HOME}/.agents/skills/mailcli}"
+INSTALL_HOME="${MAILCLI_INSTALL_HOME:-${HOME}}"
+BINARY_DESTINATION="${MAILCLI_BINARY_DESTINATION:-${INSTALL_HOME}/.local/bin/mailcli}"
+SKILL_DESTINATION="${MAILCLI_SKILL_DESTINATION:-${INSTALL_HOME}/.agents/skills/mailcli}"
+# The pinned release key of mailcli-release-sign unless a test key is named.
+RELEASE_PUBLIC_KEY="${MAILCLI_RELEASE_PUBLIC_KEY:-}"
 STRICT=0
 REMOTE_REQUIRED=0
 MISMATCH_COUNT=0
@@ -16,6 +19,12 @@ Usage: report-release-state.sh [--strict] [--remote-required]
 
 Compare the current source, tag, local release assets, installed artifacts, and,
 when requested, the GitHub release object. This command is read-only.
+
+The signature is verified with mailcli-release-sign against the pinned release
+key (MAILCLI_RELEASE_PUBLIC_KEY names another base64 key). The installed binary
+is compared with bin/mailcli of the verified dist archive, and the installed
+skill is expected as the installation receipt records it. MAILCLI_INSTALL_HOME
+names the home of the inspected installation (default: HOME).
 
   --strict           exit 1 when any comparison is missing or mismatched
   --remote-required  require and verify the GitHub tag and release object
@@ -161,13 +170,33 @@ if [[ -f "${CHECKSUMS_PATH}" ]]; then
   fi
 fi
 
+ARCHIVE_IN_MANIFEST=0
 if [[ -f "${ARCHIVE_PATH}" && -f "${CHECKSUMS_PATH}" ]]; then
   ARCHIVE_DIGEST="$(file_sha256 "${ARCHIVE_PATH}")"
   EXPECTED_CHECKSUM_LINE="${ARCHIVE_DIGEST}  ${ARCHIVE_NAME}"
   if grep -Fxq "${EXPECTED_CHECKSUM_LINE}" "${CHECKSUMS_PATH}"; then
     report dist_manifest_entry match "${ARCHIVE_NAME}"
+    ARCHIVE_IN_MANIFEST=1
   else
     mismatch dist_manifest_entry "${ARCHIVE_NAME} does not have its current SHA-256 in ${CHECKSUMS_NAME}"
+  fi
+fi
+
+SIGNATURE_VERIFIED=0
+if [[ -f "${CHECKSUMS_PATH}" && -f "${SIGNATURE_PATH}" ]]; then
+  VERIFY_ARGUMENTS=(verify --input "$(cd "${DIST_DIRECTORY}" && pwd -P)/${CHECKSUMS_NAME}"
+    --signature "$(cd "${DIST_DIRECTORY}" && pwd -P)/${SIGNATURE_NAME}")
+  [[ -z "${RELEASE_PUBLIC_KEY}" ]] || VERIFY_ARGUMENTS+=(--public "${RELEASE_PUBLIC_KEY}")
+  if ! command -v go >/dev/null 2>&1; then
+    unavailable dist_signature_check "go is required to run cmd/mailcli-release-sign verify"
+  elif VERIFY_OUTPUT="$(go -C "${MAILCLI_ROOT}" run -mod=readonly ./cmd/mailcli-release-sign \
+    "${VERIFY_ARGUMENTS[@]}" 2>&1)"; then
+    SIGNATURE_VERIFIED=1
+    KEY_LABEL='the pinned release key'
+    [[ -z "${RELEASE_PUBLIC_KEY}" ]] || KEY_LABEL='MAILCLI_RELEASE_PUBLIC_KEY'
+    report dist_signature_check pass "Ed25519 signature over ${CHECKSUMS_NAME} matches ${KEY_LABEL}"
+  else
+    mismatch dist_signature_check "${VERIFY_OUTPUT//$'\n'/; }"
   fi
 fi
 
@@ -210,22 +239,115 @@ if [[ -f "${BINARY_DESTINATION}" ]]; then
   fi
 fi
 
-if [[ -f "${CHECKOUT_BINARY}" && -f "${BINARY_DESTINATION}" ]]; then
-  if cmp -s "${CHECKOUT_BINARY}" "${BINARY_DESTINATION}"; then
-    report installed_binary match "byte-identical to ${CHECKOUT_BINARY}"
+# The reference binary is the one in the archive whose digest the verified
+# signed manifest lists; a checkout build is unrelated to a release install.
+if [[ -f "${BINARY_DESTINATION}" ]]; then
+  if ((ARCHIVE_IN_MANIFEST && SIGNATURE_VERIFIED)); then
+    REFERENCE_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/mailcli-release-state.XXXXXX")"
+    trap 'rm -rf -- "${REFERENCE_DIRECTORY}"' EXIT
+    REFERENCE_ENTRY="${ARCHIVE_NAME%.tar.gz}/bin/mailcli"
+    if ! tar -xOzf "${ARCHIVE_PATH}" "${REFERENCE_ENTRY}" >"${REFERENCE_DIRECTORY}/mailcli" 2>/dev/null; then
+      mismatch installed_binary "${ARCHIVE_NAME} has no ${REFERENCE_ENTRY}"
+    elif cmp -s "${REFERENCE_DIRECTORY}/mailcli" "${BINARY_DESTINATION}"; then
+      report installed_binary match "byte-identical to ${REFERENCE_ENTRY} of the verified ${ARCHIVE_NAME}"
+    else
+      mismatch installed_binary "not byte-identical to ${REFERENCE_ENTRY} of the verified ${ARCHIVE_NAME}"
+    fi
   else
-    mismatch installed_binary "not byte-identical to ${CHECKOUT_BINARY}"
+    UNAVAILABLE_COUNT=$((UNAVAILABLE_COUNT + 1))
+    report installed_binary reference_unavailable "no ${ARCHIVE_NAME} with a verified signed manifest entry in ${DIST_DIRECTORY}"
   fi
 fi
 
-if [[ ! -d "${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}" ]]; then
+canonical_path() {
+  local parent
+  parent="$(cd -P "$(dirname "$1")" 2>/dev/null && pwd)" || { printf '%s\n' "$1"; return; }
+  printf '%s/%s\n' "${parent%/}" "$(basename "$1")"
+}
+
+string_sha256() {
+  local digest_line
+  if [[ "${CHECKSUM}" == shasum ]]; then
+    digest_line="$(printf '%s' "$1" | shasum -a 256)"
+  else
+    digest_line="$(printf '%s' "$1" | sha256sum)"
+  fi
+  printf '%s\n' "${digest_line%% *}"
+}
+
+# skill_tree_digest repeats the installers' receipt digest: SHA-256 over the
+# sorted "d  ./path" and "f SHA256  ./path" lines of the tree.
+skill_tree_digest() {
+  local entries
+  entries="$(
+    cd "$1" || exit 1
+    find . -mindepth 1 -print | LC_ALL=C sort | while IFS= read -r entry; do
+      if [[ -L "${entry}" ]]; then
+        exit 1
+      elif [[ -d "${entry}" ]]; then
+        printf 'd  %s\n' "${entry}"
+      elif [[ -f "${entry}" ]]; then
+        printf 'f %s  %s\n' "$(file_sha256 "${entry}")" "${entry}"
+      else
+        exit 1
+      fi
+    done
+  )" || return 1
+  [[ -n "${entries}" ]] || return 1
+  string_sha256 "${entries}"$'\n'
+}
+
+# Receipts: macOS keys them by the skill path under Application Support, Linux
+# by the canonical binary path under the XDG state directory.
+if [[ "${CHECKSUM}" == shasum ]]; then
+  SKILL_RECEIPT="${INSTALL_HOME}/Library/Application Support/MailCLI/skill-receipt-$(string_sha256 "${SKILL_DESTINATION}")"
+else
+  case "${XDG_STATE_HOME:-}" in
+    /*) STATE_BASE="${XDG_STATE_HOME}" ;;
+    *) STATE_BASE="${INSTALL_HOME}/.local/state" ;;
+  esac
+  SKILL_RECEIPT="${STATE_BASE}/mailcli/linux-update-skill-$(string_sha256 "$(canonical_path "${BINARY_DESTINATION}")")"
+fi
+RECEIPT_MODE=""
+RECEIPT_SKILL=""
+RECEIPT_DIGEST=""
+if [[ -f "${SKILL_RECEIPT}" && ! -L "${SKILL_RECEIPT}" ]]; then
+  RECEIPT_LINES="$(awk 'NR <= 5' "${SKILL_RECEIPT}")"
+  if [[ "$(awk 'END { print NR }' "${SKILL_RECEIPT}")" == 5 && "$(sed -n 1p <<<"${RECEIPT_LINES}")" == 2 ]]; then
+    RECEIPT_MODE="$(sed -n 2p <<<"${RECEIPT_LINES}")"
+    RECEIPT_SKILL="$(sed -n 4p <<<"${RECEIPT_LINES}")"
+    RECEIPT_DIGEST="$(sed -n 5p <<<"${RECEIPT_LINES}")"
+  fi
+  case "${RECEIPT_MODE}" in
+    managed | opt_out) report skill_receipt present "${RECEIPT_MODE}: ${SKILL_RECEIPT}" ;;
+    *) mismatch skill_receipt "unreadable version-2 receipt: ${SKILL_RECEIPT}" ;;
+  esac
+else
+  unavailable skill_receipt "missing: ${SKILL_RECEIPT}"
+fi
+
+if [[ "${RECEIPT_MODE}" == opt_out ]]; then
+  report installed_skill not_expected "the installation opted out of the skill"
+elif [[ ! -d "${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}" ]]; then
   mismatch repository_skill "missing repository skill"
 elif [[ ! -d "${SKILL_DESTINATION}" ]]; then
   mismatch installed_skill "missing: ${SKILL_DESTINATION}"
-elif diff -qr "${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}" "${SKILL_DESTINATION}" >/dev/null; then
-  report installed_skill match "byte-tree identical to repository skill"
 else
-  mismatch installed_skill "drifted from ${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}"
+  if [[ "${RECEIPT_MODE}" == managed ]]; then
+    INSTALLED_SKILL_DIGEST="$(skill_tree_digest "${SKILL_DESTINATION}" || true)"
+    if [[ "$(canonical_path "${RECEIPT_SKILL}")" != "$(canonical_path "${SKILL_DESTINATION}")" ]]; then
+      mismatch installed_skill_receipt "receipt manages ${RECEIPT_SKILL}, not ${SKILL_DESTINATION}"
+    elif [[ -n "${INSTALLED_SKILL_DIGEST}" && "${INSTALLED_SKILL_DIGEST}" == "${RECEIPT_DIGEST}" ]]; then
+      report installed_skill_receipt match "tree digest ${RECEIPT_DIGEST}"
+    else
+      mismatch installed_skill_receipt "tree digest ${INSTALLED_SKILL_DIGEST:-unreadable}; receipt records ${RECEIPT_DIGEST}"
+    fi
+  fi
+  if diff -qr "${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}" "${SKILL_DESTINATION}" >/dev/null; then
+    report installed_skill match "byte-tree identical to repository skill"
+  else
+    mismatch installed_skill "drifted from ${MAILCLI_ROOT}/skills/${REPOSITORY_SKILL}"
+  fi
 fi
 
 REMOTE_REPO=""

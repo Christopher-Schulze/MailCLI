@@ -219,6 +219,8 @@ func routeTooling(path string, plan *checkPlan, checks map[string]bool) {
 	switch {
 	case path == "cleanup.sh":
 		checks["scripts/tests/test-cleanup.sh"] = true
+	case path == "scripts/tests/report-release-state.sh":
+		checks["scripts/tests/test-release-state.sh"] = true
 	case path == "scripts/utils/manage-write-lease.sh":
 		checks["scripts/tests/test-write-coordination.sh"] = true
 		fallthrough
