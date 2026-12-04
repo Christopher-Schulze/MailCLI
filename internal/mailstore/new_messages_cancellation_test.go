@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"mailcli/internal/cli"
@@ -62,6 +64,56 @@ func TestNewMessagesCancellationStopsDiscovery(t *testing.T) {
 				t.Fatalf("cancellation result=%+v error=%v calls=%v", result, err, operator.calls)
 			}
 		})
+	}
+}
+
+// cancelAfterCompareContext emulates a caller cancellation that arrives right
+// after a mailbox comparison: once armed, only the discovery checkpoint
+// (newMessagesCancellation) observes it, so the armed comparison finishes.
+type cancelAfterCompareContext struct {
+	context.Context
+	armed *atomic.Bool
+}
+
+func (c cancelAfterCompareContext) Err() error {
+	if c.armed.Load() {
+		callers := make([]uintptr, 4)
+		frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+		for frame, more := frames.Next(); ; frame, more = frames.Next() {
+			if strings.HasSuffix(frame.Function, ".newMessagesCancellation") {
+				return context.Canceled
+			}
+			if !more {
+				break
+			}
+		}
+	}
+	return c.Context.Err()
+}
+
+type armingRecentOperator struct {
+	*recentImapOperator
+	armed *atomic.Bool
+}
+
+func (o *armingRecentOperator) ListRecentMessages(ctx context.Context, cfg transport.ImapConfig, mailbox string, count int) (transport.RecentMailbox, error) {
+	defer o.armed.Store(true)
+	return o.recentImapOperator.ListRecentMessages(ctx, cfg, mailbox, count)
+}
+
+func TestNewMessagesCancellationReturnsConfirmedMailboxes(t *testing.T) {
+	client, recent := newMessagesFixture(t, "new-partial@gmail.com", map[string]transport.RecentMailbox{
+		"INBOX": {UIDValidity: 900, Exists: 4, Messages: []transport.RecentMessage{
+			recentMessage(5001, true, "known-one"), recentMessage(5002, true, "known-two"),
+			recentMessage(5003, false, "fresh-three"), recentMessage(5004, true, "fresh-four"),
+		}},
+	})
+	armed := &atomic.Bool{}
+	client.send.Imap = &armingRecentOperator{recentImapOperator: recent, armed: armed}
+	result, err := client.NewMessages(cancelAfterCompareContext{Context: context.Background(), armed: armed}, mail.NewMessagesRequest{Limit: 5})
+	if errorCodeForTest(err) != "operation_canceled" || result.Complete || len(result.Mailboxes) != 1 ||
+		result.Mailboxes[0].NewCount != 2 || len(result.Mailboxes[0].Messages) != 2 || result.NewCount != 2 {
+		t.Fatalf("partial cancellation result=%+v error=%v", result, err)
 	}
 }
 

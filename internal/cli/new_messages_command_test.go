@@ -52,6 +52,27 @@ func sampleNewMessagesResult(complete bool, newCount int) mail.NewMessagesResult
 	return result
 }
 
+func TestMessagesNewCancellationKeepsConfirmedMailboxes(t *testing.T) {
+	partial := sampleNewMessagesResult(true, 2)
+	canceled := &mail.OperationError{Code: "operation_canceled", Message: "new-message discovery canceled", Err: context.Canceled}
+	code, stdout, stderr := runNewMessages(t, &newMessagesTestGateway{result: partial, err: canceled}, "--json")
+	var response envelope
+	if err := json.Unmarshal([]byte(stdout), &response); err != nil {
+		t.Fatalf("decode: %v, output = %q", err, stdout)
+	}
+	result := response.Data.NewMessages
+	if code != 1 || stderr != "" || response.OK || response.Error == nil || response.Error.Code != "operation_canceled" ||
+		response.Next == nil || response.Next.Do != "stop" || result == nil || result.Complete || result.NewCount != 2 ||
+		len(result.Mailboxes) != 1 || len(result.Mailboxes[0].Messages) != 2 {
+		t.Fatalf("exit=%d response=%s stderr=%q", code, stdout, stderr)
+	}
+	code, stdout, _ = runNewMessages(t, &newMessagesTestGateway{err: canceled}, "--json")
+	var empty envelope
+	if err := json.Unmarshal([]byte(stdout), &empty); err != nil || code != 1 || empty.Data.NewMessages != nil {
+		t.Fatalf("cancellation without confirmed data changed: exit=%d %s", code, stdout)
+	}
+}
+
 func TestMessagesNewPassesFlagsAndReturnsTheEnvelope(t *testing.T) {
 	gateway := &newMessagesTestGateway{result: sampleNewMessagesResult(true, 2)}
 	code, stdout, stderr := runNewMessages(t, gateway, "--account", "acct_a", "--mailbox", "sent", "--limit", "7", "--json")

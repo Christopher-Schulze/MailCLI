@@ -103,7 +103,6 @@ func (c *Client) NewMessages(ctx context.Context, request mail.NewMessagesReques
 	}
 	result.Complete = len(result.Failures) == 0
 	for _, mailbox := range result.Mailboxes {
-		result.NewCount += mailbox.NewCount
 		if mailbox.State != mail.NewMailboxStateChecked {
 			result.Complete = false
 		}
@@ -177,7 +176,10 @@ func (c *Client) newMessagesForAccount(
 			}
 			continue
 		}
+		// Count each confirmed mailbox immediately, so a later cancellation
+		// still returns an exact partial new_count.
 		result.Mailboxes = append(result.Mailboxes, compared)
+		result.NewCount += compared.NewCount
 	}
 	return nil
 }
