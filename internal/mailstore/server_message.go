@@ -257,25 +257,25 @@ func (s *Store) messageRecordByHeaderIdentity(ctx context.Context, mailboxRowID 
 		return nil, err
 	}
 	rows, err := s.database.QueryContext(ctx, `
-		SELECT m.ROWID, COALESCE(subject.subject, '') FROM messages m
+		SELECT m.ROWID, COALESCE(subject.subject, ''), COALESCE(sender.address, '') FROM messages m
 		LEFT JOIN subjects subject ON subject.ROWID = m.subject
 		LEFT JOIN addresses sender ON sender.ROWID = m.sender
-		WHERE m.deleted = 0 AND m.date_sent = ? AND LOWER(sender.address) = ?
+		WHERE m.deleted = 0 AND m.date_sent = ?
 		  AND (m.mailbox = ? OR m.ROWID IN (SELECT message_id FROM labels WHERE mailbox_id = ?))
 		ORDER BY m.ROWID DESC
-	`, identity.SentUnix, identity.Address, mailboxRowID, mailboxRowID)
+	`, identity.SentUnix, mailboxRowID, mailboxRowID)
 	if err != nil {
 		return nil, fmt.Errorf("read local header identities: %w", err)
 	}
 	var candidates []int64
 	for rows.Next() {
 		var candidate int64
-		var subject string
-		if err := rows.Scan(&candidate, &subject); err != nil {
+		var subject, address string
+		if err := rows.Scan(&candidate, &subject, &address); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan local header identity: %w", err)
 		}
-		if mail.NormalizeIdentitySubject(subject) == identity.Subject {
+		if mail.NormalizeIdentityAddress(address) == identity.Address && mail.NormalizeIdentitySubject(subject) == identity.Subject {
 			candidates = append(candidates, candidate)
 		}
 	}

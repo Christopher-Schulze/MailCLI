@@ -344,7 +344,7 @@ func (s *Store) missingByHeaderIdentity(ctx context.Context, mailboxRowID int64,
 	local := map[string][]int64{}
 	if any {
 		rows, err := s.database.QueryContext(ctx, `
-			SELECT m.ROWID, LOWER(COALESCE(sender.address, '')), COALESCE(m.date_sent, 0), COALESCE(subject.subject, '')
+			SELECT m.ROWID, COALESCE(sender.address, ''), COALESCE(m.date_sent, 0), COALESCE(subject.subject, '')
 			FROM messages m
 			LEFT JOIN subjects subject ON subject.ROWID = m.subject
 			LEFT JOIN addresses sender ON sender.ROWID = m.sender
@@ -362,7 +362,9 @@ func (s *Store) missingByHeaderIdentity(ctx context.Context, mailboxRowID int64,
 				_ = rows.Close()
 				return nil, fmt.Errorf("scan local header identity: %w", err)
 			}
-			key := headerIdentityKey(mail.HeaderIdentity{Address: address, SentUnix: sent, Subject: mail.NormalizeIdentitySubject(subject)})
+			key := headerIdentityKey(mail.HeaderIdentity{
+				Address: mail.NormalizeIdentityAddress(address), SentUnix: sent, Subject: mail.NormalizeIdentitySubject(subject),
+			})
 			local[key] = append(local[key], rowID)
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {

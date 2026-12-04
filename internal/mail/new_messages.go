@@ -181,7 +181,7 @@ func ParseHeaderIdentity(header []byte) (HeaderIdentity, bool) {
 		switch strings.ToLower(field.Name) {
 		case "from":
 			if addresses, err := messageMail.ParseAddressList(field.Value); err == nil && len(addresses) > 0 && !haveAddress {
-				identity.Address, haveAddress = strings.ToLower(strings.TrimSpace(addresses[0].Address)), true
+				identity.Address, haveAddress = NormalizeIdentityAddress(addresses[0].Address), true
 			}
 		case "date":
 			if parsed, err := stdmail.ParseDate(strings.TrimSpace(field.Value)); err == nil && !haveDate {
@@ -202,6 +202,13 @@ func ParseHeaderIdentity(header []byte) (HeaderIdentity, bool) {
 // A list tag such as "[Reddit Support]" may precede the prefix; Mail drops the
 // prefix behind it as well.
 var subjectPrefix = regexp.MustCompile(`(?i)^((?:\[[^\]]*\]\s*)*)(?:(?:re|aw|fwd?|wg|sv|vs|tr|odp|res|rv)(?:\[\d+\])?\s*:\s*)+`)
+
+// NormalizeIdentityAddress folds a sender address for identity comparison:
+// NFC, trimmed, Unicode lower case. Both the server header and the local
+// Envelope Index side use it; SQLite LOWER() folds ASCII only.
+func NormalizeIdentityAddress(address string) string {
+	return strings.ToLower(strings.TrimSpace(norm.NFC.String(address)))
+}
 
 // NormalizeIdentitySubject folds a subject for identity comparison: NFC,
 // lower case, single spaces, without reply and forward prefixes (also behind

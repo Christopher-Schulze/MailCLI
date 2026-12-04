@@ -147,6 +147,42 @@ func TestNewMessagesMatchesLabelBackedMailboxesByHeaderIdentity(t *testing.T) {
 	}
 }
 
+// The local sender and the server From differ only in non-ASCII case or
+// Unicode composition; SQLite LOWER() would keep them apart.
+func TestHeaderIdentityFoldsNonASCIISenderCase(t *testing.T) {
+	for _, test := range []struct{ name, local, server string }{
+		{name: "upper local", local: "info@MÜLLER.example", server: "info@müller.example"},
+		{name: "upper server", local: "info@müller.example", server: "info@MÜLLER.example"},
+		{name: "decomposed local", local: "info@müller.example", server: "info@MÜLLER.example"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, operator := newMessagesFixture(t, "new-unicode@gmail.com", nil)
+			updateFixtureMessage(t, client.store, `UPDATE messages SET mailbox = 2, remote_id = ROWID + 77000 WHERE ROWID IN (102, 103)`)
+			moveFixtureMessagesToAll(t, client.store, 102, 103)
+			updateFixtureMessage(t, client.store, `INSERT INTO labels(message_id, mailbox_id) VALUES (102, 1), (103, 1)`)
+			updateFixtureMessage(t, client.store, `UPDATE addresses SET address = '`+test.local+`' WHERE ROWID = (SELECT sender FROM messages WHERE ROWID = 102)`)
+			header := []byte(strings.Replace(string(localIdentityHeader(t, client.store, 102)), test.local, test.server, 1))
+			if !strings.Contains(string(header), test.server) {
+				t.Fatalf("server header lacks the server sender: %q", header)
+			}
+			operator.recent = map[string]transport.RecentMailbox{"INBOX": {UIDValidity: 900, Exists: 2, Messages: []transport.RecentMessage{
+				{UID: 41001, Seen: true, Header: header},
+				{UID: 41002, Seen: true, Header: localIdentityHeader(t, client.store, 103)},
+			}}}
+			result, err := client.NewMessages(context.Background(), mail.NewMessagesRequest{Limit: 5})
+			if err != nil || len(result.Mailboxes) != 1 || result.Mailboxes[0].NewCount != 0 {
+				t.Fatalf("stored message reported as new: %+v, %v", result, err)
+			}
+			server := mailref.Server{AccountID: testAccountID, MailboxPath: []string{"INBOX"}, UIDValidity: 900, UID: 41001}
+			ref, err := client.store.localRefForServerMessage(context.Background(), server, header)
+			local, decodeErr := mailref.DecodeMessage(ref)
+			if err != nil || decodeErr != nil || local.LibraryID != "102" {
+				t.Fatalf("local ref = %q, %v; want row 102", ref, err)
+			}
+		})
+	}
+}
+
 func TestNewMessagesDistinguishesLabelMessagesWithTheSameHeaders(t *testing.T) {
 	client, operator := newMessagesFixture(t, "new-collision@gmail.com", nil)
 	updateFixtureMessage(t, client.store, `UPDATE messages SET mailbox = 2, remote_id = ROWID + 77000 WHERE ROWID IN (102, 103)`)
