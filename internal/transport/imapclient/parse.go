@@ -77,7 +77,7 @@ func parseListMailbox(line string, encoding transport.MailboxEncoding, literals 
 		return mailbox{}, err
 	}
 
-	wireName, rest, err := parser.parse(rest)
+	wireName, rest, err := parser.parseAString(rest)
 	if err != nil {
 		return mailbox{}, err
 	}
@@ -116,7 +116,18 @@ func (p *imapValueParser) parseValues(s string) ([]string, error) {
 	return values, nil
 }
 
+// parse reads an nstring-like value: an unquoted NIL means absent ("").
 func (p *imapValueParser) parse(s string) (string, string, error) {
+	return p.parseToken(s, true)
+}
+
+// parseAString reads an astring (a mailbox name): an unquoted NIL is the
+// literal name "NIL" (RFC 9051 section 9, mailbox = "INBOX" / astring).
+func (p *imapValueParser) parseAString(s string) (string, string, error) {
+	return p.parseToken(s, false)
+}
+
+func (p *imapValueParser) parseToken(s string, nilIsAbsent bool) (string, string, error) {
 	s = strings.TrimLeft(s, " \t")
 	if s == "" {
 		return "", "", fmt.Errorf("empty token")
@@ -132,7 +143,7 @@ func (p *imapValueParser) parse(s string) (string, string, error) {
 	if s[0] == '"' {
 		return parseQuoted(s)
 	}
-	if len(s) >= 3 && strings.EqualFold(s[:3], "NIL") && (len(s) == 3 || isSpace(s[3])) {
+	if nilIsAbsent && len(s) >= 3 && strings.EqualFold(s[:3], "NIL") && (len(s) == 3 || isSpace(s[3])) {
 		return "", s[3:], nil
 	}
 

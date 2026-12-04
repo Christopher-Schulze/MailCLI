@@ -746,6 +746,28 @@ func TestParseListLine(t *testing.T) {
 	}
 }
 
+// The mailbox name is an astring: unquoted NIL is the name "NIL"; only the
+// delimiter treats NIL as absent.
+func TestParseMailboxNamedNIL(t *testing.T) {
+	for _, test := range []struct {
+		line, wantName, wantDelimiter string
+	}{
+		{`* LIST () "/" NIL`, "NIL", "/"},
+		{`* LIST () "/" "NIL"`, "NIL", "/"},
+		{`* LIST () NIL INBOX`, "INBOX", ""},
+		{`* LIST () NIL nil`, "nil", ""},
+	} {
+		parsed, err := parseListMailbox(test.line, transport.MailboxEncodingModifiedUTF7)
+		if err != nil || parsed.wireName != test.wantName || parsed.displayName != test.wantName || parsed.delimiter != test.wantDelimiter {
+			t.Fatalf("parseListMailbox(%q) = name %q display %q delimiter %q, %v", test.line, parsed.wireName, parsed.displayName, parsed.delimiter, err)
+		}
+	}
+	status, err := parseStatusLine("* STATUS NIL (MESSAGES 1 UNSEEN 0 UIDNEXT 2 UIDVALIDITY 3)", nil)
+	if err != nil || status.Mailbox != "NIL" {
+		t.Fatalf("STATUS mailbox NIL = %+v, %v", status, err)
+	}
+}
+
 func TestParseListLineLiteralValuesRemainRaw(t *testing.T) {
 	name, flags, err := parseListLine(
 		"* LIST (\\Sent) "+imapLiteralMarker+" "+imapLiteralMarker,

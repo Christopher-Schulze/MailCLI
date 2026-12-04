@@ -98,7 +98,7 @@ func parseStatusLine(line string, literals [][]byte) (transport.MailboxStatus, e
 		return transport.MailboxStatus{}, errors.New("missing STATUS prefix")
 	}
 	parser := imapValueParser{literals: literals}
-	mailbox, rest, err := parser.parse(text)
+	mailbox, rest, err := parser.parseAString(text)
 	if err != nil {
 		return transport.MailboxStatus{}, fmt.Errorf("invalid STATUS mailbox: %w", err)
 	}
