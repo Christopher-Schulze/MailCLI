@@ -355,11 +355,9 @@ func serializedRegistryFixture(t *testing.T, target projectionTarget, fields map
 	message.Summary.ConversationID, message.Summary.StalenessNote = 7, "retained metadata"
 	message.Summary.ServerTruth = &mail.ServerMutationEvidence{Command: "STORE", UID: 3, UIDValidity: 5}
 	message.Summary.FlagsState = mail.MessageServerStateObserved
-	if target == projectionTargetListPage {
-		// Unified inbox rows include their resolved account identity.
-		message.Summary.Account = "account"
-	}
 	if target == projectionTargetListPage || target == projectionTargetSearchPage {
+		// Unified inbox and Linux rows include their resolved account identity.
+		message.Summary.Account = "account"
 		return serializedPageRegistryFixture(t, target, message.Summary, fields)
 	}
 	encoded, err := encodedRegistryFixture(target, message, registryFixtureOptions(target, fields))
@@ -450,23 +448,29 @@ func TestPublishedFlagEvidenceContracts(t *testing.T) {
 	}
 }
 
-func TestMessageListProjectionPreservesAvailableAccountIdentity(t *testing.T) {
-	for _, account := range []string{"", "account"} {
-		for _, selector := range []string{"subject,mailbox_ref,account", "all"} {
-			t.Run(account+"/"+selector, func(t *testing.T) {
-				fields, err := parseProjectionFields(projectionTargetListPage, selector)
-				if err != nil {
-					t.Fatal(err)
-				}
-				actual := serializedPageRegistryFixture(t, projectionTargetListPage, mail.MessageSummary{
-					Ref: "message", MailboxRef: "mailbox", Account: account, Subject: "subject",
-				}, fields)
-				value, present := actual["account"]
-				if present != (account != "") || present && string(value) != `"account"` ||
-					string(actual["ref"]) != `"message"` || string(actual["mailbox_ref"]) != `"mailbox"` {
-					t.Fatalf("account=%q selector=%s projection=%v", account, selector, actual)
-				}
-			})
+// List, search and filter pages project account only when named or with
+// all, and only when the store knows it.
+func TestMessagePageProjectionsPreserveAvailableAccountIdentity(t *testing.T) {
+	for _, target := range []projectionTarget{projectionTargetListPage, projectionTargetSearchPage} {
+		for _, account := range []string{"", "account"} {
+			for _, selector := range []string{"subject,mailbox_ref,account", "account", "all"} {
+				t.Run(string(target)+"/"+account+"/"+selector, func(t *testing.T) {
+					fields, err := parseProjectionFields(target, selector)
+					if err != nil {
+						t.Fatal(err)
+					}
+					actual := serializedPageRegistryFixture(t, target, mail.MessageSummary{
+						Ref: "message", MailboxRef: "mailbox", Account: account, Subject: "subject",
+					}, fields)
+					value, present := actual["account"]
+					if present != (account != "") || present && string(value) != `"account"` || string(actual["ref"]) != `"message"` {
+						t.Fatalf("account=%q selector=%s projection=%v", account, selector, actual)
+					}
+					if _, mailbox := actual["mailbox_ref"]; selector == "account" && mailbox {
+						t.Fatalf("selector account projected an unrequested mailbox_ref: %v", actual)
+					}
+				})
+			}
 		}
 	}
 }

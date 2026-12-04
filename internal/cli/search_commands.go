@@ -180,11 +180,13 @@ func appendSearchBoolArg(args []string, name string, value *bool) []string {
 
 func writeSearchResults(stdout io.Writer, page mail.SearchPage) {
 	rows := make([][]string, 0, len(page.Messages))
+	summaries := make([]mail.MessageSummary, 0, len(page.Messages))
 	for _, result := range page.Messages {
 		message := result.Summary
 		rows = append(rows, []string{message.Ref, message.DateReceived, message.Sender, message.Subject, result.Snippet})
+		summaries = append(summaries, message)
 	}
-	if writeTerminalTable(stdout, []string{"REF", "RECEIVED", "FROM", "SUBJECT", "MATCH"}, rows) {
+	if !enrichmentRequested(summaries) && writeTerminalTable(stdout, []string{"REF", "RECEIVED", "FROM", "SUBJECT", "MATCH"}, rows) {
 		if page.NextCursor != "" {
 			writeFormat(stdout, "\nNext cursor: %s\n", page.NextCursor)
 		}
@@ -204,6 +206,7 @@ func writeSearchResults(stdout io.Writer, page mail.SearchPage) {
 			stdout, "%s\t%s\t%s\t%s\t%s\n",
 			message.Ref, message.DateReceived, oneLine(message.Sender), oneLine(message.Subject), oneLine(result.Snippet),
 		)
+		writeEnrichmentDetails(stdout, message)
 	}
 	if page.NextCursor != "" {
 		writeFormat(stdout, "next_cursor\t%s\n", page.NextCursor)

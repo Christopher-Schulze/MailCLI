@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -1058,11 +1059,12 @@ func writeMessagePage(stdout io.Writer, command string, page mail.MessagePage, j
 		}
 		writeLine(stdout)
 	}
+	enriched := enrichmentRequested(page.Messages)
 	rows := make([][]string, 0, len(page.Messages))
 	for _, message := range page.Messages {
 		rows = append(rows, []string{message.Ref, message.DateReceived, message.Sender, message.Subject})
 	}
-	if writeTerminalTable(stdout, []string{"REF", "RECEIVED", "FROM", "SUBJECT"}, rows) {
+	if !enriched && writeTerminalTable(stdout, []string{"REF", "RECEIVED", "FROM", "SUBJECT"}, rows) {
 		if page.NextCursor != "" {
 			writeFormat(stdout, "\nNext cursor: %s\n", page.NextCursor)
 		}
@@ -1070,6 +1072,7 @@ func writeMessagePage(stdout io.Writer, command string, page mail.MessagePage, j
 	}
 	for _, message := range page.Messages {
 		writeFormat(stdout, "%s\t%s\t%s\t%s\n", message.Ref, message.DateReceived, oneLine(message.Sender), oneLine(message.Subject))
+		writeEnrichmentDetails(stdout, message)
 	}
 	if page.NextCursor != "" {
 		writeFormat(stdout, "next_cursor\t%s\n", page.NextCursor)
@@ -1141,6 +1144,45 @@ func writeMessage(stdout io.Writer, message mail.Message) error {
 		return err
 	}
 	return nil
+}
+
+// enrichmentRequested reports whether any row carries requested reply
+// metadata, an excerpt or an enrichment error; human output then uses one
+// block per message instead of a table.
+func enrichmentRequested(messages []mail.MessageSummary) bool {
+	return slices.ContainsFunc(messages, func(message mail.MessageSummary) bool {
+		return message.ThreadingRequested || message.ExcerptRequested || message.EnrichmentError != ""
+	})
+}
+
+// writeEnrichmentDetails prints the enrichment JSON carries for one message
+// as indented lines below its row: the excerpt collapsed to one paragraph,
+// the reply metadata and the enrichment error.
+func writeEnrichmentDetails(stdout io.Writer, message mail.MessageSummary) {
+	if message.ExcerptRequested {
+		parts := strings.Fields(oneLine(message.Excerpt))
+		var qualifiers []string
+		if message.ExcerptSource != "" {
+			qualifiers = append(qualifiers, "source="+oneLine(string(message.ExcerptSource)))
+		}
+		if !message.ExcerptComplete {
+			qualifiers = append(qualifiers, "incomplete")
+		}
+		if len(qualifiers) > 0 {
+			parts = append(parts, "("+strings.Join(qualifiers, ", ")+")")
+		}
+		writeFormat(stdout, "  excerpt: %s\n", strings.Join(parts, " "))
+	}
+	if message.ThreadingRequested {
+		writeFormat(stdout, "  thread: in_reply_to=%s references=%d", oneLine(strings.Join(message.InReplyTo, " ")), len(message.References))
+		if !message.ThreadingComplete {
+			writeRaw(stdout, " (incomplete)")
+		}
+		writeLine(stdout)
+	}
+	if message.EnrichmentError != "" {
+		writeFormat(stdout, "  enrichment_error: %s\n", oneLine(message.EnrichmentError))
+	}
 }
 
 func formatRecipients(recipients []mail.Recipient) string {

@@ -274,3 +274,33 @@ func TestUpdateErrorErrorCode(t *testing.T) {
 		t.Errorf("ErrorCode() = %q, want update_signature_invalid", got)
 	}
 }
+
+// Imported draft content cannot reach the terminal as control sequences;
+// the body keeps only LF and TAB layout.
+func TestWriteHumanDraftPreviewFiltersTerminalControls(t *testing.T) {
+	preview := draftPreview{
+		Revision: "r\x1b[2J", AccountRef: "acct\x07", From: "a\x1b]0;from\x07@example.com",
+		To:           []mail.Recipient{{Name: "Eve\x1b[31m", Address: "eve@example.com\r"}},
+		CC:           []mail.Recipient{{Address: "cc\x9b@example.com"}},
+		BCC:          []mail.Recipient{{Address: "bcc @example.com"}},
+		SendBlockers: []string{"blocked\x1b"},
+		Subject:      "a\x1b[31mred",
+		BodyFormat:   mail.DraftBodyHTML, View: "plain\x1b",
+		Body: "line\x1b]0;title\x07\r\n\tindented end",
+		ContentDiagnostics: []mail.ContentDiagnostic{
+			{Code: mail.ContentDiagnosticRemoteResource, Element: "img\x1b", Attribute: "src\x07"},
+		},
+		Attachments: []mail.DraftAttachment{{Filename: "evil\x1b[1m.pdf", Path: "/tmp/report\x1b.pdf", Size: 1}},
+	}
+	var buf bytes.Buffer
+	writeHumanDraftPreview(&buf, preview)
+	output := buf.String()
+	for _, char := range output {
+		if (char < 0x20 && char != '\n' && char != '\t') || char == 0x7f || (char >= 0x80 && char <= 0x9f) || char == ' ' || char == ' ' {
+			t.Fatalf("preview leaked control character %U: %q", char, output)
+		}
+	}
+	if !strings.Contains(output, "\n\tindented") || !strings.Contains(output, "Subject: a [31mred\n") {
+		t.Fatalf("preview lost body layout or text: %q", output)
+	}
+}

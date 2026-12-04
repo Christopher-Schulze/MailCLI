@@ -681,7 +681,7 @@ func projectionRegistry(target projectionTarget) projectionFieldRegistry {
 			optional: []string{"account", "attachment_count", "conversation_id", "date_received", "date_sent", "deleted", "excerpt", "excerpt_complete", "excerpt_source", "flagged", "flags_state", "from", "in_reply_to", "junk", "mailbox_ref", "message_id", "read", "references", "sender", "server_truth", "size", "staleness_note", "subject", "threading_complete"}}
 	case projectionTargetSearchPage:
 		return projectionFieldRegistry{core: []string{"ref"},
-			optional: []string{"attachment_count", "conversation_id", "date_received", "date_sent", "deleted", "excerpt", "excerpt_complete", "excerpt_source", "flagged", "flags_state", "from", "in_reply_to", "junk", "mailbox_ref", "message_id", "read", "references", "sender", "server_truth", "size", "snippet", "staleness_note", "subject", "threading_complete"}}
+			optional: []string{"account", "attachment_count", "conversation_id", "date_received", "date_sent", "deleted", "excerpt", "excerpt_complete", "excerpt_source", "flagged", "flags_state", "from", "in_reply_to", "junk", "mailbox_ref", "message_id", "read", "references", "sender", "server_truth", "size", "snippet", "staleness_note", "subject", "threading_complete"}}
 	default:
 		return projectionFieldRegistry{}
 	}

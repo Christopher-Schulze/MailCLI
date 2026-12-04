@@ -702,3 +702,49 @@ func TestProjectedSearchRetainsTypedFailures(t *testing.T) {
 		t.Fatalf("typed projected error: code=%d stderr=%q output=%s", failureCode, failureStderr.String(), failureOutput.String())
 	}
 }
+
+// Human list and search output shows the requested enrichment that JSON
+// carries, per message; unflagged pages keep their row format.
+func TestHumanOutputShowsRequestedEnrichment(t *testing.T) {
+	summaries := []mail.MessageSummary{
+		{Ref: "msg_a", DateReceived: "2026-08-23T10:00:00Z", Sender: "a@example.com", Subject: "A",
+			ExcerptRequested: true, Excerpt: "first\n\n line\x1b[31m\tend", ExcerptComplete: true, ExcerptSource: mail.ExcerptSourceLocal,
+			ThreadingRequested: true, InReplyTo: []string{"<parent@example.com>"}, References: []string{"<root@example.com>", "<parent@example.com>"}, ThreadingComplete: true},
+		{Ref: "msg_b", DateReceived: "2026-08-23T11:00:00Z", Sender: "b@example.com", Subject: "B",
+			ExcerptRequested: true, Excerpt: "partial", ExcerptSource: mail.ExcerptSourceIMAPPartial, ThreadingRequested: true},
+		{Ref: "msg_c", DateReceived: "2026-08-23T12:00:00Z", Sender: "c@example.com", Subject: "C",
+			ExcerptRequested: true, ExcerptSource: mail.ExcerptSourceUnavailable, EnrichmentError: mail.EnrichmentBudgetExhausted},
+	}
+	want := "msg_a\t2026-08-23T10:00:00Z\ta@example.com\tA\n" +
+		"  excerpt: first line [31m end (source=local)\n" +
+		"  thread: in_reply_to=<parent@example.com> references=2\n" +
+		"msg_b\t2026-08-23T11:00:00Z\tb@example.com\tB\n" +
+		"  excerpt: partial (source=imap-partial, incomplete)\n" +
+		"  thread: in_reply_to= references=0 (incomplete)\n" +
+		"msg_c\t2026-08-23T12:00:00Z\tc@example.com\tC\n" +
+		"  excerpt: (source=unavailable, incomplete)\n" +
+		"  enrichment_error: " + mail.EnrichmentBudgetExhausted + "\n"
+	var list bytes.Buffer
+	if code := writeMessagePage(&list, "messages.list", mail.MessagePage{Messages: summaries}, false); code != 0 || list.String() != want {
+		t.Fatalf("list output = %q\nwant %q", list.String(), want)
+	}
+	results := make([]mail.SearchMessage, 0, len(summaries))
+	for _, summary := range summaries {
+		results = append(results, mail.SearchMessage{Summary: summary, Snippet: "hit"})
+	}
+	var search bytes.Buffer
+	writeSearchResults(&search, mail.SearchPage{Messages: results})
+	for _, line := range []string{"msg_a\t2026-08-23T10:00:00Z\ta@example.com\tA\thit\n  excerpt: first line [31m end (source=local)\n",
+		"  enrichment_error: " + mail.EnrichmentBudgetExhausted + "\n"} {
+		if !strings.Contains(search.String(), line) {
+			t.Fatalf("search output lacks %q: %q", line, search.String())
+		}
+	}
+	var plain bytes.Buffer
+	writeMessagePage(&plain, "messages.list", mail.MessagePage{Messages: []mail.MessageSummary{
+		{Ref: "msg_a", DateReceived: "2026-08-23T10:00:00Z", Sender: "a@example.com", Subject: "A", Excerpt: "unrequested"},
+	}}, false)
+	if plain.String() != "msg_a\t2026-08-23T10:00:00Z\ta@example.com\tA\n" {
+		t.Fatalf("unflagged output changed: %q", plain.String())
+	}
+}

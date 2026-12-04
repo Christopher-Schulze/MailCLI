@@ -292,41 +292,45 @@ func makeDraftPreview(draft mail.Draft, view string) (draftPreview, error) {
 	}, nil
 }
 
+// writeHumanDraftPreview applies the terminal filter to every value: the
+// preview shows imported content (adopt, reply, forward). JSON and exports
+// keep the original bytes.
 func writeHumanDraftPreview(writer io.Writer, preview draftPreview) {
-	writeFormat(writer, "Revision: %s\n", preview.Revision)
+	writeFormat(writer, "Revision: %s\n", oneLine(preview.Revision))
 	if preview.AccountRef != "" {
-		writeFormat(writer, "Account: %s\n", preview.AccountRef)
+		writeFormat(writer, "Account: %s\n", oneLine(preview.AccountRef))
 	}
-	writeFormat(writer, "From: %s\n", preview.From)
+	writeFormat(writer, "From: %s\n", oneLine(preview.From))
 	if len(preview.SendBlockers) > 0 {
-		writeFormat(writer, "Send blockers: %s\n", strings.Join(preview.SendBlockers, ", "))
+		writeFormat(writer, "Send blockers: %s\n", oneLine(strings.Join(preview.SendBlockers, ", ")))
 	}
-	writeFormat(writer, "To: %s\n", formatRecipients(preview.To))
+	writeFormat(writer, "To: %s\n", oneLine(formatRecipients(preview.To)))
 	if len(preview.CC) > 0 {
-		writeFormat(writer, "CC: %s\n", formatRecipients(preview.CC))
+		writeFormat(writer, "CC: %s\n", oneLine(formatRecipients(preview.CC)))
 	}
 	if len(preview.BCC) > 0 {
-		writeFormat(writer, "BCC: %s\n", formatRecipients(preview.BCC))
+		writeFormat(writer, "BCC: %s\n", oneLine(formatRecipients(preview.BCC)))
 	}
-	writeFormat(writer, "Subject: %s\n", preview.Subject)
-	writeFormat(writer, "Format: %s (%s preview)\n\n", preview.BodyFormat, preview.View)
+	writeFormat(writer, "Subject: %s\n", oneLine(preview.Subject))
+	writeFormat(writer, "Format: %s (%s preview)\n\n", oneLine(string(preview.BodyFormat)), oneLine(preview.View))
 	if preview.export != nil {
-		writeFormat(writer, "Exported: %s (%d bytes)\n", preview.export.Path, preview.export.Size)
+		writeFormat(writer, "Exported: %s (%d bytes)\n", oneLine(preview.export.Path), preview.export.Size)
 	} else {
-		writeRaw(writer, preview.Body)
-		if preview.Body != "" && !strings.HasSuffix(preview.Body, "\n") {
+		body := terminalText(preview.Body, true)
+		writeRaw(writer, body)
+		if body != "" && !strings.HasSuffix(body, "\n") {
 			writeLine(writer)
 		}
 	}
 	if len(preview.ContentDiagnostics) > 0 {
 		writeLine(writer, "\nContent transformations:")
 		for _, diagnostic := range preview.ContentDiagnostics {
-			writeFormat(writer, "  %s", diagnostic.Code)
+			writeFormat(writer, "  %s", oneLine(string(diagnostic.Code)))
 			if diagnostic.Element != "" {
-				writeFormat(writer, " element=%s", diagnostic.Element)
+				writeFormat(writer, " element=%s", oneLine(diagnostic.Element))
 			}
 			if diagnostic.Attribute != "" {
-				writeFormat(writer, " attribute=%s", diagnostic.Attribute)
+				writeFormat(writer, " attribute=%s", oneLine(diagnostic.Attribute))
 			}
 			writeLine(writer)
 		}
@@ -335,9 +339,9 @@ func writeHumanDraftPreview(writer io.Writer, preview draftPreview) {
 		writeLine(writer, "\nAttachments:")
 		for _, attachment := range preview.Attachments {
 			if attachment.Filename != "" && attachment.Filename != filepath.Base(attachment.Path) {
-				writeFormat(writer, "  %s (%s, %d bytes)\n", attachment.Filename, attachment.Path, attachment.Size)
+				writeFormat(writer, "  %s (%s, %d bytes)\n", oneLine(attachment.Filename), oneLine(attachment.Path), attachment.Size)
 			} else {
-				writeFormat(writer, "  %s (%d bytes)\n", attachment.Path, attachment.Size)
+				writeFormat(writer, "  %s (%d bytes)\n", oneLine(attachment.Path), attachment.Size)
 			}
 		}
 	}
