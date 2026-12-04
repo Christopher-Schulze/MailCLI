@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -21,8 +22,38 @@ type linuxCredentialWrite struct {
 	copyFrom credentials.Protocol
 }
 
+// linuxSetupAfterCredentialWrite runs after each recorded credential write;
+// tests set it to end the process between the slot writes and the profile
+// commit.
+var linuxSetupAfterCredentialWrite func()
+
+// publishLinuxAccount first recovers the slots of dead earlier attempts for
+// the account, then publishes under a receipt that names every slot this
+// attempt writes until the profile commits or the slots are deleted again.
 func publishLinuxAccount(ctx context.Context, paths statepaths.Paths, before, profile accounts.Account,
-	previous, backend credentials.Store, planned []linuxCredentialWrite, interactive bool) (saved accounts.Account, resultErr error) {
+	previous, backend credentials.Store, planned []linuxCredentialWrite, interactive bool) (accounts.Account, error) {
+	if err := recoverLinuxSetupReceipts(ctx, paths, profile, backend, interactive); err != nil {
+		return accounts.Account{}, fmt.Errorf("recover an interrupted account setup: %w", err)
+	}
+	if backend == nil || len(planned) == 0 {
+		return publishLinuxAccountJournaled(ctx, paths, before, profile, previous, backend, planned, interactive, nil)
+	}
+	journal, err := newLinuxSetupJournal(paths, profile)
+	if err != nil {
+		return accounts.Account{}, err
+	}
+	var saved accounts.Account
+	err = privatefile.WithLockWait(ctx, journal.directory, journal.ownerName(), linuxSetupOwnerProbe, func() error {
+		var publishErr error
+		saved, publishErr = publishLinuxAccountJournaled(ctx, paths, before, profile, previous, backend, planned, interactive, journal)
+		return publishErr
+	})
+	return saved, err
+}
+
+func publishLinuxAccountJournaled(ctx context.Context, paths statepaths.Paths, before, profile accounts.Account,
+	previous, backend credentials.Store, planned []linuxCredentialWrite, interactive bool,
+	journal *linuxSetupJournal) (saved accounts.Account, resultErr error) {
 	profiles := accounts.NewStore(paths)
 	retirement := linuxCredentialRetirement(before, profile)
 	type writtenCredential struct {
@@ -33,24 +64,39 @@ func publishLinuxAccount(ctx context.Context, paths statepaths.Paths, before, pr
 	vault, versionedVault := backend.(*credentials.Vault)
 	stagedIdentity := false
 	defer func() {
-		if resultErr == nil || saved.ID != "" || errorCode(resultErr) == "account_publication_unknown" {
+		if errorCode(resultErr) == "account_publication_unknown" {
 			return
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
+		if resultErr == nil || saved.ID != "" {
+			if journal != nil {
+				resultErr = errors.Join(resultErr, journal.remove(cleanup))
+			}
+			return
+		}
 		var uncertain *privatefile.PublicationError
 		canRetireIdentity := !errors.As(resultErr, &uncertain)
+		deleted := true
 		for _, entry := range written {
 			if err := backend.Delete(cleanup, entry.slot, entry.revision, false); err != nil && !errors.Is(err, credentials.ErrNotFound) {
-				canRetireIdentity = false
+				canRetireIdentity, deleted = false, false
 				resultErr = errors.Join(resultErr, err)
 			}
 		}
 		if stagedIdentity && canRetireIdentity {
 			resultErr = errors.Join(resultErr, vault.RetireIdentity(cleanup))
 		}
+		if journal != nil && deleted {
+			resultErr = errors.Join(resultErr, journal.remove(cleanup))
+		}
 	}()
 	publish := func() error {
+		if journal != nil {
+			if err := journal.save(ctx); err != nil {
+				return err
+			}
+		}
 		if versionedVault {
 			var err error
 			stagedIdentity, err = vault.PublishPreparedIdentity(ctx)
@@ -62,6 +108,12 @@ func publishLinuxAccount(ctx context.Context, paths statepaths.Paths, before, pr
 			value := entry.value
 			var created credentials.Record
 			var err error
+			receiptIndex := -1
+			if journal != nil {
+				if receiptIndex, err = journal.plan(ctx, entry.slot); err != nil {
+					return err
+				}
+			}
 			if entry.copyFrom != "" {
 				source, err := credentials.SlotFor(before, entry.copyFrom)
 				if err != nil {
@@ -86,6 +138,14 @@ func publishLinuxAccount(ctx context.Context, paths statepaths.Paths, before, pr
 				}
 			}
 			written = append(written, writtenCredential{slot: entry.slot, revision: created.Revision})
+			if journal != nil {
+				if err := journal.record(ctx, receiptIndex, created.Revision); err != nil {
+					return err
+				}
+			}
+			if linuxSetupAfterCredentialWrite != nil {
+				linuxSetupAfterCredentialWrite()
+			}
 			observed, err := backend.Read(ctx, entry.slot, interactive)
 			if err != nil {
 				return err
