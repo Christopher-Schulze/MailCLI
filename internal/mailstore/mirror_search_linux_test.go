@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 	"golang.org/x/sys/unix"
@@ -1319,5 +1320,74 @@ FROM mirror_sync_catalog c JOIN mirror_accounts a ON a.id = c.account_id WHERE c
 	renamed.WireName, renamed.DisplayPath = "Archive2", []string{"Archive2"}
 	if _, renamedRevision := write(inbox, sent, renamed); renamedRevision == firstRevision {
 		t.Fatal("a renamed mailbox did not advance the search revision")
+	}
+}
+
+// A source whose verified file stamp changed is hashed completely before its
+// prefix is searched: those bytes are reported as verified_bytes and count
+// against the search byte budget. The read-only search cannot renew the stamp,
+// so the next search verifies again.
+func TestLinuxMirrorSearchBudgetsSourceVerification(t *testing.T) {
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 7)
+	commitMirrorSearchFixture(t, store, box, 1, searchCorpus()[0], true)
+	const prefix = 64
+	reader.searchPrefixBytes = prefix
+	var digest string
+	var octets int64
+	if err := store.database.QueryRowContext(t.Context(), "SELECT sha256, octet_length FROM mirror_sources").Scan(&digest, &octets); err != nil {
+		t.Fatal(err)
+	}
+	if octets <= prefix {
+		t.Fatalf("fixture source of %d bytes does not exceed the %d-byte prefix", octets, prefix)
+	}
+	query := mail.Query{Text: "foobar", MailboxRef: "inbox"}
+	page := runMirrorFixtureSearch(t, reader, query)
+	if page.Coverage.VerifiedBytes != 0 || page.Coverage.ScannedBytes != prefix {
+		t.Fatalf("stamp-current search coverage = %+v", page.Coverage)
+	}
+	blob := filepath.Join(store.directory, "objects", profile.ID, digest[:2], digest)
+	changed := time.Now().Add(time.Hour)
+	if err := os.Chtimes(blob, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := range 2 {
+		page := runMirrorFixtureSearch(t, reader, query)
+		if page.Coverage.VerifiedBytes != octets-prefix || page.Coverage.ScannedBytes != prefix {
+			t.Fatalf("search %d after a stamp change: coverage = %+v, want %d verified bytes", attempt, page.Coverage, octets-prefix)
+		}
+	}
+	query.MaxBytes = octets - 1
+	prepared, err := mail.PrepareQuery(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reader.SearchMessages(t.Context(), prepared)
+	var budget *searchBudgetTooSmallError
+	if !errors.As(err, &budget) {
+		t.Fatalf("a verification above the byte budget = %v, want search_budget_too_small", err)
+	}
+	// sync renews a verified stamp with a compare-and-set update; that alone
+	// must keep search cursors valid, while a health change still advances.
+	revision := func() int64 {
+		t.Helper()
+		var value int64
+		if err := store.database.QueryRowContext(t.Context(), "SELECT search_revision FROM mirror_accounts WHERE id = ?", profile.ID).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := revision()
+	if _, err := store.database.ExecContext(t.Context(), "UPDATE mirror_sources SET file_stamp = 'renewed' WHERE sha256 = ?", digest); err != nil {
+		t.Fatal(err)
+	}
+	if renewed := revision(); renewed != before {
+		t.Fatalf("a stamp renewal advanced the account search revision %d -> %d", before, renewed)
+	}
+	if _, err := store.database.ExecContext(t.Context(), "UPDATE mirror_sources SET health = 'corrupt' WHERE sha256 = ?", digest); err != nil {
+		t.Fatal(err)
+	}
+	if revision() == before {
+		t.Fatal("a source health change did not advance the account search revision")
 	}
 }

@@ -65,14 +65,16 @@ func searchScopeBindings(selected []mail.Mailbox) (map[string]*mailref.Mailbox, 
 }
 
 type candidateScan struct {
-	match        bool
-	snippet      string
-	bytes        int64
-	attachments  int
-	full         bool
-	partial      bool
-	missing      bool
-	contentWhole bool
+	match   bool
+	snippet string
+	bytes   int64
+	// verifiedBytes are read only to verify the source hash beyond bytes.
+	verifiedBytes int64
+	attachments   int
+	full          bool
+	partial       bool
+	missing       bool
+	contentWhole  bool
 	// catalogProven marks an attachment-only match decided by the
 	// AttachmentCount catalog without opening the source.
 	catalogProven bool

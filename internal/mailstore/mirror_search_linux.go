@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/privatefile"
 )
 
 const mirrorSearchHeadersSQL = "mailcli_mirror_search_headers"
@@ -462,8 +463,8 @@ CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END AS qualified_id, CO
 			if documentID > 0 && len(terms) > 0 && !validSearchBodyStart(indexed.text, indexed.bodyStart) {
 				documentID = 0
 			}
-			remaining := query.MaxBytes - page.Coverage.ScannedBytes
-			if needed := min(source.octets, maximumRFCSourceBytes); documentID == 0 && health == "verified" && needed > remaining {
+			remaining := query.MaxBytes - page.Coverage.ScannedBytes - page.Coverage.VerifiedBytes
+			if needed := gateway.searchSourceBytes(ctx, source); documentID == 0 && health == "verified" && needed > remaining {
 				if processed == 0 {
 					required, ok := roundSearchBudgetBytes(needed)
 					if !ok {
@@ -520,6 +521,19 @@ CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END AS qualified_id, CO
 	return page, nil
 }
 
+// searchSourceBytes is the I/O reading one source costs: its prefix, or the
+// whole source when its verified file stamp no longer matches and the read
+// must hash everything.
+func (gateway *LinuxReadGateway) searchSourceBytes(ctx context.Context, source mirrorSearchSource) int64 {
+	if source.octets <= gateway.searchPrefixBytes {
+		return source.octets
+	}
+	if privatefile.CheckBlobStamp(ctx, gateway.store.root, source.account, source.hash, source.stamp) != nil {
+		return source.octets
+	}
+	return gateway.searchPrefixBytes
+}
+
 func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, query mail.Query,
 	terms []string, source mirrorSearchSource, health string, documentID int64, document mirrorSearchDocument) (candidateScan, error) {
 	if health != "verified" {
@@ -530,7 +544,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, que
 		document.state = "complete"
 	} else {
 		var err error
-		document, charged, err = gateway.readSearchDocument(ctx, gateway.store, source, maximumRFCSourceBytes)
+		document, charged, err = gateway.readSearchDocument(ctx, gateway.store, source, gateway.searchPrefixBytes)
 		if err != nil {
 			if ctx.Err() != nil {
 				return candidateScan{}, ctx.Err()
@@ -544,6 +558,11 @@ func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, que
 	whole := document.state == "complete"
 	scan := candidateScan{processed: true, contentWhole: whole, bytes: charged, attachments: document.attachments,
 		full: whole, partial: !whole, match: true}
+	// A changed file stamp makes the read hash the whole source; the read-only
+	// search cannot persist the renewed stamp, so sync renews it.
+	if documentID == 0 && source.octets > gateway.searchPrefixBytes && document.stamp != source.stamp {
+		scan.verifiedBytes = source.octets - charged
+	}
 	if query.HasAttachment != nil {
 		scan.match = document.attachments > 0
 		if !*query.HasAttachment {

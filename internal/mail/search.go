@@ -62,12 +62,15 @@ type SearchCoverage struct {
 	CandidateMessagesExact bool   `json:"candidate_messages_exact"`
 	ScannedMessages        int    `json:"scanned_messages"`
 	ScannedBytes           int64  `json:"scanned_bytes"`
-	FullSources            int    `json:"full_sources"`
-	PartialSources         int    `json:"partial_sources"`
-	MissingSources         int    `json:"missing_sources"`
-	SourcesComplete        bool   `json:"sources_complete"`
-	Complete               bool   `json:"complete"`
-	CatalogProvenMessages  int    `json:"catalog_proven_messages,omitempty"`
+	// VerifiedBytes counts source bytes read only to verify a stored
+	// original's hash beyond the scanned prefix (Linux mirror).
+	VerifiedBytes         int64 `json:"verified_bytes"`
+	FullSources           int   `json:"full_sources"`
+	PartialSources        int   `json:"partial_sources"`
+	MissingSources        int   `json:"missing_sources"`
+	SourcesComplete       bool  `json:"sources_complete"`
+	Complete              bool  `json:"complete"`
+	CatalogProvenMessages int   `json:"catalog_proven_messages,omitempty"`
 }
 
 type SearchPage struct {

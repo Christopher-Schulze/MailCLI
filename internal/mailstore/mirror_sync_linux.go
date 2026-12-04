@@ -394,16 +394,10 @@ func (store *LinuxMirror) materializeMirrorSources(ctx context.Context, paths st
 
 func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
 	profile accounts.Account, config transport.ImapConfig, mailbox LinuxMirrorMailbox, limit int, deferred bool) (attempted int, deferredGap error, resultErr error) {
-	var cursor mirrorSourceJob
 	var gap error
-	processed := 0
-	for processed < limit {
-		jobs, err := store.pendingMirrorSources(ctx, mailbox, cursor, min(linuxSyncRawBatch, limit-processed), deferred)
-		if err != nil || len(jobs) == 0 {
-			return processed, gap, err
-		}
-		stopForDisk := false
-		err = client.WithMirrorMailbox(ctx, config, mailbox.ServerName, imapclient.MirrorObserveForPublication,
+	processed, err := store.walkMirrorQueue(ctx, mailbox, limit, deferred, func(jobs []mirrorSourceJob) (int, bool, error) {
+		tried, stopForDisk := 0, false
+		err := client.WithMirrorMailbox(ctx, config, mailbox.ServerName, imapclient.MirrorObserveForPublication,
 			imapclient.MirrorCheckpoint{}, func(remote *imapclient.MirrorMailbox) error {
 				if remote.Selection().UIDValidity != mailbox.UIDValidity {
 					return ErrLinuxMirrorStale
@@ -413,7 +407,7 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 				}
 				for _, job := range jobs {
 					err := store.materializeMirrorSource(ctx, profile, remote, mailbox, job)
-					processed++
+					tried++
 					var deferral *mirrorRawDeferral
 					if errors.As(err, &deferral) {
 						if gap == nil {
@@ -431,15 +425,56 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 				}
 				return nil
 			})
-		if err != nil {
-			return processed, gap, err
+		return tried, stopForDisk, err
+	})
+	return processed, gap, err
+}
+
+// walkMirrorQueue hands queued sources to attempt in batches until limit
+// attempts. attempt reports how many jobs of the batch it tried, in order,
+// and whether to stop. The deferred pass rotates: it resumes after the
+// persisted position, wraps to the start once and ends at that position, so a
+// candidate whose (declared_octets, uid) key stays unchanged is retried within
+// ceil((ahead + inserted + 1) / limit) passes.
+func (store *LinuxMirror) walkMirrorQueue(ctx context.Context, mailbox LinuxMirrorMailbox, limit int, deferred bool,
+	attempt func([]mirrorSourceJob) (int, bool, error)) (processed int, resultErr error) {
+	var start, cursor, through, last mirrorSourceJob
+	if deferred {
+		var err error
+		if start, err = store.deferredMirrorCursor(ctx, mailbox); err != nil {
+			return 0, err
 		}
-		if stopForDisk {
-			break
+		cursor = start
+		defer func() {
+			if last.uid != 0 {
+				resultErr = errors.Join(resultErr, store.saveDeferredMirrorCursor(ctx, mailbox, last))
+			}
+		}()
+	}
+	wrapped := start.uid == 0
+	for processed < limit {
+		jobs, err := store.pendingMirrorSources(ctx, mailbox, cursor, through, min(linuxSyncRawBatch, limit-processed), deferred)
+		if err != nil {
+			return processed, err
+		}
+		if len(jobs) == 0 {
+			if wrapped {
+				return processed, nil
+			}
+			wrapped, cursor, through = true, mirrorSourceJob{}, start
+			continue
+		}
+		tried, stop, err := attempt(jobs)
+		processed += tried
+		if deferred && tried > 0 {
+			last = jobs[tried-1]
+		}
+		if err != nil || stop {
+			return processed, err
 		}
 		cursor = jobs[len(jobs)-1]
 	}
-	return processed, gap, nil
+	return processed, nil
 }
 
 // Compare in whole blocks without multiplying the filesystem counters.

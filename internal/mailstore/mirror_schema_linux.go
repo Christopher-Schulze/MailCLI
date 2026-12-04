@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	mirrorThreadSchemaVersion = 7
-	mirrorScopedSearchVersion = 8
-	mirrorSchemaVersion       = mirrorScopedSearchVersion
-	mirrorApplicationID       = 0x4d434c49
+	mirrorThreadSchemaVersion   = 7
+	mirrorScopedSearchVersion   = 8
+	mirrorDeferredCursorVersion = 9
+	mirrorSchemaVersion         = mirrorDeferredCursorVersion
+	mirrorApplicationID         = 0x4d434c49
 )
 
 const mirrorSchemaSQL = `
@@ -186,6 +187,24 @@ CREATE INDEX mirror_memberships_thread_parent ON mirror_memberships(account_id, 
     WHERE present = 1 AND header_partial = 0 AND message_id <> '';
 PRAGMA user_version = 7;`
 
+// The deferred source retry pass resumes after this (declared_octets, uid)
+// position; zero means the start. A new UIDVALIDITY row starts at zero.
+const mirrorDeferredCursorSchemaSQL = `
+ALTER TABLE mirror_sync_progress ADD COLUMN deferred_after_octets INTEGER NOT NULL DEFAULT 0
+    CHECK (deferred_after_octets >= 0);
+ALTER TABLE mirror_sync_progress ADD COLUMN deferred_after_uid INTEGER NOT NULL DEFAULT 0
+    CHECK (deferred_after_uid BETWEEN 0 AND 4294967295);
+` + mirrorSourceStampTriggerSQL + `
+PRAGMA user_version = 9;`
+
+// A renewed file stamp re-proves the same hashed content, so it no longer
+// advances the account's search revision and keeps search cursors valid.
+const mirrorSourceStampTriggerSQL = `
+DROP TRIGGER mirror_sources_page_UPDATE;
+CREATE TRIGGER mirror_sources_page_UPDATE AFTER UPDATE ON mirror_sources
+WHEN OLD.sha256 IS NOT NEW.sha256 OR OLD.octet_length IS NOT NEW.octet_length OR OLD.health IS NOT NEW.health
+BEGIN UPDATE mirror_accounts SET search_revision=search_revision+1 WHERE id=NEW.account_id; END;`
+
 type LinuxMirrorIdentity struct {
 	StoreID         string
 	ReferenceEpoch  string
@@ -280,7 +299,15 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 		version = 7
 	}
 	if version == 7 {
-		return initializeMirrorScopedSearch(ctx, transaction)
+		if err := initializeMirrorScopedSearch(ctx, transaction); err != nil {
+			return err
+		}
+		version = 8
+	}
+	if version == 8 {
+		if _, err := transaction.ExecContext(ctx, mirrorDeferredCursorSchemaSQL); err != nil {
+			return err
+		}
 	}
 	return nil
 }

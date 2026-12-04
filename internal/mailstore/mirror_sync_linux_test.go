@@ -3,6 +3,7 @@
 package mailstore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -428,5 +429,79 @@ func TestLinuxMirrorCheckRevisionIgnoresOtherAccounts(t *testing.T) {
 		if err := store.confirmMirrorComparison(t.Context(), taken); !errors.Is(err, ErrLinuxMirrorStale) {
 			t.Fatalf("%s did not invalidate the check: %v", change.name, err)
 		}
+	}
+}
+
+// The deferred retry pass rotates through the whole queue across syncs: it
+// resumes after the persisted position, wraps once and never repeats a
+// candidate within one pass; a new mailbox generation starts over.
+func TestLinuxMirrorDeferredQueueRotatesAcrossPasses(t *testing.T) {
+	store, _, profile := seedLinuxReadStore(t)
+	mailbox := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	const candidates = 200
+	headers := make([]LinuxMirrorHeader, 0, candidates)
+	for uid := uint32(1); uid <= candidates; uid++ {
+		header := readFixtureHeader(uid, nil, fmt.Sprintf("m%d", uid), "")
+		octets := int64(1000 + uid%7)
+		header.DeclaredOctets = &octets
+		headers = append(headers, header)
+	}
+	if err := store.CommitInventory(t.Context(), mailbox, headers, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.write(t.Context(), func(ctx context.Context, transaction *sql.Tx) error {
+		if _, err := transaction.ExecContext(ctx, `UPDATE mirror_memberships SET raw_state = 'deferred' WHERE account_id = ?`, profile.ID); err != nil {
+			return err
+		}
+		return writeMirrorSyncProgress(ctx, transaction, mailbox, mirrorSyncProgress{coveredUIDNext: candidates + 1, historyDone: true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pass := func() []uint32 {
+		t.Helper()
+		var attempted []uint32
+		processed, err := store.walkMirrorQueue(t.Context(), mailbox, linuxSyncDeferredLimit, true, func(jobs []mirrorSourceJob) (int, bool, error) {
+			for _, job := range jobs {
+				attempted = append(attempted, job.uid)
+			}
+			return len(jobs), false, nil
+		})
+		if err != nil || processed != len(attempted) {
+			t.Fatalf("deferred pass = %d attempts, %v", processed, err)
+		}
+		seen := make(map[uint32]bool, len(attempted))
+		for _, uid := range attempted {
+			if seen[uid] {
+				t.Fatalf("one pass retried uid %d twice: %v", uid, attempted)
+			}
+			seen[uid] = true
+		}
+		return attempted
+	}
+	first := pass()
+	if len(first) != linuxSyncDeferredLimit || first[0] != 196 {
+		t.Fatalf("first pass = %v, want %d attempts starting at the smallest key", first, linuxSyncDeferredLimit)
+	}
+	covered := map[uint32]bool{}
+	for _, uid := range first {
+		covered[uid] = true
+	}
+	passes := 1
+	for ; len(covered) < candidates && passes < 10; passes++ {
+		for _, uid := range pass() {
+			covered[uid] = true
+		}
+	}
+	if want := (candidates + linuxSyncDeferredLimit - 1) / linuxSyncDeferredLimit; passes != want {
+		t.Fatalf("rotation covered all %d candidates after %d passes, want %d", candidates, passes, want)
+	}
+	next, err := store.deferredMirrorCursor(t.Context(), mailbox)
+	if err != nil || next.uid == 0 {
+		t.Fatalf("rotation position was not persisted: %+v, %v", next, err)
+	}
+	generation := mailbox
+	generation.UIDValidity++
+	if reset, err := store.deferredMirrorCursor(t.Context(), generation); err != nil || reset != (mirrorSourceJob{}) {
+		t.Fatalf("a new UIDVALIDITY generation kept the old position: %+v, %v", reset, err)
 	}
 }

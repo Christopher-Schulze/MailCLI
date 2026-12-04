@@ -512,6 +512,7 @@ func mergeSearchCoverage(coverage *mail.SearchCoverage, scan candidateScan) {
 		coverage.CatalogProvenMessages++
 	}
 	coverage.ScannedBytes += scan.bytes
+	coverage.VerifiedBytes += scan.verifiedBytes
 	if scan.full {
 		coverage.FullSources++
 	}

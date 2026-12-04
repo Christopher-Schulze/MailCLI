@@ -309,12 +309,15 @@ func TestLinuxMirrorThreadIndexesPreserveLegacyThreadsAndIsolateRestoreEpoch(t *
 		}
 		t.Logf("%s used account and expression equality with %d unrelated rows outside the thread", probe.index, len(headers)-2)
 	}
-	// Reconstruct v6 without scoped revision triggers or the v8 account column.
+	// Reconstruct v6 without scoped revision triggers, the v8 account column
+	// or the v9 deferred cursor columns.
 	var triggerSQL string
 	if err := store.database.QueryRowContext(ctx, `SELECT group_concat('DROP TRIGGER ' || name, ';') FROM sqlite_schema WHERE type='trigger' AND name GLOB 'mirror_*_page_*'`).Scan(&triggerSQL); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.database.ExecContext(ctx, triggerSQL+"; ALTER TABLE mirror_accounts DROP COLUMN search_revision"); err != nil {
+	if _, err := store.database.ExecContext(ctx, triggerSQL+`; ALTER TABLE mirror_accounts DROP COLUMN search_revision;
+ALTER TABLE mirror_sync_progress DROP COLUMN deferred_after_octets;
+ALTER TABLE mirror_sync_progress DROP COLUMN deferred_after_uid`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.database.ExecContext(ctx, `DROP INDEX mirror_memberships_thread_identity;

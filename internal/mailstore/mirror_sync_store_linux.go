@@ -281,8 +281,11 @@ WHERE m.account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1`,
 	return counts, classifyMirrorError(err)
 }
 
+// pendingMirrorSources lists queued sources after cursor. In deferred order
+// (declared_octets ascending, uid descending) a non-zero through bound stops
+// the list at that position inclusive, which closes a wrapped rotation.
 func (store *LinuxMirror) pendingMirrorSources(ctx context.Context, mailbox LinuxMirrorMailbox, cursor mirrorSourceJob,
-	limit int, deferred bool) (_ []mirrorSourceJob, resultErr error) {
+	through mirrorSourceJob, limit int, deferred bool) (_ []mirrorSourceJob, resultErr error) {
 	const prefix = `SELECT uid, declared_octets FROM mirror_memberships
 WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND present = 1 AND declared_octets IS NOT NULL
 `
@@ -292,8 +295,10 @@ ORDER BY uid DESC LIMIT ?`
 	if deferred {
 		query = prefix + `AND raw_state = 'deferred'
 AND (? = 0 OR declared_octets > ? OR (declared_octets = ? AND uid < ?))
+AND (? = 0 OR declared_octets < ? OR (declared_octets = ? AND uid >= ?))
 ORDER BY declared_octets, uid DESC LIMIT ?`
-		arguments = []any{mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, cursor.uid, cursor.octets, cursor.octets, cursor.uid, limit}
+		arguments = []any{mailbox.AccountID, mailbox.ID, mailbox.UIDValidity, cursor.uid, cursor.octets, cursor.octets, cursor.uid,
+			through.uid, through.octets, through.octets, through.uid, limit}
 	}
 	rows, err := store.database.QueryContext(ctx, query, arguments...)
 	if err != nil {
@@ -309,6 +314,26 @@ ORDER BY declared_octets, uid DESC LIMIT ?`
 		jobs = append(jobs, job)
 	}
 	return jobs, classifyMirrorError(rows.Err())
+}
+
+// deferredMirrorCursor returns where the previous deferred retry pass of this
+// mailbox generation stopped; no progress row means the start.
+func (store *LinuxMirror) deferredMirrorCursor(ctx context.Context, mailbox LinuxMirrorMailbox) (mirrorSourceJob, error) {
+	var cursor mirrorSourceJob
+	err := store.database.QueryRowContext(ctx, `SELECT deferred_after_octets, deferred_after_uid FROM mirror_sync_progress
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ?`, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity).Scan(&cursor.octets, &cursor.uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return mirrorSourceJob{}, nil
+	}
+	return cursor, classifyMirrorError(err)
+}
+
+func (store *LinuxMirror) saveDeferredMirrorCursor(ctx context.Context, mailbox LinuxMirrorMailbox, cursor mirrorSourceJob) error {
+	return store.write(ctx, func(ctx context.Context, transaction *sql.Tx) error {
+		_, err := transaction.ExecContext(ctx, `UPDATE mirror_sync_progress SET deferred_after_octets = ?, deferred_after_uid = ?
+WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ?`, cursor.octets, cursor.uid, mailbox.AccountID, mailbox.ID, mailbox.UIDValidity)
+		return err
+	})
 }
 
 type mirrorBlobAudit struct {
