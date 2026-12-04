@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mailcli/internal/accounts"
@@ -170,7 +171,7 @@ func linuxMirrorIMAPConfig(ctx context.Context, paths statepaths.Paths, profile 
 			if err != nil {
 				return transport.ImapConfig{}, linuxAccountFailure(err)
 			}
-			access, err := credentials.RefreshOAuth(ctx, paths, backend, profile, credentials.IMAP, provider, interactive)
+			access, err := linuxRefreshOAuthAccess(ctx, paths, backend, profile, credentials.IMAP, provider, interactive)
 			if err != nil {
 				return transport.ImapConfig{}, linuxAccountFailure(err)
 			}
@@ -204,11 +205,23 @@ type linuxReadCredentialKey struct {
 	revision uint64
 }
 
+// linuxReadCredential is one invocation's opened credential source for a
+// profile revision. A password entry keeps the finished configuration; an
+// OAuth entry keeps only the backend, so every new connection asks
+// credentials.RefreshOAuth, which rereads the grant under its slot lock and
+// enforces expiry and credential revision before reusing an access token.
 type linuxReadCredential struct {
-	ready  chan struct{}
-	config transport.ImapConfig
-	err    error
+	ready   chan struct{}
+	done    atomic.Bool
+	backend credentials.Store
+	config  transport.ImapConfig
+	err     error
 }
+
+var (
+	linuxOpenReadBackend    = openLinuxCredentialBackend
+	linuxRefreshOAuthAccess = credentials.RefreshOAuth
+)
 
 func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jsonOutput *bool, stdout, stderr io.Writer) (context.Context, int) {
 	id := strings.ReplaceAll(flags.Name(), " ", ".")
@@ -264,36 +277,47 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 	if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 		return transport.ImapConfig{}, err
 	}
-	if access.unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
+	if access.unlock != -1 && !linuxServiceVaultAccount(profile) {
 		return transport.ImapConfig{}, &mail.ValidationError{Message: "--unlock-fd requires a service vault account"}
 	}
+	oauth := profile.IMAP != nil && profile.IMAP.AuthMethod == accounts.AuthOAuth
 	entry := &linuxReadCredential{ready: make(chan struct{})}
 	if existing, loaded := access.configs.LoadOrStore(linuxReadCredentialKey{profile.ID, profile.Revision}, entry); loaded {
 		entry = existing.(*linuxReadCredential)
-		select {
-		case <-ctx.Done():
-			return transport.ImapConfig{}, ctx.Err()
-		case <-entry.ready:
-			if err := ctx.Err(); err != nil {
-				return transport.ImapConfig{}, err
+		if !entry.done.Load() {
+			select {
+			case <-ctx.Done():
+				return transport.ImapConfig{}, ctx.Err()
+			case <-entry.ready:
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return transport.ImapConfig{}, err
+		}
+		if entry.err != nil || !oauth {
 			return entry.config, entry.err
 		}
+		return linuxMirrorIMAPConfig(ctx, paths, profile, entry.backend, access.interactive)
 	}
-	defer close(entry.ready)
-	var backend credentials.Store
+	defer func() {
+		entry.done.Store(true)
+		close(entry.ready)
+	}()
 	if access.interactive && profile.CredentialBackend == accounts.CredentialVault && profile.Vault != nil && profile.Vault.Mode == accounts.VaultInteractive {
 		access.prompt.Lock()
-		backend, entry.err = openLinuxCredentialBackend(ctx, paths, profile, access.unlock, true, false)
+		entry.backend, entry.err = linuxOpenReadBackend(ctx, paths, profile, access.unlock, true, false)
 		access.prompt.Unlock()
 	} else {
-		backend, entry.err = openLinuxCredentialBackend(ctx, paths, profile, access.unlock, access.interactive, false)
+		entry.backend, entry.err = linuxOpenReadBackend(ctx, paths, profile, access.unlock, access.interactive, false)
 	}
 	if entry.err != nil {
 		entry.err = linuxAccountFailure(entry.err)
 		return entry.config, entry.err
 	}
-	entry.config, entry.err = linuxMirrorIMAPConfig(ctx, paths, profile, backend, access.interactive)
+	if oauth {
+		return linuxMirrorIMAPConfig(ctx, paths, profile, entry.backend, access.interactive)
+	}
+	entry.config, entry.err = linuxMirrorIMAPConfig(ctx, paths, profile, entry.backend, access.interactive)
 	return entry.config, entry.err
 }
 
