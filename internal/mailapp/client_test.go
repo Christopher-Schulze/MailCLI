@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"mailcli/internal/mail"
 )
@@ -471,5 +472,61 @@ func TestClientRejectsCursorForDifferentMailbox(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("ListMessages() error = nil, want cursor scope error")
+	}
+}
+
+type cancelingOutputRunner struct {
+	cancel context.CancelFunc
+	output string
+}
+
+func (runner cancelingOutputRunner) Run(context.Context, string, string) ([]byte, bool, error) {
+	runner.cancel()
+	return []byte(runner.output), true, nil
+}
+
+// A sync the bridge stopped before its Apple Event dispatch carries the
+// caller's context cause and leaves Mail access clean; a failure after the
+// dispatch leaves the effect unknown and arms recovery.
+func TestClientSyncSeparatesCancellationBeforeAndAfterDispatch(t *testing.T) {
+	const stopped = `{"ok":false,"dispatched":false,"error":{"code":"operation_cancelled","message":"Mail.app operation was cancelled before mutation"}}`
+	tests := []struct {
+		name          string
+		output        string
+		deadline      bool
+		wantCause     error
+		wantCode      string
+		wantUncertain bool
+	}{
+		{name: "cancel before dispatch", output: stopped, wantCause: context.Canceled},
+		{name: "deadline before dispatch", output: stopped, deadline: true, wantCause: context.DeadlineExceeded},
+		{name: "failure after dispatch", wantCode: "mail_error", wantUncertain: true,
+			output: `{"ok":false,"dispatched":true,"error":{"code":"mail_error","message":"Mail.app Apple Events operation failed"}}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lease := &accessLeaseRecorder{}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var runner scriptRunner = cancelingOutputRunner{cancel: cancel, output: test.output}
+			if test.deadline {
+				expired, stop := context.WithDeadline(context.Background(), time.Now())
+				defer stop()
+				ctx, runner = expired, &runnerStub{response: test.output}
+			}
+			client := &Client{runner: runner, gate: accessGateStub{lease: lease}}
+			err := client.Sync(ctx, "")
+			var operationError *OperationError
+			coded := errors.As(err, &operationError)
+			if test.wantCause != nil && (!errors.Is(err, test.wantCause) || coded) {
+				t.Fatalf("Sync() error = %v, want only the context cause %v", err, test.wantCause)
+			}
+			if test.wantCode != "" && (!coded || operationError.Code != test.wantCode) {
+				t.Fatalf("Sync() error = %v, want %s", err, test.wantCode)
+			}
+			if lease.releaseCalls != 1 || lease.uncertain != test.wantUncertain {
+				t.Fatalf("lease released %d times, uncertain = %t; want once, %t", lease.releaseCalls, lease.uncertain, test.wantUncertain)
+			}
+		})
 	}
 }

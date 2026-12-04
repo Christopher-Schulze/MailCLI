@@ -18,6 +18,16 @@ function abortIfCancelled() {
     }
 }
 
+// Set immediately before an Apple Event with an effect leaves the bridge;
+// every response reports it so the caller can tell whether Mail received it.
+let bridgeDispatched = false;
+
+function dispatchEffect(send) {
+    abortIfCancelled();
+    bridgeDispatched = true;
+    send();
+}
+
 function verifyMailProcess(processID) {
     ObjC.import("AppKit");
     const running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(processID);
@@ -166,10 +176,10 @@ function messageSummary(message, accountID, mailboxPath) {
 function syncMail(mail, request, resolution) {
     if (request.account_id) {
         const account = resolveAccount(mail, request.account_id, resolution);
-        mail.synchronize({with: account.object});
+        dispatchEffect(() => mail.synchronize({with: account.object}));
         return {};
     }
-    mail.checkForNewMail();
+    dispatchEffect(() => mail.checkForNewMail());
     return {};
 }
 
@@ -249,6 +259,7 @@ function bridgeFailure(error) {
     return {
         ok: false,
         recovery_required: Boolean(error.recoveryRequired),
+        dispatched: bridgeDispatched,
         error: {code: errorCode, message: errorMessage}
     };
 }
@@ -269,6 +280,7 @@ function run(argv) {
         const response = dispatch(mail, request);
         response.ok = true;
         response.error = null;
+        response.dispatched = bridgeDispatched;
         return JSON.stringify(response);
     } catch (error) {
         return JSON.stringify(bridgeFailure(error));

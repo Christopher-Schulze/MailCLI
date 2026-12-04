@@ -88,7 +88,12 @@ type bridgeResponse struct {
 	NextOffset       *int            `json:"next_offset"`
 	NextPreviousID   *string         `json:"next_previous_id"`
 	RecoveryRequired bool            `json:"recovery_required"`
+	Dispatched       bool            `json:"dispatched"`
 }
+
+// bridgeCancelledCode is the bridge's answer when it saw the cancellation
+// marker before any Apple Event with an effect left it.
+const bridgeCancelledCode = "operation_cancelled"
 
 type bridgeError struct {
 	Code    string `json:"code"`
@@ -432,6 +437,7 @@ func (c *Client) invokeWithState(
 	}
 	response, started, completed, invokeErr := c.invokeUnlockedWithState(ctx, request)
 	uncertain := response.RecoveryRequired ||
+		mutation && response.Dispatched && !response.OK ||
 		started && !completed && mutation &&
 			!isAutomationDenial(invokeErr)
 	releaseErr := release.Release(uncertain)
@@ -536,6 +542,15 @@ func (c *Client) invokeUnlockedWithState(
 		if response.Error == nil {
 			return response, true, true, errors.Join(
 				fmt.Errorf("mail bridge failed without an error"), postflightErr,
+			)
+		}
+		if response.Error.Code == bridgeCancelledCode && !response.Dispatched {
+			cause := ctx.Err()
+			if cause == nil {
+				cause = context.Canceled
+			}
+			return response, true, true, errors.Join(
+				fmt.Errorf("stopped before the Mail.app dispatch: %w", cause), postflightErr,
 			)
 		}
 		return response, true, true, errors.Join(&OperationError{
