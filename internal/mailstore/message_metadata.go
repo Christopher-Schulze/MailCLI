@@ -10,10 +10,11 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	messageMail "github.com/emersion/go-message/mail"
-	"golang.org/x/sync/errgroup"
 	"mailcli/internal/mail"
 	"mailcli/internal/transport"
+
+	messageMail "github.com/emersion/go-message/mail"
+	"golang.org/x/sync/errgroup"
 )
 
 // enrichmentConcurrency bounds the per-row local reads and IMAP identity
@@ -369,11 +370,6 @@ func excerptNeedsRemote(localErr error, localPartial bool) bool {
 		return safeTargetedFallback(localErr)
 	}
 	return localPartial
-}
-
-func (s *Store) readExcerptSource(ctx context.Context, ref string) (data []byte, complete bool, localPartial bool, resultErr error) {
-	data, complete, localPartial, _, resultErr = s.readExcerptSourceUnless(ctx, ref, nil)
-	return data, complete, localPartial, resultErr
 }
 
 // readExcerptSourceUnless opens the local source and reads at most the excerpt

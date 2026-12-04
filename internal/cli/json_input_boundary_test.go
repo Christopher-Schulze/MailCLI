@@ -86,7 +86,7 @@ func TestDraftJSONRejectsAmbiguityBeforeAnyMutation(t *testing.T) {
 			t.Run(command+"/"+test.name, func(t *testing.T) {
 				root := t.TempDir()
 				gateway := &jsonInputGateway{}
-				service := mail.NewServiceWithDraftRoot(gateway, root)
+				service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
 				draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 					To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Original body",
 				}})
@@ -158,7 +158,7 @@ func TestBatchJSONRejectsAmbiguityBeforeDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			gateway := &jsonInputGateway{}
-			assertJSONInputRejected(t, mail.NewServiceWithDraftRoot(gateway, t.TempDir()),
+			assertJSONInputRejected(t, mail.NewServiceWithTransport(gateway, t.TempDir(), mail.SendTransport{}),
 				[]string{"batch", "--input", path, "--json"}, test.location)
 			if gateway.calls.Load() != 0 {
 				t.Errorf("batch dispatched %d calls for invalid input", gateway.calls.Load())
@@ -182,7 +182,7 @@ func jsonInputSourceRef(t *testing.T) string {
 func TestDraftJSONValidInputKeepsWorkflowMeaning(t *testing.T) {
 	for _, command := range []string{"create", "update", "reply", "forward"} {
 		t.Run(command, func(t *testing.T) {
-			service := mail.NewServiceWithDraftRoot(&jsonInputGateway{}, t.TempDir())
+			service := mail.NewServiceWithTransport(&jsonInputGateway{}, t.TempDir(), mail.SendTransport{})
 			draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 				To: []mail.Recipient{{Address: "before@example.com"}}, Body: "Before",
 			}})
@@ -231,7 +231,7 @@ func TestDraftJSONEditorRejectsAmbiguityWithoutChangingStorage(t *testing.T) {
 		`{"to":[{"name":"first","name":"second","address":"recipient@example.com"}],"body":"PRIVATE_FIRST"}`,
 	} {
 		root := t.TempDir()
-		service := mail.NewServiceWithDraftRoot(nil, root)
+		service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 		draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 			To: []mail.Recipient{{Address: "original@example.com"}}, Body: "Original body",
 		}})
@@ -279,7 +279,7 @@ func TestJSONInputRejectsOversizeAndOverflowBeforeDispatch(t *testing.T) {
 		t.Run(test.name+"/"+test.location, func(t *testing.T) {
 			root := t.TempDir()
 			gateway := &jsonInputGateway{}
-			service := mail.NewServiceWithDraftRoot(gateway, root)
+			service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
 			path := filepath.Join(t.TempDir(), "input.json")
 			if err := os.WriteFile(path, []byte(test.payload), 0o600); err != nil {
 				t.Fatal(err)
@@ -323,7 +323,7 @@ func TestJSONInputStdinUsesTheSameStrictBoundary(t *testing.T) {
 			})
 			root := t.TempDir()
 			gateway := &jsonInputGateway{}
-			assertJSONInputRejected(t, mail.NewServiceWithDraftRoot(gateway, root), test.args, "$")
+			assertJSONInputRejected(t, mail.NewServiceWithTransport(gateway, root, mail.SendTransport{}), test.args, "$")
 			if len(jsonInputDirectoryState(t, root)) != 0 || gateway.calls.Load() != 0 {
 				t.Fatal("ambiguous stdin reached storage or dispatch")
 			}

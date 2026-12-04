@@ -251,11 +251,6 @@ func runeByteRangeFast(value string, startRune int, endRune int) (int, int) {
 	return startByte, index
 }
 
-func buildSearchText(item messageRecord, document mimeDocument) string {
-	text, _ := buildSearchTextWithBody(item, document)
-	return text
-}
-
 func buildSearchTextWithBody(item messageRecord, document mimeDocument) (text string, bodyStart int) {
 	var builder collapsedSearchTextBuilder
 	builder.Grow(searchTextCapacity(item, document))
@@ -281,12 +276,6 @@ func buildSearchTextWithBody(item messageRecord, document mimeDocument) (text st
 	bodyStart = len(builder.String())
 	builder.Add(document.Content)
 	return builder.String(), bodyStart
-}
-
-// buildLoweredSearchText builds the folded form from the exact original
-// representation used for snippets, including attachment-name ordering.
-func buildLoweredSearchText(item messageRecord, document mimeDocument) string {
-	return buildSearchTextRepresentations(item, document).folded
 }
 
 func searchTextCapacity(item messageRecord, document mimeDocument) int {
@@ -347,12 +336,6 @@ func (b *collapsedSearchTextBuilder) add(value string) {
 		}
 		b.output.WriteRune(r)
 	}
-}
-
-// AddLowered adds value with the shared Unicode search policy and collapsed
-// whitespace.
-func (b *collapsedSearchTextBuilder) AddLowered(value string) {
-	b.add(foldSearchText(value))
 }
 
 func (b *collapsedSearchTextBuilder) String() string {

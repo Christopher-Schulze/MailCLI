@@ -33,7 +33,7 @@ func TestDraftPruneJSONIncludesDirectoryStability(t *testing.T) {
 	for _, change := range []bool{false, true} {
 		t.Run(fmt.Sprint(change), func(t *testing.T) {
 			root := t.TempDir()
-			service := mail.NewServiceWithDraftRoot(nil, root)
+			service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 			request := mail.PruneDraftsRequest{OlderThan: 24 * time.Hour}
 			before, err := service.PruneDraftsContext(context.Background(), request)
 			if err != nil || before.Revision == "" || before.Stable == nil || !*before.Stable {
@@ -108,7 +108,7 @@ func TestDraftPruneOrphanOutputMatchesEffects(t *testing.T) {
 						args = append(args, "--json")
 					}
 					var stdout, stderr bytes.Buffer
-					code := Run(context.Background(), mail.NewServiceWithDraftRoot(nil, root), args, &stdout, &stderr)
+					code := Run(context.Background(), mail.NewServiceWithTransport(nil, root, mail.SendTransport{}), args, &stdout, &stderr)
 					wantCode := 0
 					if confirm && unsafe {
 						wantCode = 1
@@ -207,7 +207,7 @@ func TestDraftPruneTemporaryOutputMatchesEligibility(t *testing.T) {
 		for _, live := range []bool{false, true} {
 			t.Run(fmt.Sprintf("json_%t/live_%t", jsonOutput, live), func(t *testing.T) {
 				root := t.TempDir()
-				service := mail.NewServiceWithDraftRoot(nil, root)
+				service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 				ref := "draft_123456789012345678901234"
 				if live {
 					draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "ada@example.com"}}, Body: "retained body"}})

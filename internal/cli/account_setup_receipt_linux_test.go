@@ -45,13 +45,14 @@ func newLinuxSetupReceiptFixture(t *testing.T) linuxSetupReceiptFixture {
 		t.Fatal(err)
 	}
 	accountID, oldID, newID := linuxSetupReceiptUUID(t), linuxSetupReceiptUUID(t), linuxSetupReceiptUUID(t)
-	base, err := accounts.NewStore(paths).Upsert(ctx, accounts.Account{
+	base, err := accounts.NewStore(paths).UpsertWithRetirement(ctx, accounts.Account{
 		ID: accountID, Enabled: true, DisplayName: "Receipt fixture", PrimarySender: "fixture@example.org",
 		SenderAliases: []string{"fixture@example.org"}, CredentialBackend: accounts.CredentialVault,
 		Vault: &accounts.VaultSettings{Mode: accounts.VaultService, Recipient: public},
 		IMAP: &accounts.Endpoint{Host: "imap.example.org", Port: 993, TLSMode: accounts.TLSImplicit,
 			Username: "reader", AuthMethod: accounts.AuthPassword, CredentialID: oldID},
-	}, 0)
+	}, 0, nil)
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +160,7 @@ func TestLinuxSetupReceiptRecoversSlotsOfAKilledSetup(t *testing.T) {
 	t.Run("profile published before the kill", func(t *testing.T) {
 		fixture := newLinuxSetupReceiptFixture(t)
 		fixture.crash(t)
-		if _, err := accounts.NewStore(fixture.paths).Upsert(ctx, fixture.planned, fixture.base.Revision); err != nil {
+		if _, err := accounts.NewStore(fixture.paths).UpsertWithRetirement(ctx, fixture.planned, fixture.base.Revision, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := recoverLinuxSetupReceipts(ctx, fixture.paths, fixture.planned, fixture.vault, false); err != nil {

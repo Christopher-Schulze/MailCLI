@@ -39,7 +39,7 @@ func TestInvocationInputCancellationBeforeDispatch(t *testing.T) {
 			})
 			root := t.TempDir()
 			gateway := &jsonInputGateway{}
-			service := mail.NewServiceWithDraftRoot(gateway, root)
+			service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
 			args := []string{"drafts", "create", "--input", "-", "--json"}
 			payload := `{"to":[{"address":"recipient@example.com"}],"body":"Body"}`
 			switch mode {

@@ -131,7 +131,7 @@ func goldenMessagePage(t *testing.T, result envelope) mail.MessagePage {
 }
 
 func TestGoldenReadWorkflowsUseRealStoreAndBoundedContinuation(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(goldenWorkflowStore(t), t.TempDir())
+	service := mail.NewServiceWithTransport(goldenWorkflowStore(t), t.TempDir(), mail.SendTransport{})
 	listed, listBytes := invokeGoldenWorkflow(t, service, 0, "messages", "list")
 	page := goldenMessagePage(t, listed)
 	if len(page.Messages) != 6 {

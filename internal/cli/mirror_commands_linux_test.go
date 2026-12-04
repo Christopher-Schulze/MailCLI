@@ -388,7 +388,7 @@ func testLinuxMirrorDeferredDoesNotStarveSmaller(t *testing.T, fixture *linuxMir
 		t.Fatal(err)
 	}
 	profile.MailboxPolicy.MaximumStoredBytes = retained + uint64(len(small.source))
-	profile, err = accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision)
+	profile, err = accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, profile.Revision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func testLinuxMirrorDeferredDoesNotStarveSmaller(t *testing.T, fixture *linuxMir
 	before = fixture.rawReadCount()
 	largeReserve := uint64(1 << 50)
 	profile.MailboxPolicy.FreeSpaceReserveBytes = &largeReserve
-	profile, err = accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision)
+	profile, err = accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, profile.Revision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,7 @@ func testLinuxMirrorDeferredDoesNotStarveSmaller(t *testing.T, fixture *linuxMir
 		t.Fatalf("disk reserve did not defer both fixture memberships: %+v", report)
 	}
 	profile.MailboxPolicy.FreeSpaceReserveBytes = nil
-	if _, err := accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision); err != nil {
+	if _, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, profile.Revision, nil); err != nil {
 		t.Fatal(err)
 	}
 	if report := fixtureMailboxReport(t, invoke(0, "sync"), "INBOX"); report.Gap != "account_source_budget" || report.RawDeferred != 1 || fixture.rawReadCount() != before+1 {
@@ -606,7 +606,7 @@ func testLinuxMirrorSourceLimitsAndHealth(t *testing.T, fixture *linuxMirrorFixt
 	setPolicy := func(bytes uint64, reserve *uint64) {
 		t.Helper()
 		profile.MailboxPolicy.MaximumStoredBytes, profile.MailboxPolicy.FreeSpaceReserveBytes = bytes, reserve
-		saved, err := accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision)
+		saved, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, profile.Revision, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

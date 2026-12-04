@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"mailcli/internal/mail"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestDraftEditorUsesInjectedWriters(t *testing.T) {
@@ -149,7 +150,7 @@ func TestDraftEditorTerminalHelperProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(root, "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(root, "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "original"}})
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +222,7 @@ func TestDraftEditorTerminalHelperProcess(t *testing.T) {
 func TestDraftEditorRetainsInvalidCandidate(t *testing.T) {
 	for _, contents := range []string{`{"body":"edited","Body":"duplicate"}`, `{"body":"edited","to":[]}`} {
 		t.Run(contents, func(t *testing.T) {
-			service := mail.NewServiceWithDraftRoot(nil, t.TempDir())
+			service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
 			draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "original"}})
 			if err != nil {
 				t.Fatal(err)

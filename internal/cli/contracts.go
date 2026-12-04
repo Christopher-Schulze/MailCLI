@@ -98,14 +98,6 @@ func commandNeedsMainThreadFor(contract commandContract) bool {
 	return runtime.GOOS != "linux" && contract.requiresMainThread
 }
 
-func commandCapabilityFor(contract commandContract) (commandCapability, error) {
-	schema, err := checkedSchemaForCommand(contract.ID)
-	if err != nil {
-		return commandCapability{}, err
-	}
-	return nativePlatformContract().commandCapabilityFor(contract, schema), nil
-}
-
 func (platform platformContract) commandCapabilityFor(contract commandContract, schema json.RawMessage) commandCapability {
 	audience := contract.audience
 	if audience == "" {
@@ -898,10 +890,6 @@ func commandContractForFamily(family, subcommand string) *commandContract {
 func commandFamilyShowsHelpWhenEmpty(family string) bool {
 	contract := commandFamilyContract(family)
 	return contract != nil && contract.emptyFamilyHelp
-}
-
-func commandRootContracts() []commandContract {
-	return nativePlatformContract().commandRootContracts()
 }
 
 func (platform platformContract) commandRootContracts() []commandContract {

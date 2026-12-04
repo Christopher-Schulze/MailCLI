@@ -49,7 +49,7 @@ func TestDecodeDraftInputStrictTable(t *testing.T) {
 }
 
 func TestDraftCreateAcceptsTerminalNativeInput(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	code := runDraftCreateContext(context.Background(), service, []string{
@@ -85,7 +85,7 @@ func TestDraftInputRejectsMixedJSONAndNativeFlags(t *testing.T) {
 }
 
 func TestDraftEditValidatesThenAtomicallyUpdates(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "ada@example.com"}}, Subject: "Before", Body: "Body",
 	}})
@@ -127,7 +127,7 @@ func TestDraftEditorHelperProcess(t *testing.T) {
 }
 
 func TestDraftHandoffUsesValidatedVisibleComposeRequest(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	attachmentPath := filepath.Join(t.TempDir(), "report.pdf")
 	attachmentBytes := []byte("approved handoff bytes")
 	if err := os.WriteFile(attachmentPath, attachmentBytes, 0o600); err != nil {
@@ -177,7 +177,7 @@ func TestDraftHandoffUsesValidatedVisibleComposeRequest(t *testing.T) {
 }
 
 func TestDraftHandoffUnknownOutcomeRetainsSnapshotUntilReconciliation(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	attachmentPath := filepath.Join(t.TempDir(), "report.pdf")
 	if err := os.WriteFile(attachmentPath, []byte("unknown outcome bytes"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -240,7 +240,7 @@ func TestDraftHandoffUnknownOutcomeRetainsSnapshotUntilReconciliation(t *testing
 }
 
 func TestDraftHandoffPreDispatchFailureCleansAttempt(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "ada@example.com"}}, Subject: "Failure", Body: "Body",
 	}})
@@ -272,7 +272,7 @@ func TestDraftHandoffPreDispatchFailureCleansAttempt(t *testing.T) {
 }
 
 func TestDraftHandoffCancellationBeforeDispatchReportsCanceledState(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "ada@example.com"}}, Subject: "Canceled", Body: "Body",
 	}})
@@ -298,7 +298,7 @@ func TestDraftHandoffCancellationBeforeDispatchReportsCanceledState(t *testing.T
 }
 
 func TestDraftHandoffDispatchMarkerCancellationReportsCanceledState(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "ada@example.com"}}, Subject: "Canceled marker", Body: "Body",
 	}})
@@ -338,9 +338,9 @@ func TestDraftReconcileTimeoutCoversTransferBudget(t *testing.T) {
 }
 
 func TestRemovedDraftSaveDoesNotStartNativePostflight(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(
-		postflightSaveGateway{}, filepath.Join(t.TempDir(), "drafts"),
-	)
+	service := mail.NewServiceWithTransport(
+		postflightSaveGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
+
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "mail@example.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Saved", Body: "Body",
@@ -383,7 +383,7 @@ func (adoptFailGateway) OpenDraft(context.Context, string) (mail.Message, error)
 
 func TestDraftsAdoptCopiesStoreDraft(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
-	service := mail.NewServiceWithDraftRoot(adoptableGateway{}, root)
+	service := mail.NewServiceWithTransport(adoptableGateway{}, root, mail.SendTransport{})
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	code := runDrafts(context.Background(), service, []string{
@@ -412,7 +412,7 @@ func TestDraftsAdoptCopiesStoreDraft(t *testing.T) {
 }
 
 func TestDraftsAdoptMissingStoreDraftFails(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(adoptFailGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(adoptFailGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	code := runDrafts(context.Background(), service, []string{
@@ -624,7 +624,7 @@ func TestDerivedDraftReplyIdentityAndNoDraftOnRecipientLoss(t *testing.T) {
 			if test.unavailable {
 				gateway.accountErr = errors.New("catalog unavailable")
 			}
-			service := mail.NewServiceWithDraftRoot(gateway, root)
+			service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"--ref", jsonInputSourceRef(t), "--body", "Reply", "--json"}, test.args...)
 			code := runMessageReply(context.Background(), service, args, &stdout, &stderr)
@@ -676,7 +676,7 @@ func TestReplyAmbiguousSenderEmptyVariantsBlockersAndUpdate(t *testing.T) {
 			source: mail.ThreadSource{Subject: "Update", From: "sender@example.com", MessageID: "<source@example.com>",
 				To: []mail.Recipient{{Address: "me@example.com"}}, CC: []mail.Recipient{{Address: "alias@example.com"}, {Address: "external@example.com"}}},
 		}
-		return mail.NewServiceWithDraftRoot(gateway, t.TempDir()), gateway
+		return mail.NewServiceWithTransport(gateway, t.TempDir(), mail.SendTransport{}), gateway
 	}
 
 	// With two matching own identities the sender stays open in every input

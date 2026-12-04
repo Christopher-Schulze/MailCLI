@@ -178,11 +178,11 @@ func TestCompactSearchCursorPreservesFlagsAndReducesSize(t *testing.T) {
 
 func TestDecodeSearchCursorRejectsUnknownFlagsAndTrailingBytes(t *testing.T) {
 	t.Parallel()
-	payload, err := mailref.EncodeCompactPayload(mailref.CompactPayload{
+	payload, err := frameCompactPayload(mailref.CompactPayload{
 		Fingerprint: "fp", StoreUUID: "store", IndexRevision: "revision", ReceivedAt: 1, Flags: 4, RowID: 1,
 	}, searchCursorVersion)
 	if err != nil {
-		t.Fatalf("EncodeCompactPayload() error = %v", err)
+		t.Fatalf("frameCompactPayload() error = %v", err)
 	}
 	token, err := mailref.EncodeToken("scur_", payload)
 	if err != nil {
@@ -191,11 +191,11 @@ func TestDecodeSearchCursorRejectsUnknownFlagsAndTrailingBytes(t *testing.T) {
 	if _, err := DecodeSearchCursor(token, "fp"); err == nil {
 		t.Fatal("DecodeSearchCursor(unknown flags) error = nil")
 	}
-	payload, err = mailref.EncodeCompactPayload(mailref.CompactPayload{
+	payload, err = frameCompactPayload(mailref.CompactPayload{
 		Fingerprint: "fp", StoreUUID: "store", IndexRevision: "revision", ReceivedAt: 1, RowID: 1,
 	}, searchCursorVersion)
 	if err != nil {
-		t.Fatalf("EncodeCompactPayload() error = %v", err)
+		t.Fatalf("frameCompactPayload() error = %v", err)
 	}
 	token, err = mailref.EncodeToken("scur_", append(payload, 0))
 	if err != nil {
@@ -442,4 +442,14 @@ func TestSearchCursorBindsResolvedDateOnlyBounds(t *testing.T) {
 			t.Fatalf("legacy cursor for %+v: error = %v, want valid %t", test.query, err, test.valid)
 		}
 	}
+}
+
+// frameCompactPayload builds the compact wire frame (marker 0xd7, version,
+// JSON) without validation, so tests can craft payloads production rejects.
+func frameCompactPayload(value mailref.CompactPayload, version byte) ([]byte, error) {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte{0xd7, version}, payload...), nil
 }

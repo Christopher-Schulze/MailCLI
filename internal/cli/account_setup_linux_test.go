@@ -479,12 +479,13 @@ func TestLinuxAccountVaultWrongPassphraseStopsBeforeCredentialInput(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+	profile, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), accounts.Account{
 		ID: "11111111-1111-4111-8111-111111111111", Enabled: true, DisplayName: "Interactive vault",
 		PrimarySender: "owner@example.org", SenderAliases: []string{"owner@example.org"}, CredentialBackend: accounts.CredentialVault,
 		SMTP: &accounts.Endpoint{Host: "127.0.0.1", Port: 1, Username: "sender", TLSMode: accounts.TLSImplicit,
 			AuthMethod: accounts.AuthPassword, CredentialID: "original-smtp"},
-	}, 0)
+	}, 0, nil)
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,12 +583,13 @@ func TestLinuxAccountMigratesAndRewrapsInteractiveVault(t *testing.T) {
 		t.Fatal(err)
 	}
 	profiles := accounts.NewStore(paths)
-	profile, err := profiles.Upsert(t.Context(), accounts.Account{
+	profile, err := profiles.UpsertWithRetirement(t.Context(), accounts.Account{
 		ID: "11111111-1111-4111-8111-111111111111", Enabled: true, DisplayName: "Legacy vault",
 		PrimarySender: "owner@example.org", SenderAliases: []string{"owner@example.org"}, CredentialBackend: accounts.CredentialVault,
 		IMAP: &accounts.Endpoint{Host: "127.0.0.1", Port: 1, Username: "reader", TLSMode: accounts.TLSImplicit,
 			AuthMethod: accounts.AuthPassword, CredentialID: "legacy-imap"},
-	}, 0)
+	}, 0, nil)
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +628,7 @@ func TestLinuxAccountMigratesAndRewrapsInteractiveVault(t *testing.T) {
 				beforeCommit = func() {
 					edited := profile
 					edited.DisplayName = "Concurrent local edit"
-					if _, err := profiles.Upsert(t.Context(), edited, profile.Revision); err != nil {
+					if _, err := profiles.UpsertWithRetirement(t.Context(), edited, profile.Revision, nil); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -765,12 +767,13 @@ func linuxSetupOAuthVault(t *testing.T, root string, smtpPort int, shared, legac
 	if !legacy {
 		readiness.IMAP.ObservedAt, readiness.SMTP.ObservedAt = observed.Add(-time.Hour), observed
 	}
-	profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+	profile, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), accounts.Account{
 		ID: id, Enabled: true, DisplayName: "Local OAuth fixture", PrimarySender: "owner@example.org", SenderAliases: []string{"owner@example.org"},
 		CredentialBackend: accounts.CredentialVault, Vault: &accounts.VaultSettings{Mode: accounts.VaultService, Recipient: public}, Readiness: readiness,
 		IMAP: &accounts.Endpoint{Host: "127.0.0.1", Port: 1, Username: "reader", TLSMode: accounts.TLSImplicit, AuthMethod: accounts.AuthOAuth, CredentialID: "original-imap"},
 		SMTP: &accounts.Endpoint{Host: "127.0.0.1", Port: smtpPort, Username: "sender", TLSMode: accounts.TLSImplicit, AuthMethod: accounts.AuthOAuth, CredentialID: smtpSlot},
-	}, 0)
+	}, 0, nil)
+
 	if err != nil {
 		t.Fatal(err)
 	}

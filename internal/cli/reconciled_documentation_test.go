@@ -51,7 +51,7 @@ func TestProjectedPagesExposeOnlyAvailableContinuation(t *testing.T) {
 }
 
 func TestStateOnlyDraftRecoveryUsesDocumentedMetadataView(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	var stdout, stderr bytes.Buffer
 	if code := Run(context.Background(), service, []string{
 		"drafts", "create", "--to", "recipient@example.com", "--body", "retained review body", "--json",

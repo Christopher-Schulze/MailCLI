@@ -64,19 +64,19 @@ func (osStore) add(account, password string) error {
 	if err != nil {
 		return err
 	}
-	defer C.CFRelease(C.CFTypeRef(serviceCF))
+	defer releaseCFString(serviceCF)
 
 	accountCF, err := cfString(account)
 	if err != nil {
 		return err
 	}
-	defer C.CFRelease(C.CFTypeRef(accountCF))
+	defer releaseCFString(accountCF)
 
 	passwordData, err := cfData(password)
 	if err != nil {
 		return err
 	}
-	defer C.CFRelease(C.CFTypeRef(passwordData))
+	defer releaseCFData(passwordData)
 
 	query := C.CFDictionaryCreateMutable(C.kCFAllocatorDefault, 0, &C.kCFTypeDictionaryKeyCallBacks, &C.kCFTypeDictionaryValueCallBacks)
 	if query == 0 {
@@ -101,19 +101,19 @@ func (osStore) update(account, password string) error {
 	if err != nil {
 		return err
 	}
-	defer C.CFRelease(C.CFTypeRef(serviceCF))
+	defer releaseCFString(serviceCF)
 
 	accountCF, err := cfString(account)
 	if err != nil {
 		return err
 	}
-	defer C.CFRelease(C.CFTypeRef(accountCF))
+	defer releaseCFString(accountCF)
 
 	passwordData, err := cfData(password)
 	if err != nil {
 		return err
 	}
-	defer C.CFRelease(C.CFTypeRef(passwordData))
+	defer releaseCFData(passwordData)
 
 	query := C.CFDictionaryCreateMutable(C.kCFAllocatorDefault, 0, &C.kCFTypeDictionaryKeyCallBacks, &C.kCFTypeDictionaryValueCallBacks)
 	if query == 0 {
@@ -145,13 +145,13 @@ func (osStore) find(account string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer C.CFRelease(C.CFTypeRef(serviceCF))
+	defer releaseCFString(serviceCF)
 
 	accountCF, err := cfString(account)
 	if err != nil {
 		return "", err
 	}
-	defer C.CFRelease(C.CFTypeRef(accountCF))
+	defer releaseCFString(accountCF)
 
 	query := C.CFDictionaryCreateMutable(C.kCFAllocatorDefault, 0, &C.kCFTypeDictionaryKeyCallBacks, &C.kCFTypeDictionaryValueCallBacks)
 	if query == 0 {
@@ -196,13 +196,13 @@ func (osStore) remove(account string) error {
 	if err != nil {
 		return err
 	}
-	defer C.CFRelease(C.CFTypeRef(serviceCF))
+	defer releaseCFString(serviceCF)
 
 	accountCF, err := cfString(account)
 	if err != nil {
 		return err
 	}
-	defer C.CFRelease(C.CFTypeRef(accountCF))
+	defer releaseCFString(accountCF)
 
 	query := C.CFDictionaryCreateMutable(C.kCFAllocatorDefault, 0, &C.kCFTypeDictionaryKeyCallBacks, &C.kCFTypeDictionaryValueCallBacks)
 	if query == 0 {

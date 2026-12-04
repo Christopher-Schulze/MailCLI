@@ -30,13 +30,14 @@ func TestLinuxRemoveRejectsAnUnlockDescriptorForANonServiceVaultBeforeDisabling(
 			root := t.TempDir()
 			paths := statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli"),
 				State: filepath.Join(root, "state", "mailcli")}
-			profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+			profile, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), accounts.Account{
 				ID: "22222222-2222-4222-8222-222222222222", Enabled: true, DisplayName: "Descriptor fixture",
 				PrimarySender: "owner@example.org", SenderAliases: []string{"owner@example.org"},
 				CredentialBackend: test.store, Vault: test.vault,
 				SMTP: &accounts.Endpoint{Host: "127.0.0.1", Port: 1, Username: "sender", TLSMode: accounts.TLSImplicit,
 					AuthMethod: accounts.AuthPassword, CredentialID: "fixture-smtp"},
-			}, 0)
+			}, 0, nil)
+
 			if err != nil {
 				t.Fatal(err)
 			}

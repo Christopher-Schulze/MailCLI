@@ -58,7 +58,7 @@ func TestDerivedReplyPreservesFallbackAncestry(t *testing.T) {
 			if err != nil || chain != test.chain {
 				t.Fatalf("derived chain=%q error=%v; want %q", chain, err, test.chain)
 			}
-			service := mail.NewServiceWithDraftRoot(client, filepath.Join(t.TempDir(), "drafts"))
+			service := mail.NewServiceWithTransport(client, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 			draft, err := service.CreateDraft(mail.CreateDraftRequest{
 				Kind: mail.DraftKindReply, SourceRef: ref, Input: input,
 				SourceMessageID: parent, SourceReferences: chain,
@@ -66,7 +66,7 @@ func TestDerivedReplyPreservesFallbackAncestry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			payload, err := mail.BuildMessage(draft, "<reply@example.com>")
+			payload, err := composeTestMessage(draft, "<reply@example.com>")
 			if err != nil {
 				t.Fatal(err)
 			}

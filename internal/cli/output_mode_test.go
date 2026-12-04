@@ -38,7 +38,7 @@ func TestMissingFlagValueWritesNothing(t *testing.T) {
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			root := t.TempDir()
-			code, response := runSelectedOutputMode(t, mail.NewServiceWithDraftRoot(nil, root), args)
+			code, response := runSelectedOutputMode(t, mail.NewServiceWithTransport(nil, root, mail.SendTransport{}), args)
 			if code != 2 || response.OK || response.Error == nil || response.Error.Code != "invalid_argument" {
 				t.Fatalf("code=%d response=%+v", code, response)
 			}
@@ -51,7 +51,7 @@ func TestMissingFlagValueWritesNothing(t *testing.T) {
 
 func TestMissingFlagValueKeepsExistingDraft(t *testing.T) {
 	root := t.TempDir()
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	code, _ := runSelectedOutputMode(t, service, []string{"drafts", "create", "--to", "recipient@example.com", "--body", "Before"})
 	draft := onlyPersistedOutputDraft(t, service, root)
 	before, err := os.ReadFile(filepath.Join(root, draft.Ref+".json"))
@@ -70,7 +70,7 @@ func TestMissingFlagValueKeepsExistingDraft(t *testing.T) {
 func TestExplicitFlagValueMayLookLikeOutputFlag(t *testing.T) {
 	for _, value := range [][]string{{"--body", "--json"}, {"--body=--json"}} {
 		root := t.TempDir()
-		service := mail.NewServiceWithDraftRoot(nil, root)
+		service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 		args := append([]string{"drafts", "create", "--to", "recipient@example.com"}, value...)
 		code, response := runSelectedOutputMode(t, service, args)
 		if code != 0 || !response.OK {

@@ -11,10 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
 	"mailcli/internal/transport"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type Client struct {
@@ -368,10 +369,6 @@ func (c *Client) readMessage(ctx context.Context, ref string, openDraft bool) (m
 		return mail.Message{}, localErr
 	}
 	return mail.Message{}, c.readUnavailableError()
-}
-
-func messageFromRawFallback(ctx context.Context, base mail.Message, summary mail.MessageSummary, raw string) (mail.Message, error) {
-	return messageFromRawReader(ctx, base, summary, strings.NewReader(raw))
 }
 
 func messageFromRawReader(ctx context.Context, base mail.Message, summary mail.MessageSummary, raw io.ReadSeeker) (mail.Message, error) {

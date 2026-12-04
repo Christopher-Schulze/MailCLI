@@ -3,6 +3,8 @@ package mailstore
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	stdmail "net/mail"
 	"path/filepath"
 	"reflect"
@@ -32,7 +34,7 @@ func TestQuotedMailboxHeaderRecipientsRemainUsableForReplies(t *testing.T) {
 			if err != nil || len(input.To) != 1 || len(input.CC) != 1 || input.CC[0].Address != "copy@example.com" {
 				t.Fatalf("reply derivation: %+v, %v", input, err)
 			}
-			payload, err := mail.BuildMessage(mail.Draft{From: "sender@icloud.com", To: input.To, CC: input.CC, Body: input.Body}, "<reply@example.com>")
+			payload, err := composeTestMessage(mail.Draft{From: "sender@icloud.com", To: input.To, CC: input.CC, Body: input.Body}, "<reply@example.com>")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +130,7 @@ func TestReplySourcePreservesMalformedRecipientEvidence(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					service := mail.NewServiceWithDraftRoot(client, t.TempDir())
+					service := mail.NewServiceWithTransport(client, t.TempDir(), mail.SendTransport{})
 					draft, err := service.CreateDraft(mail.CreateDraftRequest{Kind: mail.DraftKindReply, SourceRef: ref, ReplyAll: test.all, Input: input, SourceMessageID: id, SourceReferences: refs})
 					if err != nil || len(draft.To) != 1 || draft.To[0].Address != "alice@example.com" || len(draft.CC) != len(input.CC) || len(input.CC) > 0 && !reflect.DeepEqual(draft.CC, input.CC) {
 						t.Fatalf("supported reply = %+v, error = %v", draft, err)
@@ -137,4 +139,20 @@ func TestReplySourcePreservesMalformedRecipientEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// composeTestMessage renders a draft through the production spool composer
+// and returns the complete RFC 5322 bytes.
+func composeTestMessage(draft mail.Draft, messageID string) (payload []byte, resultErr error) {
+	message, err := mail.ComposeMessageSpoolContext(context.Background(), draft, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, message.Remove()) }()
+	reader, err := message.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, reader.Close()) }()
+	return io.ReadAll(reader)
 }

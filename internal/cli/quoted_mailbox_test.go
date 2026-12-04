@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	stdmail "net/mail"
 	"path/filepath"
 	"reflect"
@@ -45,7 +47,7 @@ func TestQuotedMailboxNativeAndJSONDraftInputs(t *testing.T) {
 				if err != nil || stored.Revision != draft.Revision || !reflect.DeepEqual(stored.To, source.To) {
 					t.Fatalf("stored input = %+v, %v", stored, err)
 				}
-				message, err := mail.BuildMessage(stored, "<flags@example.com>")
+				message, err := composeTestMessage(stored, "<flags@example.com>")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -112,4 +114,20 @@ func TestQuotedMailboxSetupUsesStableCredentialIdentity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// composeTestMessage renders a draft through the production spool composer
+// and returns the complete RFC 5322 bytes.
+func composeTestMessage(draft mail.Draft, messageID string) (payload []byte, resultErr error) {
+	message, err := mail.ComposeMessageSpoolContext(context.Background(), draft, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, message.Remove()) }()
+	reader, err := message.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, reader.Close()) }()
+	return io.ReadAll(reader)
 }

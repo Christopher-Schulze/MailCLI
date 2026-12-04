@@ -230,10 +230,6 @@ func DecodeListCursor(value string) (ListCursor, error) {
 	return *cursor, nil
 }
 
-func encodeToken(prefix string, payload []byte) string {
-	return prefix + base64.RawURLEncoding.EncodeToString(payload)
-}
-
 func decodeAccountPayload(payload []byte) (*Account, int, error) {
 	if isBinaryPayload(payload) {
 		account, err := decodeBinaryAccount(payload)
@@ -353,37 +349,6 @@ type CompactSearchCursor struct {
 	Inclusive      bool
 }
 
-// EncodeSearchCursorPayload encodes a versioned search cursor payload.
-func EncodeSearchCursorPayload(cursor CompactSearchCursor, version byte) ([]byte, error) {
-	var flags uint8
-	if cursor.ReceivedAtNull {
-		flags |= 1
-	}
-	if cursor.Inclusive {
-		flags |= 2
-	}
-	return encodeCompactJSON(version, compactPayload{
-		Fingerprint: cursor.Fingerprint, StoreUUID: cursor.StoreUUID, IndexRevision: cursor.IndexRevision,
-		ReceivedAt: cursor.ReceivedAt, Flags: flags, RowID: cursor.RowID,
-	})
-}
-
-// DecodeSearchCursorPayload decodes a versioned search cursor payload.
-func DecodeSearchCursorPayload(payload []byte, version byte) (CompactSearchCursor, error) {
-	compact, err := DecodeCompactPayload(payload, version)
-	if err != nil {
-		return CompactSearchCursor{}, err
-	}
-	if compact.Flags > 3 {
-		return CompactSearchCursor{}, fmt.Errorf("unknown search cursor flags 0x%x", compact.Flags)
-	}
-	return CompactSearchCursor{
-		Fingerprint: compact.Fingerprint, StoreUUID: compact.StoreUUID, IndexRevision: compact.IndexRevision,
-		ReceivedAt: compact.ReceivedAt, ReceivedAtNull: compact.Flags&1 != 0,
-		RowID: compact.RowID, Inclusive: compact.Flags&2 != 0,
-	}, nil
-}
-
 // CompactStoreListCursor carries the fields needed to continue a store list.
 type CompactStoreListCursor struct {
 	StoreUUID        string
@@ -391,33 +356,6 @@ type CompactStoreListCursor struct {
 	DateReceived     int64
 	DateReceivedNull bool
 	RowID            int64
-}
-
-// EncodeStoreListCursorPayload encodes a versioned store-list cursor payload.
-func EncodeStoreListCursorPayload(cursor CompactStoreListCursor, version byte) ([]byte, error) {
-	var flags uint8
-	if cursor.DateReceivedNull {
-		flags = 1
-	}
-	return encodeCompactJSON(version, compactPayload{
-		StoreUUID: cursor.StoreUUID, MailboxRef: cursor.MailboxRef,
-		DateReceived: cursor.DateReceived, Flags: flags, RowID: cursor.RowID,
-	})
-}
-
-// DecodeStoreListCursorPayload decodes a versioned store-list cursor payload.
-func DecodeStoreListCursorPayload(payload []byte, version byte) (CompactStoreListCursor, error) {
-	compact, err := DecodeCompactPayload(payload, version)
-	if err != nil {
-		return CompactStoreListCursor{}, err
-	}
-	if compact.Flags > 1 {
-		return CompactStoreListCursor{}, fmt.Errorf("unknown list cursor flags 0x%x", compact.Flags)
-	}
-	return CompactStoreListCursor{
-		StoreUUID: compact.StoreUUID, MailboxRef: compact.MailboxRef, DateReceived: compact.DateReceived,
-		DateReceivedNull: compact.Flags != 0, RowID: compact.RowID,
-	}, nil
 }
 
 func isCompactPayload(payload []byte) bool {
@@ -464,27 +402,6 @@ type compactPayload struct {
 
 // CompactPayload is the bounded compact wire shape shared by cursor callers.
 type CompactPayload = compactPayload
-
-func encodeCompactJSON(version byte, value compactPayload) ([]byte, error) {
-	if err := validateCompactPayload(&value); err != nil {
-		return nil, err
-	}
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	if len(payload) > MaxCompactPayloadBytes-2 {
-		return nil, fmt.Errorf("compact payload exceeds %d bytes", MaxCompactPayloadBytes)
-	}
-	framed := make([]byte, 2, len(payload)+2)
-	framed[0], framed[1] = compactPayloadMarker, version
-	return append(framed, payload...), nil
-}
-
-// EncodeCompactPayload frames a compact payload for a caller-owned token.
-func EncodeCompactPayload(value CompactPayload, version byte) ([]byte, error) {
-	return encodeCompactJSON(version, value)
-}
 
 // DecodeCompactPayload validates and decodes a compact payload.
 func DecodeCompactPayload(payload []byte, version byte) (*CompactPayload, error) {

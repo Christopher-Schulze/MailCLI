@@ -483,11 +483,6 @@ func (s *Store) hashStoreFile(ctx context.Context, selected externalAttachment) 
 	return result, nil
 }
 
-func (s *Store) copyExternalAttachment(ctx context.Context, selected externalAttachment, outputPath string) error {
-	_, err := s.copyExternalAttachmentWithEvidence(ctx, selected, outputPath)
-	return err
-}
-
 func (s *Store) copyExternalAttachmentWithEvidence(
 	ctx context.Context,
 	selected externalAttachment,
@@ -551,11 +546,6 @@ func (s *Store) copyExternalAttachmentWithEvidence(
 func sameExternalAttachment(selected externalAttachment, opened os.FileInfo) bool {
 	return selected.identity != nil && os.SameFile(selected.identity, opened) &&
 		selected.Size == opened.Size() && selected.identity.ModTime().Equal(opened.ModTime())
-}
-
-func extractMIMEAttachment(reader io.Reader, attachmentID string, outputPath string) error {
-	_, err := extractMIMEAttachmentWithEvidence(context.Background(), reader, attachmentID, outputPath)
-	return err
 }
 
 func extractMIMEAttachmentWithEvidence(
@@ -641,16 +631,6 @@ func walkSelectedMIMEParts(ctx context.Context, reader io.Reader, selected map[s
 type attachmentOutputExpectation struct {
 	size   int64
 	digest [sha256.Size]byte
-}
-
-func writeVerifiedExclusiveFile(
-	path string,
-	reader io.Reader,
-	size int64,
-	digest [sha256.Size]byte,
-) error {
-	_, err := writeAttachmentOutputWithEvidence(context.Background(), path, reader, &attachmentOutputExpectation{size: size, digest: digest})
-	return err
 }
 
 type attachmentOutputEvidence struct {

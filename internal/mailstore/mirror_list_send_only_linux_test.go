@@ -17,12 +17,12 @@ func upsertSendOnlyProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+	if _, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), accounts.Account{
 		ID: "55555555-5555-4555-8555-555555555555", Enabled: true, DisplayName: "Send only",
 		PrimarySender: "sender@example.invalid", SenderAliases: []string{"sender@example.invalid"},
 		SMTP: &accounts.Endpoint{Host: "smtp.example.invalid", Port: 465, Username: "sender", TLSMode: accounts.TLSImplicit,
 			AuthMethod: accounts.AuthPassword, CredentialID: "send-only-credential"},
-	}, 0); err != nil {
+	}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -61,7 +61,7 @@ func TestLinuxListGuidanceForOnlySendOnlyProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile.Enabled = false
-	if _, err := accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision); err != nil {
+	if _, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, profile.Revision, nil); err != nil {
 		t.Fatal(err)
 	}
 	page, err := reader.ListMessages(mail.WithOfflineRead(t.Context()), mail.ListMessagesRequest{Limit: 10})

@@ -126,7 +126,7 @@ func TestLinuxMirrorWatchDrainsIndexAndRespectsIdleSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile.MailboxPolicy.Exclude = []string{"INBOX"}
-	if _, err := profiles.Upsert(t.Context(), profile, profile.Revision); err != nil {
+	if _, err := profiles.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil); err != nil {
 		t.Fatal(err)
 	}
 	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1), idleBox: "Sent"}
@@ -284,7 +284,7 @@ func TestLinuxMirrorWatchRetiresRotatedProfiles(t *testing.T) {
 	awaitLinuxWatchFixture(t, watch, idle.idleReady)
 	for revision := range 3 {
 		profile.DisplayName = fmt.Sprintf("live profile %d", revision)
-		profile, err = profiles.Upsert(t.Context(), profile, profile.Revision)
+		profile, err = profiles.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -668,7 +668,7 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 	reserve := uint64(1 << 50)
 	profile.MailboxPolicy.FreeSpaceReserveBytes = &reserve
 	profile.MailboxPolicy.MaximumStoredBytes = 1
-	profile, err = profiles.Upsert(t.Context(), profile, profile.Revision)
+	profile, err = profiles.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,7 +685,7 @@ func TestLinuxMirrorDoctorIsLocalUntilLiveProbe(t *testing.T) {
 		t.Fatalf("live doctor did not identify the unavailable key: %+v", missing.Data.Checks)
 	}
 	profile.Vault, profile.CredentialBackend = nil, accounts.CredentialSecretService
-	if _, err := profiles.Upsert(t.Context(), profile, profile.Revision); err != nil {
+	if _, err := profiles.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")

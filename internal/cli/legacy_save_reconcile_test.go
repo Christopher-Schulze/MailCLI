@@ -50,7 +50,7 @@ func TestDraftReconcileHistoricalSaveClaims(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "drafts")
 			gateway := &legacySaveObservationGateway{observed: test.observed}
-			service := mail.NewServiceWithDraftRoot(gateway, root)
+			service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
 			draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "reviewed retained body"}})
 			if err != nil {
 				t.Fatal(err)

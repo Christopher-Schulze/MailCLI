@@ -278,7 +278,7 @@ func TestLinuxMirrorCollectionPreservesDurableReferences(t *testing.T) {
 			objectPath := filepath.Join(store.directory, "objects", mailbox.AccountID, digest[:2], digest)
 			switch test.name {
 			case "draft attachment":
-				service := mail.NewServiceWithDraftRoot(nil, filepath.Join(paths.Data, "drafts"))
+				service := mail.NewServiceWithTransport(nil, filepath.Join(paths.Data, "drafts"), mail.SendTransport{})
 				if _, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{Kind: mail.DraftKindNew,
 					Input: mail.DraftInput{Attachments: []string{objectPath}, Subject: "Synthetic retained source",
 						To: []mail.Recipient{{Address: "draft-fixture@example.invalid"}}}}); err != nil {
@@ -991,7 +991,7 @@ func TestLinuxMirrorIndexGenerationLeavesDurableStateIntact(t *testing.T) {
 	ctx := t.Context()
 	paths := mirrorProcessFixture(t)
 	draftRoot := filepath.Join(paths.Data, "drafts")
-	service := mail.NewServiceWithDraftRoot(nil, draftRoot)
+	service := mail.NewServiceWithTransport(nil, draftRoot, mail.SendTransport{})
 	draft, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{
 		Kind: mail.DraftKindNew,
 		Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.invalid"}},
@@ -1060,7 +1060,7 @@ WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`, key.A
 	if contents, err := store.RawSource(ctx, key); err != nil || string(contents) != mirrorPreviousSource {
 		t.Fatalf("original did not survive generation change and empty-cache restart: %v", err)
 	}
-	durableDraft, err := mail.NewServiceWithDraftRoot(nil, draftRoot).GetDraft(draft.Ref)
+	durableDraft, err := mail.NewServiceWithTransport(nil, draftRoot, mail.SendTransport{}).GetDraft(draft.Ref)
 	if err != nil || durableDraft.Revision != draft.Revision || durableDraft.Body != draft.Body {
 		t.Fatalf("unsent draft did not survive generation change and empty-cache restart: %v", err)
 	}

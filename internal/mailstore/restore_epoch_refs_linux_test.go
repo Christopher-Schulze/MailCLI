@@ -24,12 +24,13 @@ func TestLinuxServerRefsShareTheRestoreEpochWithoutAMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+	profile, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), accounts.Account{
 		ID: mirrorFixtureAccountA, Enabled: true, DisplayName: "Restored mailbox", PrimarySender: "reader@example.invalid",
 		SenderAliases: []string{"reader@example.invalid"},
 		IMAP: &accounts.Endpoint{Host: "imap.example.invalid", Port: 993, TLSMode: accounts.TLSImplicit,
 			Username: "reader", AuthMethod: accounts.AuthPassword, CredentialID: "test-profile-credential"},
-	}, 0)
+	}, 0, nil)
+
 	if err != nil {
 		t.Fatal(err)
 	}

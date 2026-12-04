@@ -223,7 +223,7 @@ func TestVaultOAuthRefreshRegistrationBinding(t *testing.T) {
 			profile.CredentialBackend = accounts.CredentialVault
 			profile.IMAP.AuthMethod = accounts.AuthOAuth
 			profile.SMTP = nil
-			profile, err = accounts.NewStore(paths).Upsert(t.Context(), profile, 0)
+			profile, err = accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, 0, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -319,7 +319,7 @@ func TestVaultOAuthAccessReuseFollowsScopeSlotAndGeneration(t *testing.T) {
 	profile.IMAP.AuthMethod, profile.SMTP.AuthMethod = accounts.AuthOAuth, accounts.AuthOAuth
 	profile.SMTP.CredentialID = "second-slot"
 	profiles := accounts.NewStore(paths)
-	profile, err = profiles.Upsert(t.Context(), profile, 0)
+	profile, err = profiles.UpsertWithRetirement(t.Context(), profile, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestVaultOAuthAccessReuseFollowsScopeSlotAndGeneration(t *testing.T) {
 	}
 	assertRefresh(ctx, IMAP, primary, 4)
 	profile.DisplayName = "Updated fixture profile"
-	profile, err = profiles.Upsert(t.Context(), profile, profile.Revision)
+	profile, err = profiles.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +613,7 @@ func fixtureBoundOAuthCredential(t *testing.T, paths statepaths.Paths, backend S
 	profile.IMAP.AuthMethod = accounts.AuthOAuth
 	profile.SMTP, profile.Readiness, profile.Vault = nil, nil, nil
 	profile.CredentialBackend = kind
-	profile, err := accounts.NewStore(paths).Upsert(t.Context(), profile, 0)
+	profile, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

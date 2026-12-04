@@ -645,9 +645,10 @@ func TestSearchCursorIsBoundToMailStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeSearchCursor() error = %v", err)
 	}
-	wrongStore, err := mail.EncodeSearchCursor(
-		first.Fingerprint, "different-store", cursor.ReceivedAt, cursor.ReceivedAtNull, cursor.RowID,
-	)
+	wrongStore, err := mail.EncodeSearchCursorWithRevision(
+		first.Fingerprint, "different-store", "legacy",
+		cursor.ReceivedAt, cursor.ReceivedAtNull, cursor.RowID)
+
 	if err != nil {
 		t.Fatalf("EncodeSearchCursor() error = %v", err)
 	}

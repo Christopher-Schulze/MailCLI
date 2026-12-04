@@ -13,7 +13,7 @@ import (
 )
 
 func TestDraftRevisionRemainsInEveryReviewProjection(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, t.TempDir())
+	service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "**Reviewed**", BodyFormat: mail.DraftBodyMarkdown,
 	}})
@@ -85,7 +85,7 @@ func TestDraftRevisionHandshakeIsRequiredByHelpSchemaAndCLI(t *testing.T) {
 
 func TestDraftEditorConflictPreservesConcurrentUpdateAndCandidate(t *testing.T) {
 	root := t.TempDir()
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Original A", Body: "Original body",
 	}})
@@ -161,7 +161,7 @@ func TestDraftRevisionEditorProcess(t *testing.T) {
 	if err != nil {
 		os.Exit(2)
 	}
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	_, err = service.UpdateDraft(mail.UpdateDraftRequest{
 		Ref: os.Getenv("MAILCLI_REVISION_EDITOR_REF"), ExpectedRevision: os.Getenv("MAILCLI_REVISION_EDITOR_EXPECTED"),
 		Input: mail.DraftInput{To: candidate.To, Subject: "Concurrent B", Body: "Concurrent body"},

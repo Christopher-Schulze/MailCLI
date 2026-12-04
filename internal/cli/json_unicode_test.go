@@ -68,7 +68,7 @@ func TestInvalidJSONUnicodePreventsDraftBatchAndEditorEffects(t *testing.T) {
 			t.Run(command+"/"+invalid, func(t *testing.T) {
 				root := t.TempDir()
 				gateway := &jsonInputGateway{}
-				service := mail.NewServiceWithDraftRoot(gateway, root)
+				service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
 				draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Original"}})
 				if err != nil {
 					t.Fatal(err)

@@ -24,14 +24,6 @@ func sameMailboxName(left, right string) bool {
 	return left == right || strings.EqualFold(left, "INBOX") && strings.EqualFold(right, "INBOX")
 }
 
-func parseListLine(line string, literals ...[]byte) (string, []string, error) {
-	parsed, err := parseListMailbox(line, transport.MailboxEncodingModifiedUTF7, literals...)
-	if err != nil {
-		return "", nil, err
-	}
-	return parsed.wireName, parsed.flags, nil
-}
-
 func parseListMailbox(line string, encoding transport.MailboxEncoding, literals ...[]byte) (mailbox, error) {
 	parser := imapValueParser{literals: literals}
 	s, found := untaggedResponseText(line, "LIST")

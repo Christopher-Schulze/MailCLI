@@ -298,14 +298,6 @@ func (c *Client) readFetchSourceWithBuffer(ctx context.Context, sess *session, t
 	return nil, completionResponseLimitExceeded(sess, "command response lines", maxFlagResponseCount)
 }
 
-func parseFetchUID(line string) (uint32, bool) {
-	parsed, err := parseFetchResponse(line, nil)
-	if err != nil || !parsed.uidPresent {
-		return 0, false
-	}
-	return parsed.uid, true
-}
-
 type fetchResponse struct {
 	sequence     uint32
 	uid          uint32

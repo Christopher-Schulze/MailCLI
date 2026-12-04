@@ -65,10 +65,6 @@ type nativeComposeInvoker func(string, <-chan struct{}) (string, error)
 // it cannot cancel or close the external Mail compose window.
 type DispatchObserver func() error
 
-func Handoff(ctx context.Context, request Request) (Result, error) {
-	return HandoffWithDispatch(ctx, request, nil)
-}
-
 // HandoffWithDispatch refuses unsupported platforms before any dispatch marker.
 func HandoffWithDispatch(ctx context.Context, request Request, observer DispatchObserver) (Result, error) {
 	if err := ctx.Err(); err != nil {

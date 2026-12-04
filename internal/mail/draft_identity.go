@@ -443,17 +443,6 @@ func rawMessageIdentitiesWithPolicy(source io.Reader, policy string) (string, st
 	return envelope, hashMIMEIdentityWithPolicy(identity, policy), nil
 }
 
-func verifySentMessageIdentity(source io.Reader, draft Draft, messageID string, expectedMIMEFingerprint ...string) error {
-	fingerprint := ""
-	if len(expectedMIMEFingerprint) > 0 {
-		fingerprint = expectedMIMEFingerprint[0]
-	}
-	return verifySentMessageIdentityForAttempt(source, draft, SendAttempt{
-		MessageID:       messageID,
-		MIMEFingerprint: fingerprint,
-	})
-}
-
 func verifySentMessageIdentityForAttempt(source io.Reader, draft Draft, attempt SendAttempt) error {
 	if strings.TrimSpace(attempt.MIMEFingerprint) == "" {
 		return &OperationError{Code: "send_identity_unverifiable", Message: "the send claim has no versioned MIME fingerprint; the Sent candidate cannot be adopted safely"}

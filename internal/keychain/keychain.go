@@ -152,8 +152,3 @@ func LoadContext(ctx context.Context, credentials transport.CredentialStore, acc
 func New() transport.CredentialStore {
 	return &keychain{backend: newOSStore()}
 }
-
-// newForTest returns a CredentialStore using the provided backend.
-func newForTest(backend store) transport.CredentialStore {
-	return &keychain{backend: backend}
-}

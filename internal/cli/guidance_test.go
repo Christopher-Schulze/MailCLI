@@ -503,7 +503,7 @@ func TestReadTimeoutRemainsReplayable(t *testing.T) {
 
 func TestDraftInspectPermissionEnvelopePreservesCorrectiveRecovery(t *testing.T) {
 	root := t.TempDir()
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Permission", Body: "Body",
 	}})

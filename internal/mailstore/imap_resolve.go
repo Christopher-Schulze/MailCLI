@@ -332,18 +332,6 @@ func (c *Client) resolveAccountIdentity(ctx context.Context, accountID string) (
 	return resolveAccountIdentityFromCatalog(ctx, accounts, accountID, c.send.Credentials, bindings)
 }
 
-func resolveAccountEmailFromCatalog(
-	ctx context.Context,
-	accounts []mail.Account,
-	accountID string,
-	credentials transport.CredentialStore,
-) (string, error) {
-	sender, _, _, err := resolveAccountIdentityFromCatalog(ctx, accounts, accountID, credentials, mail.AccountBindingFile{
-		Version: mail.AccountBindingVersion, Bindings: []mail.AccountBinding{},
-	})
-	return sender, err
-}
-
 func resolveAccountIdentityFromCatalog(
 	ctx context.Context,
 	accounts []mail.Account,

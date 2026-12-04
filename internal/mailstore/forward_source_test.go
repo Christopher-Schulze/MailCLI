@@ -282,7 +282,7 @@ func TestClientForwardAsAttachmentMacOSLocalPartialAndHydratedFallback(t *testin
 	// 1. Missing local .emlx with verified IMAP fallback produces byte-exact EML.
 	client, ref, _ := hydrationReaderFixture(t, string(raw))
 	draftRoot := filepath.Join(t.TempDir(), "drafts")
-	service := mail.NewServiceWithDraftRoot(client, draftRoot)
+	service := mail.NewServiceWithTransport(client, draftRoot, mail.SendTransport{})
 	draft, err := service.CreateForwardDraft(ctx, mail.CreateForwardDraftRequest{
 		SourceRef:    ref,
 		AsAttachment: true,
@@ -315,7 +315,7 @@ func TestClientForwardAsAttachmentMacOSLocalPartialAndHydratedFallback(t *testin
 		t.Fatal(err)
 	}
 	localClient := &Client{store: store}
-	localService := mail.NewServiceWithDraftRoot(localClient, filepath.Join(t.TempDir(), "drafts"))
+	localService := mail.NewServiceWithTransport(localClient, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	localDraft, err := localService.CreateForwardDraft(ctx, mail.CreateForwardDraftRequest{
 		SourceRef:    localRef,
 		AsAttachment: true,
@@ -336,7 +336,7 @@ func TestClientForwardAsAttachmentMacOSLocalPartialAndHydratedFallback(t *testin
 		t.Fatal(err)
 	}
 	partialDraftRoot := filepath.Join(t.TempDir(), "partial-drafts")
-	partialService := mail.NewServiceWithDraftRoot(localClient, partialDraftRoot)
+	partialService := mail.NewServiceWithTransport(localClient, partialDraftRoot, mail.SendTransport{})
 	_, err = partialService.CreateForwardDraft(ctx, mail.CreateForwardDraftRequest{
 		SourceRef:    localRef,
 		AsAttachment: true,

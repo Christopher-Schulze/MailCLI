@@ -112,16 +112,8 @@ func NewService(gateway Gateway) *Service {
 	return NewServiceWithTransport(gateway, "", SendTransport{})
 }
 
-func NewServiceWithDraftRoot(gateway Gateway, draftRoot string) *Service {
-	return NewServiceWithTransport(gateway, draftRoot, SendTransport{})
-}
-
 func NewServiceWithTransport(gateway Gateway, draftRoot string, send SendTransport) *Service {
 	return &Service{gateway: gateway, reads: gateway, draftRoot: draftRoot, send: send}
-}
-
-func NewServiceWithReads(reads ReadGateway) *Service {
-	return NewServiceWithReadTransport(reads, SendTransport{})
 }
 
 func NewServiceWithReadTransport(reads ReadGateway, send SendTransport) *Service {

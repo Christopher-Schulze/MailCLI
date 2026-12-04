@@ -17,7 +17,7 @@ func TestDraftWorkflowReusesReviewedResultsThroughRecovery(t *testing.T) {
 	for _, format := range []string{"plain", "html", "markdown"} {
 		t.Run(format, func(t *testing.T) {
 			root := t.TempDir()
-			service := mail.NewServiceWithDraftRoot(nil, root)
+			service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 			invoke := func(args []string, wantCode int) envelope {
 				t.Helper()
 				var stdout, stderr bytes.Buffer
@@ -86,7 +86,7 @@ func TestDraftWorkflowReusesReviewedResultsThroughRecovery(t *testing.T) {
 }
 
 func TestDraftPreviewBudgetKeepsCompletePayloadOrReturnsInspectRoute(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	small, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Stable preview", Body: "complete preview body",
 	}})

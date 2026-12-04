@@ -261,7 +261,7 @@ func prepareLinuxScopedVaultFixture(t *testing.T, root string, connections int) 
 	if _, err := backend.Replace(t.Context(), slot, 0, credentials.Value{Password: vaultScopeFixturePassword}, false); err != nil {
 		t.Fatal(err)
 	}
-	profile, err = accounts.NewStore(paths).Upsert(t.Context(), profile, 0)
+	profile, err = accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

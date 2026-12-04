@@ -84,7 +84,7 @@ func TestDraftProjectionPreservesRealHandoffEvidence(t *testing.T) {
 
 func createProjectionHandoffState(t *testing.T, outcome mail.HandoffOutcome, pending bool) (*mail.Service, mail.Draft) {
 	t.Helper()
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	attachment := filepath.Join(t.TempDir(), "private-attachment.txt")
 	if err := os.WriteFile(attachment, []byte("retained bytes"), 0o600); err != nil {
 		t.Fatal(err)

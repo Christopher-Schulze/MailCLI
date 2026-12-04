@@ -166,7 +166,7 @@ func TestLinuxMirrorThreadAndDraftEvidence(t *testing.T) {
 	}
 	_, err = reader.OpenDraft(ctx, page.Messages[0].Ref)
 	requireMirrorReadCode(t, err, "invalid_reference")
-	adopted, err := mail.NewServiceWithReads(reader).AdoptStoreDraft(ctx, draftRef)
+	adopted, err := mail.NewServiceWithReadTransport(reader, mail.SendTransport{}).AdoptStoreDraft(ctx, draftRef)
 	if err != nil || len(adopted.To) != 1 || adopted.To[0].Address != "recipient@example.invalid" || strings.TrimSpace(adopted.Body) != "Text in HTML" {
 		t.Fatalf("draft adoption lost its local role or source evidence: %+v, %v", adopted, err)
 	}
@@ -426,12 +426,13 @@ func seedLinuxReadStore(t testing.TB) (*LinuxMirror, *LinuxReadGateway, accounts
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+	profile, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), accounts.Account{
 		ID: mirrorFixtureAccountA, Enabled: true, DisplayName: "Fixture mailbox", PrimarySender: "reader@example.invalid",
 		SenderAliases: []string{"reader@example.invalid"}, MailboxPolicy: accounts.MailboxPolicy{Roles: accounts.MailboxRoles{Drafts: "Private Drafts"}},
 		IMAP: &accounts.Endpoint{Host: "imap.example.invalid", Port: 993, TLSMode: accounts.TLSImplicit,
 			Username: "reader", AuthMethod: accounts.AuthPassword, CredentialID: "test-profile-credential"},
-	}, 0)
+	}, 0, nil)
+
 	if err != nil {
 		t.Fatal(err)
 	}

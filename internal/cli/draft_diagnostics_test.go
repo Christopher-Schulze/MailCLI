@@ -20,7 +20,7 @@ func TestDraftCommandsReturnPersistedDiagnostics(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			root := t.TempDir()
 			gateway := &jsonInputGateway{}
-			service := mail.NewServiceWithDraftRoot(gateway, root)
+			service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
 			args := []string{"drafts", command, "--to", "recipient@example.com", "--format", "html",
 				"--body", `<p onclick="private()">Visible</p>`, "--json", "--view", "full"}
 			var previous mail.Draft

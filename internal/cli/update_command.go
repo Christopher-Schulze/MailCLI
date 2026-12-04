@@ -529,12 +529,6 @@ func downloadAndVerifyUpdateArchive(
 	return archive, nil
 }
 
-func validateUpdateURL(value string, allowInsecure bool) error {
-	policy := githubUpdateURLPolicy()
-	policy.allowHTTP = allowInsecure
-	return policy.validate(value)
-}
-
 func contextualUpdateFailure(fallbackCode string, context string, err error) error {
 	code, message := fallbackCode, err.Error()
 	var typed *updateError

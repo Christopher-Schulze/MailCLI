@@ -377,13 +377,13 @@ func TestLinuxMirrorDraftSenderProfilePreflight(t *testing.T) {
 		Body: "Abort before SMTP.", To: []mail.Recipient{{Address: "to@example.invalid"}}}
 	first := createLinuxReviewedFixtureDraft(t, run, input)
 	profile.Enabled = false
-	profile, err = store.Upsert(t.Context(), profile, profile.Revision)
+	profile, err = store.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertFixtureSendCode(t, run(1, nil, "drafts", "send", first.Ref, "--expected-revision", first.Revision, "--confirm"), "account_disabled")
 	profile.Enabled = true
-	profile, err = store.Upsert(t.Context(), profile, profile.Revision)
+	profile, err = store.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestLinuxMirrorDraftSenderProfilePreflight(t *testing.T) {
 	secondSMTP.CredentialID = secondID
 	second := accounts.Account{ID: secondID, Enabled: true, DisplayName: "Conflicting sender", PrimarySender: profile.PrimarySender,
 		SenderAliases: []string{profile.PrimarySender}, SMTP: &secondSMTP, CredentialBackend: profile.CredentialBackend, Vault: profile.Vault}
-	if _, err := store.Upsert(t.Context(), second, 0); err != nil {
+	if _, err := store.UpsertWithRetirement(t.Context(), second, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	input.AccountRef = ""
@@ -515,7 +515,7 @@ func TestLinuxMirrorAdoptsDraftsAndSendsThreadedReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile.MailboxPolicy.Roles.Drafts = "Drafts"
-	if _, err := profiles.Upsert(t.Context(), profile, profile.Revision); err != nil {
+	if _, err := profiles.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil); err != nil {
 		t.Fatal(err)
 	}
 	adopted := run(0, nil, "drafts", "adopt", drafts[1], "--offline", "--view", "full").Data.Draft

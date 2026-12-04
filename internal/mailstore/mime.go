@@ -7,9 +7,10 @@ import (
 	"io"
 	"strings"
 
+	"mailcli/internal/mail"
+
 	"github.com/emersion/go-message"
 	messageMail "github.com/emersion/go-message/mail"
-	"mailcli/internal/mail"
 )
 
 type mimePart struct {
@@ -61,12 +62,6 @@ const (
 	mimeTextPlain
 )
 
-func parseMIMEDocument(reader io.Reader, partial bool, hashAttachments bool, skipNonTextBodies bool) (mimeDocument, error) {
-	return parseMIMEDocumentWithContext(
-		context.Background(), reader, partial, hashAttachments, skipNonTextBodies,
-	)
-}
-
 func parseMIMEDocumentWithContext(
 	ctx context.Context,
 	reader io.Reader,
@@ -90,19 +85,6 @@ func parseMIMEDocumentWithContextAndRetention(
 	return parseMIMEDocumentWithLimitsAndRetention(
 		ctx, reader, partial, hashAttachments, skipNonTextBodies,
 		defaultMIMEParseBudgetLimits(), retainBodyText, false,
-	)
-}
-
-func parseMIMEDocumentWithLimits(
-	ctx context.Context,
-	reader io.Reader,
-	partial bool,
-	hashAttachments bool,
-	skipNonTextBodies bool,
-	limits mimeParseBudgetLimits,
-) (mimeDocument, error) {
-	return parseMIMEDocumentWithLimitsAndRetention(
-		ctx, reader, partial, hashAttachments, skipNonTextBodies, limits, true, false,
 	)
 }
 

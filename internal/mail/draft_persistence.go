@@ -37,10 +37,6 @@ type storedDraftDocument struct {
 	Signature               *DraftSignatureSnapshot `json:"signature,omitempty"`
 }
 
-func writeDraftFile(root string, draft Draft, storage ...*draftStorage) error {
-	return writeDraftFileContext(context.Background(), root, draft, storage...)
-}
-
 // JSON publication shares the ref lease with update, claims and prune. Initial
 // creation acquires it only after attachment preparation has completed.
 func writeDraftFileContext(ctx context.Context, root string, draft Draft, storage ...*draftStorage) (resultErr error) {

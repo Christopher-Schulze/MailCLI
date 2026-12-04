@@ -171,7 +171,7 @@ func TestFullViewOmitsHeaderFieldsUnlessSelected(t *testing.T) {
 }
 
 func TestDraftReviewShowsSenderAndSendBlockers(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, t.TempDir())
+	service := mail.NewServiceWithTransport(testGateway{}, t.TempDir(), mail.SendTransport{})
 	code, output, stderr := runProjectionDraftCreate(service, "--to", "recipient@example.com", "--body", "body", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("create: code=%d stderr=%q output=%s", code, stderr, output)
@@ -240,7 +240,7 @@ func TestProjectionValidationPrecedesMessageRetrieval(t *testing.T) {
 
 func TestProjectionValidationPrecedesDraftMutation(t *testing.T) {
 	root := t.TempDir()
-	service := mail.NewServiceWithDraftRoot(testGateway{}, root)
+	service := mail.NewServiceWithTransport(testGateway{}, root, mail.SendTransport{})
 	code, output, stderr := runProjectionDraftCreate(service,
 		"--to", "recipient@example.com", "--body", "body", "--view", "unknown", "--json")
 	if code != 2 || stderr != "" || !strings.Contains(output, `"code":"invalid_argument"`) {
@@ -496,7 +496,7 @@ func TestMessageAndRawExportAreExclusiveAndContentFreeInJSON(t *testing.T) {
 
 func TestDraftProjectionViewsAndExport(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Subject",
 		Body: "canonical body", BodyFormat: mail.DraftBodyMarkdown,
@@ -594,7 +594,7 @@ func TestCompletedExportSurvivesOutputAndFinalizationFailures(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/overflow=%t", command, overflow), func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "export.txt")
 				gateway := &projectionGateway{message: projectionMessage(), raw: "raw bytes\r\n"}
-				service := mail.NewServiceWithDraftRoot(gateway, t.TempDir())
+				service := mail.NewServiceWithTransport(gateway, t.TempDir(), mail.SendTransport{})
 				args := []string{"messages", command, "--ref", "msg_ref", "--view", "full", "--export", path, "--json"}
 				want := []byte(gateway.message.Content)
 				switch command {

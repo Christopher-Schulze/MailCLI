@@ -39,10 +39,6 @@ func fingerprintAttachmentsWithPreviousContext(
 	return attachments, nil
 }
 
-func fingerprintAttachment(path string, maximumSize int64) (DraftAttachment, error) {
-	return fingerprintAttachmentContext(context.Background(), path, maximumSize)
-}
-
 func fingerprintAttachmentContext(
 	ctx context.Context,
 	path string,
@@ -130,10 +126,6 @@ func (r attachmentFingerprintReader) Read(buffer []byte) (int, error) {
 		r.afterRead(read)
 	}
 	return read, err
-}
-
-func verifyDraftAttachments(attachments []DraftAttachment) error {
-	return verifyDraftAttachmentsContext(context.Background(), attachments)
 }
 
 func verifyDraftAttachmentsContext(ctx context.Context, attachments []DraftAttachment) error {

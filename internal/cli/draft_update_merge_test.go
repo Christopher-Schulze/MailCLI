@@ -12,7 +12,7 @@ import (
 )
 
 func TestDraftUpdateMergesUnsetFlagFields(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, t.TempDir())
+	service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
 	attachment := filepath.Join(t.TempDir(), "note.txt")
 	if err := os.WriteFile(attachment, []byte("evidence"), 0o600); err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestDraftUpdateMergesUnsetFlagFields(t *testing.T) {
 }
 
 func TestDraftUpdateJSONMergeKeepsOmittedFields(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, t.TempDir())
+	service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
 	attachment := filepath.Join(t.TempDir(), "note.txt")
 	if err := os.WriteFile(attachment, []byte("evidence"), 0o600); err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestDraftUpdateJSONMergeKeepsOmittedFields(t *testing.T) {
 }
 
 func TestDraftUpdateExplicitEmptyClearsFields(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, t.TempDir())
+	service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
 	attachment := filepath.Join(t.TempDir(), "note.txt")
 	if err := os.WriteFile(attachment, []byte("evidence"), 0o600); err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestDraftUpdateExplicitEmptyClearsFields(t *testing.T) {
 }
 
 func TestDraftUpdateBodyFormatChangeRequiresBody(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, t.TempDir())
+	service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "to@example.com"}}, Body: "kept body",
 	}})

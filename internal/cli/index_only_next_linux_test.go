@@ -61,12 +61,13 @@ func TestLinuxIndexOnlySyncContinuesLocally(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+	profile, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), accounts.Account{
 		ID: "44444444-4444-4444-8444-444444444444", Enabled: true, DisplayName: "Index fixture", PrimarySender: "reader@example.invalid",
 		SenderAliases: []string{"reader@example.invalid"},
 		IMAP: &accounts.Endpoint{Host: "imap.example.invalid", Port: 993, TLSMode: accounts.TLSImplicit,
 			Username: "reader", AuthMethod: accounts.AuthPassword, CredentialID: "unused-credential"},
-	}, 0)
+	}, 0, nil)
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,12 +119,13 @@ func TestLinuxSyncCheckMailboxArgumentsFailBeforeNetwork(t *testing.T) {
 	}
 	var refs []string
 	for _, id := range []string{"44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"} {
-		profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+		profile, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), accounts.Account{
 			ID: id, Enabled: true, DisplayName: "Check fixture", PrimarySender: "reader@example.invalid",
 			SenderAliases: []string{"reader@example.invalid"},
 			IMAP: &accounts.Endpoint{Host: "imap.example.invalid", Port: 993, TLSMode: accounts.TLSImplicit,
 				Username: "reader", AuthMethod: accounts.AuthPassword, CredentialID: "unused-credential-" + id[:1]},
-		}, 0)
+		}, 0, nil)
+
 		if err != nil {
 			t.Fatal(err)
 		}

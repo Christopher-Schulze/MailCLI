@@ -110,7 +110,7 @@ func TestDraftEditorCancellationCleansOwnedDescendants(t *testing.T) {
 		"while :; do /bin/sleep 1; done\n"
 	writeExecutableTestScript(t, editorPath, script)
 	t.Setenv("MAILCLI_TEST_PROCESS_FILE", processFile)
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(directory, "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(directory, "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Body",
 	}})

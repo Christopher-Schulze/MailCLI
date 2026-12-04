@@ -102,7 +102,7 @@ func TestLinuxMirrorForwardOfflineCompleteAndMissingAndStale(t *testing.T) {
 	}
 
 	// 1. Offline complete source succeeds end-to-end with CreateForwardDraft (0 dials, 0 keyring, 0 OAuth).
-	service := mail.NewServiceWithReads(reader)
+	service := mail.NewServiceWithReadTransport(reader, mail.SendTransport{})
 	draft, err := service.CreateForwardDraft(offlineCtx, mail.CreateForwardDraftRequest{
 		SourceRef:          completeRef,
 		IncludeOriginal:    true,
@@ -205,7 +205,7 @@ func TestLinuxMirrorForwardOnlineSingleHydrationAcrossQuoteAndAttachments(t *tes
 		t.Fatalf("ListMessages = (%+v, %v)", page, err)
 	}
 	reader.client.TLSConfig = tlsConfig
-	service := mail.NewServiceWithReads(reader)
+	service := mail.NewServiceWithReadTransport(reader, mail.SendTransport{})
 	draft, err := service.CreateForwardDraft(t.Context(), mail.CreateForwardDraftRequest{
 		SourceRef:          page.Messages[0].Ref,
 		IncludeOriginal:    true,
@@ -272,7 +272,7 @@ func TestLinuxMirrorForwardAsAttachmentOfflineCompleteMissingAndOnline(t *testin
 	}
 
 	// 1. Offline complete Linux source attaches exact raw bytes with 0 dials, 0 keyring, 0 OAuth.
-	service := mail.NewServiceWithReads(reader)
+	service := mail.NewServiceWithReadTransport(reader, mail.SendTransport{})
 	draft, err := service.CreateForwardDraft(offlineCtx, mail.CreateForwardDraftRequest{
 		SourceRef:    completeRef,
 		AsAttachment: true,
@@ -312,7 +312,7 @@ func TestLinuxMirrorForwardAsAttachmentOfflineCompleteMissingAndOnline(t *testin
 		t.Fatal(err)
 	}
 	onlineReader.client.TLSConfig = tlsConfig
-	onlineService := mail.NewServiceWithReads(onlineReader)
+	onlineService := mail.NewServiceWithReadTransport(onlineReader, mail.SendTransport{})
 	onlineDraft, err := onlineService.CreateForwardDraft(t.Context(), mail.CreateForwardDraftRequest{
 		SourceRef:    missingRef,
 		AsAttachment: true,

@@ -63,10 +63,6 @@ type preparedDraftContent struct {
 	Diagnostics []ContentDiagnostic
 }
 
-func prepareDraftContent(format DraftBodyFormat, source string) (preparedDraftContent, error) {
-	return prepareDraftContentWithObserver(context.Background(), format, source, nil)
-}
-
 func prepareDraftContentWithObserver(
 	ctx context.Context,
 	format DraftBodyFormat,

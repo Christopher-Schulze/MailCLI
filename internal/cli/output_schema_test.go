@@ -376,10 +376,10 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 		}
 		validate(captureOutputFixture(t, service, args...))
 	}
-	adoption := mail.NewServiceWithDraftRoot(adoptableGateway{}, t.TempDir())
+	adoption := mail.NewServiceWithTransport(adoptableGateway{}, t.TempDir(), mail.SendTransport{})
 	validate(captureOutputFixture(t, adoption, "drafts", "adopt", "--ref", "msg_store_draft"))
 	validate(captureOutputFixture(t, adoption, "drafts", "open", "--ref", "msg_store_draft"))
-	boundaryService := mail.NewServiceWithDraftRoot(testGateway{}, t.TempDir())
+	boundaryService := mail.NewServiceWithTransport(testGateway{}, t.TempDir(), mail.SendTransport{})
 	for _, args := range [][]string{{"messages", "state", "--ref", "msg_ref"}, {"messages", "thread", "--ref", "msg_ref"}, {"messages", "new"}, {"messages", "mark", "--ref", "msg_ref", "--read=true"}, {"messages", "copy", "--ref", "msg_ref", "--mailbox", "mbx_ref"}, {"messages", "move", "--ref", "msg_ref", "--mailbox", "mbx_ref"}, {"messages", "delete", "--ref", "msg_ref", "--confirm"}, {"sync"}, {"attachments", "save", "--ref", "msg_ref", "--attachment", "a1", "--output", filepath.Join(t.TempDir(), "attachment.txt")}} {
 		if linuxMirrorAvailable && (args[0] == "sync" || slices.Equal(args, []string{"messages", "new"})) {
 			continue // Validated with the native SQLite and IMAP fixture.

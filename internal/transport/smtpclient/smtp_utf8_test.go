@@ -188,7 +188,7 @@ func TestSubmissionPreflightCancellationAndRewindFailure(t *testing.T) {
 }
 
 func TestComposedMessageSeekPreservesIndependentPinnedViews(t *testing.T) {
-	message, err := mail.ComposeMessageSpool(mail.Draft{From: "Jörg <sender@example.com>", To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Grüße"}, "<seek@example.com>")
+	message, err := mail.ComposeMessageSpoolContext(context.Background(), mail.Draft{From: "Jörg <sender@example.com>", To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Grüße"}, "<seek@example.com>")
 	if err != nil {
 		t.Fatal(err)
 	}

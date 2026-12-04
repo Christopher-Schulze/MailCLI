@@ -15,7 +15,7 @@ import (
 func createPreviewExportDraft(t *testing.T, format, body string) (*mail.Service, string) {
 	t.Helper()
 	root := t.TempDir()
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	var stdout, stderr bytes.Buffer
 	code := Run(context.Background(), service, []string{
 		"drafts", "create", "--to", "recipient@example.com", "--format", format, "--body", body, "--json",

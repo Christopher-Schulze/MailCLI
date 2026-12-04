@@ -18,20 +18,20 @@ import (
 func TestPickTrash(t *testing.T) {
 	t.Parallel()
 
-	if got := transport.PickTrashMailbox([]transport.MailboxInfo{
+	if got, err := transport.ResolveTrashMailbox([]transport.MailboxInfo{
 		{Name: "INBOX"},
 		{Name: "Bin", Flags: []string{"\\Trash"}},
-	}); got != "Bin" {
-		t.Fatalf("flagged trash = %q, want Bin", got)
+	}); err != nil || got != "Bin" {
+		t.Fatalf("flagged trash = %q, %v, want Bin", got, err)
 	}
-	if got := transport.PickTrashMailbox([]transport.MailboxInfo{
+	if got, err := transport.ResolveTrashMailbox([]transport.MailboxInfo{
 		{Name: "INBOX"},
 		{Name: "[Gmail]/Trash"},
-	}); got != "[Gmail]/Trash" {
-		t.Fatalf("named trash = %q", got)
+	}); err != nil || got != "[Gmail]/Trash" {
+		t.Fatalf("named trash = %q, %v", got, err)
 	}
-	if got := transport.PickTrashMailbox([]transport.MailboxInfo{{Name: "INBOX"}}); got != "" {
-		t.Fatalf("missing trash = %q", got)
+	if got, err := transport.ResolveTrashMailbox([]transport.MailboxInfo{{Name: "INBOX"}}); err == nil || got != "" {
+		t.Fatalf("missing trash = %q, %v, want an error", got, err)
 	}
 }
 

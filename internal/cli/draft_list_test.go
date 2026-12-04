@@ -17,7 +17,7 @@ import (
 )
 
 func TestDraftListCLIContinuationAndErrors(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	var want []string
 	for range 3 {
 		draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
@@ -87,7 +87,7 @@ func TestDraftListCLIRejectsInvalidAndCanceledRequests(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "absent")
-			service := mail.NewServiceWithDraftRoot(nil, root)
+			service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if test.cancel {
@@ -108,7 +108,7 @@ func TestDraftListCLIRejectsInvalidAndCanceledRequests(t *testing.T) {
 }
 
 func TestDraftListFieldsRejectFixedCoreAndReportAllowedSelectors(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "absent"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "absent"), mail.SendTransport{})
 	want := "--fields contains unknown draft list field \"ref\"; allowed fields: " + strings.Join(projectionFieldNames(projectionTargetDraftList), ", ")
 	var stdout, stderr bytes.Buffer
 	code := Run(context.Background(), service, []string{"drafts", "list", "--fields", "ref", "--json"}, &stdout, &stderr)
@@ -125,7 +125,7 @@ func TestDraftListCLIShowsRecordErrorsWithoutLeakingContent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ref+".json"), []byte(`{"body":"private\q"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	for _, args := range [][]string{{"drafts", "list"}, {"drafts", "list", "--json"}} {
 		var stdout, stderr bytes.Buffer
 		if code := Run(context.Background(), service, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
@@ -173,7 +173,7 @@ func TestDraftListSchemaBoundsMatchExecutable(t *testing.T) {
 	if previewMaxBytes.Default != strconv.FormatInt(defaultJSONOutputBytes, 10) || previewMaxBytes.Minimum == nil || *previewMaxBytes.Minimum != 1 || previewMaxBytes.Maximum == nil || *previewMaxBytes.Maximum != maximumJSONOutputBytes {
 		t.Fatalf("incomplete preview output schema: %+v", previewFlags)
 	}
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	var stdout, stderr bytes.Buffer
 	code := Run(context.Background(), service, []string{"drafts", "list", "--limit", strconv.FormatInt(*limit.Maximum, 10), "--json"}, &stdout, &stderr)
 	if code != 0 || stderr.Len() != 0 {
@@ -182,7 +182,7 @@ func TestDraftListSchemaBoundsMatchExecutable(t *testing.T) {
 }
 
 func TestDraftListCustomFieldsPreserveReviewAndCursorState(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	wantRefs := make([]string, 0, 3)
 	for index := range 3 {
 		draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
@@ -246,7 +246,7 @@ func TestDraftListCustomFieldsPreserveReviewAndCursorState(t *testing.T) {
 }
 
 func TestDraftListBudgetPreservesDefaultPayloadAndExactBoundary(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Stable payload", Body: "body",
 	}})
@@ -302,7 +302,7 @@ func TestDraftListBudgetPreservesDefaultPayloadAndExactBoundary(t *testing.T) {
 }
 
 func TestDraftListOverflowRecoveryPreservesArguments(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	for index := range 80 {
 		_, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 			To:      []mail.Recipient{{Address: "recipient" + strconv.Itoa(index) + "@example.com"}},
@@ -354,7 +354,7 @@ func TestDraftListOverflowRecoveryPreservesArguments(t *testing.T) {
 }
 
 func TestDraftListLimitOneOverflowHasNoIdenticalRetry(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	var stdout, stderr bytes.Buffer
 	code := Run(context.Background(), service, []string{"drafts", "list", "--limit", "1", "--max-bytes", "1", "--json"}, &stdout, &stderr)
 	var response envelope

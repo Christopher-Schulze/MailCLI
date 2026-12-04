@@ -38,7 +38,7 @@ func TestDraftHandoffOutcomesPreserveLifecycleEvidence(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			service := mail.NewServiceWithDraftRoot(nil, t.TempDir())
+			service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
 			attachment := filepath.Join(t.TempDir(), "attachment.txt")
 			if err := os.WriteFile(attachment, []byte("retained evidence"), 0o600); err != nil {
 				t.Fatal(err)

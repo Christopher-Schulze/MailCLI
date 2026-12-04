@@ -17,7 +17,7 @@ func TestDraftOutputLimitRetainsCompletedMutation(t *testing.T) {
 	for _, command := range []string{"create", "update", "edit", "reply", "forward"} {
 		t.Run(command, func(t *testing.T) {
 			root := t.TempDir()
-			service := mail.NewServiceWithDraftRoot(&jsonInputGateway{}, root)
+			service := mail.NewServiceWithTransport(&jsonInputGateway{}, root, mail.SendTransport{})
 			args, previousRevision := draftEffectCommand(t, service, command)
 			args = append(args, "--max-bytes", "1", "--json")
 			var stdout, stderr bytes.Buffer
@@ -103,7 +103,7 @@ func onlyPersistedOutputDraft(t *testing.T, service *mail.Service, root string) 
 
 func TestDraftOutputLimitDoesNotInventCompletion(t *testing.T) {
 	root := t.TempDir()
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	args, revision := draftEffectCommand(t, service, "update")
 	draft := onlyPersistedOutputDraft(t, service, root)
 	for _, test := range []struct {
@@ -146,7 +146,7 @@ func TestDraftHumanAndBrokenOutputDoNotReplayMutation(t *testing.T) {
 	for _, jsonOutput := range []bool{false, true} {
 		for _, broken := range []bool{false, true} {
 			root := t.TempDir()
-			service := mail.NewServiceWithDraftRoot(nil, root)
+			service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 			args := []string{"drafts", "create", "--to", "recipient@example.com", "--body", "Body", "--max-bytes", "1"}
 			if jsonOutput {
 				args = append(args, "--json")

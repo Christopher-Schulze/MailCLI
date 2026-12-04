@@ -300,7 +300,7 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	}
 	profile := profiles.Accounts[0]
 	profile.IMAP.Host = "127.0.0.2"
-	if _, err := config.Upsert(t.Context(), profile, profile.Revision); err != nil {
+	if _, err := config.UpsertWithRetirement(t.Context(), profile, profile.Revision, nil); err != nil {
 		t.Fatal(err)
 	}
 	if stale := offlineLinuxJSON(t, root, ca, 1, true, "messages", "get", serverRef).Error; stale == nil || stale.Code != "stale_reference" {

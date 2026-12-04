@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -103,12 +104,13 @@ func seedLinuxPagingAccounts(t *testing.T, count int) (*accounts.Store, []accoun
 	profiles := make([]accounts.Account, 0, count)
 	for index := range count {
 		address := fmt.Sprintf("catalog-%03d@example.com", index)
-		profile, err := store.Upsert(t.Context(), accounts.Account{
+		profile, err := store.UpsertWithRetirement(t.Context(), accounts.Account{
 			ID: fmt.Sprintf("AAAAAAAA-BBBB-4CCC-8DDD-%012X", index+1), DisplayName: "same display name", Enabled: true,
 			PrimarySender: address, SenderAliases: []string{address},
 			IMAP: &accounts.Endpoint{Host: "imap.example.com", Port: 993, TLSMode: accounts.TLSImplicit,
 				Username: address, AuthMethod: accounts.AuthPassword, CredentialID: fmt.Sprintf("credential-%03d", index)},
-		}, 0)
+		}, 0, nil)
+
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +186,7 @@ func TestCatalogListsPageStableIdentitiesAboveTwoHundred(t *testing.T) {
 		secondRef := "account-200"
 		if linux {
 			profiles[0].DisplayName = "mutable account metadata"
-			if _, err := store.Upsert(t.Context(), profiles[0], profiles[0].Revision); err != nil {
+			if _, err := store.UpsertWithRetirement(t.Context(), profiles[0], profiles[0].Revision, nil); err != nil {
 				t.Fatal(err)
 			}
 			secondRef = linuxPagingAccountRef(t, profiles[pageLimit])
@@ -277,12 +279,23 @@ func TestCatalogCursorRejectsChangedIdentityOrder(t *testing.T) {
 		t.Fatal("first account page omitted the cursor")
 	}
 	if store != nil {
-		profile := profiles[0]
-		if err := store.Remove(t.Context(), profile.ID, profile.Revision); err != nil {
+		// Profiles are never physically removed, so the test rewrites the
+		// catalog file to move the first identity to the end.
+		catalog, err := store.Load(t.Context())
+		if err != nil || len(catalog.Accounts) != len(profiles) {
+			t.Fatalf("catalog = %+v, %v", catalog, err)
+		}
+		catalog.Accounts = append(catalog.Accounts[1:], catalog.Accounts[0])
+		catalog.Revision++
+		payload, err := json.Marshal(catalog)
+		if err != nil {
 			t.Fatal(err)
 		}
-		profile.Revision = 0
-		if _, err := store.Upsert(t.Context(), profile, 0); err != nil {
+		paths, err := statepaths.Default()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Config, "accounts.json"), payload, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	} else {

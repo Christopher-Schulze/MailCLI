@@ -213,20 +213,6 @@ func publishUnnamedBlob(ctx context.Context, source, shard *os.File, digest stri
 	}
 }
 
-// ReadBlob verifies the account's immutable source against its exact length and
-// SHA-256 before returning any bytes. Callers supply an interactive memory limit.
-func ReadBlob(ctx context.Context, root *os.File, namespace, digest string, length, maximum int64) ([]byte, error) {
-	if maximum < 0 || length < 0 || length > maximum || length > 1<<30 {
-		return nil, errors.New("invalid private blob read bound")
-	}
-	payload := make([]byte, int(length))
-	writer := &blobSliceWriter{remaining: payload}
-	if _, err := inspectAccountBlob(ctx, root, namespace, digest, length, "", writer, -1); err != nil {
-		return nil, err
-	}
-	return payload, nil
-}
-
 // ReadVerifiedBlobPrefix retains a bounded prefix. A new inode or changed
 // stamp is verified by hashing the entire pinned file before returning bytes.
 func ReadVerifiedBlobPrefix(ctx context.Context, root *os.File, namespace, digest string, length, maximum int64, stamp string) ([]byte, string, error) {

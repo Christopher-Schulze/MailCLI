@@ -335,7 +335,7 @@ func TestBatchMutationRejectsReadDefaultsBeforeDispatch(t *testing.T) {
 	}
 	gateway := &jsonInputGateway{}
 	var stdout, stderr bytes.Buffer
-	code := Run(context.Background(), mail.NewServiceWithDraftRoot(gateway, t.TempDir()),
+	code := Run(context.Background(), mail.NewServiceWithTransport(gateway, t.TempDir(), mail.SendTransport{}),
 		[]string{"batch", "--input", path, "--json"}, &stdout, &stderr)
 	var response envelope
 	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {

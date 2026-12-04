@@ -27,7 +27,7 @@ func (g *localRefStoreReadGateway) OpenDraft(ctx context.Context, ref string) (m
 }
 
 func TestDraftOpenRejectsLocalDraftRefWhileInspectReviewsIt(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(&localRefStoreReadGateway{}, t.TempDir())
+	service := mail.NewServiceWithTransport(&localRefStoreReadGateway{}, t.TempDir(), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "local body"}})
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestDraftEditAudienceAndNonTerminalRecovery(t *testing.T) {
 		}
 	}
 	root := t.TempDir()
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "reviewed body"}})
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +185,6 @@ func TestDraftAudienceTerminalProcess(t *testing.T) {
 	if separator < 0 {
 		t.Fatal("missing command arguments")
 	}
-	service := mail.NewServiceWithDraftRoot(nil, root)
+	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 	os.Exit(Run(context.Background(), service, os.Args[separator+1:], os.Stdout, os.Stderr))
 }

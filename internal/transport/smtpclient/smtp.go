@@ -45,13 +45,6 @@ var _ transport.Submitter = (*Client)(nil)
 // Option is a functional option for New.
 type Option func(*Client)
 
-// WithTLSConfig overrides the TLS configuration used for the STARTTLS
-// handshake. Test-only hook so self-signed fake servers work; production
-// callers keep the default verified configuration.
-func WithTLSConfig(cfg *tls.Config) Option {
-	return func(c *Client) { c.tlsConfig = cfg }
-}
-
 // New creates a Client.
 func New(opts ...Option) *Client {
 	c := &Client{}

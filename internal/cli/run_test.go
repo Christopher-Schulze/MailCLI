@@ -763,7 +763,7 @@ func TestMessageThreadCommand(t *testing.T) {
 }
 
 func TestRemovedDraftSaveAndOpenCommands(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(testGateway{}, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "mail@example.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Saved", Body: "Body",
@@ -788,7 +788,7 @@ func TestRemovedDraftSaveAndOpenCommands(t *testing.T) {
 // drafts list emits summaries: envelope fields present, body content
 // absent, in both JSON and human output.
 func TestDraftsListEmitsSummariesWithoutBodies(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Listed", Body: "Secret body\n",
@@ -870,7 +870,7 @@ func TestDraftInspectReturnsConsumedSendReceipt(t *testing.T) {
 }
 
 func TestDraftSendWithoutTransportIsJSONFailure(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Send", Body: "Body",
@@ -1008,7 +1008,7 @@ func (g syncCheckGateway) SyncCheck(context.Context, string) (mail.SyncCheckResu
 // The CLI rejects --older-than below 1 day as invalid_argument in both
 // human and JSON modes; 1 day and the default work.
 func TestDraftsPruneRejectsSubDayOlderThan(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	for _, olderThan := range []string{"0", "-1"} {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
@@ -1035,7 +1035,7 @@ func TestDraftsPruneRejectsSubDayOlderThan(t *testing.T) {
 }
 
 func TestDraftsPruneRejectsDurationOverflow(t *testing.T) {
-	service := mail.NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	tooLarge := strconv.FormatInt(maxPruneAgeDays+1, 10)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer

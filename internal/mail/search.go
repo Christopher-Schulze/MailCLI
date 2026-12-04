@@ -180,10 +180,6 @@ func prepareQueryWithLocation(query Query, location *time.Location) (PreparedQue
 	return prepared, nil
 }
 
-func EncodeSearchCursor(fingerprint string, storeUUID string, receivedAt int64, receivedAtNull bool, rowID int64) (string, error) {
-	return EncodeSearchCursorWithRevision(fingerprint, storeUUID, "legacy", receivedAt, receivedAtNull, rowID)
-}
-
 func EncodeSearchCursorWithRevision(
 	fingerprint string,
 	storeUUID string,
@@ -193,18 +189,6 @@ func EncodeSearchCursorWithRevision(
 	rowID int64,
 ) (string, error) {
 	return encodeSearchCursor(fingerprint, storeUUID, indexRevision, receivedAt, receivedAtNull, rowID, false)
-}
-
-func EncodeSearchCursorInclusive(
-	fingerprint string,
-	storeUUID string,
-	receivedAt int64,
-	receivedAtNull bool,
-	rowID int64,
-) (string, error) {
-	return EncodeSearchCursorInclusiveWithRevision(
-		fingerprint, storeUUID, "legacy", receivedAt, receivedAtNull, rowID,
-	)
 }
 
 func EncodeSearchCursorInclusiveWithRevision(

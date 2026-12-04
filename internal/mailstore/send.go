@@ -207,14 +207,6 @@ func (s *Store) observeMailboxCandidate(
 	)
 }
 
-func (s *Store) findSentCandidate(
-	ctx context.Context,
-	baseline sendBaseline,
-	draft mail.Draft,
-) (mail.MessageSummary, bool, error) {
-	return s.findMailboxCandidate(ctx, baseline, draft, true)
-}
-
 // findMailboxCandidate reports a match only when it is the single exact match
 // in the whole candidate set. Candidates are read newest first in keyset pages
 // of sendObservationPageSize with one extra row to detect overflow; a second

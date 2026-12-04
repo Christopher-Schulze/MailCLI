@@ -296,10 +296,6 @@ func draftInspectRecovery(ref string, includeFullView bool) mail.RecoveryGuidanc
 	return mail.RecoveryGuidance{Action: mail.RecoveryInspect, Command: "drafts.inspect", Args: args}
 }
 
-func guidanceForResponse(command string, data responseData, err error) mail.OperationGuidance {
-	return nativePlatformContract().guidanceForResponse(command, data, err)
-}
-
 func (platform platformContract) guidanceForResponse(command string, data responseData, err error) mail.OperationGuidance {
 	if guidance, ok := platform.linuxAccountOperationGuidance(command, errorCode(err)); ok {
 		return guidance

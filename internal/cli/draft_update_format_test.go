@@ -18,7 +18,7 @@ func TestDraftPartialUpdateFormatPreservesReviewedContent(t *testing.T) {
 		for _, mode := range []string{"flags", "json"} {
 			for _, change := range []string{"omitted", "same", "different", "replacement", "empty", "stale", "invalid"} {
 				t.Run(string(format)+"/"+mode+"/"+change, func(t *testing.T) {
-					service := mail.NewServiceWithDraftRoot(nil, t.TempDir())
+					service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
 					attachment := filepath.Join(t.TempDir(), "kept.txt")
 					if err := os.WriteFile(attachment, []byte("kept"), 0o600); err != nil {
 						t.Fatal(err)

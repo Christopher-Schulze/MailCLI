@@ -27,7 +27,7 @@ func TestLinuxProfileCheckKeepsNonStaleCauses(t *testing.T) {
 	}{
 		{name: "revision change", want: "stale_reference", change: func(t *testing.T, paths statepaths.Paths, profile accounts.Account) {
 			profile.DisplayName = "Renamed mailbox"
-			if _, err := accounts.NewStore(paths).Upsert(t.Context(), profile, profile.Revision); err != nil {
+			if _, err := accounts.NewStore(paths).UpsertWithRetirement(t.Context(), profile, profile.Revision, nil); err != nil {
 				t.Fatal(err)
 			}
 		}},

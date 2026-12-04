@@ -17,7 +17,7 @@ func TestDraftContextEnvelopeKeepsDeadlineSeparate(t *testing.T) {
 	for _, deadline := range []bool{false, true} {
 		t.Run(map[bool]string{false: "caller cancellation", true: "operation timeout"}[deadline], func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "absent")
-			service := mail.NewServiceWithDraftRoot(nil, root)
+			service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 			ctx, cancel := context.WithCancel(context.Background())
 			wantCode, wantNext := "draft_operation_canceled", "stop"
 			if deadline {
