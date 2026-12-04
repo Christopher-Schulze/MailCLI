@@ -25,6 +25,10 @@ const (
 	sendObservationWindow       = 10 * time.Second
 	sendObservationInitialDelay = 200 * time.Millisecond
 	sendObservationMaximumDelay = time.Second
+	// A sent observation reads candidates in pages of this size and examines
+	// at most the bound before it stays undetermined.
+	sendObservationPageSize       = 32
+	sendObservationCandidateBound = 256
 )
 
 type sendBaseline struct {
@@ -211,38 +215,49 @@ func (s *Store) findSentCandidate(
 	return s.findMailboxCandidate(ctx, baseline, draft, true)
 }
 
+// findMailboxCandidate reports a match only when it is the single exact match
+// in the whole candidate set. Candidates are read newest first in keyset pages
+// of sendObservationPageSize with one extra row to detect overflow; a second
+// exact match or a set larger than sendObservationCandidateBound leaves the
+// observation undetermined (not found), so no wrong message is certified.
 func (s *Store) findMailboxCandidate(
 	ctx context.Context,
 	baseline sendBaseline,
 	draft mail.Draft,
 	requireSentDate bool,
-) (result mail.MessageSummary, found bool, resultErr error) {
-	query, arguments := mailboxCandidateQuery(baseline, draft, requireSentDate)
-	rows, err := s.database.QueryContext(ctx, query, arguments...)
-	if err != nil {
-		return mail.MessageSummary{}, false, fmt.Errorf("query sent-message observation: %w", err)
-	}
-	defer joinCloseError(&resultErr, rows, "sent-message observation rows")
-	var candidates []messageRecord
-	for rows.Next() {
-		item, err := scanMessageRecord(rows)
-		if err != nil {
-			return mail.MessageSummary{}, false, err
-		}
-		candidates = append(candidates, item)
-	}
-	if err := rows.Err(); err != nil {
-		return mail.MessageSummary{}, false, fmt.Errorf("iterate sent-message observation: %w", err)
-	}
+) (mail.MessageSummary, bool, error) {
 	var matches []messageRecord
-	for _, item := range candidates {
-		matchesDraft, err := s.recordMatchesDraft(ctx, item, draft, baseline.SentMailboxIDs)
+	examined := 0
+	beforeRowID := int64(0)
+	for {
+		page, err := s.mailboxCandidatePage(ctx, baseline, draft, requireSentDate, beforeRowID)
 		if err != nil {
 			return mail.MessageSummary{}, false, err
 		}
-		if matchesDraft {
-			matches = append(matches, item)
+		overflow := len(page) > sendObservationPageSize
+		if overflow {
+			page = page[:sendObservationPageSize]
 		}
+		for _, item := range page {
+			matchesDraft, err := s.recordMatchesDraft(ctx, item, draft, baseline.SentMailboxIDs)
+			if err != nil {
+				return mail.MessageSummary{}, false, err
+			}
+			if matchesDraft {
+				matches = append(matches, item)
+			}
+		}
+		if len(matches) > 1 {
+			return mail.MessageSummary{}, false, nil
+		}
+		examined += len(page)
+		if !overflow {
+			break
+		}
+		if examined >= sendObservationCandidateBound {
+			return mail.MessageSummary{}, false, nil
+		}
+		beforeRowID = page[len(page)-1].RowID
 	}
 	if len(matches) != 1 {
 		return mail.MessageSummary{}, false, nil
@@ -251,10 +266,38 @@ func (s *Store) findMailboxCandidate(
 	return summary, err == nil, err
 }
 
+func (s *Store) mailboxCandidatePage(
+	ctx context.Context,
+	baseline sendBaseline,
+	draft mail.Draft,
+	requireSentDate bool,
+	beforeRowID int64,
+) (candidates []messageRecord, resultErr error) {
+	query, arguments := mailboxCandidateQuery(baseline, draft, requireSentDate, beforeRowID, sendObservationPageSize+1)
+	rows, err := s.database.QueryContext(ctx, query, arguments...)
+	if err != nil {
+		return nil, fmt.Errorf("query sent-message observation: %w", err)
+	}
+	defer joinCloseError(&resultErr, rows, "sent-message observation rows")
+	for rows.Next() {
+		item, err := scanMessageRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sent-message observation: %w", err)
+	}
+	return candidates, nil
+}
+
 func mailboxCandidateQuery(
 	baseline sendBaseline,
 	draft mail.Draft,
 	requireSentDate bool,
+	beforeRowID int64,
+	limit int,
 ) (string, []any) {
 	mailboxPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(baseline.SentMailboxIDs)), ",")
 	arguments := make([]any, 0, len(baseline.SentMailboxIDs)*2+5)
@@ -275,7 +318,12 @@ func mailboxCandidateQuery(
 		senderClause = " AND lower(sender.address) = lower(?)"
 		arguments = append(arguments, sender)
 	}
-	arguments = append(arguments, 32)
+	beforeClause := ""
+	if beforeRowID > 0 {
+		beforeClause = " AND m.ROWID < ?"
+		arguments = append(arguments, beforeRowID)
+	}
+	arguments = append(arguments, limit)
 	query := `
 		WITH membership(id) AS (
 			SELECT ROWID FROM messages WHERE mailbox IN (` + mailboxPlaceholders + `)
@@ -302,7 +350,7 @@ func mailboxCandidateQuery(
 		LEFT JOIN subjects subject ON subject.ROWID = m.subject
 		LEFT JOIN addresses sender ON sender.ROWID = m.sender
 		LEFT JOIN summaries summary ON summary.ROWID = m.summary
-		WHERE m.ROWID > ? AND m.deleted = 0 AND subject.subject = ?` + dateClause + senderClause + `
+		WHERE m.ROWID > ? AND m.deleted = 0 AND subject.subject = ?` + dateClause + senderClause + beforeClause + `
 		ORDER BY m.ROWID DESC
 		LIMIT ?
 	`

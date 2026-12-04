@@ -588,7 +588,7 @@ func firstMailboxCandidate(
 	draft mail.Draft,
 ) messageRecord {
 	t.Helper()
-	query, arguments := mailboxCandidateQuery(baseline, draft, true)
+	query, arguments := mailboxCandidateQuery(baseline, draft, true, 0, sendObservationPageSize+1)
 	rows, err := store.database.QueryContext(context.Background(), query, arguments...)
 	if err != nil {
 		t.Fatalf("query mailbox candidate: %v", err)
@@ -883,5 +883,53 @@ func writeFixtureEMLX(
 	framed = append(framed, validPlistTrailer()...)
 	if err := os.WriteFile(base+".emlx", framed, 0o600); err != nil {
 		t.Fatalf("write message source: %v", err)
+	}
+}
+
+// Uniqueness is claimed only over the whole candidate set: the observation
+// pages past the first sendObservationPageSize candidates and stays
+// undetermined beyond the bound.
+func TestSentObservationExaminesCandidatesBeyondOnePage(t *testing.T) {
+	filler := sentMessageFixture{Body: "Parallel body from another send", RecipientTypes: []int{0}}
+	exact := sentMessageFixture{Body: "Reviewed body", RecipientTypes: []int{0}}
+	for _, test := range []struct {
+		name        string
+		fillers     int
+		newestExact bool
+		wantFound   bool
+	}{
+		{name: "matches on both sides of the page boundary", fillers: sendObservationPageSize - 1, newestExact: true},
+		{name: "single match beyond the first page", fillers: sendObservationPageSize, wantFound: true},
+		{name: "candidate set beyond the bound", fillers: sendObservationCandidateBound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, _ := newSearchFixture(t)
+			closeTestResource(t, store, "test store")
+			installSentMailboxFixture(t, store)
+			baseline, err := store.captureSendBaseline(context.Background())
+			if err != nil {
+				t.Fatalf("captureSendBaseline() error = %v", err)
+			}
+			rowID := int64(104)
+			insertSentMessageFixtureWithDetails(t, store, rowID, exact)
+			for range test.fillers {
+				rowID++
+				insertSentMessageFixtureWithDetails(t, store, rowID, filler)
+			}
+			if test.newestExact {
+				rowID++
+				insertSentMessageFixtureWithDetails(t, store, rowID, exact)
+			}
+			message, found, err := store.findSentCandidate(context.Background(), baseline, observedDraft("Reviewed body"))
+			if err != nil || found != test.wantFound {
+				t.Fatalf("findSentCandidate() = %+v, found = %t, error = %v", message, found, err)
+			}
+			if found {
+				decoded, err := mailref.DecodeMessage(message.Ref)
+				if err != nil || decoded.LibraryID != "104" {
+					t.Fatalf("observed message ref = %+v, error = %v", decoded, err)
+				}
+			}
+		})
 	}
 }
