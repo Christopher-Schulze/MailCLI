@@ -14,11 +14,6 @@ func (c *Client) authenticateXOAUTH2(ctx context.Context, sess *session, cfg tra
 	if !ok || len(secure.ConnectionState().VerifiedChains) == 0 || cfg.Password != "" {
 		return imapXOAUTH2Error("XOAUTH2 requires verified TLS and one access token")
 	}
-	if !sess.capabilitiesKnown {
-		if err := c.refreshCapabilities(ctx, sess); err != nil {
-			return err
-		}
-	}
 	if !sess.xoauth2 {
 		return imapXOAUTH2Error("verified IMAP session does not advertise XOAUTH2")
 	}

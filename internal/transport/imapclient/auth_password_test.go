@@ -57,6 +57,58 @@ func TestAuthenticatedIMAPCapabilitiesReplaceGreeting(t *testing.T) {
 	}
 }
 
+func TestIMAPRevisionMatrixRejectsRev2OnlyServers(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		capabilities       []string
+		omitGreeting       bool
+		loginResponse      string
+		wantCode           string
+		wantLogin          bool
+		wantCapabilityCall int
+	}{
+		{name: "rev1 only", capabilities: []string{"IMAP4rev1"}, wantLogin: true, wantCapabilityCall: 1},
+		{name: "rev1 and rev2", capabilities: []string{"IMAP4rev1", "IMAP4rev2"}, wantLogin: true, wantCapabilityCall: 1},
+		{name: "rev2 only in greeting", capabilities: []string{"IMAP4rev2"}, wantCode: transport.CodeIMAPProtocolUnsupported},
+		{name: "rev2 only on the pre-auth query", capabilities: []string{"IMAP4rev2"}, omitGreeting: true,
+			wantCode: transport.CodeIMAPProtocolUnsupported, wantCapabilityCall: 1},
+		{name: "rev2 only after login", capabilities: []string{"IMAP4rev1"}, loginResponse: "<tag> OK [CAPABILITY IMAP4rev2] logged in",
+			wantCode: transport.CodeIMAPProtocolUnsupported, wantLogin: true},
+		{name: "rev2 only on the post-login query", capabilities: []string{"IMAP4rev1"}, loginResponse: "<tag> OK logged in",
+			wantCode: transport.CodeIMAPProtocolUnsupported, wantLogin: true, wantCapabilityCall: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := fakeServerConfig{authOK: true, capabilities: test.capabilities, omitGreetingCapabilities: test.omitGreeting,
+				loginResponse: test.loginResponse, otherMboxes: []string{"INBOX"}}
+			if test.name == "rev2 only on the post-login query" {
+				config.capabilityResponse = "* CAPABILITY IMAP4rev2\r\n<tag> OK capabilities"
+			}
+			server := newFakeServer(t, config)
+			client, cfg := newFakeClient(t, server)
+			_, err := client.ListMailboxes(t.Context(), cfg)
+			if code := transport.ErrorCode(err); code != test.wantCode {
+				t.Fatalf("revision result = %q (%v), want %q", code, err, test.wantCode)
+			}
+			if err := client.Close(); err != nil {
+				t.Fatal(err)
+			}
+			commands := server.Commands()
+			login, mailbox := false, false
+			for _, command := range commands {
+				login = login || command == "LOGIN" || strings.HasPrefix(command, "AUTHENTICATE")
+				mailbox = mailbox || command == "LIST" || command == "SELECT" || command == "EXAMINE" || command == "STATUS"
+			}
+			server.mu.Lock()
+			queries := server.capabilityCalls
+			server.mu.Unlock()
+			if login != test.wantLogin || mailbox != (test.wantCode == "") || queries != test.wantCapabilityCall {
+				t.Fatalf("commands = %v with %d CAPABILITY queries; want login %t, mailbox %t, %d queries",
+					commands, queries, test.wantLogin, test.wantCode == "", test.wantCapabilityCall)
+			}
+		})
+	}
+}
+
 func TestIMAPLoginClassifiesTemporaryUnavailability(t *testing.T) {
 	for _, test := range []struct{ completion, want string }{
 		{"<tag> NO [UNAVAILABLE] authentication backend unavailable", transport.CodeIMAPAuthUnavailable},

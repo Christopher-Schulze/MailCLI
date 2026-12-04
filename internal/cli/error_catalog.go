@@ -101,7 +101,7 @@ func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, "sync", "doctor", "batch", "messages.new", "restore.begin")
 					commands = append(commands, linuxReadCommands...)
 				case "account_not_found", "draft_state_error", "imap_auth_failed", "smtp_auth_failed", "imap_auth_unavailable", "smtp_auth_unavailable",
-					"imap_tls_failed", "smtp_tls_failed",
+					"imap_protocol_unsupported", "imap_tls_failed", "smtp_tls_failed",
 					"imap_timeout", "smtp_timeout", "mailbox_observation_changed":
 					commands = append(commands, "doctor")
 				case "adopt_source_incomplete":

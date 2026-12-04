@@ -315,6 +315,9 @@ func GuidanceForError(command string, err error) OperationGuidance {
 			}
 		}
 		return guidanceForUnknown(defaultPhase(command))
+	case code == transport.CodeIMAPProtocolUnsupported:
+		// The connection stopped before any mailbox command.
+		return OperationGuidance{Phase: defaultPhase(command), EffectCertainty: EffectNone, Retryability: RetryTerminal, Recovery: RecoveryGuidance{Action: RecoveryInspect}}
 	case code == transport.CodeSMTPAuthUnavailable:
 		// AUTH precedes MAIL FROM, so a temporary AUTH failure sent nothing.
 		return OperationGuidance{Phase: OperationPhaseSubmission, EffectCertainty: EffectNone, Retryability: RetrySafe, ReplayAllowed: true, Recovery: RecoveryGuidance{Action: RecoveryRetry}}

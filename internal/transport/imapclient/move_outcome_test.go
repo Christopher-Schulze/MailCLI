@@ -120,7 +120,7 @@ func TestTransferVerifiesCapabilityIdentityAndEffects(t *testing.T) {
 		{name: "capability work remains bounded", config: fakeServerConfig{capabilityResponse: strings.Repeat("* OK still working\r\n", maxFlagResponseCount) + "* CAPABILITY IMAP4rev1\r\n<tag> OK capabilities"}, outcome: transport.MutationOutcomeNotStarted, code: transport.CodeIMAPResponseMalformed, earlyAcquireFailure: true},
 		{name: "greeting MOVE does not override authenticated absence", config: fakeServerConfig{moveSupported: true, capabilityResponse: "* CAPABILITY IMAP4rev1\r\n<tag> OK capabilities"}, outcome: transport.MutationOutcomeCompleted, copies: 1, stores: 1},
 		{name: "authenticated LOGIN capabilities avoid another query", config: fakeServerConfig{moveSupported: true, loginResponse: "<tag> OK [CAPABILITY IMAP4rev1 MOVE] authenticated"}, withoutID: true, outcome: transport.MutationOutcomeCompleted, moves: 1, copyUID: true, authenticatedCapabilities: true},
-		{name: "IMAP4rev2 includes MOVE", config: fakeServerConfig{moveSupported: true, capabilityResponse: "* CAPABILITY IMAP4rev2\r\n<tag> OK capabilities"}, withoutID: true, outcome: transport.MutationOutcomeCompleted, moves: 1, copyUID: true},
+		{name: "IMAP4rev2 includes MOVE", config: fakeServerConfig{moveSupported: true, capabilityResponse: "* CAPABILITY IMAP4rev1 IMAP4rev2\r\n<tag> OK capabilities"}, withoutID: true, outcome: transport.MutationOutcomeCompleted, moves: 1, copyUID: true},
 	} {
 		for _, operation := range []string{"move", "delete"} {
 			t.Run(test.name+"/"+operation, func(t *testing.T) {

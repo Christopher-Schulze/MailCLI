@@ -148,6 +148,7 @@ const (
 	CodeSMTPCredentialsMissing   = "smtp_credentials_missing"
 	CodeIMAPAuthFailed           = "imap_auth_failed"
 	CodeIMAPAuthUnavailable      = "imap_auth_unavailable"
+	CodeIMAPProtocolUnsupported  = "imap_protocol_unsupported"
 	CodeIMAPSentMailboxNotFound  = "imap_sent_mailbox_not_found"
 	CodeIMAPAppendFailed         = "imap_append_failed"
 	CodeIMAPAppendOutcomeUnknown = "imap_append_outcome_unknown"

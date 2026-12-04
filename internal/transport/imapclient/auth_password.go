@@ -12,13 +12,7 @@ import (
 )
 
 func (c *Client) authenticatePassword(ctx context.Context, sess *session, cfg transport.ImapConfig) error {
-	// A greeting without CAPABILITY leaves LOGINDISABLED unknown; ask once
-	// before choosing between LOGIN and SASL PLAIN.
-	if !sess.capabilitiesKnown {
-		if err := c.refreshCapabilities(ctx, sess); err != nil {
-			return err
-		}
-	}
+	// connect has observed the capabilities before choosing LOGIN or SASL PLAIN.
 	nonASCII := func(r rune) bool { return r >= utf8.RuneSelf }
 	if !sess.loginDisabled && !strings.ContainsFunc(cfg.Username, nonASCII) && !strings.ContainsFunc(cfg.Password, nonASCII) {
 		return c.doLogin(ctx, sess, sess.nextTag(), cfg)

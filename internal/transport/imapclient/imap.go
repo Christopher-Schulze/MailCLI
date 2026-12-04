@@ -273,6 +273,9 @@ type session struct {
 	plainAuth         bool
 	xoauth2           bool
 	saslInitial       bool
+	// rev2Only marks a server that advertises IMAP4rev2 without IMAP4rev1;
+	// MailCLI parses only rev1 responses and never sends ENABLE IMAP4rev2.
+	rev2Only bool
 	// dirty marks an IO-level failure (read, write, deadline, cancel): the
 	// connection state is no longer trustworthy and the pooled session must
 	// be discarded. Protocol rejections (NO/BAD) do not set it.
@@ -296,7 +299,7 @@ func (sess *session) readStatusCapabilities(line, tag, command string) error {
 }
 
 func (sess *session) observeCapabilities(tokens []string) bool {
-	protocol, move, utf8Accept, utf8Only, startTLS := false, false, false, false, false
+	rev1, rev2, move, utf8Accept, utf8Only, startTLS := false, false, false, false, false, false
 	condstore, qresync, objectID, idle := false, false, false, false
 	xoauth2, saslInitial := false, false
 	loginDisabled, plainAuth := false, false
@@ -306,9 +309,9 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 		}
 		switch token {
 		case "IMAP4REV1":
-			protocol = true
+			rev1 = true
 		case "IMAP4REV2":
-			protocol, move = true, true
+			rev2, move = true, true
 		case "MOVE":
 			move = true
 		case "STARTTLS":
@@ -335,10 +338,10 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 			utf8Accept, utf8Only = true, true
 		}
 	}
-	if !protocol {
+	if !rev1 && !rev2 {
 		return false
 	}
-	sess.capabilitiesKnown, sess.moveSupported = true, move
+	sess.capabilitiesKnown, sess.moveSupported, sess.rev2Only = true, move, rev2 && !rev1
 	sess.utf8Accept, sess.utf8Only = utf8Accept, utf8Only
 	sess.startTLSSupported = startTLS
 	sess.condstore, sess.qresync, sess.objectID = condstore || qresync, qresync, objectID
@@ -385,6 +388,18 @@ func (c *Client) connect(ctx context.Context, cfg transport.ImapConfig) (*sessio
 			return nil, err
 		}
 	}
+	// A greeting without CAPABILITY leaves the revision and LOGINDISABLED
+	// unknown; ask once before sending any credential.
+	if !sess.capabilitiesKnown {
+		if err := c.refreshCapabilities(ctx, sess); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+	if sess.rev2Only {
+		_ = conn.Close()
+		return nil, unsupportedIMAPRevision()
+	}
 	var authErr error
 	if cfg.AccessToken != "" {
 		authErr = c.authenticateXOAUTH2(ctx, sess, cfg)
@@ -398,6 +413,10 @@ func (c *Client) connect(ctx context.Context, cfg transport.ImapConfig) (*sessio
 	if !sess.capabilitiesKnown {
 		err = c.refreshCapabilities(ctx, sess)
 	}
+	if err == nil && sess.rev2Only {
+		_ = conn.Close()
+		return nil, unsupportedIMAPRevision()
+	}
 	if err == nil {
 		err = c.enableUTF8(ctx, sess)
 	}
@@ -409,6 +428,11 @@ func (c *Client) connect(ctx context.Context, cfg transport.ImapConfig) (*sessio
 		return nil, err
 	}
 	return sess, nil
+}
+
+func unsupportedIMAPRevision() error {
+	return &transport.TransportError{Code: transport.CodeIMAPProtocolUnsupported,
+		Message: "the IMAP server supports only IMAP4rev2, which MailCLI does not support yet"}
 }
 
 type selectInfo struct {

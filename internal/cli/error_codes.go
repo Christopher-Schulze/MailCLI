@@ -149,6 +149,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"imap_move_outcome_unknown", "A native or fallback MOVE has unverified effects; observe both mailboxes before any retry.", []string{"messages.move", "messages.delete", "batch"}},
 	{"imap_mutation_failed", "An IMAP mutation failed with an origin-ambiguous error; inspect before replay.", errorScopeMutation},
 	{"imap_mutation_lock_unavailable", "The cross-process IMAP mutation lock could not be set up; nothing was sent.", append(append([]string{}, errorScopeMutation...), "drafts.send", "drafts.reconcile")},
+	{"imap_protocol_unsupported", "The IMAP server supports only IMAP4rev2, which MailCLI does not support yet.", errorScopeIMAP},
 	{"imap_quota_exceeded", "The target mailbox is over quota.", errorScopeIMAP},
 	{"imap_resource_limit_exceeded", "A LIST or APPEND response exceeded its bound; see error.limit.", errorScopeIMAP},
 	{"imap_response_malformed", "The server sent a malformed IMAP response.", errorScopeIMAP},

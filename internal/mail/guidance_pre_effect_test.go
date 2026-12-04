@@ -66,6 +66,15 @@ func TestTemporaryAuthenticationFailuresAllowReplay(t *testing.T) {
 	}
 }
 
+func TestUnsupportedIMAPRevisionStops(t *testing.T) {
+	for _, command := range []string{"messages.list", "sync", "messages.move", "drafts.send"} {
+		guidance := GuidanceForError(command, &transport.TransportError{Code: transport.CodeIMAPProtocolUnsupported, Message: "rev2 only"})
+		if guidance.EffectCertainty != EffectNone || guidance.ReplayAllowed || guidance.Retryability != RetryTerminal {
+			t.Fatalf("%s guidance = %+v", command, guidance)
+		}
+	}
+}
+
 func TestTransientPreEffectCodesAllowReplay(t *testing.T) {
 	for _, test := range []struct{ command, code string }{
 		{"drafts.prune", "prune_state_changed"},
