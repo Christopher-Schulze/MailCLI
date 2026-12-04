@@ -260,7 +260,7 @@ func (gateway *LinuxReadGateway) remoteReadConfig(ctx context.Context, target mi
 		}
 	}
 	if err := verifyMirrorProfile(ctx, gateway.paths, target.profile); err != nil {
-		return transport.ImapConfig{}, mirrorStaleReference()
+		return transport.ImapConfig{}, mirrorProfileError(err)
 	}
 	return gateway.configure(ctx, gateway.paths, target.profile)
 }

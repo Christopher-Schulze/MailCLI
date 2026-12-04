@@ -95,7 +95,7 @@ func (gateway *LinuxReadGateway) withMirrorEffectStore(ctx context.Context, prof
 	apply func(*LinuxMirror) error) error {
 	return gateway.paths.WithAccountOwner(ctx, profile.ID, func() error {
 		if err := verifyMirrorProfile(ctx, gateway.paths, profile); err != nil {
-			return mirrorStaleReference()
+			return mirrorProfileError(err)
 		}
 		if err := gateway.paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 			return err

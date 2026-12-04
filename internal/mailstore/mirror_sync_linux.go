@@ -107,6 +107,25 @@ func verifyMirrorProfile(ctx context.Context, paths statepaths.Paths, expected a
 	return nil
 }
 
+// mirrorProfileError classifies a verifyMirrorProfile failure for a caller
+// that reports references: only a missing, disabled or changed profile makes
+// the reference stale. Cancellation, deadlines and classified errors keep
+// their codes; an unreadable account catalog keeps the code the gateway uses
+// when it cannot load the catalog.
+func mirrorProfileError(err error) error {
+	if errors.Is(err, ErrLinuxMirrorStale) {
+		return mirrorStaleReference()
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) {
+		return err
+	}
+	return operationErrorWithCause("account_configuration_failed", "read the Linux account catalog", err)
+}
+
 func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
 	profile accounts.Account, config transport.ImapConfig, entry mirrorCatalogEntry, mode mail.LinuxSyncMode) (mail.LinuxSyncMailboxReport, error) {
 	report := mail.LinuxSyncMailboxReport{ServerName: entry.ServerName, DisplayPath: entry.DisplayPath}

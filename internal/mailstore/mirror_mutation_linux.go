@@ -203,7 +203,7 @@ func (gateway *LinuxReadGateway) applyMirrorMutation(ctx context.Context, store 
 		return record, err
 	}
 	if err := verifyMirrorProfile(ctx, gateway.paths, current.profile); err != nil {
-		return record, mirrorStaleReference()
+		return record, mirrorProfileError(err)
 	}
 	effect.Server = transport.MutationEvidence{
 		OperationID: operationID, SourceAccount: current.profile.ID, Command: intent.Command, Outcome: transport.MutationOutcomeUnknown,
