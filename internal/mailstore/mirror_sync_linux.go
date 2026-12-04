@@ -88,7 +88,7 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 			failures = errors.Join(failures, err)
 		}
 		if mode == mail.LinuxSyncRefresh && failures == nil && ctx.Err() == nil {
-			failures = store.collectAbsentMirrorSources(ctx, paths, profile.ID, profile.CreatedRestoreEpoch)
+			report.Collection, failures = store.collectAbsentMirrorSources(ctx, paths, profile.ID, profile.CreatedRestoreEpoch)
 		}
 		return errors.Join(failures, ctx.Err())
 	})

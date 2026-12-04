@@ -388,6 +388,7 @@ OPT_PREFIX_SET=0
 OPT_WITH_SKILL=0
 OPT_NO_SKILL=0
 OPT_SKILL_ONLY=0
+OPT_BINARY_ONLY=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -423,8 +424,12 @@ while [ "$#" -gt 0 ]; do
       OPT_SKILL_ONLY=1
       shift
       ;;
+    --binary-only)
+      OPT_BINARY_ONLY=1
+      shift
+      ;;
     -h|--help)
-      printf 'Usage: sh verify-install-linux.sh [--public-key BASE64] [--json] --latest [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]\n'
+      printf 'Usage: sh verify-install-linux.sh [--public-key BASE64] [--json] --latest [--binary-only] [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]\n'
       printf '       sh verify-install-linux.sh [--public-key BASE64] [--json] DOWNLOAD_DIRECTORY ARCHIVE_NAME [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]\n'
       exit 0
       ;;
@@ -948,6 +953,7 @@ last_diagnostic_line() {
 
 if [ -z "$DIGEST" ]; then
   [ "$LATEST" -eq 1 ] || fail_verify 'The signed manifest does not list the native archive'
+  [ "$OPT_BINARY_ONLY" -eq 0 ] || fail_verify 'The signed manifest does not list the native archive (--binary-only)'
   [ "$OPT_SKILL_ONLY" -eq 0 ] || fail_args '--skill-only is only supported for verified release packages'
   DATA_ROUTE=source
   step_begin "Checking source build prerequisites ($ARCH)"

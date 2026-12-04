@@ -24,6 +24,8 @@ Search your mail, save attachments, and review replies before sending them. Use 
 sh -c 'installer=$(curl -q -fsSL --proto =https --proto-redir =https --max-time 30 --max-filesize 65536 https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/verify-install-linux.sh) && sh -c "$installer" mailcli-install --latest'
 ```
 
+If the signed release has no archive for your CPU, the Linux installer builds from GitHub `main` instead (needs git, Go and a C compiler; the source is not covered by the release signature); add `--binary-only` after `--latest` to fail instead.
+
 [macOS installer details](docs/documentation.md#installer) · [Linux install options](docs/documentation.md#linux-installation-and-updates)
 
 ### Build from source

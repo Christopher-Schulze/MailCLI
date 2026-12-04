@@ -305,8 +305,8 @@ func TestLinuxMirrorCollectionPreservesDurableReferences(t *testing.T) {
 				}
 			}
 			for range 2 {
-				if err := store.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil {
-					t.Fatal(err)
+				if deferred, err := store.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil || deferred != nil {
+					t.Fatal(deferred, err)
 				}
 				want := int64(len(mirrorPreviousSource))
 				if test.keeps {
@@ -321,6 +321,53 @@ func TestLinuxMirrorCollectionPreservesDurableReferences(t *testing.T) {
 				assertMirrorCollectionBytes(t, store, want)
 			}
 		})
+	}
+}
+
+// Unreadable draft state defers collection with its reason and keeps every
+// candidate; once the drafts are readable the same source is collected.
+func TestLinuxMirrorCollectionDefersOnUnreadableDrafts(t *testing.T) {
+	ctx := t.Context()
+	paths := mirrorProcessFixture(t)
+	store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorOpenExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	mailbox, err := store.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := seedMirrorCollectionSource(t, store, mailbox, false)
+	objectPath := filepath.Join(store.directory, "objects", mailbox.AccountID, digest[:2], digest)
+	drafts := filepath.Join(paths.Data, "drafts")
+	if err := os.MkdirAll(drafts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(drafts, "draft_000000000000000000000000.json")
+	if err := os.WriteFile(broken, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deferred, err := store.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, "")
+	if err != nil || deferred == nil || deferred.State != "deferred" || deferred.Reason != "draft_store_unreadable" {
+		t.Fatalf("unreadable drafts = %+v, %v", deferred, err)
+	}
+	if payload, err := os.ReadFile(objectPath); err != nil || string(payload) != mirrorFixtureSource {
+		t.Fatalf("a deferred pass removed a candidate: %v", err)
+	}
+	assertMirrorCollectionBytes(t, store, int64(len(mirrorPreviousSource)+len(mirrorFixtureSource)))
+	if err := os.Remove(broken); err != nil {
+		t.Fatal(err)
+	}
+	if deferred, err := store.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil || deferred != nil {
+		t.Fatalf("readable drafts = %+v, %v", deferred, err)
+	}
+	if _, err := os.Lstat(objectPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("collection after recovery kept the object: %v", err)
 	}
 }
 
@@ -350,8 +397,8 @@ func TestLinuxMirrorCollectionCannotAttachAnUnlinkedOriginal(t *testing.T) {
 	if err != nil || published.Digest != digest {
 		t.Fatalf("publisher could not reuse the original before attachment: %v", err)
 	}
-	if err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil {
-		t.Fatal(err)
+	if deferred, err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil || deferred != nil {
+		t.Fatal(deferred, err)
 	}
 	key := mirrorFixtureKey(mailbox, 3)
 	for _, reuseOnly := range []bool{false, true} {
@@ -366,8 +413,8 @@ func TestLinuxMirrorCollectionCannotAttachAnUnlinkedOriginal(t *testing.T) {
 	if got, err := publisher.CommitSource(ctx, key, mailbox.Revision, strings.NewReader(mirrorFixtureSource), length, 0); err != nil || got != digest {
 		t.Fatalf("ordinary source retry did not restore verified bytes: %v", err)
 	}
-	if err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil {
-		t.Fatal(err)
+	if deferred, err := collector.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, ""); err != nil || deferred != nil {
+		t.Fatal(deferred, err)
 	}
 	if got, err := publisher.RawSource(ctx, key); err != nil || string(got) != mirrorFixtureSource {
 		t.Fatalf("collection released the concurrent publisher's live source: %v", err)
@@ -1195,8 +1242,8 @@ func TestMirrorSQLiteChild(t *testing.T) {
 		}
 		return
 	case "collect":
-		if err := store.collectAbsentMirrorSources(t.Context(), statepaths.Paths{Data: data}, mirrorFixtureAccountA, ""); err != nil {
-			t.Fatal(err)
+		if deferred, err := store.collectAbsentMirrorSources(t.Context(), statepaths.Paths{Data: data}, mirrorFixtureAccountA, ""); err != nil || deferred != nil {
+			t.Fatal(deferred, err)
 		}
 	case "inventory":
 		progress := LinuxMirrorInventory{CheckpointUID: &key.UID, Complete: true}

@@ -248,6 +248,9 @@ func writeLinuxSyncAccount(out io.Writer, account mail.LinuxSyncAccountReport) {
 		writeFormat(out, "\t%s", account.FailureCode)
 	}
 	writeLine(out)
+	if account.Collection != nil {
+		writeFormat(out, "%s\tsource collection %s: %s\n", account.AccountRef, account.Collection.State, account.Collection.Reason)
+	}
 }
 
 func runSync(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {

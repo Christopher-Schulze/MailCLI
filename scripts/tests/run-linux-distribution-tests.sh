@@ -378,6 +378,30 @@ test ! -e "${VERIFIER_TEST}/cc-pwned"
 make_verifier_path "${VERIFIER_TEST}/p-none"
 run_preflight_negative multi "${VERIFIER_TEST}/p-none" 'git, bash, file, go, native C compiler'
 
+# --binary-only refuses the source route before any preflight or clone, with
+# every source tool available; JSON mode reports the verification code.
+mkdir -m 0700 "${VERIFIER_TEST}/home-binary-only"
+BINARY_ONLY_STATUS=0
+env -i HOME="${VERIFIER_TEST}/home-binary-only" PATH="${VERIFIER_TEST}/p-all" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-missing" TEST_GIT_LOG="${VERIFIER_TEST}/git-binary-only.log" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest --binary-only \
+  >"${VERIFIER_TEST}/out-binary-only.log" 2>&1 || BINARY_ONLY_STATUS=$?
+[[ "${BINARY_ONLY_STATUS}" == 1 ]]
+grep -Fq 'The signed manifest does not list the native archive (--binary-only)' "${VERIFIER_TEST}/out-binary-only.log"
+! grep -Fq 'source build prerequisites' "${VERIFIER_TEST}/out-binary-only.log"
+test ! -e "${VERIFIER_TEST}/git-binary-only.log"
+[[ -z "$(find "${VERIFIER_TEST}/home-binary-only" -mindepth 1 -print -quit)" ]]
+BINARY_ONLY_STATUS=0
+env -i HOME="${VERIFIER_TEST}/home-binary-only" PATH="${VERIFIER_TEST}/p-all" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-missing" TEST_GIT_LOG="${VERIFIER_TEST}/git-binary-only.log" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest --binary-only --json \
+  >"${VERIFIER_TEST}/json-binary-only.out" 2>"${VERIFIER_TEST}/json-binary-only.err" || BINARY_ONLY_STATUS=$?
+[[ "${BINARY_ONLY_STATUS}" == 1 ]]
+test ! -s "${VERIFIER_TEST}/json-binary-only.err"
+jq -e '.ok == false and .error.code == "verification_failed" and (.error.message | contains("--binary-only"))' \
+  "${VERIFIER_TEST}/json-binary-only.out" >/dev/null
+test ! -e "${VERIFIER_TEST}/git-binary-only.log"
+
 # Legitimate CC wrapper and quoted executable path with spaces pass preflight and install.
 cat >"${VERIFIER_TEST}/cc-wrapper" <<'EOF'
 #!/bin/sh

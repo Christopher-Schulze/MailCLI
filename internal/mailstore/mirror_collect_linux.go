@@ -52,26 +52,38 @@ AND NOT EXISTS (
 )
 `
 
-func (store *LinuxMirror) collectAbsentMirrorSources(ctx context.Context, paths statepaths.Paths, account, createdRestoreEpoch string) error {
+// deferredMirrorCollection reports a collection pass that kept every candidate
+// because draft dependencies could not be established.
+func deferredMirrorCollection(reason string) *mail.LinuxSyncCollection {
+	return &mail.LinuxSyncCollection{State: "deferred", Reason: reason}
+}
+
+// collectAbsentMirrorSources returns a deferral, without error, when draft
+// evidence is incomplete or unreadable; every candidate then stays retained.
+func (store *LinuxMirror) collectAbsentMirrorSources(ctx context.Context, paths statepaths.Paths, account, createdRestoreEpoch string) (*mail.LinuxSyncCollection, error) {
 	if err := paths.RequireRestoredAccount(ctx, account, createdRestoreEpoch); err != nil {
-		return err
+		return nil, err
 	}
 	// Check for actual work before reading draft metadata.
 	var eligible bool
 	if err := store.database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_sources s WHERE `+
 		eligibleMirrorCollectionSource+" )", account).Scan(&eligible); err != nil || !eligible {
-		return classifyMirrorError(err)
+		return nil, classifyMirrorError(err)
 	}
 	roots, err := mail.ReadDraftSourceDependencies(ctx, filepath.Join(paths.Data, "drafts"))
-	if err != nil {
-		// Incomplete draft evidence protects every candidate for this pass.
-		return ctx.Err()
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case errors.Is(err, privatefile.ErrChanged):
+		return deferredMirrorCollection("draft_dependencies_incomplete"), nil
+	case err != nil:
+		return deferredMirrorCollection("draft_store_unreadable"), nil
 	}
 	protected := append([]string{}, roots.AttachmentSums...)
 	for _, value := range roots.SourceRefs {
 		ref, err := mailref.DecodeMessage(value)
 		if err != nil {
-			return nil
+			return deferredMirrorCollection("draft_store_unreadable"), nil
 		}
 		if ref.AccountID != account || ref.ExpectedStoreUUID != store.storeID {
 			continue
@@ -81,7 +93,7 @@ func (store *LinuxMirror) collectAbsentMirrorSources(ctx context.Context, paths 
 WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`, account, ref.ExpectedStoreMailboxID,
 			ref.ExpectedIMAPUIDValidity, ref.ExpectedIMAPUID).Scan(&digest)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return classifyMirrorError(err)
+			return nil, classifyMirrorError(err)
 		}
 		if digest != "" {
 			protected = append(protected, digest)
@@ -89,29 +101,29 @@ WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`, accou
 	}
 	protectedJSON, err := json.Marshal(protected)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	candidates, err := store.mirrorCollectionCandidates(ctx, account, string(protectedJSON))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, candidate := range candidates {
 		stamp, err := privatefile.VerifyBlob(ctx, store.root, account, candidate.digest, candidate.length, candidate.stamp)
 		switch {
 		case err == nil, errors.Is(err, os.ErrNotExist) && !errors.Is(err, privatefile.ErrChanged):
 			if err := store.collectMirrorSource(ctx, account, candidate, stamp); err != nil && !errors.Is(err, privatefile.ErrChanged) {
-				return err
+				return nil, err
 			}
 		case errors.Is(err, privatefile.ErrChanged):
 			continue
 		default:
 			if err := store.recordMirrorSearchSourceFailure(ctx, mirrorSearchSource{account: account, hash: candidate.digest,
 				stamp: candidate.stamp}, err); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (store *LinuxMirror) mirrorCollectionCandidates(ctx context.Context, account, protected string) (_ []mirrorBlobAudit, resultErr error) {

@@ -1017,7 +1017,15 @@ type LinuxSyncAccountReport struct {
 	UnmatchedIncludes []string                 `json:"unmatched_includes,omitempty"`
 	IndexedDocuments  *int                     `json:"indexed_documents,omitempty"`
 	Gap               string                   `json:"gap,omitempty"`
+	Collection        *LinuxSyncCollection     `json:"collection,omitempty"`
 	Mailboxes         []LinuxSyncMailboxReport `json:"mailboxes"`
+}
+
+// LinuxSyncCollection reports a refresh whose source collection was deferred
+// to protect sources that local drafts may still reference.
+type LinuxSyncCollection struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
 }
 
 type LinuxSyncMailboxReport struct {
