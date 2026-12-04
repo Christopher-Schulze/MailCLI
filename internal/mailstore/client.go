@@ -42,12 +42,8 @@ type accountBindingSnapshot struct {
 	bindings         mail.AccountBindingFile
 	err              error
 	mailboxRecordsMu sync.Mutex
-	mailboxRecords   map[string]accountMailboxRecordCacheEntry
-}
-
-type accountMailboxRecordCacheEntry struct {
-	records []mailboxRecord
-	err     error
+	// mailboxRecords holds only successfully queried per-account catalogs.
+	mailboxRecords map[string][]mailboxRecord
 }
 
 // WithAccountBindingSnapshot scopes one lazily loaded binding document to an invocation context.

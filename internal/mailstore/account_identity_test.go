@@ -271,16 +271,14 @@ func assertMutationMailboxRows(
 	snapshot.mailboxRecordsMu.Lock()
 	cached, exists := snapshot.mailboxRecords[accountRoot]
 	snapshot.mailboxRecordsMu.Unlock()
+	// Only successful per-account queries are cached.
 	if !exists {
-		tb.Fatalf("invocation has no mailbox-row result for account root %s", accountRoot)
+		tb.Fatalf("invocation has no successful mailbox-row result for account root %s", accountRoot)
 	}
-	if cached.err != nil {
-		tb.Fatalf("mailbox-row query for account root %s: %v", accountRoot, cached.err)
+	if len(cached) != wantRows {
+		tb.Fatalf("mailbox rows for account root %s = %d, want %d", accountRoot, len(cached), wantRows)
 	}
-	if len(cached.records) != wantRows {
-		tb.Fatalf("mailbox rows for account root %s = %d, want %d", accountRoot, len(cached.records), wantRows)
-	}
-	for _, record := range cached.records {
+	for _, record := range cached {
 		if record.Location.rootKey() != accountRoot {
 			tb.Fatalf("mailbox row %q belongs to root %s, want only %s", record.URL, record.Location.rootKey(), accountRoot)
 		}

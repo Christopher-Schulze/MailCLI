@@ -27,10 +27,11 @@ type Store struct {
 
 	// The mailbox catalog is memoized for the Store's read-only lifetime (one
 	// CLI invocation). Freshness of individual message membership lives in the
-	// per-message SQL checks, not here. The counter is a test hook.
-	mailboxCatalogOnce    sync.Once
+	// per-message SQL checks, not here. Only a successful catalog is kept, so
+	// a canceled or failed first query is retried. The counter is a test hook.
+	mailboxCatalogMu      sync.Mutex
+	mailboxCatalogLoaded  bool
 	mailboxCatalog        []mailboxRecord
-	mailboxCatalogErr     error
 	mailboxCatalogQueries int
 
 	// searchCandidateCountQueries is per-store test instrumentation. Normal

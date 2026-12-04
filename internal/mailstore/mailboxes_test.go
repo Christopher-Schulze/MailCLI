@@ -43,6 +43,46 @@ func TestMailboxRecordsMemoizedPerStore(t *testing.T) {
 		t.Fatalf("after second call: queries = %d, want 1 (memoized)", store.mailboxCatalogQueries)
 	}
 }
+
+// A canceled or failed catalog query is returned but never memoized, so the
+// next call with a usable context reads the catalog.
+func TestMailboxCatalogCachesOnlySuccessfulQueries(t *testing.T) {
+	t.Parallel()
+	store, _ := newSearchFixture(t)
+	defer closeTestResource(t, store, "test store")
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := store.mailboxRecords(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled mailboxRecords error = %v", err)
+	}
+	records, err := store.mailboxRecords(context.Background())
+	if err != nil || len(records) == 0 || store.mailboxCatalogQueries != 2 {
+		t.Fatalf("retry after cancellation = %d records, %v, queries %d", len(records), err, store.mailboxCatalogQueries)
+	}
+	if _, err := store.mailboxRecords(canceled); err != nil || store.mailboxCatalogQueries != 2 {
+		t.Fatalf("successful catalog not memoized: %v, queries %d", err, store.mailboxCatalogQueries)
+	}
+
+	client := &Client{store: store}
+	invocation := client.WithAccountBindingSnapshot(context.Background())
+	snapshot, ok := accountMailboxRecordsCache(invocation, store)
+	if !ok {
+		t.Fatal("invocation has no account mailbox cache")
+	}
+	accountRoot := records[0].Location.rootKey()
+	canceledInvocation, cancelInvocation := context.WithCancel(invocation)
+	cancelInvocation()
+	if _, err := store.mailboxRecordsForAccount(canceledInvocation, accountRoot); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled per-account query error = %v", err)
+	}
+	if _, cached := snapshot.mailboxRecords[accountRoot]; cached {
+		t.Fatal("per-account cache kept a failed query")
+	}
+	scoped, err := store.mailboxRecordsForAccount(invocation, accountRoot)
+	if err != nil || len(scoped) == 0 || len(snapshot.mailboxRecords[accountRoot]) != len(scoped) {
+		t.Fatalf("per-account retry = %d records, %v", len(scoped), err)
+	}
+}
 func TestListMailboxesRejectsIncompleteCatalog(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -120,12 +120,21 @@ func (s *Store) ListMailboxes(ctx context.Context, request mail.ListMailboxesReq
 // Store's lifetime. The store is opened read-only and lives for one CLI
 // invocation, so a mid-invocation catalog change is out of scope by design;
 // membership of specific messages is re-verified live in SQL on every access.
+// Concurrent first callers share one query under the mutex; errors (including
+// the caller's cancellation) are returned but never memoized.
 func (s *Store) mailboxRecords(ctx context.Context) ([]mailboxRecord, error) {
-	s.mailboxCatalogOnce.Do(func() {
-		s.mailboxCatalogQueries++
-		s.mailboxCatalog, s.mailboxCatalogErr = s.queryMailboxRecords(ctx, "")
-	})
-	return s.mailboxCatalog, s.mailboxCatalogErr
+	s.mailboxCatalogMu.Lock()
+	defer s.mailboxCatalogMu.Unlock()
+	if s.mailboxCatalogLoaded {
+		return s.mailboxCatalog, nil
+	}
+	s.mailboxCatalogQueries++
+	records, err := s.queryMailboxRecords(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	s.mailboxCatalog, s.mailboxCatalogLoaded = records, true
+	return records, nil
 }
 
 func (s *Store) mailboxRecordsForAccount(ctx context.Context, accountRoot string) ([]mailboxRecord, error) {
@@ -136,14 +145,17 @@ func (s *Store) mailboxRecordsForAccount(ctx context.Context, accountRoot string
 	snapshot.mailboxRecordsMu.Lock()
 	defer snapshot.mailboxRecordsMu.Unlock()
 	if cached, ok := snapshot.mailboxRecords[accountRoot]; ok {
-		return cached.records, cached.err
+		return cached, nil
 	}
 	records, err := s.queryMailboxRecords(ctx, accountRoot)
-	if snapshot.mailboxRecords == nil {
-		snapshot.mailboxRecords = make(map[string]accountMailboxRecordCacheEntry)
+	if err != nil {
+		return nil, err
 	}
-	snapshot.mailboxRecords[accountRoot] = accountMailboxRecordCacheEntry{records: records, err: err}
-	return records, err
+	if snapshot.mailboxRecords == nil {
+		snapshot.mailboxRecords = make(map[string][]mailboxRecord)
+	}
+	snapshot.mailboxRecords[accountRoot] = records
+	return records, nil
 }
 
 func (s *Store) queryMailboxRecords(
