@@ -577,6 +577,13 @@ func TestMirrorCLIProcess(t *testing.T) {
 	if delimiter < 0 {
 		t.Fatal("fixture command delimiter missing")
 	}
+	if interval := os.Getenv("MAILCLI_TEST_WATCH_INTERVAL"); interval != "" {
+		parsed, err := time.ParseDuration(interval)
+		if err != nil || parsed <= 0 {
+			t.Fatalf("invalid MAILCLI_TEST_WATCH_INTERVAL %q: %v", interval, err)
+		}
+		linuxWatchInterval = parsed
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, closeCredentials := WithLinuxCredentialScope(ctx)
 	ctx = WithLinuxMirror(ctx, func(ctx context.Context, paths statepaths.Paths, write bool) (LinuxMirrorBackend, error) {

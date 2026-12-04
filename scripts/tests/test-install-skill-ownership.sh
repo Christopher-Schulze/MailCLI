@@ -101,5 +101,58 @@ expect_installed
 # A receipt does not cover content added after the installation.
 printf 'user notes\n' >"${SKILL_DESTINATION}/notes.txt"
 expect_refusal "./notes.txt"
+rm -f "${SKILL_DESTINATION}/notes.txt"
+
+# Durability boundaries: a sync shim counts the installer's global syncs and
+# SIGKILLs the installer right after the Nth one. Every boundary of an update
+# and of a first installation must resume to the complete release on rerun.
+# Process loss needs no device flush, so the shim does not call /bin/sync.
+SYNC_SHIM="${TEST_ROOT}/sync-shim"
+mkdir -p "${SYNC_SHIM}"
+cat >"${SYNC_SHIM}/sync" <<'SHIM'
+#!/bin/bash
+count=$(( $(cat "${MAILCLI_TEST_SYNC_COUNT}" 2>/dev/null || printf 0) + 1 ))
+printf '%s\n' "${count}" >"${MAILCLI_TEST_SYNC_COUNT}"
+if [[ "${count}" == "${MAILCLI_TEST_SYNC_KILL_AT:-0}" ]]; then
+  kill -KILL "${PPID}"
+fi
+SHIM
+chmod 0755 "${SYNC_SHIM}/sync"
+
+counted_installer() {
+  local kill_at="$1"
+  rm -f "${TEST_ROOT}/sync-count"
+  PATH="${SYNC_SHIM}:${PATH}" MAILCLI_TEST_SYNC_COUNT="${TEST_ROOT}/sync-count" MAILCLI_TEST_SYNC_KILL_AT="${kill_at}" \
+    run_installer >/dev/null 2>&1
+}
+
+expect_clean_release() {
+  expect_installed
+  [[ "$(MAILCLI_OUTPUT=human "${BINARY_DESTINATION}")" == "mailcli 9.9.9" ]] || fail "Installed binary differs from the release"
+  [[ ! -e "${BINARY_DESTINATION}.mailcli-backup" && ! -e "${SKILL_DESTINATION}.mailcli-backup" ]] ||
+    fail "Resumed installation left a backup"
+  [[ -z "$(find "${TEST_HOME}/Library/Application Support/MailCLI/install-transactions" -mindepth 1 -print -quit 2>/dev/null)" ]] ||
+    fail "Resumed installation left a transaction"
+}
+
+for scenario in update first; do
+  if [[ "${scenario}" == first ]]; then
+    rm -rf "${SKILL_DESTINATION}" "${BINARY_DESTINATION}" "${SKILL_RECEIPT}"
+  fi
+  counted_installer 0 || fail "Counted ${scenario} installation failed"
+  total="$(<"${TEST_ROOT}/sync-count")"
+  printf 'installer_global_syncs.%s=%s\n' "${scenario}" "${total}"
+  expect_clean_release
+  for boundary in $(seq 1 "${total}"); do
+    if [[ "${scenario}" == first ]]; then
+      rm -rf "${SKILL_DESTINATION}" "${BINARY_DESTINATION}" "${SKILL_RECEIPT}"
+    fi
+    if counted_installer "${boundary}"; then
+      fail "Installer survived the kill at ${scenario} sync ${boundary}"
+    fi
+    counted_installer 0 || fail "Rerun after the kill at ${scenario} sync ${boundary} failed"
+    expect_clean_release
+  done
+done
 
 printf 'Skill ownership installer tests passed\n'

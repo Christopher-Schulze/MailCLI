@@ -2,6 +2,10 @@ package imapclient
 
 import (
 	"bufio"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -16,10 +20,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
 type fakeServerConfig struct {
+	// rsaCertificate serves an RSA-2048 certificate instead of the default
+	// per-fixture P-256 one (compatibility coverage only; RSA keygen is slow).
+	rsaCertificate           bool
 	authOK                   bool
 	authPassword             string
 	capabilities             []string
@@ -140,6 +148,13 @@ type testReporter interface {
 func newFakeServer(t testReporter, cfg fakeServerConfig) *fakeServer {
 	t.Helper()
 	cert := generateTestCert(t)
+	if cfg.rsaCertificate {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatalf("generate RSA key: %v", err)
+		}
+		cert = generateTestCertWithKey(t, key)
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -1000,12 +1015,34 @@ func (s *fakeServer) writeLine(bw *bufio.Writer, line string) {
 	_ = bw.Flush()
 }
 
+// TestIMAPTLSWithRSACertificate keeps one verified handshake and command
+// exchange against an RSA-2048 server certificate.
+func TestIMAPTLSWithRSACertificate(t *testing.T) {
+	srv := newFakeServer(t, fakeServerConfig{rsaCertificate: true, authOK: true, otherMboxes: []string{"INBOX"},
+		statusResponse: "* STATUS INBOX (MESSAGES 42 UNSEEN 3 UIDNEXT 100 UIDVALIDITY 12345)\r\n<tag> OK STATUS completed\r\n"})
+	if _, ok := srv.cert.PrivateKey.(*rsa.PrivateKey); !ok {
+		t.Fatalf("server key = %T, want RSA", srv.cert.PrivateKey)
+	}
+	client, cfg := newFakeClient(t, srv)
+	status, err := client.CheckStatus(context.Background(), cfg, "INBOX")
+	if err != nil || status.Messages != 42 || status.UIDValidity != 12345 {
+		t.Fatalf("CheckStatus() over RSA TLS = %+v, %v", status, err)
+	}
+}
+
+// generateTestCert returns a fresh self-signed P-256 certificate per fixture;
+// clients still verify it against the fixture's own root.
 func generateTestCert(t testReporter) tls.Certificate {
 	t.Helper()
-	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
+	return generateTestCertWithKey(t, priv)
+}
+
+func generateTestCertWithKey(t testReporter, priv crypto.Signer) tls.Certificate {
+	t.Helper()
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {
 		t.Fatalf("serial: %v", err)
@@ -1018,12 +1055,16 @@ func generateTestCert(t testReporter) tls.Certificate {
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(24 * time.Hour),
 	}
-	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, priv.Public(), priv)
 	if err != nil {
 		t.Fatalf("create cert: %v", err)
 	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		t.Fatalf("x509 key pair: %v", err)

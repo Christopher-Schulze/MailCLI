@@ -23,7 +23,7 @@ mkdir -p "${REPOSITORY}/scripts/utils" "${REPOSITORY}/scripts/tests" \
 cp -R "${ROOT}/scripts/utils/select-gate-packages" "${REPOSITORY}/scripts/utils/"
 cp "${ROOT}/.golangci.yml" "${REPOSITORY}/.golangci.yml"
 cp "${ROOT}/scripts/tests/"test*.sh "${REPOSITORY}/scripts/tests/"
-for NAME in run-fast-gate.sh run-staged-gate.sh manage-full-proof.sh manage-write-lease.sh check-go-toolchain.sh golangci-lint-version; do
+for NAME in run-fast-gate.sh run-staged-gate.sh manage-full-proof.sh manage-write-lease.sh check-go-toolchain.sh run-vulnerability-check.sh golangci-lint-version; do
   cp "${ROOT}/scripts/utils/${NAME}" "${REPOSITORY}/scripts/utils/${NAME}"
 done
 printf 'module gatefixture\n\ngo %s\n' "${GOTOOLCHAIN#go}" >"${REPOSITORY}/go.mod"
@@ -102,7 +102,24 @@ grep -q 'golangci-lint v9.9.9 is required' "${TEST_ROOT}/pin.log"
 git -C "${REPOSITORY}" read-tree --reset -u "${BASELINE_TREE}"
 MAILCLI_WRITE_ROOT="${REPOSITORY}" "${REPOSITORY}/scripts/utils/manage-write-lease.sh" abort "${TOKEN}" >/dev/null
 
-for STATE in missing offline stale; do
+# A stub scanner stands in for govulncheck: `-version` reports the database
+# state from MAILCLI_TEST_VULNERABILITY_DB, and a scan finds nothing.
+VULNERABILITY_STUB="${TEST_ROOT}/vulnerability-stub"
+mkdir -p "${VULNERABILITY_STUB}"
+cat >"${VULNERABILITY_STUB}/govulncheck" <<'STUB'
+#!/bin/bash
+if [[ "$1" == -version ]]; then
+  [[ -n "${MAILCLI_TEST_VULNERABILITY_DB}" ]] || { printf 'Scanner: govulncheck@stub\n'; exit 0; }
+  printf 'Scanner: govulncheck@stub\nDB: https://vuln.go.dev\nDB updated: %s\n' "${MAILCLI_TEST_VULNERABILITY_DB}"
+  exit 0
+fi
+printf 'No vulnerabilities found.\n'
+STUB
+chmod 0755 "${VULNERABILITY_STUB}/govulncheck"
+export PATH="${VULNERABILITY_STUB}:${PATH}"
+export MAILCLI_TEST_VULNERABILITY_DB='2026-11-24 15:56:00 +0000 UTC'
+
+for STATE in missing offline schema1; do
   if [[ "${STATE}" != missing ]]; then
     printf 'old full verification\n' >"${REPOSITORY}/.git/mailcli-full-proof.log"
     LOG_HASH="$(shasum -a 256 "${REPOSITORY}/.git/mailcli-full-proof.log" | awk '{print $1}')"
@@ -120,14 +137,30 @@ done
 
 # Receipt-policy unit inputs do not execute or certify a real full scan.
 UNIT_LOG="${TEST_ROOT}/receipt-unit.log"
+UNIT_VULNERABILITY_LOG="${TEST_ROOT}/receipt-unit-vulnerability.log"
 UNIT_PROOF="${TEST_ROOT}/receipt-unit.json"
 CORE_HASH="$(shasum -a 256 "${ROOT}/scripts/tests/test.sh" | awk '{print $1}')"
 UNIT_IDENTITY="${CORE_HASH}"
-printf 'gate_tier=full\nvulnerability_check=passed\nshell_test_receipt=%s\tcore-checks\n' "${CORE_HASH}" >"${UNIT_LOG}"
-UNIT_LOG_HASH="$(shasum -a 256 "${UNIT_LOG}" | awk '{print $1}')"
-jq -n --arg identity "${UNIT_IDENTITY}" --arg receipt "${UNIT_LOG_HASH}" --arg head "${BASELINE_HEAD}" --arg tree "${BASELINE_TREE}" \
-  '{schema:1,identity:$identity,head:$head,tree:$tree,full_gate:"passed",vulnerability_check:"passed",receipt_sha256:$receipt}' >"${UNIT_PROOF}"
+UNIT_VULNERABILITY_IDENTITY="vulnerability-${CORE_HASH}"
+write_unit_proof() {
+  local SCHEMA="$1"
+  printf 'gate_tier=full\nvulnerability_check=passed\nshell_test_receipt=%s\tcore-checks\n' "${CORE_HASH}" >"${UNIT_LOG}"
+  cp "${UNIT_LOG}" "${UNIT_VULNERABILITY_LOG}"
+  local LOG_HASH
+  LOG_HASH="$(shasum -a 256 "${UNIT_LOG}" | awk '{print $1}')"
+  jq -n --argjson schema "${SCHEMA}" --arg build "${UNIT_IDENTITY}" --arg vulnerability "${UNIT_VULNERABILITY_IDENTITY}" \
+    --arg receipt "${LOG_HASH}" --arg head "${BASELINE_HEAD}" --arg tree "${BASELINE_TREE}" \
+    '{schema:$schema,build_identity:$build,vulnerability_identity:$vulnerability,head:$head,tree:$tree,full_gate:"passed",vulnerability_check:"passed",receipt_sha256:$receipt,vulnerability_receipt_sha256:$receipt}' \
+    >"${UNIT_PROOF}"
+}
+write_unit_proof 1
+if validate_full_receipt "${UNIT_PROOF}" "${UNIT_LOG}" "${UNIT_IDENTITY}" "${BASELINE_HEAD}" "${BASELINE_TREE}" ||
+  validate_vulnerability_receipt "${UNIT_PROOF}" "${UNIT_VULNERABILITY_LOG}" "${UNIT_VULNERABILITY_IDENTITY}"; then
+  printf 'Receipt validator accepted a schema-1 receipt\n' >&2; exit 1
+fi
+write_unit_proof 2
 validate_full_receipt "${UNIT_PROOF}" "${UNIT_LOG}" "${UNIT_IDENTITY}" "${BASELINE_HEAD}" "${BASELINE_TREE}"
+validate_vulnerability_receipt "${UNIT_PROOF}" "${UNIT_VULNERABILITY_LOG}" "${UNIT_VULNERABILITY_IDENTITY}"
 for MISMATCH in identity head tree; do
   EXPECTED_IDENTITY="${UNIT_IDENTITY}" EXPECTED_HEAD="${BASELINE_HEAD}" EXPECTED_TREE="${BASELINE_TREE}"
   case "${MISMATCH}" in
@@ -139,10 +172,64 @@ for MISMATCH in identity head tree; do
     printf 'Receipt validator accepted changed %s\n' "${MISMATCH}" >&2; exit 1
   fi
 done
+for EXPECTED_IDENTITY in stale ""; do
+  if validate_vulnerability_receipt "${UNIT_PROOF}" "${UNIT_VULNERABILITY_LOG}" "${EXPECTED_IDENTITY}"; then
+    printf 'Vulnerability validator accepted identity %q\n' "${EXPECTED_IDENTITY}" >&2; exit 1
+  fi
+done
 printf 'tampered log\n' >>"${UNIT_LOG}"
 if validate_full_receipt "${UNIT_PROOF}" "${UNIT_LOG}" "${UNIT_IDENTITY}" "${BASELINE_HEAD}" "${BASELINE_TREE}"; then
   printf 'Receipt validator accepted tampered log bytes\n' >&2; exit 1
 fi
+printf 'tampered log\n' >>"${UNIT_VULNERABILITY_LOG}"
+if validate_vulnerability_receipt "${UNIT_PROOF}" "${UNIT_VULNERABILITY_LOG}" "${UNIT_VULNERABILITY_IDENTITY}"; then
+  printf 'Vulnerability validator accepted tampered log bytes\n' >&2; exit 1
+fi
+
+# Each effective build input changes the build identity; only the scanner and
+# its database state change the vulnerability identity.
+identity_in_fixture() { (cd "${REPOSITORY}" && export GOWORK=off && "$@"); }
+COMPILER_STUB="${TEST_ROOT}/compiler-stub"
+mkdir -p "${COMPILER_STUB}"
+printf '#!/bin/bash\nprintf "stub clang %%s\\n" "${MAILCLI_TEST_CC_VERSION}"\n' >"${COMPILER_STUB}/cc"
+chmod 0755 "${COMPILER_STUB}/cc"
+BUILD_BASE="$(CC="${COMPILER_STUB}/cc" MAILCLI_TEST_CC_VERSION=1 identity_in_fixture build_identity)"
+[[ "$(CC="${COMPILER_STUB}/cc" MAILCLI_TEST_CC_VERSION=1 identity_in_fixture build_identity)" == "${BUILD_BASE}" ]]
+for VARIANT in 'MAILCLI_TEST_CC_VERSION=2' 'GOEXPERIMENT=jsonv2' 'GOFLAGS=-tags=sqlite_fts5' 'GOARM64=v8.1' 'GOAMD64=v2'; do
+  # A failing identity computation stops the test instead of hashing partial input.
+  VARIANT_IDENTITY="$(env CC="${COMPILER_STUB}/cc" MAILCLI_TEST_CC_VERSION=1 "${VARIANT}" bash -c \
+    'source "$1/scripts/utils/manage-full-proof.sh"; cd "$2" && export GOWORK=off && build_identity' _ "${ROOT}" "${REPOSITORY}")"
+  [[ "${VARIANT_IDENTITY}" != "${BUILD_BASE}" ]] || { printf 'Build identity ignored %s\n' "${VARIANT}" >&2; exit 1; }
+done
+VULNERABILITY_BASE="$(identity_in_fixture vulnerability_identity)"
+[[ "$(CC="${COMPILER_STUB}/cc" MAILCLI_TEST_CC_VERSION=2 identity_in_fixture vulnerability_identity)" == "${VULNERABILITY_BASE}" ]]
+[[ "$(MAILCLI_TEST_VULNERABILITY_DB='2026-11-25 00:00:00 +0000 UTC' identity_in_fixture vulnerability_identity)" != "${VULNERABILITY_BASE}" ]]
+if MAILCLI_TEST_VULNERABILITY_DB='' identity_in_fixture vulnerability_identity >/dev/null; then
+  printf 'Vulnerability identity accepted a scanner without database state\n' >&2; exit 1
+fi
+
+# A newer vulnerability database invalidates only the vulnerability verdict:
+# check names it, and run repeats only the scan while keeping the full log.
+printf 'gate_tier=full\nvulnerability_check=passed\nshell_test_receipt=%s\tcore-checks\n' "${CORE_HASH}" >"${REPOSITORY}/.git/mailcli-full-proof.log"
+cp "${REPOSITORY}/.git/mailcli-full-proof.log" "${REPOSITORY}/.git/mailcli-full-proof-vulnerability.log"
+FIXTURE_LOG_HASH="$(shasum -a 256 "${REPOSITORY}/.git/mailcli-full-proof.log" | awk '{print $1}')"
+jq -n --arg build "$(identity_in_fixture build_identity)" --arg vulnerability "${VULNERABILITY_BASE}" \
+  --arg head "$(git -C "${REPOSITORY}" rev-parse HEAD)" --arg tree "$(git -C "${REPOSITORY}" write-tree)" --arg receipt "${FIXTURE_LOG_HASH}" \
+  '{schema:2,build_identity:$build,vulnerability_identity:$vulnerability,head:$head,tree:$tree,receipt_sha256:$receipt,vulnerability_receipt_sha256:$receipt,full_gate:"passed",vulnerability_check:"passed"}' \
+  >"${REPOSITORY}/.git/mailcli-full-proof.json"
+"${ROOT}/scripts/utils/manage-full-proof.sh" check "${REPOSITORY}" >"${TEST_ROOT}/proof-valid.log"
+grep -qx 'full_proof=valid' "${TEST_ROOT}/proof-valid.log"
+export MAILCLI_TEST_VULNERABILITY_DB='2026-11-25 00:00:00 +0000 UTC'
+STATUS=0
+"${ROOT}/scripts/utils/manage-full-proof.sh" check "${REPOSITORY}" >"${TEST_ROOT}/proof-vulnerability.log" 2>&1 || STATUS=$?
+[[ "${STATUS}" != 0 ]]
+grep -q 'vulnerability verdict is stale' "${TEST_ROOT}/proof-vulnerability.log"
+"${ROOT}/scripts/utils/manage-full-proof.sh" run "${REPOSITORY}" >"${TEST_ROOT}/proof-rescan.log" 2>&1
+grep -qx 'full_proof_scope=vulnerability' "${TEST_ROOT}/proof-rescan.log"
+[[ "$(shasum -a 256 "${REPOSITORY}/.git/mailcli-full-proof.log" | awk '{print $1}')" == "${FIXTURE_LOG_HASH}" ]]
+grep -qx 'No vulnerabilities found.' "${REPOSITORY}/.git/mailcli-full-proof-vulnerability.log"
+"${ROOT}/scripts/utils/manage-full-proof.sh" check "${REPOSITORY}" >"${TEST_ROOT}/proof-revalidated.log"
+grep -qx 'full_proof=valid' "${TEST_ROOT}/proof-revalidated.log"
 printf '\n// dirty source\n' >>"${REPOSITORY}/leaf/value.go"
 STATUS=0
 "${ROOT}/scripts/utils/manage-full-proof.sh" check "${REPOSITORY}" >"${TEST_ROOT}/dirty.log" 2>&1 || STATUS=$?

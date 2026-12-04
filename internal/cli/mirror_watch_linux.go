@@ -22,9 +22,12 @@ import (
 	"mailcli/internal/transport"
 )
 
+// linuxWatchInterval is the fallback inventory interval. Only the test
+// child process shortens it, so its no-hint case finishes in seconds.
+var linuxWatchInterval = 5 * time.Minute
+
 const (
 	linuxWatchAccounts    = 2
-	linuxWatchInterval    = 5 * time.Minute
 	linuxWatchProfilePoll = 5 * time.Second
 	linuxWatchMinBackoff  = time.Second
 	linuxWatchMaxBackoff  = 5 * time.Minute

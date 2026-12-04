@@ -333,8 +333,15 @@ manifest_write() {
     printf 'skill_original_identity\t%s\n' "${SKILL_ORIGINAL_IDENTITY}"
   } >"${temporary}" || return 1
   chmod 0600 "${temporary}" || return 1
-  mv -f "${temporary}" "${TRANSACTION_MANIFEST}" || return 1
   TRANSACTION_STATE="${state}"
+  # An identical journal publishes nothing; the next changed journal syncs
+  # everything written since, before any destination is touched.
+  if [[ -f "${TRANSACTION_MANIFEST}" && ! -L "${TRANSACTION_MANIFEST}" ]] &&
+    cmp -s "${temporary}" "${TRANSACTION_MANIFEST}"; then
+    rm -f "${temporary}" || return 1
+    return 0
+  fi
+  mv -f "${temporary}" "${TRANSACTION_MANIFEST}" || return 1
   sync_filesystem
 }
 
@@ -562,6 +569,7 @@ remove_component_stage() {
       fi
       [[ -n "${BINARY_STAGE_IDENTITY}" && "$(path_identity "${stage}")" == "${BINARY_STAGE_IDENTITY}" ]] || return 1
       rm -f "${stage}" || return 1
+      sync_filesystem
     fi
   else
     stage="${SKILL_STAGE}"
@@ -576,9 +584,9 @@ remove_component_stage() {
         return 1
       fi
       rm -rf "${stage}" || return 1
+      sync_filesystem
     fi
   fi
-  sync_filesystem
 }
 
 component_original_matches() {
@@ -696,9 +704,13 @@ finalize_committed_transaction() {
   if path_present "${SKILL_BACKUP}"; then
     component_original_matches skill "${SKILL_BACKUP}" || return 1
   fi
+  # Durability work follows only steps that changed something: a first
+  # installation has no backup, and committed stages were already moved.
+  local removed=0
   if path_present "${BINARY_BACKUP}"; then
     [[ -f "${BINARY_BACKUP}" && ! -L "${BINARY_BACKUP}" ]] || return 1
     rm -f "${BINARY_BACKUP}" || return 1
+    removed=1
   fi
   if path_present "${SKILL_BACKUP}"; then
     [[ -d "${SKILL_BACKUP}" && ! -L "${SKILL_BACKUP}" ]] || return 1
@@ -706,8 +718,9 @@ finalize_committed_transaction() {
       return 1
     fi
     rm -rf "${SKILL_BACKUP}" || return 1
+    removed=1
   fi
-  sync_filesystem
+  [[ "${removed}" == 0 ]] || sync_filesystem
   remove_component_stage binary || return 1
   remove_component_stage skill || return 1
   cleanup_transaction_directory
@@ -969,8 +982,8 @@ verify_install_parents
 if [[ "${BINARY_HAD_DESTINATION}" -eq 1 ]]; then
   component_original_matches binary "${BINARY_DESTINATION}"
   mv "${BINARY_DESTINATION}" "${BINARY_BACKUP}"
+  sync_filesystem
 fi
-sync_filesystem
 manifest_write binary_backed_up
 
 manifest_write skill_backup_pending
@@ -978,8 +991,8 @@ verify_install_parents
 if [[ "${SKILL_HAD_DESTINATION}" -eq 1 ]]; then
   component_original_matches skill "${SKILL_DESTINATION}"
   mv "${SKILL_DESTINATION}" "${SKILL_BACKUP}"
+  sync_filesystem
 fi
-sync_filesystem
 manifest_write skill_backed_up
 
 manifest_write binary_install_pending

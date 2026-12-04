@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -20,16 +21,37 @@ import (
 func createDraftListFixture(t testing.TB, count, bodyBytes int) (*Service, []string) {
 	t.Helper()
 	service := NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
-	refs := make([]string, 0, count)
-	body := strings.Repeat("x", bodyBytes)
-	for range count {
-		draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
-			To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Listed", Body: body,
-		}})
+	// The first draft goes through the real creation path; every further draft
+	// copies its immutable record bytes under a fresh reference, which skips
+	// two full-device flushes per draft. Listing still reads every record.
+	template, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Listed", Body: strings.Repeat("x", bodyBytes),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := os.ReadFile(filepath.Join(service.draftRoot, template.Ref+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(service.draftRoot, template.Ref+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := []string{template.Ref}
+	for len(refs) < count {
+		ref, err := newDraftReference()
 		if err != nil {
 			t.Fatal(err)
 		}
-		refs = append(refs, draft.Ref)
+		copied := bytes.ReplaceAll(record, []byte(template.Ref), []byte(ref))
+		if err := os.WriteFile(filepath.Join(service.draftRoot, ref+".json"), copied, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(service.draftRoot, ref+".lock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, ref)
 	}
 	sort.Strings(refs)
 	return service, refs

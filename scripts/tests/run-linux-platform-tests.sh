@@ -9,8 +9,8 @@ if [[ "${1:-}" != --fixture-worker ]]; then
       [[ "${PACKAGE}" =~ ^mailcli(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$ ]] ||
         { printf 'Invalid MailCLI package: %s\n' "${PACKAGE}" >&2; exit 2; }
     done
-  elif [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --contracts && "$1" != --lint && "$1" != --full ) ]]; then
-    printf 'Usage: %s [--contracts|--lint|--full|--packages PACKAGE...]\n' "${BASH_SOURCE[0]}" >&2
+  elif [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --contracts && "$1" != --lint && "$1" != --full && "$1" != --special-cases ) ]]; then
+    printf 'Usage: %s [--contracts|--lint|--full|--special-cases|--packages PACKAGE...]\n' "${BASH_SOURCE[0]}" >&2
     exit 2
   fi
   exec bash "${MAILCLI_ROOT}/scripts/utils/run-linux-test-fixture.sh" platform bash "${BASH_SOURCE[0]}" --fixture-worker "$@"
@@ -71,8 +71,83 @@ run_linux_lint() {
     --max-issues-per-linter 0 --max-same-issues 0 ./...
 }
 
+# run_special_cases runs the native cases that need host facilities, each with
+# its own flag where the runner provides the facility, and prints one table row
+# per case: executed, skipped (reason) or failed. A failure or a case without a
+# result fails the lane.
+run_special_cases() {
+  local strace_reason="" systemd_reason="" keyring_reason=""
+  command -v strace >/dev/null || strace_reason="strace is not installed"
+  if ! command -v systemd-run >/dev/null; then
+    systemd_reason="systemd-run is not installed"
+  elif ! systemctl --user show-environment >/dev/null 2>&1; then
+    systemd_reason="no systemd user manager is reachable"
+  fi
+  if ! command -v keyctl >/dev/null; then
+    keyring_reason="keyctl is not installed"
+  elif ! keyctl show @s >/dev/null 2>&1; then
+    keyring_reason="no session keyring is available"
+  fi
+  # test|label|flag|reason the facility is unavailable
+  local -a cases=(
+    "TestLinuxAccountProfileSwitchSurvivesProcessLoss|process loss during account switch|MAILCLI_TEST_ACCOUNT_CRASH|${strace_reason}"
+    "TestLinuxMirrorWatchReconcilesWithoutAnIdleHint|watch without an IDLE hint||"
+    "TestLinuxMirrorWatchUsesSystemdSupervisorCredentials|systemd supervisor credentials|MAILCLI_TEST_SYSTEMD_WATCH|${systemd_reason}"
+    "TestLinuxVaultScopedUnlockAndExpiry|native session keyring|MAILCLI_TEST_VAULT_KEYRING|${keyring_reason}"
+  )
+  local -a environment=() names=()
+  local entry name label flag reason
+  for entry in "${cases[@]}"; do
+    IFS='|' read -r name label flag reason <<<"${entry}"
+    names+=("${name}")
+    [[ -z "${flag}" || -n "${reason}" ]] || environment+=("${flag}=1")
+  done
+  local events="${TEST_ROOT}/special-cases.json"
+  local status=0
+  (
+    for entry in "${environment[@]}"; do export "${entry?}"; done
+    CGO_ENABLED=1 run_go_tests -mod=readonly -tags sqlite_fts5 -count=1 -json ./internal/cli \
+      -run "^($(IFS='|'; printf '%s' "${names[*]}"))$"
+  ) >"${events}" 2>&1 || status=$?
+  local result detail failed=0
+  printf 'special_case\tstatus\tdetail\n'
+  for entry in "${cases[@]}"; do
+    IFS='|' read -r name label flag reason <<<"${entry}"
+    result="$(jq -r --arg test "${name}" 'select(.Test == $test and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action' "${events}" 2>/dev/null | tail -n 1)"
+    detail=""
+    case "${result}" in
+      pass) result=executed ;;
+      skip)
+        result=skipped
+        if [[ -n "${reason}" ]]; then
+          detail="not available on this runner: ${reason}"
+        else
+          detail="$(jq -r --arg test "${name}" 'select(.Test == $test and .Action == "output") | .Output' "${events}" |
+            sed -n 's/^ *[A-Za-z0-9_]*_test\.go:[0-9]*: //p' | head -n 1)"
+        fi
+        ;;
+      fail)
+        result=failed
+        failed=1
+        jq -r --arg test "${name}" 'select((.Test // "" | startswith($test)) and .Action == "output") | .Output' "${events}" >&2
+        ;;
+      *)
+        result=failed
+        detail="no test result"
+        failed=1
+        ;;
+    esac
+    printf '%s\t%s\t%s\n' "${label}" "${result}" "${detail}"
+  done
+  if [[ "${status}" != 0 || "${failed}" != 0 ]]; then
+    grep -v '^{' "${events}" >&2 || true
+    return 1
+  fi
+}
+
 case "${1:-}" in
   --contracts) run_contract_checks; exit ;;
+  --special-cases) run_special_cases; exit ;;
   --lint) run_linux_lint; exit ;;
   --packages)
     shift
@@ -100,11 +175,14 @@ case "${1:-}" in
       for marker in "${expected[@]}"; do
         [[ -d "$marker" && -s "${marker%.expected}.cover" ]] || { printf 'Missing native keyring profile\n' >&2; exit 1; }
       done
-      awk 'FNR==1 {if ($0 != "mode: set") {bad=1; exit 2}; next}
+      # The merged profile (core run plus keyring fixture hits) is the
+      # per-file and per-function evidence the workflow uploads.
+      awk -v merged_profile="${MAILCLI_NATIVE_COVERAGE}/coverage-linux.out" 'FNR==1 {if ($0 != "mode: set") {bad=1; exit 2}; next}
         NF != 3 || $1 !~ /:[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[01]$/ {bad=1; exit 2}
         {key=$1; if ((key in size && size[key]!=$2) || (FILENAME!=ARGV[1] && !(key in size))) {bad=1; exit 2}
          size[key]=$2; blocks[FILENAME]++; if ($3) {hit[key]=1; if (FILENAME==ARGV[1]) core[key]=1}}
-        END {if (bad) exit 2; for (i=1;i<ARGC;i++) if (!blocks[ARGV[i]]) exit 2; for (key in size) {
+        END {if (bad) exit 2; for (i=1;i<ARGC;i++) if (!blocks[ARGV[i]]) exit 2; print "mode: set" > merged_profile; for (key in size) {
+          print key, size[key], (hit[key] ? 1 : 0) > merged_profile
           total+=size[key]; base+=size[key]*core[key]; merged+=size[key]*hit[key]
           if (key ~ /\/secret_service_linux\.go:/) {adapter+=size[key]; ab+=size[key]*core[key]; am+=size[key]*hit[key]}
         }

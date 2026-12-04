@@ -177,6 +177,12 @@ args=()
 skip=false
 for argument in "$@"; do
   if [[ "$skip" == true ]]; then skip=false; continue; fi
+  if [[ "$MAILCLI_TEST_BOOTSTRAP_SCENARIO" == "checksum deadline" && "${previous:-}" == --max-time ]]; then
+    # Record the installer's own deadline, then let curl enforce a short one.
+    printf '%s\n' "$argument" >>"$MAILCLI_TEST_BOOTSTRAP_DEADLINES"
+    args+=(1); previous=""; continue
+  fi
+  previous="$argument"
   if [[ "$MAILCLI_TEST_BOOTSTRAP_SCENARIO" == legacy* && "$argument" == --max-filesize ]]; then
     skip=true; continue
   fi
@@ -192,6 +198,7 @@ exec /usr/bin/curl --disable --noproxy '*' --cacert "$MAILCLI_TEST_BOOTSTRAP_CER
 				t.Fatal(err)
 			}
 			marker := filepath.Join(root, "installer-executed")
+			deadlines := filepath.Join(root, "curl-deadlines")
 			binary := filepath.Join(root, "installed-mailcli")
 			if err := os.WriteFile(binary, []byte("#!/bin/bash\nprintf 'mailcli 9.9.9\\n'\n"), 0o700); err != nil {
 				t.Fatal(err)
@@ -201,7 +208,7 @@ exec /usr/bin/curl --disable --noproxy '*' --cacert "$MAILCLI_TEST_BOOTSTRAP_CER
 			command := exec.CommandContext(ctx, "/bin/bash", filepath.Join("..", "..", "scripts", "release", "install-latest.sh"))
 			command.Env = append(os.Environ(), "PATH="+shimRoot+":/usr/bin:/bin:/usr/sbin:/sbin", "HOME="+root, "TMPDIR="+root,
 				"MAILCLI_TEST_BOOTSTRAP_SERVER="+server.URL, "MAILCLI_TEST_BOOTSTRAP_CERT="+certificate,
-				"MAILCLI_TEST_BOOTSTRAP_SCENARIO="+scenario,
+				"MAILCLI_TEST_BOOTSTRAP_SCENARIO="+scenario, "MAILCLI_TEST_BOOTSTRAP_DEADLINES="+deadlines,
 				"MAILCLI_TEST_BOOTSTRAP_MARKER="+marker, "MAILCLI_BINARY_DESTINATION="+binary)
 			started := time.Now()
 			output, runErr := command.CombinedOutput()
@@ -221,7 +228,13 @@ exec /usr/bin/curl --disable --noproxy '*' --cacert "$MAILCLI_TEST_BOOTSTRAP_CER
 					t.Fatalf("redirect limit exceeded: %d requests", latestRequests.Load())
 				}
 			case "checksum deadline":
-				if time.Since(started) > 35*time.Second || !strings.Contains(string(output), "timed out") {
+				// The installer passes its production 30-second deadline to
+				// every request; the shim shortened it to 1 s for real curl.
+				recorded, err := os.ReadFile(deadlines)
+				if err != nil || string(recorded) != "30\n30\n" {
+					t.Fatalf("installer deadlines = %q, %v; want the production 30 s for the release and SHA256SUMS requests", recorded, err)
+				}
+				if time.Since(started) > 10*time.Second || !strings.Contains(string(output), "timed out") {
 					t.Fatalf("transfer deadline not enforced: elapsed=%s output=%s", time.Since(started), output)
 				}
 			case "checksum overflow", "archive overflow", "legacy checksum overflow", "legacy archive overflow":

@@ -8,6 +8,10 @@ import (
 	"testing"
 )
 
+// hostRuntimeDirectoryVariable keeps the host XDG_RUNTIME_DIR that TestMain
+// replaces on Linux; it is empty when the host had none.
+const hostRuntimeDirectoryVariable = "MAILCLI_TEST_HOST_RUNTIME_DIR"
+
 // TestMain gives the package a private TMPDIR: failed draft edits retain their
 // candidate by design, and tests must not leave those in the user's TMPDIR.
 func TestMain(m *testing.M) {
@@ -41,7 +45,10 @@ func runCLITestSuite(m *testing.M) (code int) {
 			fmt.Fprintln(os.Stderr, "create test runtime directory:", err)
 			return 1
 		}
+		// The systemd fixture reaches the host user manager through the
+		// original runtime directory; every other test sees the private one.
 		for _, variable := range []struct{ name, value string }{
+			{hostRuntimeDirectoryVariable, os.Getenv("XDG_RUNTIME_DIR")},
 			{"HOME", root},
 			{"XDG_CONFIG_HOME", filepath.Join(root, "config")},
 			{"XDG_DATA_HOME", filepath.Join(root, "data")},

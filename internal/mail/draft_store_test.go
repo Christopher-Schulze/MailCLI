@@ -826,44 +826,44 @@ func TestClaimedDraftBlocksMutationUntilExplicitDiscard(t *testing.T) {
 	}
 }
 
+// The child process holds the lease until the parent closes its stdin, so the
+// parent's acquisition is proven to wait on the held lock (it reaches its
+// context wait) and to succeed only after the release, without fixed sleeps.
 func TestDraftLeaseSerializesProcesses(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	ref := "draft_abcdefghijklmnopqrstuvwx"
-	command := exec.Command(os.Args[0], "-test.run=TestDraftLeaseProcessHelper")
-	command.Env = append(os.Environ(),
-		"MAILCLI_DRAFT_LEASE_HELPER=1", "MAILCLI_DRAFT_ROOT="+root, "MAILCLI_DRAFT_REF="+ref,
-	)
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		t.Fatalf("StdoutPipe() error = %v", err)
-	}
-	if err := command.Start(); err != nil {
-		t.Fatalf("Start() error = %v", err)
-	}
-	line, err := bufio.NewReader(stdout).ReadString('\n')
-	if err != nil || line != "locked\n" {
-		if killErr := command.Process.Kill(); killErr != nil {
-			t.Fatalf("helper readiness = %q, error = %v, kill error = %v", line, err, killErr)
+	command, release := startDraftLockHelper(t, root, ref)
+	waiting := &controlledDraftContext{done: make(chan struct{}), observed: make(chan struct{}), err: context.Canceled}
+	result := make(chan error, 1)
+	go func() {
+		lease, err := acquireDraftLease(waiting, root, ref)
+		if err == nil {
+			err = lease.release()
 		}
-		t.Fatalf("helper readiness = %q, error = %v", line, err)
+		result <- err
+	}()
+	select {
+	case <-waiting.observed:
+	case err := <-result:
+		_ = release.Close()
+		_ = command.Wait()
+		t.Fatalf("acquisition finished without waiting for the held lease: %v", err)
 	}
-	started := time.Now()
-	lease, err := acquireDraftLease(context.Background(), root, ref)
-	if err != nil {
-		if killErr := command.Process.Kill(); killErr != nil {
-			t.Fatalf("acquireDraftLease() error = %v, kill error = %v", err, killErr)
-		}
-		t.Fatalf("acquireDraftLease() error = %v", err)
+	select {
+	case err := <-result:
+		_ = release.Close()
+		_ = command.Wait()
+		t.Fatalf("acquisition finished while another process held the lease: %v", err)
+	default:
 	}
-	waited := time.Since(started)
-	if err := lease.release(); err != nil {
-		t.Fatalf("release() error = %v", err)
+	if err := release.Close(); err != nil {
+		t.Fatalf("signal release: %v", err)
 	}
 	if err := command.Wait(); err != nil {
 		t.Fatalf("helper Wait() error = %v", err)
 	}
-	if waited < 150*time.Millisecond {
-		t.Fatalf("draft lease waited %s, want process serialization", waited)
+	if err := <-result; err != nil {
+		t.Fatalf("acquisition after release: %v", err)
 	}
 }
 
@@ -1003,7 +1003,7 @@ func startDraftLockHelper(t *testing.T, root string, ref string) (*exec.Cmd, io.
 	t.Helper()
 	command := exec.Command(os.Args[0], "-test.run=TestDraftLeaseProcessHelper")
 	command.Env = append(os.Environ(),
-		"MAILCLI_DRAFT_LEASE_HELPER=1", "MAILCLI_DRAFT_LEASE_HOLD=1", "MAILCLI_DRAFT_ROOT="+root,
+		"MAILCLI_DRAFT_LEASE_HELPER=1", "MAILCLI_DRAFT_ROOT="+root,
 		"MAILCLI_DRAFT_REF="+ref,
 	)
 	stdin, err := command.StdinPipe()
@@ -1042,11 +1042,8 @@ func TestDraftLeaseProcessHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Println("locked")
-	if os.Getenv("MAILCLI_DRAFT_LEASE_HOLD") == "1" {
-		_, _ = io.ReadAll(os.Stdin)
-	} else {
-		time.Sleep(250 * time.Millisecond)
-	}
+	// Hold until the parent closes stdin.
+	_, _ = io.ReadAll(os.Stdin)
 	if err := lease.release(); err != nil {
 		t.Fatal(err)
 	}

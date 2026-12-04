@@ -33,8 +33,11 @@ func TestLinuxAccountProfileSwitchSurvivesProcessLoss(t *testing.T) {
 		traceAnchor  string
 		wantRevision uint64
 	}{
-		{"before profile rename", "renameat:error=EIO:signal=SIGKILL:when=2", "renameat(", `"accounts.json"`, 1},
-		{"after profile rename", "fsync:error=EIO:signal=SIGKILL:when=4", "fsync(", "/config/mailcli>", 2},
+		// strace -P limits tracing and injection to calls on the profile
+		// directory, so the first match is the boundary on every architecture
+		// (arm64 has only renameat2) whatever other files the command syncs.
+		{"before profile rename", "/^renameat2?$:error=EIO:signal=SIGKILL:when=1", "renameat", `"accounts.json"`, 1},
+		{"after profile rename", "fsync:error=EIO:signal=SIGKILL:when=1", "fsync(", "/config/mailcli>", 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const password = "fixture value for interrupted account setup"
@@ -45,7 +48,9 @@ func TestLinuxAccountProfileSwitchSurvivesProcessLoss(t *testing.T) {
 			if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate().Raw}), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			port, peer := linuxSetupMailPeer(t, cert.TLS.Certificates, 2, func(conn net.Conn) error { return observeLinuxSetupIMAP(conn, password) })
+			// Only the initial setup authenticates: the switch carries no new
+			// credential and is killed at publication, before any later probe.
+			port, peer := linuxSetupMailPeer(t, cert.TLS.Certificates, 1, func(conn net.Conn) error { return observeLinuxSetupIMAP(conn, password) })
 			public, private, err := credentials.GenerateServiceKey()
 			if err != nil {
 				t.Fatal(err)
@@ -71,7 +76,8 @@ func TestLinuxAccountProfileSwitchSurvivesProcessLoss(t *testing.T) {
 				t.Fatal("initial profile could not be independently read")
 			}
 			tracePath := filepath.Join(root, "publish.trace")
-			fault := []string{tracer, "-f", "-yy", "-s", "256", "-e", "trace=fsync,renameat", "-e", "inject=" + test.injection, "-o", tracePath, "--"}
+			fault := []string{tracer, "-f", "-yy", "-s", "256", "-P", paths.Config, "-e", "trace=fsync,/^renameat2?$",
+				"-e", "inject=" + test.injection, "-o", tracePath, "--"}
 			runLinuxAccountFixtureCLIWithFault(t, root, caPath, nil, []string{private}, -1, fault,
 				"accounts", "setup", "--account", ref, "--expected-revision", "1", "--unlock-fd", "3", "--json")
 			trace, err := os.ReadFile(tracePath)
@@ -82,7 +88,8 @@ func TestLinuxAccountProfileSwitchSurvivesProcessLoss(t *testing.T) {
 			for line := range strings.SplitSeq(string(trace), "\n") {
 				interrupted = interrupted || strings.Contains(line, test.syscall) && strings.Contains(line, test.traceAnchor) &&
 					(strings.Contains(line, "= ?") || strings.Contains(line, "<unfinished ...>") || strings.Contains(line, "INJECTED"))
-				renameCompleted = renameCompleted || strings.Contains(line, `"accounts.json") = 0`)
+				renameCompleted = renameCompleted || strings.Contains(line, "renameat") && strings.Contains(line, `"accounts.json"`) &&
+					strings.HasSuffix(strings.TrimSpace(line), ") = 0")
 			}
 			if !interrupted || renameCompleted != (test.wantRevision == 2) || !strings.Contains(string(trace), "killed by SIGKILL") {
 				t.Fatalf("fault did not hit the intended publication boundary: %s", trace)
@@ -99,9 +106,9 @@ func TestLinuxAccountProfileSwitchSurvivesProcessLoss(t *testing.T) {
 			if err != nil || len(after.Accounts) != 1 {
 				t.Fatal("retained profile could not be independently read")
 			}
-			sameSlot := after.Accounts[0].IMAP.CredentialID == before.Accounts[0].IMAP.CredentialID
-			if sameSlot != (test.wantRevision == 1) {
-				t.Fatal("retained profile selected the wrong credential slot")
+			// A switch without a replacement credential preserves its slot.
+			if after.Accounts[0].IMAP.CredentialID != before.Accounts[0].IMAP.CredentialID {
+				t.Fatal("retained profile selected a different credential slot")
 			}
 			keys, err := credentials.RecipientKeys(private, public)
 			if err != nil {

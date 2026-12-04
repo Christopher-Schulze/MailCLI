@@ -7,6 +7,10 @@ on:
         description: Run native Linux mirror performance workloads
         type: boolean
         default: false
+      coverage:
+        description: Upload merged native coverage profiles (coverage-linux-ARCH.out.gz)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +27,8 @@ jobs:
             machine: aarch64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ inputs.performance && 38 || 22 }}
+    env:
+      MAILCLI_LINUX_COVERAGE: ${{ inputs.coverage && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -32,9 +38,18 @@ jobs:
       - name: Install native test fixtures
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends gnome-keyring strace
+          sudo apt-get install -y --no-install-recommends gnome-keyring strace keyutils
+      - name: Start the runner user's systemd manager
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          runtime="/run/user/$(id -u)"
+          for attempt in $(seq 1 50); do
+            [[ -S "$runtime/bus" ]] && break
+            sleep 0.2
+          done
+          printf 'XDG_RUNTIME_DIR=%s\n' "$runtime" >> "$GITHUB_ENV"
       - name: Prepare native coverage directory
-        if: inputs.performance
+        if: env.MAILCLI_LINUX_COVERAGE == '1'
         run: |
           dir="$(mktemp -d "$RUNNER_TEMP/mailcli-coverage.XXXXXXXX")"
           printf 'MAILCLI_NATIVE_COVERAGE=%s\n' "$dir" >> "$GITHUB_ENV"
@@ -50,14 +65,45 @@ jobs:
           uname -smr
           if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
           bash scripts/tests/run-linux-platform-tests.sh
+      - name: Run native special cases
+        run: |
+          if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
+          bash scripts/tests/run-linux-platform-tests.sh --special-cases | tee "$RUNNER_TEMP/special-cases.tsv"
+          {
+            printf '### Native special cases (%s)\n\n| Case | Status | Detail |\n| --- | --- | --- |\n' "$(uname -m)"
+            awk -F '\t' '$1 != "special_case" && NF >= 2 {printf "| %s | %s | %s |\n", $1, $2, $3}' "$RUNNER_TEMP/special-cases.tsv"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run the complete native Go suite and analysis
         run: |
           if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
           go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(<scripts/utils/golangci-lint-version)"
           go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
           bash scripts/tests/run-linux-platform-tests.sh --full
+      - name: Package the merged native coverage profile
+        if: env.MAILCLI_LINUX_COVERAGE == '1'
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/mailcli-coverage-artifact"
+          mkdir -p "$artifact"
+          gzip -9 -c "$MAILCLI_NATIVE_COVERAGE/coverage-linux.out" > "$artifact/coverage-linux-$EXPECTED_MACHINE.out.gz"
+          keyring_profiles="$(find "$MAILCLI_NATIVE_COVERAGE/keyring" -name 'keyring-*.cover' -size +0 | wc -l)"
+          jq -n --arg commit "$(git rev-parse HEAD)" --arg architecture "$EXPECTED_MACHINE" --arg go "$(go version)" \
+            --arg tags sqlite_fts5 --argjson keyring_profiles "$keyring_profiles" \
+            '{commit:$commit,architecture:$architecture,go:$go,tags:$tags,keyring_included:($keyring_profiles > 0),keyring_profiles:$keyring_profiles}' \
+            > "$artifact/coverage-linux-$EXPECTED_MACHINE.json"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: env.MAILCLI_LINUX_COVERAGE == '1'
+        with:
+          name: coverage-linux-${{ matrix.machine }}
+          path: |
+            ${{ runner.temp }}/mailcli-coverage-artifact/coverage-linux-${{ matrix.machine }}.out.gz
+            ${{ runner.temp }}/mailcli-coverage-artifact/coverage-linux-${{ matrix.machine }}.json
+          if-no-files-found: error
+          retention-days: 3
       - name: Remove disposable coverage profiles
-        if: always() && inputs.performance
+        if: always() && env.MAILCLI_LINUX_COVERAGE == '1'
         run: |
           if [[ -n "${MAILCLI_NATIVE_COVERAGE:-}" && "$MAILCLI_NATIVE_COVERAGE" == "$RUNNER_TEMP"/mailcli-coverage.* ]]; then
             rm -rf -- "$MAILCLI_NATIVE_COVERAGE"

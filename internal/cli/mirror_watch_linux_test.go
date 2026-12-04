@@ -148,17 +148,31 @@ func TestLinuxMirrorWatchDrainsIndexAndRespectsIdleSelection(t *testing.T) {
 	}
 }
 
-func TestLinuxMirrorWatchReconcilesWithoutAnIdleHint(t *testing.T) {
-	if os.Getenv("MAILCLI_TEST_WATCH_NO_HINT") != "1" {
-		t.Skip("requires the five-minute native watcher integration run")
+func TestLinuxMirrorWatchFallbackIntervalDefault(t *testing.T) {
+	if linuxWatchInterval != 5*time.Minute {
+		t.Fatalf("watch fallback interval = %v, want the documented five minutes", linuxWatchInterval)
 	}
+}
+
+// The no-hint case runs the test-binary child with a shortened fallback
+// interval; TestLinuxMirrorWatchFallbackIntervalDefault pins production.
+func TestLinuxMirrorWatchReconcilesWithoutAnIdleHint(t *testing.T) {
+	const interval = 3 * time.Second
+	t.Setenv("MAILCLI_TEST_MIRROR_BINARY", "")
 	root, fixture, run, refs, _ := linuxMutationFixture(t)
 	account := linuxFixtureAccountRef(t, refs[1])
-	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1), timeout: 6 * time.Minute}
+	idle := &mirrorFixtureWatch{idleReady: make(chan struct{}, 1), idleChange: make(chan struct{}, 1), timeout: time.Minute}
 	fixture.mu.Lock()
 	fixture.watching = idle
 	fixture.mu.Unlock()
-	watch := startLinuxFixtureWatchWithLimit(t, root, account, 6*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	binary, args, environment := linuxFixtureWatchInvocation(t, root, account)
+	process := exec.CommandContext(ctx, binary, args...)
+	process.Env = append(slices.DeleteFunc(os.Environ(), func(value string) bool {
+		key, _, _ := strings.Cut(value, "=")
+		return key == "DISPLAY" || key == "WAYLAND_DISPLAY" || key == "DBUS_SESSION_BUS_ADDRESS"
+	}), append(environment, "MAILCLI_TEST_WATCH_INTERVAL="+interval.String())...)
+	watch := startLinuxFixtureWatchProcess(t, process, cancel, func() error { return process.Process.Signal(syscall.SIGTERM) })
 	awaitLinuxWatchFixture(t, watch, idle.idleReady)
 	started := time.Now()
 	fixture.mu.Lock()
@@ -167,7 +181,7 @@ func TestLinuxMirrorWatchReconcilesWithoutAnIdleHint(t *testing.T) {
 	box.messages = append(box.messages, mirrorFixtureMail("INBOX", box.next, box.modseq))
 	box.next++
 	fixture.mu.Unlock()
-	deadline := time.NewTimer(5*time.Minute + 20*time.Second)
+	deadline := time.NewTimer(interval + 20*time.Second)
 	defer deadline.Stop()
 	select {
 	case <-idle.idleReady:
@@ -176,7 +190,7 @@ func TestLinuxMirrorWatchReconcilesWithoutAnIdleHint(t *testing.T) {
 	case <-deadline.C:
 		t.Fatal("watch omitted its normal no-hint inventory")
 	}
-	if elapsed := time.Since(started); elapsed < 5*time.Minute-2*time.Second {
+	if elapsed := time.Since(started); elapsed < interval-time.Second {
 		t.Fatalf("watch performed a retry before its fallback timer: %v", elapsed)
 	}
 	pageData := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
@@ -184,7 +198,11 @@ func TestLinuxMirrorWatchReconcilesWithoutAnIdleHint(t *testing.T) {
 	if pageData == nil || json.Unmarshal(*pageData, &page) != nil || len(page.Messages) != 9 {
 		t.Fatal("the fallback inventory did not publish new mail")
 	}
-	stopLinuxFixtureWatch(t, watch)
+	result := stopLinuxFixtureWatch(t, watch)
+	if report := result.Data.SyncResult; report == nil || len(report.Watch) != 1 ||
+		report.Watch[0].FallbackSeconds != int(interval/time.Second) {
+		t.Fatalf("watch report does not carry the configured fallback interval: %+v", report)
+	}
 }
 
 func TestLinuxMirrorWatchStopsAuthenticationAfterRejection(t *testing.T) {
@@ -585,6 +603,16 @@ func TestLinuxMirrorWatchUsesSystemdSupervisorCredentials(t *testing.T) {
 	binary, args, environment := linuxFixtureWatchInvocation(t, root, account)
 	unit := "mailcli-watch-fixture-" + filepath.Base(root)
 	key := filepath.Join(root, "supervisor", "fixture-vault-identity")
+	hostRuntime := os.Getenv(hostRuntimeDirectoryVariable)
+	if hostRuntime == "" {
+		t.Fatal("the systemd fixture was requested, but the host has no XDG_RUNTIME_DIR for its user manager")
+	}
+	// systemctl and systemd-run reach the user manager through its runtime
+	// directory; TestMain replaced XDG_RUNTIME_DIR with a private one.
+	manager := append(slices.DeleteFunc(os.Environ(), func(value string) bool {
+		key, _, _ := strings.Cut(value, "=")
+		return key == "XDG_RUNTIME_DIR" || key == "DBUS_SESSION_BUS_ADDRESS"
+	}), "XDG_RUNTIME_DIR="+hostRuntime)
 	for range 2 {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		parameters := []string{"--user", "--wait", "--pipe", "--collect", "--quiet", "--unit=" + unit,
@@ -596,10 +624,13 @@ func TestLinuxMirrorWatchUsesSystemdSupervisorCredentials(t *testing.T) {
 		}
 		parameters = append(append(parameters, "--", binary), args...)
 		process := exec.CommandContext(ctx, "systemd-run", parameters...)
+		process.Env = manager
 		stop := func() error {
 			stopContext, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stopCancel()
-			return exec.CommandContext(stopContext, "systemctl", "--user", "stop", unit+".service").Run()
+			command := exec.CommandContext(stopContext, "systemctl", "--user", "stop", unit+".service")
+			command.Env = manager
+			return command.Run()
 		}
 		watch := startLinuxFixtureWatchProcess(t, process, cancel, stop)
 		t.Cleanup(func() {
@@ -788,7 +819,9 @@ func linuxFixtureWatchInvocation(t *testing.T, root, account string) (string, []
 		}
 		args = append([]string{"-test.run=^TestMirrorCLIProcess$", "--"}, args...)
 	}
-	return binary, args, []string{"MAILCLI_TEST_ACCOUNT_CHILD=1",
+	// The isolation marker keeps a child's TestMain from replacing these
+	// overrides when the child does not inherit the parent environment.
+	return binary, args, []string{"MAILCLI_TEST_ACCOUNT_CHILD=1", "MAILCLI_TEST_CLI_HOME_ISOLATED=1",
 		"SSL_CERT_FILE=" + filepath.Join(root, "mirror-ca.pem"), "SSL_CERT_DIR=" + filepath.Join(root, "no-host-certs"),
 		"XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_DATA_HOME=" + filepath.Join(root, "data"),
 		"XDG_STATE_HOME=" + filepath.Join(root, "state"), "XDG_CACHE_HOME=" + filepath.Join(root, "cache")}

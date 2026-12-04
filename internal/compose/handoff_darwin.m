@@ -63,8 +63,48 @@ static BOOL mailcli_cancellation_requested(const char *cancel_path) {
     return cancel_path != NULL && access(cancel_path, F_OK) == 0;
 }
 
+static char *mailcli_canceled_before_dispatch(void) {
+    return mailcli_response(NO, @"handoff_canceled_before_dispatch", @"compose handoff was canceled before native dispatch; no external compose was initiated", NO, NO);
+}
+
+static char *mailcli_canceled_after_dispatch(void) {
+    return mailcli_response(NO, @"handoff_outcome_unknown", @"compose handoff was dispatched, but cancellation interrupted the native wait; Mail.app may still have opened the compose", NO, YES);
+}
+
+#ifdef MAILCLI_COMPOSE_TEST
+// mailcli_compose_test_outcome forces a bridge outcome without AppKit UI. Only
+// builds with the mailcli_compose_test tag define MAILCLI_COMPOSE_TEST.
+char *mailcli_compose_test_outcome(const char *outcome, const char *cancel_path) {
+    if (strcmp(outcome, "no_result") == 0) {
+        return NULL;
+    }
+    if (strcmp(outcome, "failed") == 0) {
+        if (mailcli_cancellation_requested(cancel_path)) {
+            return mailcli_canceled_before_dispatch();
+        }
+        return mailcli_response(NO, @"handoff_failed", @"forced native failure", NO, YES);
+    }
+    if (strcmp(outcome, "await_cancellation") == 0) {
+        for (int slice = 0; slice < 200; slice++) {
+            if (mailcli_cancellation_requested(cancel_path)) {
+                return mailcli_canceled_after_dispatch();
+            }
+            usleep(10000);
+        }
+        return mailcli_response(NO, @"handoff_outcome_unknown", @"macOS did not confirm that the compose window opened", NO, YES);
+    }
+    return mailcli_response(NO, @"invalid_argument", @"unknown forced compose outcome", NO, NO);
+}
+#endif
+
 char *mailcli_compose_email(const char *request_json, const char *cancel_path) {
     @autoreleasepool {
+#ifdef MAILCLI_COMPOSE_TEST
+        const char *forced = getenv("MAILCLI_COMPOSE_TEST_OUTCOME");
+        if (forced != NULL) {
+            return mailcli_compose_test_outcome(forced, cancel_path);
+        }
+#endif
         if (![NSThread isMainThread]) {
             return mailcli_response(NO, @"handoff_thread_invalid", @"visible compose must run on the macOS main thread", NO, NO);
         }
@@ -134,19 +174,19 @@ char *mailcli_compose_email(const char *request_json, const char *cancel_path) {
 
         if (mailcli_cancellation_requested(cancel_path)) {
             service.delegate = nil;
-            return mailcli_response(NO, @"handoff_canceled_before_dispatch", @"compose handoff was canceled before native dispatch; no external compose was initiated", NO, NO);
+            return mailcli_canceled_before_dispatch();
         }
         [service performWithItems:items];
 
         if (mailcli_cancellation_requested(cancel_path)) {
             service.delegate = nil;
-            return mailcli_response(NO, @"handoff_outcome_unknown", @"compose handoff was dispatched, but cancellation interrupted the native wait; Mail.app may still have opened the compose", NO, YES);
+            return mailcli_canceled_after_dispatch();
         }
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
         while (!delegate.completed && deadline.timeIntervalSinceNow > 0) {
             if (mailcli_cancellation_requested(cancel_path)) {
                 service.delegate = nil;
-                return mailcli_response(NO, @"handoff_outcome_unknown", @"compose handoff was dispatched, but cancellation interrupted the native wait; Mail.app may still have opened the compose", NO, YES);
+                return mailcli_canceled_after_dispatch();
             }
             NSDate *slice = [NSDate dateWithTimeIntervalSinceNow:0.05];
             [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:slice];
