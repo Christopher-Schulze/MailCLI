@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -147,11 +148,126 @@ func TestContentExportChangedParentPreservesUnknownEffect(t *testing.T) {
 	if guidance.EffectCertainty != EffectUnknown || guidance.ReplayAllowed || guidance.Retryability != RetryObserveRequired {
 		t.Fatalf("guidance=%+v", guidance)
 	}
-	for _, file := range []struct{ path, want string }{{path, "replacement"}, {filepath.Join(moved, "export.txt"), "owned"}} {
+	// The owned bytes stay in the moved directory under their hidden
+	// temporary name; the final name was never published there.
+	temporaries, err := filepath.Glob(filepath.Join(moved, ".mailcli-export-*.partial"))
+	if err != nil || len(temporaries) != 1 {
+		t.Fatalf("moved temporaries = %v, %v", temporaries, err)
+	}
+	for _, file := range []struct{ path, want string }{{path, "replacement"}, {temporaries[0], "owned"}} {
 		actual, err := os.ReadFile(file.path)
 		if err != nil || string(actual) != file.want {
 			t.Fatalf("preserved file %s=%q error=%v", file.path, actual, err)
 		}
+	}
+	if _, err := os.Lstat(filepath.Join(moved, "export.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unpublished export name exists in the moved directory: %v", err)
+	}
+}
+
+// exportDirectoryNames lists a directory, failing the test on error.
+func exportDirectoryNames(t *testing.T, directory string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+// A killed process stops at an arbitrary write; the final name must not
+// exist at any of those moments, and no reader may see a partial file.
+func TestContentExportFinalNameAppearsOnlyComplete(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "export.txt")
+	chunk := bytes.Repeat([]byte("x"), 4096)
+	const chunks = 64
+	stop := make(chan struct{})
+	observed := make(chan int64, 1)
+	go func() {
+		smallest := int64(-1)
+		defer func() { observed <- smallest }()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if info, err := os.Stat(path); err == nil && (smallest < 0 || info.Size() < smallest) {
+				smallest = info.Size()
+			}
+		}
+	}()
+	result, err := WriteExclusiveContent(context.Background(), path, func(writer io.Writer) error {
+		for index := range chunks {
+			if _, err := writer.Write(chunk); err != nil {
+				return err
+			}
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				return fmt.Errorf("final name exists after chunk %d: %v", index, err)
+			}
+			names := exportDirectoryNames(t, directory)
+			if len(names) != 1 || !strings.HasPrefix(names[0], ".mailcli-export-") || !strings.HasSuffix(names[0], ".partial") {
+				return fmt.Errorf("directory during write = %v, want one hidden temporary file", names)
+			}
+		}
+		return nil
+	})
+	close(stop)
+	smallest := <-observed
+	if err != nil || result.Size != chunks*int64(len(chunk)) {
+		t.Fatalf("WriteExclusiveContent() = %+v, %v", result, err)
+	}
+	if smallest != -1 && smallest != result.Size {
+		t.Fatalf("a reader observed %d bytes under the final name, want only %d", smallest, result.Size)
+	}
+	if names := exportDirectoryNames(t, directory); len(names) != 1 || names[0] != "export.txt" {
+		t.Fatalf("directory after export = %v, want only the published file", names)
+	}
+}
+
+func TestContentExportAbortLeavesNoFinalName(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "export.txt")
+	wantErr := errors.New("aborted after partial write")
+	_, err := WriteExclusiveContent(context.Background(), path, func(writer io.Writer) error {
+		if _, err := writer.Write([]byte("partial")); err != nil {
+			return err
+		}
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("error = %v, want %v", err, wantErr)
+	}
+	if names := exportDirectoryNames(t, directory); len(names) != 0 {
+		t.Fatalf("directory after abort = %v, want empty", names)
+	}
+}
+
+// A file created under the final name while the export is written is never
+// replaced; the export fails as for an existing path and removes its bytes.
+func TestContentExportNeverReplacesAConcurrentFile(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "export.txt")
+	_, err := WriteExclusiveContent(context.Background(), path, func(writer io.Writer) error {
+		if _, err := writer.Write([]byte("export bytes")); err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte("concurrent"), 0o600)
+	})
+	var validation *ValidationError
+	if !errors.As(err, &validation) || validation.Error() != "content export path already exists" {
+		t.Fatalf("error = %v, want the existing-path validation error", err)
+	}
+	if actual, err := os.ReadFile(path); err != nil || string(actual) != "concurrent" {
+		t.Fatalf("concurrent file = %q, %v", actual, err)
+	}
+	if names := exportDirectoryNames(t, directory); len(names) != 1 || names[0] != "export.txt" {
+		t.Fatalf("directory = %v, want only the concurrent file", names)
 	}
 }
 

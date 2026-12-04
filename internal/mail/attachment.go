@@ -14,7 +14,10 @@ import (
 )
 
 var (
-	attachmentLink = func(root *os.Root, oldName string, newName string) error {
+	// linkWithoutReplace publishes a completed temporary file under its final
+	// name; it fails with an fs.ErrExist error instead of replacing a file.
+	// Attachment saves and content exports share it.
+	linkWithoutReplace = func(root *os.Root, oldName string, newName string) error {
 		return root.Link(oldName, newName)
 	}
 	attachmentChmod = func(file *os.File, mode os.FileMode) error {
@@ -349,7 +352,7 @@ func (p *attachmentPublication) publish(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := attachmentLink(p.root, p.temporaryName, p.outputName); err != nil {
+	if err := linkWithoutReplace(p.root, p.temporaryName, p.outputName); err != nil {
 		if !errors.Is(err, syscall.EXDEV) {
 			return fmt.Errorf("publish attachment without overwrite: %w", err)
 		}

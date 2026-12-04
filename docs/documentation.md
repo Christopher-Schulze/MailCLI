@@ -405,7 +405,8 @@ JSON output uses one encoder with HTML escaping disabled; JSON control character
 The budget applies to JSON only, not human summaries, and is not a whole-process memory limit.
 
 `messages get`, `messages raw`, `drafts inspect` and `drafts preview` accept `--export /absolute/new/path`.
-The exporter creates a mode-0600 file exclusively, writes the complete normalized body or raw RFC 5322 bytes, verifies path identity, size and SHA-256, and reports only `data.content_export` metadata.
+The exporter creates a mode-0600 hidden file `.mailcli-export-<random>.partial` exclusively in the destination directory, writes the complete normalized body or raw RFC 5322 bytes, verifies path identity, size and SHA-256, and reports only `data.content_export` metadata.
+Only then is the file published under the requested name with a hard link that never replaces an existing file (a file that appeared meanwhile fails as an existing destination), and the temporary name is removed; the destination filesystem must support hard links, as for `attachments save`. The requested name therefore never shows partial content; a killed export can leave only the hidden temporary file, which does not block a new export.
 Publication syncs the file and pinned containing directory; copying and digest verification observe caller cancellation between IO steps. A completed export keeps its metadata and `effect_certainty:complete`, `observe_required`, `replay_allowed:false` when output or finalization fails. Failed cleanup that cannot prove removal reports an unknown effect and forbids replay; inspect the destination without deleting a replacement.
 A relative, existing or symlinked destination or a non-directory parent fails before retrieval, incomplete normalized content fails without creating an export, and failed hydration keeps `data.message.hydration` while retaining recovered content only when it was not redirected to an export.
 

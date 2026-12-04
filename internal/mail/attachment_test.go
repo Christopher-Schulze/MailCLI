@@ -127,9 +127,9 @@ func (c cancelDuringAttachmentCopy) Err() error {
 }
 
 func TestCancelWhileCopyingAttachment(t *testing.T) {
-	previous := attachmentLink
-	attachmentLink = func(*os.Root, string, string) error { return syscall.EXDEV }
-	t.Cleanup(func() { attachmentLink = previous })
+	previous := linkWithoutReplace
+	linkWithoutReplace = func(*os.Root, string, string) error { return syscall.EXDEV }
+	t.Cleanup(func() { linkWithoutReplace = previous })
 	root := t.TempDir()
 	path := filepath.Join(root, "copy")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -352,9 +352,9 @@ func assertUnknownAttachmentSaveOutcome(t *testing.T, saved SavedAttachment, err
 }
 
 func TestSaveAttachmentUsesVerifiedCopyWhenLinkCrossesFilesystem(t *testing.T) {
-	previous := attachmentLink
-	attachmentLink = func(*os.Root, string, string) error { return syscall.EXDEV }
-	t.Cleanup(func() { attachmentLink = previous })
+	previous := linkWithoutReplace
+	linkWithoutReplace = func(*os.Root, string, string) error { return syscall.EXDEV }
+	t.Cleanup(func() { linkWithoutReplace = previous })
 	var hashedBytes int64
 	previousHash := attachmentPublicationHashHook
 	attachmentPublicationHashHook = func(bytes int64) { hashedBytes += bytes }

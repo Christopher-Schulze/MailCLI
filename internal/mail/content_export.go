@@ -2,11 +2,13 @@ package mail
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -31,8 +33,11 @@ func (e *ContentExportOutcomeError) Error() string { return e.Cause.Error() }
 func (e *ContentExportOutcomeError) Unwrap() error { return e.Cause }
 
 // WriteExclusiveContent writes one content stream to an absolute path that
-// must not exist. The callback receives the owned file descriptor, and the
-// path is removed on failure only while it still names the file created here.
+// must not exist. The bytes go to a hidden temporary file in the same
+// directory, which is published under the final name only after it is synced
+// and verified, and never over an existing file; a killed process can leave
+// only the temporary file. Owned files are removed on failure only while
+// their names still refer to the files created here.
 func WriteExclusiveContent(ctx context.Context, path string, write func(io.Writer) error) (result ContentExport, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return ContentExport{}, err
@@ -56,7 +61,12 @@ func WriteExclusiveContent(ctx context.Context, path string, write func(io.Write
 		return ContentExport{}, fmt.Errorf("open content export directory: %w", err)
 	}
 	name := filepath.Base(path)
+	temporaryName, err := exportTemporaryName()
+	if err != nil {
+		return ContentExport{}, errors.Join(err, root.Close())
+	}
 	owned := false
+	published := false
 	retained := false
 	var createdIdentity os.FileInfo
 	var file *os.File
@@ -65,7 +75,11 @@ func WriteExclusiveContent(ctx context.Context, path string, write func(io.Write
 			resultErr = errors.Join(resultErr, file.Close())
 		}
 		if owned && !retained {
-			if cleanupErr := removeOwnedExport(root, parentPath, parentIdentity, name, createdIdentity); cleanupErr != nil {
+			cleanupErr := removeOwnedExport(root, parentPath, parentIdentity, temporaryName, createdIdentity)
+			if published {
+				cleanupErr = errors.Join(cleanupErr, removeOwnedExport(root, parentPath, parentIdentity, name, createdIdentity))
+			}
+			if cleanupErr != nil {
 				resultErr = &ContentExportOutcomeError{Cause: errors.Join(resultErr, cleanupErr), EffectCertainty: EffectUnknown}
 			}
 		}
@@ -82,7 +96,7 @@ func WriteExclusiveContent(ctx context.Context, path string, write func(io.Write
 	} else if !os.IsNotExist(err) {
 		return ContentExport{}, fmt.Errorf("inspect content export path: %w", err)
 	}
-	file, err = root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err = root.OpenFile(temporaryName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return ContentExport{}, fmt.Errorf("create content export: %w", err)
 	}
@@ -110,7 +124,7 @@ func WriteExclusiveContent(ctx context.Context, path string, write func(io.Write
 	if err := file.Sync(); err != nil {
 		return ContentExport{}, fmt.Errorf("sync content export: %w", err)
 	}
-	if err := verifyExportFile(root, name, file, identity, count.written); err != nil {
+	if err := verifyExportFile(root, temporaryName, file, identity, count.written); err != nil {
 		return ContentExport{}, err
 	}
 	writtenDigest := hex.EncodeToString(hash.Sum(nil))
@@ -119,12 +133,33 @@ func WriteExclusiveContent(ctx context.Context, path string, write func(io.Write
 		return ContentExport{}, fmt.Errorf("close content export: %w", err)
 	}
 	file = nil
-	verifiedSize, verifiedDigest, err := verifyExportBytes(ctx, root, name, identity)
+	verifiedSize, verifiedDigest, err := verifyExportBytes(ctx, root, temporaryName, identity)
 	if err != nil {
 		return ContentExport{}, err
 	}
 	if verifiedSize != count.written || verifiedDigest != writtenDigest {
 		return ContentExport{}, exportChangedError("content export bytes changed after writing")
+	}
+	if err := ctx.Err(); err != nil {
+		return ContentExport{}, err
+	}
+	if err := verifyExportParent(root, parentPath, parentIdentity); err != nil {
+		return ContentExport{}, err
+	}
+	if err := linkWithoutReplace(root, temporaryName, name); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return ContentExport{}, validationError("content export path already exists")
+		}
+		return ContentExport{}, fmt.Errorf("publish content export without overwrite: %w", err)
+	}
+	published = true
+	publishedIdentity, err := root.Lstat(name)
+	if err != nil || publishedIdentity.Mode()&os.ModeSymlink != 0 || !os.SameFile(identity, publishedIdentity) {
+		published = false
+		return ContentExport{}, errors.Join(exportChangedError("published content export is not the verified file"), err)
+	}
+	if err := root.Remove(temporaryName); err != nil {
+		return ContentExport{}, fmt.Errorf("remove content export temporary file: %w", err)
 	}
 	directory, err := root.Open(".")
 	if err != nil {
@@ -279,6 +314,16 @@ func removeOwnedExport(root *os.Root, parentPath string, parent os.FileInfo, nam
 		return fmt.Errorf("remove content export: %w", err)
 	}
 	return nil
+}
+
+// exportTemporaryName names the hidden file an export is written to before
+// publication.
+func exportTemporaryName() (string, error) {
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", fmt.Errorf("generate content export temporary name: %w", err)
+	}
+	return ".mailcli-export-" + hex.EncodeToString(suffix[:]) + ".partial", nil
 }
 
 func exportChangedError(message string) error {
