@@ -246,6 +246,46 @@ func TestServerRefDoesNotChooseAHeaderCollisionAsLocalRef(t *testing.T) {
 	}
 }
 
+// Two live local rows of one physical mailbox carrying the same server UID:
+// only the server's RFC Message-ID may pick one, never the row order.
+func TestServerRefDisambiguatesADuplicateLocalUIDByMessageID(t *testing.T) {
+	client, _ := serverReadFixture(t, "srv-duplicate-uid@gmail.com")
+	updateFixtureMessage(t, client.store, `UPDATE messages SET remote_id = 5001 WHERE ROWID IN (102, 103)`)
+	server := mailref.Server{AccountID: testAccountID, MailboxPath: []string{"INBOX"}, UIDValidity: 900, UID: 5001}
+	for _, test := range []struct {
+		name    string
+		headers string
+		want    string
+	}{
+		{name: "older row identified", headers: "Message-ID: <102@example.com>\r\n\r\n", want: "102"},
+		{name: "newer row identified", headers: "Message-ID: <103@example.com>\r\n\r\n", want: "103"},
+		{name: "no Message-ID", headers: "Subject: Without identity\r\n\r\n"},
+		{name: "unmatched Message-ID", headers: "Message-ID: <elsewhere@example.com>\r\n\r\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ref, err := client.store.localRefForServerMessage(context.Background(), server, []byte(test.headers))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.want == "" {
+				if ref != "" {
+					t.Fatalf("indistinguishable duplicate UID returned %q, want no local ref", ref)
+				}
+				return
+			}
+			local, err := mailref.DecodeMessage(ref)
+			if err != nil || local.LibraryID != test.want {
+				t.Fatalf("local ref = %+v, %v; want row %s", local, err, test.want)
+			}
+		})
+	}
+	updateFixtureMessage(t, client.store, `UPDATE messages SET remote_id = 5002 WHERE ROWID = 103`)
+	ref, err := client.store.localRefForServerMessage(context.Background(), server, []byte("Subject: Without identity\r\n\r\n"))
+	if local, decodeErr := mailref.DecodeMessage(ref); err != nil || decodeErr != nil || local.LibraryID != "102" {
+		t.Fatalf("single row = %q, %v; want row 102 without a header identity", ref, err)
+	}
+}
+
 func TestServerRefLocalLookupUsesVisibleMembershipAndGeneration(t *testing.T) {
 	for _, test := range []struct {
 		name           string

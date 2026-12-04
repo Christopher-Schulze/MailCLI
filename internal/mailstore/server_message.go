@@ -358,7 +358,7 @@ func (s *Store) localRefForServerMessage(ctx context.Context, server mailref.Ser
 	if hasLabels {
 		record, err = s.messageRecordByHeaderIdentity(ctx, mailbox.RowID, server.AccountID, server.MailboxPath, headers)
 	} else {
-		record, err = s.messageRecordByServerUID(ctx, mailbox.RowID, server.UID)
+		record, err = s.messageRecordByServerUID(ctx, mailbox.RowID, server.UID, server.AccountID, server.MailboxPath, headers)
 	}
 	if err != nil || record == nil {
 		return "", err

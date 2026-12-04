@@ -65,7 +65,7 @@ function run(_) {
 	if failedAfter.OK || !failedAfter.Dispatched || failedAfter.Error == nil || failedAfter.Error.Code != "mail_error" {
 		t.Fatalf("failure after dispatch = %+v; want mail_error with dispatched", failedAfter)
 	}
-	if stopped.OK || stopped.Dispatched || stopped.Error == nil || stopped.Error.Code != bridgeCancelledCode {
-		t.Fatalf("cancellation during resolution = %+v; want %s without dispatch", stopped, bridgeCancelledCode)
+	if stopped.OK || stopped.Dispatched || stopped.Error == nil || stopped.Error.Code != bridgeCancelledBeforeDispatch {
+		t.Fatalf("cancellation during resolution = %+v; want %s without dispatch", stopped, bridgeCancelledBeforeDispatch)
 	}
 }

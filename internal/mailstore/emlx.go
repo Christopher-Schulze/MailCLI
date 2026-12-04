@@ -1,6 +1,7 @@
 package mailstore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/xml"
@@ -95,13 +96,59 @@ const messageRecordSelectSQL = `
 		LEFT JOIN summaries summary ON summary.ROWID = m.summary`
 
 // messageRecordByServerUID returns the live local row that holds the given
-// server UID in the local mailbox row, or nil when there is none.
-func (s *Store) messageRecordByServerUID(ctx context.Context, mailboxRowID int64, uid uint32) (*messageRecord, error) {
-	row := s.database.QueryRowContext(ctx, messageRecordSelectSQL+`
+// server UID in the local mailbox row, or nil when there is none. The Apple
+// schema does not make (mailbox, remote_id) unique: when several rows carry
+// the UID, only the one whose local source has the server's RFC Message-ID
+// qualifies, and nil is returned unless exactly one does.
+func (s *Store) messageRecordByServerUID(ctx context.Context, mailboxRowID int64, uid uint32, accountID string, mailboxPath []string, headers []byte) (*messageRecord, error) {
+	rows, err := s.database.QueryContext(ctx, `
+		SELECT m.ROWID FROM messages m
 		WHERE m.mailbox = ? AND m.remote_id = ? AND m.deleted = 0
-		ORDER BY m.ROWID DESC LIMIT 1
+		ORDER BY m.ROWID
 	`, mailboxRowID, int64(uid))
-	record, err := scanMessageRecord(row)
+	if err != nil {
+		return nil, fmt.Errorf("read local rows for a server UID: %w", err)
+	}
+	var candidates []int64
+	for rows.Next() {
+		var candidate int64
+		if err := rows.Scan(&candidate); err != nil {
+			return nil, errors.Join(fmt.Errorf("scan local row for a server UID: %w", err), rows.Close())
+		}
+		candidates = append(candidates, candidate)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	rowID := int64(-1)
+	switch {
+	case len(candidates) == 1:
+		rowID = candidates[0]
+	case len(candidates) > 1:
+		serverID, err := messageIDFromSource(bytes.NewReader(headers))
+		if err != nil || serverID == "" {
+			return nil, err
+		}
+		for _, candidate := range candidates {
+			localID, err := s.localRFCMessageID(ctx, candidate, accountID, mailboxPath)
+			if err != nil {
+				return nil, err
+			}
+			if localID != serverID {
+				continue
+			}
+			if rowID >= 0 {
+				return nil, nil
+			}
+			rowID = candidate
+		}
+	}
+	if rowID < 0 {
+		return nil, nil
+	}
+	record, err := scanMessageRecord(s.database.QueryRowContext(ctx, messageRecordSelectSQL+`
+		WHERE m.ROWID = ? AND m.deleted = 0
+	`, rowID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -91,9 +91,10 @@ type bridgeResponse struct {
 	Dispatched       bool            `json:"dispatched"`
 }
 
-// bridgeCancelledCode is the bridge's answer when it saw the cancellation
-// marker before any Apple Event with an effect left it.
-const bridgeCancelledCode = "operation_cancelled"
+// bridgeCancelledBeforeDispatch is the bridge's answer when it saw the
+// cancellation marker before any Apple Event with an effect left it. It is a
+// bridge protocol value, never published: Go returns the context cause.
+const bridgeCancelledBeforeDispatch = "operation_cancelled"
 
 type bridgeError struct {
 	Code    string `json:"code"`
@@ -544,7 +545,7 @@ func (c *Client) invokeUnlockedWithState(
 				fmt.Errorf("mail bridge failed without an error"), postflightErr,
 			)
 		}
-		if response.Error.Code == bridgeCancelledCode && !response.Dispatched {
+		if response.Error.Code == bridgeCancelledBeforeDispatch && !response.Dispatched {
 			cause := ctx.Err()
 			if cause == nil {
 				cause = context.Canceled
