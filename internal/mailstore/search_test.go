@@ -2175,3 +2175,23 @@ func assertGeneratedFullMessage(t testing.TB, message mail.Message) {
 		t.Fatalf("generated full read content source=%q complete=%t body=%q", message.ContentSource, message.ContentComplete, message.Content)
 	}
 }
+
+// NFC contractions before the hit and expansions after it give equal rune
+// counts without an identity mapping; the excerpt still shows the hit.
+func TestSnippetMapsCompensatingNormalizationChanges(t *testing.T) {
+	t.Parallel()
+	contractions := strings.Repeat("é", 200)
+	expansions := strings.Repeat("क़", 200)
+	value := contractions + " target " + expansions
+	representations := newSearchTextRepresentations(value)
+	if utf8.RuneCountInString(representations.original) != utf8.RuneCountInString(representations.folded) {
+		t.Fatal("fixture must keep equal rune counts")
+	}
+	got := snippetForSearchText(&representations, "TARGET")
+	if !strings.Contains(got, "target") || !utf8.ValidString(got) {
+		t.Fatalf("snippet = %q, want the hit", got)
+	}
+	if representations.foldedRuneBoundaries == nil {
+		t.Fatal("normalization-changing text used the identity mapping")
+	}
+}

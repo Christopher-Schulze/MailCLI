@@ -91,19 +91,17 @@ func newSearchTextRepresentations(original string) searchTextRepresentations {
 	}
 }
 
-func foldedRuneBoundaries(original, folded string) []int {
-	if original == folded {
-		return nil
+// foldedRuneBoundaries maps folded rune boundaries to original ones. A nil map
+// with mapped=true is the identity, proven only when NFC leaves the text
+// unchanged (simple lowercasing keeps one rune per rune). Equal rune counts
+// alone prove nothing: an NFC contraction and expansion can cancel out.
+// mapped=false means the segment walk did not cover the folded text.
+func foldedRuneBoundaries(original, folded string) (boundaries []int, mapped bool) {
+	if original == folded || norm.NFC.IsNormalString(original) {
+		return nil, true
 	}
-	originalRunes := utf8.RuneCountInString(original)
 	foldedRunes := utf8.RuneCountInString(folded)
-	// Simple lowercasing preserves one rune per normalized input rune. A
-	// different byte representation with equal rune counts therefore still has
-	// an implicit identity mapping.
-	if originalRunes == foldedRunes {
-		return nil
-	}
-	boundaries := make([]int, 1, foldedRunes+1)
+	boundaries = make([]int, 1, foldedRunes+1)
 	boundaries[0] = 0
 	var iterator norm.Iter
 	iterator.InitString(norm.NFC, original)
@@ -120,12 +118,9 @@ func foldedRuneBoundaries(original, folded string) []int {
 		}
 	}
 	if len(boundaries) != foldedRunes+1 {
-		boundaries = make([]int, foldedRunes+1)
-		for index := range boundaries {
-			boundaries[index] = min(index, originalRunes)
-		}
+		return nil, false
 	}
-	return boundaries
+	return boundaries, true
 }
 
 func containsAllFoldedSearchTerms(folded string, terms []string) (bool, string) {
@@ -204,7 +199,14 @@ func snippetForFoldedSearchText(representations *searchTextRepresentations, fold
 	suffix := ""
 	boundaries := representations.foldedRuneBoundaries
 	if boundaries == nil {
-		boundaries = foldedRuneBoundaries(representations.original, representations.folded)
+		var mapped bool
+		boundaries, mapped = foldedRuneBoundaries(representations.original, representations.folded)
+		if !mapped {
+			// Shifted positions could cut the hit out of the excerpt; the
+			// folded text contains it by construction.
+			folded := searchTextRepresentations{original: representations.folded, folded: representations.folded}
+			return snippetForFoldedSearchText(&folded, foldedTerm)
+		}
 		representations.foldedRuneBoundaries = boundaries
 	}
 	originalStart := originalRuneBoundary(boundaries, start)
