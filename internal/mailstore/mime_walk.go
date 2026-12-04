@@ -350,7 +350,10 @@ func combineMIMEText(mediaType string, children []mimeTextRepresentation) mimeTe
 	var draftHTML string
 	var draftPlain *string
 	rank := mimeTextNone
-	first := true
+	// A single non-empty text part is the result as is; the builder joins
+	// only from the second part on.
+	var singleText string
+	textParts := 0
 	for _, child := range children {
 		if child.DraftHTML != "" {
 			draftHTML = child.DraftHTML
@@ -359,17 +362,27 @@ func combineMIMEText(mediaType string, children []mimeTextRepresentation) mimeTe
 			draftPlain = child.DraftPlain
 		}
 		if child.Text != "" {
-			if !first {
+			switch textParts {
+			case 0:
+				singleText = child.Text
+			case 1:
+				builder.WriteString(singleText)
+				fallthrough
+			default:
 				builder.WriteString("\n\n")
+				builder.WriteString(child.Text)
 			}
-			builder.WriteString(child.Text)
-			first = false
+			textParts++
 		}
 		if child.Rank > rank {
 			rank = child.Rank
 		}
 	}
-	return mimeTextRepresentation{Text: builder.String(), Rank: rank, DraftHTML: draftHTML, DraftPlain: draftPlain}
+	text := singleText
+	if textParts > 1 {
+		text = builder.String()
+	}
+	return mimeTextRepresentation{Text: text, Rank: rank, DraftHTML: draftHTML, DraftPlain: draftPlain}
 }
 
 func consumeMIMEAttachmentContext(ctx context.Context, reader io.Reader, withHash bool) (int64, string, error) {
@@ -406,11 +419,21 @@ func readBoundedPartContext(
 	}
 	limited := io.LimitReader(mimeContextReader{ctx: ctx, reader: reader}, limit)
 	// Pre-size from the decoded-length hint instead of pre-allocating
-	// maximum+1 bytes (which can be 16 MiB per text part). io.Copy uses a
-	// 32 KiB buffer internally; the bytes.Buffer grows only past the hint.
+	// maximum+1 bytes (which can be 16 MiB per text part), but only once the
+	// part yields bytes: a partial source announces the full size for an
+	// empty placeholder. MinRead spare room lets the final EOF read finish
+	// without doubling the buffer.
 	var buf bytes.Buffer
 	if hasSizeHint && sizeHint > 0 && maximum > 0 {
-		buf.Grow(int(min(sizeHint, maximum)))
+		var first [bytes.MinRead]byte
+		n, err := io.ReadAtLeast(limited, first[:], 1)
+		if n > 0 {
+			buf.Grow(int(min(sizeHint, maximum)) + bytes.MinRead)
+			buf.Write(first[:n])
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return buf.Bytes(), false, err
+		}
 	}
 	if _, err := io.Copy(&buf, limited); err != nil {
 		return buf.Bytes(), false, err

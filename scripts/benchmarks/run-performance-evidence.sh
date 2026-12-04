@@ -202,9 +202,9 @@ run_group \
   5x
 run_group \
   mime-ownership \
-  'ordinary, trimmed, empty and untrimmed 4 MiB plain MIME text; retained_B is net process heap after GC' \
+  'ordinary, trimmed, empty and untrimmed 4 MiB plain MIME text; retained_B is net process heap after GC; 1 MiB size-hinted placeholder, complete part and single-text multipart/mixed buffers' \
   ./internal/mailstore \
-  '^BenchmarkMIMETextOwnership$' \
+  '^BenchmarkMIMEText(Ownership|PartBuffers)$' \
   5x
 run_group \
   raw-source-builder \
@@ -317,9 +317,9 @@ if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; t
     5
   run_group \
     cli-inputs \
-    'reading a 64 KiB regular invocation input file and paginating a 200-entry catalog that fits one page' \
+    'reading a 64 KiB regular invocation input file, paginating a 200-entry catalog that fits one page, rejecting a 150000-item batch input, and capabilities for messages.get with schemas or output schema' \
     ./internal/cli \
-    '^Benchmark(ReadInvocationInput64KiB|PaginateCatalogSinglePage)$' \
+    '^Benchmark(ReadInvocationInput64KiB|PaginateCatalogSinglePage|ReadBatchInputOversized|CapabilitiesForCommand)$' \
     50x \
     5
   run_group \

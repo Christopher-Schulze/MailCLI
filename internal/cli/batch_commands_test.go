@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1011,4 +1012,46 @@ func batchCommandMessageRef(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return ref
+}
+
+func batchReadInputFile(tb testing.TB, items int) string {
+	tb.Helper()
+	var input strings.Builder
+	input.WriteString(`{"operation":"read","items":[`)
+	for index := range items {
+		if index > 0 {
+			input.WriteString(",")
+		}
+		fmt.Fprintf(&input, `{"id":"item-%d","ref":"msg_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`, index)
+	}
+	input.WriteString(`]}`)
+	path := filepath.Join(tb.TempDir(), "batch.json")
+	if err := os.WriteFile(path, []byte(input.String()), 0o600); err != nil {
+		tb.Fatal(err)
+	}
+	return path
+}
+
+func TestReadBatchInputBoundsItemsBeforeDecoding(t *testing.T) {
+	request, err := readBatchInput(context.Background(), batchReadInputFile(t, mail.MaximumBatchItems))
+	if err != nil || len(request.Items) != mail.MaximumBatchItems {
+		t.Fatalf("maximum batch: items = %d, error = %v", len(request.Items), err)
+	}
+	for _, items := range []int{mail.MaximumBatchItems + 1, 50000} {
+		_, err := readBatchInput(context.Background(), batchReadInputFile(t, items))
+		var validation *mail.ValidationError
+		if !errors.As(err, &validation) || !strings.Contains(validation.Message, "maximum is 100") {
+			t.Fatalf("%d items: error = %v, want the batch item bound", items, err)
+		}
+	}
+}
+
+func BenchmarkReadBatchInputOversized(b *testing.B) {
+	path := batchReadInputFile(b, 150000)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := readBatchInput(context.Background(), path); err == nil {
+			b.Fatal("oversized batch accepted")
+		}
+	}
 }

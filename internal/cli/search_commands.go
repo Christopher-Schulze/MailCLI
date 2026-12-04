@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -86,9 +87,11 @@ func runMessagesQuery(
 		return failCommand(command, *jsonOutput, err, stdout, stderr)
 	}
 	if *jsonOutput {
-		pageData := searchResponsePage(&page)
+		var pageData *json.RawMessage
 		if projection != nil {
 			pageData = projectSearchPage(page, pageFields)
+		} else {
+			pageData = searchResponsePage(&page)
 		}
 		return writeBoundedListSuccess(stdout, command, responseData{Page: pageData, Projection: projection},
 			*maxOutputBytes, listOutputRecovery(command))

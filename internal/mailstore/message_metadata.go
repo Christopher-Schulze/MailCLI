@@ -103,14 +103,18 @@ func (c *Client) EnrichMessages(ctx context.Context, refs []string, request mail
 					return nil
 				}
 				input, target, needsRemote := c.localExcerpt(ctx, ref)
-				inputs[index] = input
 				if needsRemote {
+					inputs[index] = input
 					needsRemoteRow[index] = true
 					remoteMu.Lock()
 					remote = append(remote, remoteExcerpt{index: index, target: target})
 					remoteMu.Unlock()
 				} else {
 					c.applyExcerpt(ctx, &summaries[index], input, request.ExcerptLength)
+					// Only the byte charge outlives the rendered excerpt; the
+					// source is not kept while later rows and IMAP groups run.
+					input.data = nil
+					inputs[index] = input
 					finished[index] = true
 				}
 				return nil
@@ -323,6 +327,7 @@ func (c *Client) fetchRemoteExcerpts(
 					noteEnrichmentFailure(&summaries[row.index], ctx.Err())
 				}
 				c.applyExcerpt(ctx, &summaries[row.index], inputs[row.index], length)
+				inputs[row.index].data = nil
 				finished[row.index] = true
 			}
 			return nil
@@ -388,8 +393,14 @@ func (s *Store) readExcerptSourceUnless(
 		return nil, false, source.partial, true, nil
 	}
 	reader := mimeContextReader{ctx: ctx, reader: s.measuredSourceReader(source)}
-	data, err = io.ReadAll(io.LimitReader(reader, mail.MaximumExcerptSourceBytes))
-	return data, !source.partial && source.length <= mail.MaximumExcerptSourceBytes, source.partial, false, err
+	// The section length is exact, so the bounded prefix is read into one
+	// buffer of its final size; a shorter file ends the read without error.
+	data = make([]byte, min(max(source.length, 0), mail.MaximumExcerptSourceBytes))
+	read, err := io.ReadFull(reader, data)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		err = nil
+	}
+	return data[:read], !source.partial && source.length <= mail.MaximumExcerptSourceBytes, source.partial, false, err
 }
 
 // Input, decoded text and part count are independently bounded. Parsing uses

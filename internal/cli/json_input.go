@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"unicode/utf8"
+
+	"mailcli/internal/mail"
 )
 
 type inputJSONShape uint8
@@ -249,6 +251,13 @@ func readInputJSONArray(decoder *json.Decoder, shape inputJSONShape, path string
 		element.shape = inputJSONBatchItem
 	}
 	for index := 0; decoder.More(); index++ {
+		// Stop an oversized batch here instead of decoding all of it first;
+		// the service applies the same bound to decoded requests.
+		if shape == inputJSONBatchItems && index == mail.MaximumBatchItems {
+			return &mail.ValidationError{Message: fmt.Sprintf(
+				"batch contains more than %d items; maximum is %d", mail.MaximumBatchItems, mail.MaximumBatchItems,
+			)}
+		}
 		if err := readInputJSONValue(decoder, element, fmt.Sprintf("%s[%d]", path, index)); err != nil {
 			return err
 		}

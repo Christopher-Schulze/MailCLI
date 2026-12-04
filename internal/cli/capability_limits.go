@@ -65,6 +65,8 @@ func (limits capabilityLimits) MarshalJSON() ([]byte, error) {
 	}
 	selected := make(map[string]json.RawMessage)
 	nested := make(map[string]map[string]json.RawMessage)
+	// Each nested block is decoded once, however many of its fields are selected.
+	decodedParents := make(map[string]map[string]json.RawMessage)
 	for _, ref := range limits.selectedRefs {
 		parent, child, hasChild := strings.Cut(ref, ".")
 		value, exists := source[parent]
@@ -75,9 +77,12 @@ func (limits capabilityLimits) MarshalJSON() ([]byte, error) {
 			selected[parent] = value
 			continue
 		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(value, &fields); err != nil {
-			return nil, fmt.Errorf("decode capability limit %s: %w", parent, err)
+		fields, decoded := decodedParents[parent]
+		if !decoded {
+			if err := json.Unmarshal(value, &fields); err != nil {
+				return nil, fmt.Errorf("decode capability limit %s: %w", parent, err)
+			}
+			decodedParents[parent] = fields
 		}
 		value, exists = fields[child]
 		if !exists {
