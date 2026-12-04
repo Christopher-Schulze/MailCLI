@@ -235,6 +235,9 @@ WHERE account_id = ? AND source_hash = ?`, key.AccountID, digest).Scan(&indexedS
 	if prefix, err := gateway.readLocalPrefix(ctx, member, 4096); prefix != nil || !errors.Is(err, privatefile.ErrBlobHash) {
 		t.Fatalf("corruption outside the prefix exposed trusted bytes: %v", err)
 	}
+	if whole, err := gateway.readLocalPrefix(ctx, member, member.SourceLength); whole != nil || !errors.Is(err, privatefile.ErrBlobHash) {
+		t.Fatalf("a whole read without the stamp exposed corrupt bytes: %v", err)
+	}
 	if raw, err := store.RawSource(ctx, key); raw != nil || !errors.Is(err, privatefile.ErrBlobHash) {
 		t.Fatalf("corruption exposed raw bytes: %v", err)
 	}

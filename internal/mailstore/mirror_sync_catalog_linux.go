@@ -188,15 +188,50 @@ selected_mailboxes = excluded.selected_mailboxes, endpoint_scope = excluded.endp
 			account.ID, observedAt, string(include), string(exclude), string(entries), len(catalog.entries), len(catalog.selected), scope[:]); err != nil {
 			return err
 		}
-		_, err := transaction.ExecContext(ctx, `UPDATE mirror_mailboxes
+		missing, err := missingMirrorMailboxes(ctx, transaction, account.ID, catalog.entries)
+		if err != nil || len(missing) == 0 {
+			return err
+		}
+		identifiers, err := json.Marshal(missing)
+		if err != nil {
+			return err
+		}
+		_, err = transaction.ExecContext(ctx, `UPDATE mirror_mailboxes
 SET catalog_state = 'missing', revision = revision + 1, inventory_complete = 0, checkpoint_uid = NULL
-WHERE account_id = ? AND catalog_state = 'listed' AND NOT EXISTS (
-    SELECT 1 FROM json_each(?) entry
-    WHERE json_extract(entry.value, '$.server_name') = mirror_mailboxes.server_name
-       OR (lower(json_extract(entry.value, '$.server_name')) = 'inbox' AND lower(mirror_mailboxes.server_name) = 'inbox')
-)`, account.ID, string(entries))
+WHERE account_id = ? AND id IN (SELECT value FROM json_each(?))`, account.ID, string(identifiers))
 		return err
 	})
+}
+
+// missingMirrorMailboxes returns the listed local mailboxes the incoming
+// catalog no longer names: one set difference instead of a JSON rescan per
+// row. INBOX matches case-insensitively on both sides.
+func missingMirrorMailboxes(ctx context.Context, transaction *sql.Tx, account string, entries []mirrorCatalogEntry) (_ []int64, resultErr error) {
+	listed := make(map[string]struct{}, len(entries))
+	incomingInbox := false
+	for _, entry := range entries {
+		listed[entry.ServerName] = struct{}{}
+		incomingInbox = incomingInbox || strings.EqualFold(entry.ServerName, "INBOX")
+	}
+	rows, err := transaction.QueryContext(ctx, `SELECT id, server_name FROM mirror_mailboxes
+WHERE account_id = ? AND catalog_state = 'listed'`, account)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	var missing []int64
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		if _, found := listed[name]; found || incomingInbox && strings.EqualFold(name, "INBOX") {
+			continue
+		}
+		missing = append(missing, id)
+	}
+	return missing, rows.Err()
 }
 
 func (store *LinuxMirror) syncMailboxIdentity(ctx context.Context, accountID string, entry mirrorCatalogEntry,

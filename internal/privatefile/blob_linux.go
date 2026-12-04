@@ -134,7 +134,9 @@ func PublishBlob(ctx context.Context, root *os.File, namespace string, source io
 	if err := verifyBlobDirectories(root, objects, account, shard, namespace, digest[:2]); err != nil {
 		return BlobPublication{}, &PublicationError{Err: err}
 	}
-	if err := errors.Join(shard.Sync(), account.Sync(), objects.Sync(), root.Sync()); err != nil {
+	// Only the shard and account entries changed here. openChildDirectory
+	// already synced the parent of any directory it created.
+	if err := errors.Join(shard.Sync(), account.Sync()); err != nil {
 		return BlobPublication{}, &PublicationError{Err: err}
 	}
 	return BlobPublication{Digest: digest, Stamp: stamp}, nil

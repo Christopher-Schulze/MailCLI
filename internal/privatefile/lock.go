@@ -61,6 +61,14 @@ func acquireLock(ctx context.Context, directory *os.File, name string, wait time
 func waitLock(ctx context.Context, file *os.File, wait time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
+	// One retry timer serves the whole wait; it exists only after the first
+	// contended attempt.
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -72,15 +80,20 @@ func waitLock(ctx context.Context, file *os.File, wait time.Duration) error {
 		if !errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EWOULDBLOCK) {
 			return err
 		}
-		timer := time.NewTimer(10 * time.Millisecond)
+		if timer == nil {
+			timer = time.NewTimer(lockRetryInterval)
+		} else {
+			timer.Reset(lockRetryInterval)
+		}
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
 		}
 	}
 }
+
+const lockRetryInterval = 10 * time.Millisecond
 
 func openPrivate(directory *os.File, name string, flags int) (*os.File, error) {
 	fd, err := unix.Openat(int(directory.Fd()), name, flags|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0o600)

@@ -5,6 +5,7 @@ package mailstore
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -254,6 +255,47 @@ func TestLinuxMirrorThreadDeduplicatesProvenContentWithoutLosingMemberships(t *t
 	}
 }
 
+// Thread resolution runs one children query and one group query per tree
+// level, however wide the level is: 64 messages in seven binary levels and 64
+// messages in two star levels resolve completely.
+func TestLinuxMirrorThreadResolutionQueriesPerLevel(t *testing.T) {
+	store, _, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	date := int64(100)
+	for offset, shape := range []struct {
+		name    string
+		parent  func(int) int
+		queries int
+	}{
+		{"binary", func(node int) int { return (node - 1) / 2 }, 1 + 7 + 6},
+		{"star", func(int) int { return 0 }, 1 + 2 + 1},
+	} {
+		headers := make([]LinuxMirrorHeader, 0, 64)
+		for node := range 64 {
+			parent := ""
+			if node > 0 {
+				parent = fmt.Sprintf("%s-%d", shape.name, shape.parent(node))
+			}
+			headers = append(headers, readFixtureHeader(uint32(100*offset+node+1), &date, fmt.Sprintf("%s-%d", shape.name, node), parent))
+		}
+		if err := store.CommitInventory(t.Context(), box, headers, nil); err != nil {
+			t.Fatal(err)
+		}
+		transaction, err := store.database.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed, _ := mail.ThreadIdentity(string(headers[0].Headers))
+		root, members, queries, err := readMirrorThreadMembers(t.Context(), transaction, seed, mirrorFixtureKey(box, headers[0].UID))
+		if err := errors.Join(err, transaction.Rollback()); err != nil {
+			t.Fatal(err)
+		}
+		if root == nil || len(members) != 64 || queries != shape.queries {
+			t.Fatalf("%s tree: root %v, %d members, %d queries (want 64, %d)", shape.name, root != nil, len(members), queries, shape.queries)
+		}
+	}
+}
+
 func TestLinuxMirrorThreadIndexesPreserveLegacyThreadsAndIsolateRestoreEpoch(t *testing.T) {
 	ctx := mail.WithOfflineRead(t.Context())
 	store, reader, profile := seedLinuxReadStore(t)
@@ -279,14 +321,16 @@ func TestLinuxMirrorThreadIndexesPreserveLegacyThreadsAndIsolateRestoreEpoch(t *
 		return thread
 	}
 	before := readThread(reader)
+	level := `["` + strings.Trim(headers[0].MessageID, "<>") + `"]`
 	for _, probe := range []struct {
 		query string
 		index string
+		key   string
 	}{
-		{mirrorThreadGroupSeek, "mirror_memberships_thread_identity"},
-		{mirrorThreadChildrenSeek, "mirror_memberships_thread_parent"},
+		{mirrorThreadGroupLevel, "mirror_memberships_thread_identity", level},
+		{mirrorThreadChildrenLevel, "mirror_memberships_thread_parent", level},
 	} {
-		rows, err := store.database.QueryContext(ctx, "EXPLAIN QUERY PLAN "+probe.query, profile.ID, headers[0].MessageID)
+		rows, err := store.database.QueryContext(ctx, "EXPLAIN QUERY PLAN "+probe.query, profile.ID, probe.key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -309,8 +353,8 @@ func TestLinuxMirrorThreadIndexesPreserveLegacyThreadsAndIsolateRestoreEpoch(t *
 		}
 		t.Logf("%s used account and expression equality with %d unrelated rows outside the thread", probe.index, len(headers)-2)
 	}
-	// Reconstruct v6 without scoped revision triggers, the v8 account column
-	// or the v9 deferred cursor columns.
+	// Reconstruct v6 without scoped revision triggers, the v8 account column,
+	// the v9 deferred cursor columns or the v10 access path indexes.
 	var triggerSQL string
 	if err := store.database.QueryRowContext(ctx, `SELECT group_concat('DROP TRIGGER ' || name, ';') FROM sqlite_schema WHERE type='trigger' AND name GLOB 'mirror_*_page_*'`).Scan(&triggerSQL); err != nil {
 		t.Fatal(err)
@@ -322,6 +366,12 @@ ALTER TABLE mirror_sync_progress DROP COLUMN deferred_after_uid`); err != nil {
 	}
 	if _, err := store.database.ExecContext(ctx, `DROP INDEX mirror_memberships_thread_identity;
 DROP INDEX mirror_memberships_thread_parent;
+DROP INDEX mirror_memberships_raw_queue;
+DROP INDEX mirror_memberships_deferred_queue;
+DROP INDEX mirror_sources_verified_length;
+CREATE INDEX mirror_memberships_current_source
+    ON mirror_memberships(account_id, mailbox_id, uid_validity, uid DESC)
+    WHERE present = 1 AND raw_state IN ('missing', 'deferred', 'unavailable');
 PRAGMA user_version = 6`); err != nil {
 		t.Fatal(err)
 	}

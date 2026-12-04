@@ -370,9 +370,19 @@ func (gateway *LinuxReadGateway) ListMessages(ctx context.Context, request mail.
 	if gateway.beforeListRows != nil {
 		gateway.beforeListRows()
 	}
+	// One mailbox binds its account, id and generation directly, so SQLite
+	// walks mirror_memberships_mailbox_date in order instead of sorting every
+	// membership the JSON scope join produces.
+	scopeSQL := `json_each(?) j JOIN mirror_mailboxes b ON b.id = json_extract(j.value, '$.id')
+AND b.uid_validity = json_extract(j.value, '$.generation') AND b.catalog_state = 'listed' AND b.selectable = 1`
+	if len(boxes) == 1 {
+		scopeSQL = `mirror_mailboxes b`
+		clause = ` AND b.id = ? AND b.uid_validity = ? AND b.catalog_state = 'listed' AND b.selectable = 1
+AND m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ?` + clause
+		args = append([]any{boxes[0].ID, boxes[0].UIDValidity, boxes[0].AccountID, boxes[0].ID, boxes[0].UIDValidity}, args[1:]...)
+	}
 	rows, err := transaction.QueryContext(ctx, `SELECT `+mirrorReadRowColumns+", "+gateway.store.attachmentCountSQL()+`
-FROM json_each(?) j JOIN mirror_mailboxes b ON b.id = json_extract(j.value, '$.id')
-AND b.uid_validity = json_extract(j.value, '$.generation') AND b.catalog_state = 'listed' AND b.selectable = 1
+FROM `+scopeSQL+`
 JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity
 WHERE m.present = 1`+clause+` ORDER BY m.internal_date DESC, m.mailbox_id DESC, m.uid DESC LIMIT ?`, args...)
 	if err != nil {

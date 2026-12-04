@@ -53,12 +53,14 @@ func platformSyncWatch(ctx context.Context, accountRef string, options mirrorCom
 	defer stop()
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	slots := make(chan struct{}, linuxWatchAccounts)
+	// All profile loops share one decoded catalog while accounts.json is unchanged.
+	snapshot := &accounts.CatalogSnapshot{}
 	var workers sync.WaitGroup
 	for index, profile := range command.profiles {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			results[index], failures[index] = command.watchProfile(watchCtx, profile, inherited, slots, logger)
+			results[index], failures[index] = command.watchProfile(watchCtx, profile, inherited, snapshot, slots, logger)
 			if failures[index] != nil {
 				stop()
 			}
@@ -78,12 +80,12 @@ func platformSyncWatch(ctx context.Context, accountRef string, options mirrorCom
 }
 
 func (command linuxMirrorCommand) watchProfile(ctx context.Context, initial accounts.Account, inherited credentials.Store,
-	slots chan struct{}, logger *slog.Logger) (mail.LinuxWatchAccount, error) {
+	snapshot *accounts.CatalogSnapshot, slots chan struct{}, logger *slog.Logger) (mail.LinuxWatchAccount, error) {
 	result := mail.LinuxWatchAccount{AccountID: initial.ID, State: "stopped"}
 	delay := linuxWatchMinBackoff
 	for ctx.Err() == nil {
 		err := privatefile.WithLock(ctx, filepath.Join(command.paths.State, "watch"), initial.ID, func() error {
-			return command.runWatchedProfile(ctx, initial, inherited, slots, logger, &result)
+			return command.runWatchedProfile(ctx, initial, inherited, snapshot, slots, logger, &result)
 		})
 		if watchFailureCode(err) == "linux_mail_store_unavailable" {
 			return result, err
@@ -105,7 +107,7 @@ func (command linuxMirrorCommand) watchProfile(ctx context.Context, initial acco
 }
 
 func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial accounts.Account, inherited credentials.Store,
-	slots chan struct{}, logger *slog.Logger, result *mail.LinuxWatchAccount) error {
+	snapshot *accounts.CatalogSnapshot, slots chan struct{}, logger *slog.Logger, result *mail.LinuxWatchAccount) error {
 	store := accounts.NewStore(command.paths)
 	delay := linuxWatchMinBackoff
 	var blockedRevision uint64
@@ -114,7 +116,7 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 	allowIdle := len(command.profiles) <= linuxWatchAccounts
 	var previous []watchMailboxProgress
 	for ctx.Err() == nil {
-		catalog, err := store.Load(ctx)
+		catalog, err := store.LoadShared(ctx, snapshot)
 		if err != nil {
 			watchStatus(result, logger, "backoff", watchFailureCode(linuxAccountFailure(err)))
 			waitLinuxWatch(ctx, watchRetryDelay(delay, err))

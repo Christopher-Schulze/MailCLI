@@ -237,6 +237,24 @@ func TestAppendUIDValidityRequiredOnlyWhenMapped(t *testing.T) {
 	}
 }
 
+// A quiet IDLE period ends with DONE and the tagged OK, so the next wait
+// reuses the same authenticated connection instead of reconnecting.
+func TestQuietIdlePeriodKeepsTheSession(t *testing.T) {
+	srv := newFakeServer(t, fakeServerConfig{authOK: true, capabilities: []string{"IMAP4rev1", "IDLE"}, otherMboxes: []string{"INBOX"},
+		selectResponse: "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 1] next\r\n<tag> OK [READ-ONLY] EXAMINE completed\r\n"})
+	client, cfg := newFakeClient(t, srv)
+	t.Cleanup(func() { _ = client.Close() })
+	for wait := range 3 {
+		supported, changed, err := client.WaitForMirrorIdle(t.Context(), cfg, "INBOX", 30*time.Millisecond, nil)
+		if err != nil || !supported || changed {
+			t.Fatalf("quiet wait %d: supported=%t changed=%t err=%v", wait, supported, changed, err)
+		}
+	}
+	if connections := srv.ConnectionCount(); connections != 1 {
+		t.Fatalf("three quiet IDLE periods opened %d connections", connections)
+	}
+}
+
 // An IDLE wait borrows a shared read session: it runs beside another read and
 // waits behind a held mutation, which excludes reads.
 func TestIdleWaitUsesTheSharedReadGate(t *testing.T) {

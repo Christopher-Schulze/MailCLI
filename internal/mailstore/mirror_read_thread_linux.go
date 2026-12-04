@@ -59,7 +59,7 @@ func (gateway *LinuxReadGateway) MessageThread(ctx context.Context, request mail
 	if seed == "" || target.member.Header.HeaderPartial {
 		return gateway.singleMessageThread(target, request)
 	}
-	root, members, err := readMirrorThreadMembers(ctx, transaction, seed, target.member.Key)
+	root, members, _, err := readMirrorThreadMembers(ctx, transaction, seed, target.member.Key)
 	if err != nil {
 		return thread, err
 	}
@@ -200,13 +200,19 @@ const mirrorThreadGroupJoin = mirrorThreadMailboxJoin + `LEFT JOIN mirror_source
   ON s.account_id = m.account_id AND s.sha256 = m.source_hash
 ` + mirrorThreadMembershipFilter
 const mirrorThreadGroupRows = mirrorThreadGroupColumns + mirrorThreadMembershipScope + mirrorThreadGroupJoin
-const mirrorThreadGroupSeek = mirrorThreadGroupColumns + mirrorThreadMembershipScope +
-	"INDEXED BY mirror_memberships_thread_identity " + mirrorThreadGroupJoin + " AND " + mirrorThreadIdentityFunction + "(m.headers) = ?"
+
+// The level queries take a JSON array of at most mirrorThreadLevelChunk
+// identities; each element is one equality seek on the expression index.
+const mirrorThreadGroupLevel = mirrorThreadGroupColumns + mirrorThreadMembershipScope +
+	"INDEXED BY mirror_memberships_thread_identity " + mirrorThreadGroupJoin + " AND " + mirrorThreadIdentityFunction +
+	"(m.headers) IN (SELECT value FROM json_each(?))"
 
 // The traversal already tracks visited identities, including repeated memberships.
-const mirrorThreadChildrenSeek = `SELECT ` + mirrorThreadIdentityFunction + `(m.headers) ` +
+const mirrorThreadChildrenLevel = `SELECT ` + mirrorThreadIdentityFunction + `(m.headers) ` +
 	mirrorThreadMembershipScope + "INDEXED BY mirror_memberships_thread_parent " + mirrorThreadMailboxJoin +
-	mirrorThreadMembershipFilter + " AND " + mirrorThreadParentFunction + "(m.headers) = ?"
+	mirrorThreadMembershipFilter + " AND " + mirrorThreadParentFunction + "(m.headers) IN (SELECT value FROM json_each(?))"
+
+const mirrorThreadLevelChunk = 256
 
 func scanMirrorThreadGroups(rows *sql.Rows, account string, groups map[string]*mirrorThreadGroup) (resultErr error) {
 	defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(rows.Close())) }()
@@ -233,8 +239,12 @@ func scanMirrorThreadGroups(rows *sql.Rows, account string, groups map[string]*m
 	return classifyMirrorError(rows.Err())
 }
 
-func readMirrorThreadChildren(ctx context.Context, statement *sql.Stmt, account, parent string) (_ []string, resultErr error) {
-	rows, err := statement.QueryContext(ctx, account, parent)
+func readMirrorThreadChildren(ctx context.Context, statement *sql.Stmt, account string, parents []string) (_ []string, resultErr error) {
+	set, err := json.Marshal(parents)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := statement.QueryContext(ctx, account, string(set))
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
@@ -252,35 +262,39 @@ func readMirrorThreadChildren(ctx context.Context, statement *sql.Stmt, account,
 	return children, classifyMirrorError(rows.Err())
 }
 
+// readMirrorThreadMembers resolves the seed's usable root and then the tree
+// below it one level at a time. The returned count is the number of SQL
+// queries the resolution ran.
 func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed string,
-	expected LinuxMirrorMessageKey) (_ *mirrorThreadGroup, _ []mirrorThreadNode, resultErr error) {
+	expected LinuxMirrorMessageKey) (_ *mirrorThreadGroup, _ []mirrorThreadNode, queries int, resultErr error) {
 	var version int
 	if err := transaction.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return nil, nil, classifyMirrorError(err)
+		return nil, nil, 0, classifyMirrorError(err)
 	}
 	indexed := version >= mirrorThreadSchemaVersion
 	groups := make(map[string]*mirrorThreadGroup)
 	var legacyChildren map[string][]string
-	var identities, descendants *sql.Stmt
+	var levelGroups, levelChildren *sql.Stmt
 	if indexed {
-		var err error
-		identities, err = transaction.PrepareContext(ctx, mirrorThreadGroupSeek)
-		if err != nil {
-			return nil, nil, classifyMirrorError(err)
+		for _, prepared := range []struct {
+			statement **sql.Stmt
+			query     string
+		}{{&levelGroups, mirrorThreadGroupLevel}, {&levelChildren, mirrorThreadChildrenLevel}} {
+			statement, err := transaction.PrepareContext(ctx, prepared.query)
+			if err != nil {
+				return nil, nil, 0, classifyMirrorError(err)
+			}
+			defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(statement.Close())) }()
+			*prepared.statement = statement
 		}
-		defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(identities.Close())) }()
-		descendants, err = transaction.PrepareContext(ctx, mirrorThreadChildrenSeek)
-		if err != nil {
-			return nil, nil, classifyMirrorError(err)
-		}
-		defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(descendants.Close())) }()
 	} else {
 		rows, err := transaction.QueryContext(ctx, mirrorThreadGroupRows, expected.AccountID)
+		queries++
 		if err != nil {
-			return nil, nil, classifyMirrorError(err)
+			return nil, nil, queries, classifyMirrorError(err)
 		}
 		if err := scanMirrorThreadGroups(rows, expected.AccountID, groups); err != nil {
-			return nil, nil, err
+			return nil, nil, queries, err
 		}
 		legacyChildren = make(map[string][]string)
 		for id, group := range groups {
@@ -289,35 +303,54 @@ func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed stri
 			}
 		}
 	}
+	// loadLevel reads the groups of one level's new identities in chunked
+	// queries; an identity without rows is remembered as absent.
+	loadLevel := func(ids []string) error {
+		if !indexed {
+			return nil
+		}
+		for chunk := range slices.Chunk(ids, mirrorThreadLevelChunk) {
+			set, err := json.Marshal(chunk)
+			if err != nil {
+				return err
+			}
+			rows, err := levelGroups.QueryContext(ctx, expected.AccountID, string(set))
+			queries++
+			if err != nil {
+				return classifyMirrorError(err)
+			}
+			if err := scanMirrorThreadGroups(rows, expected.AccountID, groups); err != nil {
+				return err
+			}
+		}
+		for _, id := range ids {
+			if _, found := groups[id]; !found {
+				groups[id] = nil
+			}
+		}
+		return nil
+	}
 	lookup := func(id string) (*mirrorThreadGroup, error) {
-		group, found := groups[id]
-		if found || !indexed {
-			return group, nil
+		if _, found := groups[id]; !found {
+			if err := loadLevel([]string{id}); err != nil {
+				return nil, err
+			}
 		}
-		rows, err := identities.QueryContext(ctx, expected.AccountID, id)
-		if err != nil {
-			return nil, classifyMirrorError(err)
-		}
-		if err := scanMirrorThreadGroups(rows, expected.AccountID, groups); err != nil {
-			return nil, err
-		}
-		group = groups[id]
-		groups[id] = group
-		return group, nil
+		return groups[id], nil
 	}
 	root, err := lookup(seed)
 	if err != nil || !root.usable() || !slices.ContainsFunc(root.members, func(node mirrorThreadNode) bool { return node.key == expected }) {
-		return nil, nil, err
+		return nil, nil, queries, err
 	}
 	seen := make(map[string]bool)
 	for root.parent != "" {
 		seen[root.id] = true
 		if seen[root.parent] {
-			return nil, nil, nil
+			return nil, nil, queries, nil
 		}
 		parent, err := lookup(root.parent)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, queries, err
 		}
 		if !parent.usable() {
 			break
@@ -326,34 +359,49 @@ func readMirrorThreadMembers(ctx context.Context, transaction *sql.Tx, seed stri
 	}
 	clear(seen)
 	seen[root.id] = true
-	queue := []string{root.id}
 	members := slices.Clone(root.members)
-	for index := 0; index < len(queue); index++ {
-		parent := queue[index]
-		children := legacyChildren[parent]
-		if indexed {
-			children, err = readMirrorThreadChildren(ctx, descendants, expected.AccountID, parent)
-			if err != nil {
-				return nil, nil, err
+	for frontier := []string{root.id}; len(frontier) > 0; {
+		parents := make(map[string]bool, len(frontier))
+		var children []string
+		for chunk := range slices.Chunk(frontier, mirrorThreadLevelChunk) {
+			for _, parent := range chunk {
+				parents[parent] = true
+				children = append(children, legacyChildren[parent]...)
+			}
+			if indexed {
+				found, err := readMirrorThreadChildren(ctx, levelChildren, expected.AccountID, chunk)
+				queries++
+				if err != nil {
+					return nil, nil, queries, err
+				}
+				children = append(children, found...)
 			}
 		}
+		var fresh, unknown []string
 		for _, id := range children {
 			if seen[id] {
 				continue
 			}
 			seen[id] = true
-			child, err := lookup(id)
-			if err != nil {
-				return nil, nil, err
+			fresh = append(fresh, id)
+			if _, known := groups[id]; !known {
+				unknown = append(unknown, id)
 			}
-			if !child.usable() || child.parent != parent {
+		}
+		if err := loadLevel(unknown); err != nil {
+			return nil, nil, queries, err
+		}
+		frontier = nil
+		for _, id := range fresh {
+			child := groups[id]
+			if !child.usable() || !parents[child.parent] {
 				continue
 			}
-			queue = append(queue, id)
+			frontier = append(frontier, id)
 			members = append(members, child.members...)
 		}
 	}
-	return root, members, nil
+	return root, members, queries, nil
 }
 
 func compareMirrorThreadNodes(left, right mirrorThreadNode) int {

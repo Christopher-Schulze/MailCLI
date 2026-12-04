@@ -15,7 +15,8 @@ const (
 	mirrorThreadSchemaVersion   = 7
 	mirrorScopedSearchVersion   = 8
 	mirrorDeferredCursorVersion = 9
-	mirrorSchemaVersion         = mirrorDeferredCursorVersion
+	mirrorAccessPathVersion     = 10
+	mirrorSchemaVersion         = mirrorAccessPathVersion
 	mirrorApplicationID         = 0x4d434c49
 )
 
@@ -197,6 +198,21 @@ ALTER TABLE mirror_sync_progress ADD COLUMN deferred_after_uid INTEGER NOT NULL 
 ` + mirrorSourceStampTriggerSQL + `
 PRAGMA user_version = 9;`
 
+// Each raw source queue gets the partial index that matches its filter and
+// order: missing and unavailable sources newest first, deferred sources by
+// declared size and then newest first. A full quota probes verified sources
+// by exact size.
+const mirrorAccessPathSchemaSQL = `
+DROP INDEX mirror_memberships_current_source;
+CREATE INDEX mirror_memberships_raw_queue
+    ON mirror_memberships(account_id, mailbox_id, uid_validity, uid DESC)
+    WHERE present = 1 AND declared_octets IS NOT NULL AND raw_state IN ('missing', 'unavailable');
+CREATE INDEX mirror_memberships_deferred_queue
+    ON mirror_memberships(account_id, mailbox_id, uid_validity, declared_octets, uid DESC)
+    WHERE present = 1 AND declared_octets IS NOT NULL AND raw_state = 'deferred';
+CREATE INDEX mirror_sources_verified_length ON mirror_sources(account_id, octet_length) WHERE health = 'verified';
+PRAGMA user_version = 10;`
+
 // A renewed file stamp re-proves the same hashed content, so it no longer
 // advances the account's search revision and keeps search cursors valid.
 const mirrorSourceStampTriggerSQL = `
@@ -306,6 +322,12 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 	}
 	if version == 8 {
 		if _, err := transaction.ExecContext(ctx, mirrorDeferredCursorSchemaSQL); err != nil {
+			return err
+		}
+		version = mirrorDeferredCursorVersion
+	}
+	if version == mirrorDeferredCursorVersion {
+		if _, err := transaction.ExecContext(ctx, mirrorAccessPathSchemaSQL); err != nil {
 			return err
 		}
 	}

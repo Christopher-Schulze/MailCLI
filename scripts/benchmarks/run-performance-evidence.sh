@@ -112,6 +112,8 @@ if [[ "$(uname -s)" == Linux || "${LIST}" == true ]]; then
     ./internal/mailstore '^BenchmarkLinuxMirrorFTSDetail$' 10x 3
   run_group linux-mirror '64 local originals, ordered FTS and metadata pages, binary thread tree, current index and rebuild; warm filesystem; SQLite/WAL bytes are file-size snapshots, process peak is a lifetime high-water mark' \
     ./internal/mailstore '^BenchmarkLinuxMirror(MailboxCatalog)?$' 1x 3
+  run_group linux-mirror-access '100000 memberships in 32 mailboxes plus 992 empty ones, 16000 indexed originals: one-mailbox list page, 1024-folder catalog refresh, unchanged index work for 32 mailboxes, 64 quota size misses, raw and deferred source queues; database_B is the checkpointed file size' \
+    ./internal/mailstore '^BenchmarkLinuxMirrorAccessPaths$' 5x 3
 fi
 
 run_group \

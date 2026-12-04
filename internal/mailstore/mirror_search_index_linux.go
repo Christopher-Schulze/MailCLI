@@ -73,6 +73,9 @@ UPDATE mirror_identity SET search_revision = search_revision + 1 WHERE singleton
 type mirrorSearchSource struct {
 	account, hash, stamp string
 	octets, generation   int64
+	// linkOnly marks a source whose current document only needs linking to
+	// new memberships; its original is not read again.
+	linkOnly bool
 }
 
 type mirrorSearchDocument struct {
@@ -177,7 +180,9 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 				}
 				var needed uint64
 				for _, item := range group {
-					needed += uint64(16 * min(item.source.octets, mirrorSearchTextLimit))
+					if !item.source.linkOnly {
+						needed += uint64(16 * min(item.source.octets, mirrorSearchTextLimit))
+					}
 					if !mirrorSpaceAvailable(filesystem, reserve, needed) {
 						if taken == 0 {
 							return ErrLinuxMirrorSpace
@@ -185,11 +190,15 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 						break
 					}
 					taken++
-					if err := writeMirrorSearchDocument(ctx, tx, item.source, item.document); errors.Is(err, ErrLinuxMirrorStale) {
+					write := writeMirrorSearchDocument
+					if item.source.linkOnly {
+						write = linkMirrorSearchDocument
+					}
+					if err := write(ctx, tx, item.source, item.document); errors.Is(err, ErrLinuxMirrorStale) {
 						stale = true
 					} else if err != nil {
 						return err
-					} else if item.document.state == "complete" {
+					} else if item.source.linkOnly || item.document.state == "complete" {
 						committed++
 					}
 				}
@@ -212,6 +221,15 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 			if err := flush(); err != nil {
 				return completed, true, err
 			}
+		}
+		if job.linkOnly {
+			group = append(group, preparedDocument{source: job})
+			if len(group) == mirrorIndexGroupCount {
+				if err := flush(); err != nil {
+					return completed, true, err
+				}
+			}
+			continue
 		}
 		document, _, err := readMirrorSearchDocument(ctx, store, job, mirrorSearchReadLimit)
 		if err != nil {
@@ -289,18 +307,45 @@ WHERE account_id = ? AND sha256 = ? AND file_stamp = ? AND health = 'verified'`,
 	})
 }
 
+// mirrorSearchDocumentCurrent holds when a source's document is complete for
+// the current generation and file stamp and still has its FTS posting, so a
+// membership only needs linking.
+const mirrorSearchDocumentCurrent = `d.id IS NOT NULL AND d.generation = i.index_generation AND d.file_stamp = s.file_stamp
+AND d.state = 'complete' AND EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id)`
+
+// mirrorSearchMembershipStale holds when membership m does not reflect the
+// source's current document.
+const mirrorSearchMembershipStale = `(d.id IS NULL OR d.generation <> i.index_generation OR d.file_stamp <> s.file_stamp OR m.parse_state <> d.state OR
+ (d.state = 'complete' AND (m.index_generation <> i.index_generation OR
+ NOT EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id))))`
+
 func (store *LinuxMirror) pendingMirrorSearchDocuments(ctx context.Context, account string, mailboxID int64) (_ []mirrorSearchSource, resultErr error) {
-	rows, err := store.database.QueryContext(ctx, `SELECT s.account_id, s.sha256, s.file_stamp, s.octet_length, i.index_generation
+	query := `SELECT s.account_id, s.sha256, s.file_stamp, s.octet_length, i.index_generation, ` + mirrorSearchDocumentCurrent + `
 FROM mirror_sources s CROSS JOIN mirror_identity i
 LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256
-WHERE s.account_id = ? AND s.health = 'verified'
+WHERE s.account_id = ?1 AND s.health = 'verified'
 AND EXISTS (SELECT 1 FROM mirror_memberships m JOIN mirror_mailboxes b ON b.id = m.mailbox_id
  WHERE m.account_id = s.account_id AND m.source_hash = s.sha256 AND m.present = 1
- AND m.uid_validity = b.uid_validity AND b.catalog_state = 'listed' AND b.selectable = 1 AND (?2 = 0 OR b.id = ?2)
- AND (d.id IS NULL OR d.generation <> i.index_generation OR d.file_stamp <> s.file_stamp OR m.parse_state <> d.state OR
- (d.state = 'complete' AND (m.index_generation <> i.index_generation OR
- NOT EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id)))))
-ORDER BY s.sha256 LIMIT ?`, account, mailboxID, mirrorSearchBatch+1)
+ AND m.uid_validity = b.uid_validity AND b.catalog_state = 'listed' AND b.selectable = 1
+ AND ` + mirrorSearchMembershipStale + `)
+ORDER BY s.sha256 LIMIT ?2`
+	arguments := []any{account, mirrorSearchBatch + 1}
+	if mailboxID != 0 {
+		// A mailbox pass starts from that mailbox's current memberships
+		// instead of every original of the account; CROSS JOIN pins that
+		// order so SQLite cannot start from the account's sources.
+		query = `SELECT DISTINCT s.account_id, s.sha256, s.file_stamp, s.octet_length, i.index_generation, ` + mirrorSearchDocumentCurrent + `
+FROM mirror_mailboxes b CROSS JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id
+ AND m.uid_validity = b.uid_validity AND m.present = 1
+CROSS JOIN mirror_sources s ON s.account_id = m.account_id AND s.sha256 = m.source_hash AND s.health = 'verified'
+CROSS JOIN mirror_identity i
+LEFT JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256
+WHERE b.id = ?3 AND b.account_id = ?1 AND b.catalog_state = 'listed' AND b.selectable = 1
+AND ` + mirrorSearchMembershipStale + `
+ORDER BY s.sha256 LIMIT ?2`
+		arguments = append(arguments, mailboxID)
+	}
+	rows, err := store.database.QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return nil, classifyMirrorError(err)
 	}
@@ -308,7 +353,7 @@ ORDER BY s.sha256 LIMIT ?`, account, mailboxID, mirrorSearchBatch+1)
 	jobs := make([]mirrorSearchSource, 0, mirrorSearchBatch+1)
 	for rows.Next() {
 		var job mirrorSearchSource
-		if err := rows.Scan(&job.account, &job.hash, &job.stamp, &job.octets, &job.generation); err != nil {
+		if err := rows.Scan(&job.account, &job.hash, &job.stamp, &job.octets, &job.generation, &job.linkOnly); err != nil {
 			return nil, err
 		}
 		jobs = append(jobs, job)
@@ -364,5 +409,27 @@ WHERE (file_stamp,generation,original,body_start,attachment_count,state) IS NOT
 	_, err := tx.ExecContext(ctx, `UPDATE mirror_memberships SET parse_state = ?, index_generation = ?
 WHERE account_id = ? AND source_hash = ? AND (parse_state <> ? OR index_generation <> ?)`,
 		document.state, generation, source.account, source.hash, document.state, generation)
+	return err
+}
+
+// linkMirrorSearchDocument marks the source's memberships with its retained
+// complete document, without reading or parsing the original again. A document
+// that stopped being current in the meantime reports ErrLinuxMirrorStale, so
+// the next batch takes the full path.
+func linkMirrorSearchDocument(ctx context.Context, tx *sql.Tx, source mirrorSearchSource, _ mirrorSearchDocument) error {
+	var current bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_sources s CROSS JOIN mirror_identity i
+JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256
+WHERE s.account_id = ? AND s.sha256 = ? AND s.file_stamp = ? AND s.octet_length = ? AND s.health = 'verified'
+AND i.index_generation = ? AND `+mirrorSearchDocumentCurrent+`)`,
+		source.account, source.hash, source.stamp, source.octets, source.generation).Scan(&current); err != nil {
+		return err
+	}
+	if !current {
+		return ErrLinuxMirrorStale
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE mirror_memberships SET parse_state = 'complete', index_generation = ?
+WHERE account_id = ? AND source_hash = ? AND (parse_state <> 'complete' OR index_generation <> ?)`,
+		source.generation, source.account, source.hash, source.generation)
 	return err
 }

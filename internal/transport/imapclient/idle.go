@@ -50,6 +50,18 @@ func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapCon
 	}()
 	budget := responseBudget{}
 	for range maxFlagResponseCount {
+		if armed && session.br.Buffered() == 0 {
+			// Peek consumes nothing, so a quiet period that ends at the
+			// deadline leaves the stream intact for a regular DONE.
+			if _, err := session.br.Peek(1); err != nil {
+				var network net.Error
+				if errors.As(err, &network) && network.Timeout() && ctx.Err() == nil {
+					return true, changed, c.finishMirrorIdle(ctx, session, tag, &completed)
+				}
+				session.dirty = true
+				return true, changed, wrapCommandIOError(ctx, err, "IMAP IDLE read")
+			}
+		}
 		line, wireBytes, err := c.readLineWithWireByteCount(session)
 		if err != nil {
 			var network net.Error
@@ -97,22 +109,28 @@ func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapCon
 			}
 		}
 		if armed && changed {
-			if err := c.setDeadline(ctx, session); err != nil {
-				return true, changed, err
-			}
-			if err := c.writeLine(session, "DONE"); err != nil {
-				return true, changed, err
-			}
-			status, responseText, err := c.readFinal(ctx, session, tag, "IDLE", transport.CodeIMAPConnectFailed)
-			if err != nil {
-				return true, true, err
-			}
-			if status != "OK" {
-				return true, true, taggedCommandRejection("IDLE", status, responseText)
-			}
-			completed = true
-			return true, true, nil
+			return true, true, c.finishMirrorIdle(ctx, session, tag, &completed)
 		}
 	}
 	return true, changed, completionResponseLimitExceeded(session, "IDLE response lines", maxFlagResponseCount)
+}
+
+// finishMirrorIdle ends IDLE with DONE and its tagged OK, which keeps the
+// session reusable; any other outcome leaves it marked for closing.
+func (c *Client) finishMirrorIdle(ctx context.Context, session *session, tag string, completed *bool) error {
+	if err := c.setDeadline(ctx, session); err != nil {
+		return err
+	}
+	if err := c.writeLine(session, "DONE"); err != nil {
+		return err
+	}
+	status, responseText, err := c.readFinal(ctx, session, tag, "IDLE", transport.CodeIMAPConnectFailed)
+	if err != nil {
+		return err
+	}
+	if status != "OK" {
+		return taggedCommandRejection("IDLE", status, responseText)
+	}
+	*completed = true
+	return nil
 }

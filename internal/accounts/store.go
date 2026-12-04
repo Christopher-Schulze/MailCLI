@@ -1,6 +1,7 @@
 package accounts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"mailcli/internal/mailref"
 	"mailcli/internal/privatefile"
@@ -72,6 +74,43 @@ func (s *Store) Load(ctx context.Context) (Catalog, error) {
 		return Catalog{}, fmt.Errorf("read Linux account catalog: %w", err)
 	}
 	return s.readBoundCatalog(ctx, payload)
+}
+
+// CatalogSnapshot lets concurrent readers share one decoded and validated
+// catalog while the document bytes stay the same. The zero value is ready.
+type CatalogSnapshot struct {
+	mu      sync.Mutex
+	payload []byte
+	catalog Catalog
+}
+
+// LoadShared reads the catalog document on every call and decodes and
+// validates it only when its bytes differ from the snapshot's. The store
+// binding is checked on every call. Callers must not modify the accounts.
+func (s *Store) LoadShared(ctx context.Context, snapshot *CatalogSnapshot) (Catalog, error) {
+	payload, err := privatefile.Read(ctx, s.paths.Config, catalogFilename, maximumDocumentBytes)
+	if errors.Is(err, os.ErrNotExist) && !errors.Is(err, privatefile.ErrChanged) {
+		return emptyCatalog(), nil
+	}
+	if err != nil {
+		return Catalog{}, fmt.Errorf("read Linux account catalog: %w", err)
+	}
+	snapshot.mu.Lock()
+	catalog, cached := snapshot.catalog, snapshot.payload != nil && bytes.Equal(snapshot.payload, payload)
+	snapshot.mu.Unlock()
+	if cached {
+		catalog.Accounts = slices.Clone(catalog.Accounts)
+		return catalog, s.requireBoundStore(ctx, catalog)
+	}
+	catalog, err = s.readBoundCatalog(ctx, payload)
+	if err != nil {
+		return Catalog{}, err
+	}
+	snapshot.mu.Lock()
+	snapshot.payload, snapshot.catalog = payload, catalog
+	snapshot.mu.Unlock()
+	catalog.Accounts = slices.Clone(catalog.Accounts)
+	return catalog, nil
 }
 
 // WithProfileRevision serializes an operation that changes an account's
@@ -213,14 +252,21 @@ func (s *Store) readBoundCatalog(ctx context.Context, payload []byte) (Catalog, 
 	if err := validateCatalog(&catalog); err != nil {
 		return Catalog{}, err
 	}
-	id, err := s.paths.ReadStoreID(ctx)
-	if err != nil {
-		return Catalog{}, errors.Join(ErrDifferentStore, err)
-	}
-	if catalog.StoreID != id {
-		return Catalog{}, ErrDifferentStore
+	if err := s.requireBoundStore(ctx, catalog); err != nil {
+		return Catalog{}, err
 	}
 	return catalog, nil
+}
+
+func (s *Store) requireBoundStore(ctx context.Context, catalog Catalog) error {
+	id, err := s.paths.ReadStoreID(ctx)
+	if err != nil {
+		return errors.Join(ErrDifferentStore, err)
+	}
+	if catalog.StoreID != id {
+		return ErrDifferentStore
+	}
+	return nil
 }
 
 func validateCatalog(catalog *Catalog) error {

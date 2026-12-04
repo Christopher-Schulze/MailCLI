@@ -381,6 +381,17 @@ func (s *fakeServer) handle(conn net.Conn) {
 				s.writeLine(bw, fmt.Sprintf(`* LIST (\HasNoChildren) "/" %s`, quoteIMAP(name)))
 			}
 			s.writeLine(bw, tag+" OK LIST completed")
+		case "IDLE":
+			s.writeLine(bw, "+ idling")
+			done, err := br.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.TrimRight(done, "\r\n") != "DONE" {
+				s.writeLine(bw, tag+" BAD expected DONE")
+				continue
+			}
+			s.writeLine(bw, tag+" OK IDLE terminated")
 		case "SELECT", "EXAMINE":
 			if len(args) > 0 {
 				selectedMailbox = args[0]

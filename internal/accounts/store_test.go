@@ -94,6 +94,41 @@ func TestLinuxProfilesPersistAndBindStore(t *testing.T) {
 	}
 }
 
+// A shared snapshot serves unchanged bytes without a new decode, still checks
+// the store binding on every call, and picks up a changed document at once.
+func TestLinuxCatalogSnapshotSharesUnchangedCatalog(t *testing.T) {
+	ctx := context.Background()
+	paths := testPaths(t)
+	store := NewStore(paths)
+	profile, err := store.Upsert(ctx, testProfile(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot CatalogSnapshot
+	first, err := store.LoadShared(ctx, &snapshot)
+	if err != nil || len(first.Accounts) != 1 || first.Revision != 1 {
+		t.Fatalf("first shared load: %+v, %v", first, err)
+	}
+	first.Accounts[0].DisplayName = "caller change"
+	second, err := store.LoadShared(ctx, &snapshot)
+	if err != nil || second.Accounts[0].DisplayName != "Test account" {
+		t.Fatalf("a caller's change reached the shared catalog: %+v, %v", second, err)
+	}
+	mismatched := paths
+	mismatched.Data = testPaths(t).Data
+	if _, err := NewStore(mismatched).LoadShared(ctx, &snapshot); !errors.Is(err, ErrDifferentStore) {
+		t.Fatalf("cached catalog skipped the store binding: %v", err)
+	}
+	profile.DisplayName = "Renamed"
+	if _, err := store.Upsert(ctx, profile, profile.Revision); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := store.LoadShared(ctx, &snapshot)
+	if err != nil || changed.Revision != 2 || changed.Accounts[0].DisplayName != "Renamed" {
+		t.Fatalf("changed catalog: %+v, %v", changed, err)
+	}
+}
+
 func TestLinuxProfileConflictAndSenderScope(t *testing.T) {
 	ctx := context.Background()
 	paths := testPaths(t)

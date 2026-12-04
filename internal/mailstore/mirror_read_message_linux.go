@@ -227,11 +227,15 @@ func (gateway *LinuxReadGateway) readLocalPrefix(ctx context.Context, member Lin
 	if err := gateway.store.verifyFiles(ctx); err != nil {
 		return nil, err
 	}
+	// A whole original is verified by its hash, so only a partial read can
+	// use the recorded file stamp.
 	var stamp string
-	err := gateway.store.database.QueryRowContext(ctx, `SELECT file_stamp FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,
-		member.Key.AccountID, member.SourceHash).Scan(&stamp)
-	if err != nil {
-		return nil, classifyMirrorError(err)
+	if member.SourceLength > limit {
+		err := gateway.store.database.QueryRowContext(ctx, `SELECT file_stamp FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,
+			member.Key.AccountID, member.SourceHash).Scan(&stamp)
+		if err != nil {
+			return nil, classifyMirrorError(err)
+		}
 	}
 	raw, _, err := privatefile.ReadVerifiedBlobPrefix(ctx, gateway.store.root, member.Key.AccountID, member.SourceHash, member.SourceLength, limit, stamp)
 	if err != nil && ctx.Err() == nil {
@@ -631,13 +635,24 @@ func isMirrorStaleRead(err error) bool {
 
 func (gateway *LinuxReadGateway) GetRawSource(ctx context.Context, ref string) (string, error) {
 	var output strings.Builder
-	if err := gateway.WriteRawSource(ctx, ref, &output); err != nil {
+	// Both sources are capped at mail.MaximumRawSourceBytes before this runs.
+	err := gateway.copyRawSource(ctx, ref, func(size int64) io.Writer {
+		output.Grow(int(size))
+		return &output
+	})
+	if err != nil {
 		return "", err
 	}
 	return output.String(), nil
 }
 
-func (gateway *LinuxReadGateway) WriteRawSource(ctx context.Context, ref string, writer io.Writer) (resultErr error) {
+func (gateway *LinuxReadGateway) WriteRawSource(ctx context.Context, ref string, writer io.Writer) error {
+	return gateway.copyRawSource(ctx, ref, func(int64) io.Writer { return writer })
+}
+
+// copyRawSource copies the verified original into the writer that destination
+// returns for its known size.
+func (gateway *LinuxReadGateway) copyRawSource(ctx context.Context, ref string, destination func(size int64) io.Writer) (resultErr error) {
 	target, err := gateway.readTarget(ctx, ref)
 	if err != nil {
 		return err
@@ -650,7 +665,7 @@ func (gateway *LinuxReadGateway) WriteRawSource(ctx context.Context, ref string,
 	if err := gateway.confirmReadTarget(ctx, target, remote); err != nil {
 		return err
 	}
-	return mirrorReadSourceError(copyHydratedSource(ctx, writer, source, size))
+	return mirrorReadSourceError(copyHydratedSource(ctx, destination(size), source, size))
 }
 
 func (gateway *LinuxReadGateway) SaveAttachmentTo(ctx context.Context, ref, attachmentID, outputPath string) error {
