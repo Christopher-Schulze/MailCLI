@@ -105,9 +105,20 @@ func (store *LinuxMirror) LocalDiagnostics(ctx context.Context, profiles []accou
 	if integrity != "ok" {
 		return nil, &mirrorDiagnosticFailure{"SQLite quick_check", errMirrorIntegrity}
 	}
+	// Search reads the live schema version, so the diagnosis does too: older
+	// stores open for reading but cannot search until sync --index-only.
+	var schemaVersion int
+	if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schemaVersion); err != nil {
+		return nil, mirrorDiagnosticError(ctx, "mirror schema version", err)
+	}
+	searchIndex := mail.Check{Name: "search_index", Status: "pass", Detail: fmt.Sprintf("Active local search generation %d. Coverage follows the synchronized mailbox inventory.", identity.IndexGeneration)}
+	if schemaVersion < 4 {
+		searchIndex.Status, searchIndex.Code = "warn", CodeLinuxMirrorStore
+		searchIndex.Detail = "The local search schema needs initialization; run `mailcli sync --index-only --json`."
+	}
 	checks := []mail.Check{
 		{Name: "mirror", Status: "pass", Detail: "Private SQLite database passed the local integrity check."},
-		{Name: "search_index", Status: "pass", Detail: fmt.Sprintf("Active local search generation %d. Coverage follows the synchronized mailbox inventory.", identity.IndexGeneration)},
+		searchIndex,
 	}
 	dbFile, err := mirrorFileIdentity(store.root, mirrorDatabaseName)
 	if err != nil {

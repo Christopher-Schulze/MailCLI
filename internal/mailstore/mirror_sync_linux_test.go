@@ -15,6 +15,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 
 	"mailcli/internal/accounts"
+	"mailcli/internal/mail"
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 	"mailcli/internal/transport/imapclient"
@@ -298,5 +299,62 @@ func verifyLinuxMirrorMigration(t *testing.T, paths statepaths.Paths, expected L
 	if err := store.database.QueryRowContext(t.Context(), `SELECT evidence FROM mirror_effects WHERE account_id = ? AND operation_id = ?`,
 		mirrorFixtureAccountA, "prior-effect").Scan(&evidence); err != nil || string(evidence) != "prior" {
 		t.Fatalf("migration changed uncertain effect evidence: %v", err)
+	}
+}
+
+func TestLinuxMirrorDoctorRoutesLegacySchemasToSearchInitialization(t *testing.T) {
+	for _, version := range []int{2, 3} {
+		t.Run(fmt.Sprintf("schema %d", version), func(t *testing.T) {
+			ctx := t.Context()
+			paths, identity := seedLinuxMirrorV1(t)
+			database := sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{}, dsn: filepath.Join(paths.Data, "mirror", mirrorDatabaseName)})
+			statements := []string{mirrorSyncSchemaSQL}
+			if version == 3 {
+				statements = append(statements, mirrorReadSchemaSQL)
+			}
+			statements = append(statements, fmt.Sprintf("PRAGMA user_version = %d", version))
+			for _, statement := range statements {
+				if _, err := database.ExecContext(ctx, statement); err != nil {
+					t.Fatal(errors.Join(err, database.Close()))
+				}
+			}
+			if err := database.Close(); err != nil {
+				t.Fatal(err)
+			}
+			searchCheck := func(step string) mail.Check {
+				t.Helper()
+				store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorReadOnly)
+				if err != nil {
+					t.Fatalf("%s: open: %v", step, err)
+				}
+				defer func() {
+					if err := store.Close(); err != nil {
+						t.Error(err)
+					}
+				}()
+				checks, err := store.LocalDiagnostics(ctx, nil)
+				if err != nil {
+					t.Fatalf("%s: diagnostics: %v", step, err)
+				}
+				for _, check := range checks {
+					if check.Name == "search_index" {
+						return check
+					}
+				}
+				t.Fatalf("%s: no search_index check in %+v", step, checks)
+				return mail.Check{}
+			}
+			legacy := searchCheck("legacy schema")
+			if legacy.Status != "warn" || legacy.Code != CodeLinuxMirrorStore || !strings.Contains(legacy.Detail, "mailcli sync --index-only --json") {
+				t.Fatalf("legacy search_index check = %+v", legacy)
+			}
+			// The writable open performed by sync --index-only initializes the
+			// search schema; afterwards the diagnosis and the search guard agree.
+			verifyLinuxMirrorMigration(t, paths, identity)
+			current := searchCheck("initialized schema")
+			if current.Status != "pass" || current.Code != "" || !strings.Contains(current.Detail, "Active local search generation") {
+				t.Fatalf("initialized search_index check = %+v", current)
+			}
+		})
 	}
 }
