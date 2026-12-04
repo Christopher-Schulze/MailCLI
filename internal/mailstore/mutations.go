@@ -88,10 +88,7 @@ func (s *Store) messageHasMembership(
 			SELECT 1 FROM messages m
 			WHERE m.ROWID = ? AND m.deleted = 0
 			AND (
-				m.mailbox = ? OR EXISTS (
-					SELECT 1 FROM labels label
-					WHERE label.message_id = m.ROWID AND label.mailbox_id = ?
-				)
+				m.mailbox = ? OR m.ROWID IN (`+labelMembersSQL("= ?")+`)
 			)
 		)
 	`, rowID, mailboxRowID, mailboxRowID).Scan(&present)

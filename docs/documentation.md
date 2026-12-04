@@ -650,7 +650,7 @@ Pagination is best-effort keyset pagination across invocations, not a persistent
 ### Listing
 
 `messages list --json` defaults to the unified inbox across active accounts.
-One SQL statement selects physical and label membership, deduplicates rows and orders received dates descending with row ID as tie breaker; NULL dates come last.
+One SQL statement selects physical and label membership, deduplicates rows and orders received dates descending with row ID as tie breaker; NULL dates come last. Every label path (list, search, unified inbox, sent observation, new-mail comparison, membership checks and account summaries) admits a labeled message only when its physical mailbox URL has the same account authority as the label mailbox; a label row crossing accounts is inconsistent Envelope Index data and is excluded, never projected.
 Each item carries its account ref as `account` and its resolved `mailbox_ref`, also under projections.
 `sender`, like `reply_to` in message detail, is an exact, parseable address: a name without control characters stays readable UTF-8 in a quoted string (`"Jörg Müller" <j@example.com>`, RFC 6532), a name with control characters keeps RFC 2047 words, and a sender without a name is the bare address.
 `--account REF` narrows the inbox or mailbox selection.

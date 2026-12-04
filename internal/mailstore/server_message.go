@@ -261,7 +261,7 @@ func (s *Store) messageRecordByHeaderIdentity(ctx context.Context, mailboxRowID 
 		LEFT JOIN subjects subject ON subject.ROWID = m.subject
 		LEFT JOIN addresses sender ON sender.ROWID = m.sender
 		WHERE m.deleted = 0 AND m.date_sent = ?
-		  AND (m.mailbox = ? OR m.ROWID IN (SELECT message_id FROM labels WHERE mailbox_id = ?))
+		  AND (m.mailbox = ? OR m.ROWID IN (`+labelMembersSQL("= ?")+`))
 		ORDER BY m.ROWID DESC
 	`, identity.SentUnix, mailboxRowID, mailboxRowID)
 	if err != nil {

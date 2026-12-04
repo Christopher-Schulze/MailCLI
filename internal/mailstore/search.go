@@ -206,7 +206,7 @@ func (s *Store) prepareSearchPlan(
 		cte = `WITH membership(id) AS (
 			SELECT ROWID FROM messages WHERE mailbox IN (` + placeholders + `)
 			UNION
-			SELECT message_id FROM labels WHERE mailbox_id IN (` + placeholders + `)
+			` + labelMembersSQL("IN ("+placeholders+")") + `
 		) `
 		from = strings.Replace(from, "FROM messages m", "FROM membership membership JOIN messages m ON m.ROWID = membership.id", 1)
 		for range 2 {
@@ -218,7 +218,7 @@ func (s *Store) prepareSearchPlan(
 		cte = `WITH membership(id) AS (
 			SELECT ROWID FROM messages WHERE mailbox = ?
 			UNION
-			SELECT message_id FROM labels WHERE mailbox_id = ?
+			` + labelMembersSQL("= ?") + `
 		) `
 		from = strings.Replace(from, "FROM messages m", "FROM membership membership JOIN messages m ON m.ROWID = membership.id", 1)
 		arguments = append(arguments, mailboxRowID, mailboxRowID)

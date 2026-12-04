@@ -209,7 +209,7 @@ func mailboxMessagesSQL(cursorClause string) string {
 		WITH membership(id) AS (
 			SELECT ROWID FROM messages WHERE mailbox = ?
 			UNION
-			SELECT message_id FROM labels WHERE mailbox_id = ?
+			` + labelMembersSQL("= ?") + `
 		)
 	` + mailboxMessagePageSQL("membership membership JOIN messages m ON m.ROWID = membership.id", "", cursorClause)
 }

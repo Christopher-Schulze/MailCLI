@@ -320,7 +320,7 @@ func mailboxCandidateQuery(
 		WITH membership(id) AS (
 			SELECT ROWID FROM messages WHERE mailbox IN (` + mailboxPlaceholders + `)
 			UNION
-			SELECT message_id FROM labels WHERE mailbox_id IN (` + mailboxPlaceholders + `)
+			` + labelMembersSQL("IN ("+mailboxPlaceholders+")") + `
 		)
 		SELECT
 			m.ROWID, COALESCE(m.message_id, 0), COALESCE(m.global_message_id, 0),

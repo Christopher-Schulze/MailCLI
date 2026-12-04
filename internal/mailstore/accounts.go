@@ -601,10 +601,9 @@ func senderIdentityMembershipQuery(
 				LIMIT ?
 			)`,
 			`SELECT id FROM (
-				SELECT labels.message_id AS id
-				FROM labels
-				JOIN messages ON messages.ROWID = labels.message_id
-				WHERE labels.mailbox_id = ? AND messages.deleted = 0
+				SELECT messages.ROWID AS id
+				FROM messages
+				WHERE messages.ROWID IN (`+labelMembersSQL("= ?")+`) AND messages.deleted = 0
 				ORDER BY COALESCE(messages.date_sent, messages.date_received) DESC, messages.ROWID DESC
 				LIMIT ?
 			)`,

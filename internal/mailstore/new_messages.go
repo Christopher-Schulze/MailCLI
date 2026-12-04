@@ -289,8 +289,7 @@ func (s *Store) mailboxMembership(ctx context.Context, mailboxRowID int64) (bool
 	var hasPhysical, hasLabels bool
 	if err := s.database.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM messages WHERE mailbox = ? AND deleted = 0),
-		       EXISTS(SELECT 1 FROM labels l JOIN messages m ON m.ROWID = l.message_id
-		              WHERE l.mailbox_id = ? AND m.deleted = 0)
+		       EXISTS(SELECT 1 FROM messages m WHERE m.deleted = 0 AND m.ROWID IN (`+labelMembersSQL("= ?")+`))
 	`, mailboxRowID, mailboxRowID).Scan(&hasPhysical, &hasLabels); err != nil {
 		return false, false, fmt.Errorf("check Envelope Index visible mailbox membership: %w", err)
 	}
@@ -351,7 +350,7 @@ func (s *Store) missingByHeaderIdentity(ctx context.Context, mailboxRowID int64,
 			LEFT JOIN subjects subject ON subject.ROWID = m.subject
 			LEFT JOIN addresses sender ON sender.ROWID = m.sender
 			WHERE m.deleted = 0 AND m.date_sent BETWEEN ? AND ?
-			  AND (m.mailbox = ? OR m.ROWID IN (SELECT message_id FROM labels WHERE mailbox_id = ?))
+			  AND (m.mailbox = ? OR m.ROWID IN (`+labelMembersSQL("= ?")+`))
 		`, first, last, mailboxRowID, mailboxRowID)
 		if err != nil {
 			return nil, fmt.Errorf("read local header identities: %w", err)
@@ -430,7 +429,7 @@ func (s *Store) localServerUIDs(ctx context.Context, mailboxRowID int64, uids []
 		arguments = append(arguments, int64(uid))
 	}
 	rows, err := s.database.QueryContext(ctx,
-		"SELECT remote_id FROM messages WHERE deleted = 0 AND (mailbox = ? OR ROWID IN (SELECT message_id FROM labels WHERE mailbox_id = ?)) AND remote_id IN ("+placeholders+")", arguments...)
+		"SELECT remote_id FROM messages WHERE deleted = 0 AND (mailbox = ? OR ROWID IN ("+labelMembersSQL("= ?")+")) AND remote_id IN ("+placeholders+")", arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read local server UIDs: %w", err)
 	}

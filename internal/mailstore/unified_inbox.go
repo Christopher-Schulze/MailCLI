@@ -85,7 +85,7 @@ func unifiedInboxQuery(identifiers []int64, cursor *listCursor, limit int) (stri
 		}
 	}
 	query := "WITH membership(id) AS (SELECT ROWID FROM messages WHERE mailbox IN (" + placeholders +
-		") UNION SELECT message_id FROM labels WHERE mailbox_id IN (" + placeholders + ")) " +
+		") UNION " + labelMembersSQL("IN ("+placeholders+")") + ") " +
 		mailboxMessagePageSQL("membership membership JOIN messages m ON m.ROWID = membership.id", "", clause)
 	return query, append(arguments, limit)
 }

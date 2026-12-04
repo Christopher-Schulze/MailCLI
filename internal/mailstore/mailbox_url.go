@@ -77,6 +77,27 @@ func parseMailboxURL(value string) (mailboxLocation, error) {
 	return location, nil
 }
 
+// labelMembersSQL selects the messages that labels attach to the mailboxes
+// matched by mailboxPredicate ("= ?" or "IN (?,...)"). It keeps only messages
+// whose physical mailbox URL has the same account authority as the label
+// mailbox: a label row crossing accounts is inconsistent Envelope Index data
+// and never projects another account's message. Every label path uses it.
+func labelMembersSQL(mailboxPredicate string) string {
+	return `SELECT label.message_id FROM labels label
+		JOIN messages labeled ON labeled.ROWID = label.message_id
+		JOIN mailboxes physical ON physical.ROWID = labeled.mailbox
+		JOIN mailboxes logical ON logical.ROWID = label.mailbox_id
+		WHERE label.mailbox_id ` + mailboxPredicate + `
+		  AND ` + mailboxAccountSQL("physical.url") + ` = ` + mailboxAccountSQL("logical.url")
+}
+
+// mailboxAccountSQL extracts the upper-cased authority between "://" and the
+// next "/" of a mailbox URL column, as splitMailboxURL does.
+func mailboxAccountSQL(column string) string {
+	rest := "substr(" + column + ", instr(" + column + ", '://') + 3)"
+	return "upper(substr(" + rest + ", 1, instr(" + rest + ", '/') - 1))"
+}
+
 func splitMailboxURL(value string) (mailboxLocation, string, error) {
 	separator := strings.Index(value, "://")
 	if separator < 1 {
