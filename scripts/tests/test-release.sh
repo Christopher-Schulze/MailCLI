@@ -344,6 +344,35 @@ cmp -s "${MAILCLI_ROOT}/docs/documentation.md" \
   exit 1
 }
 "${MAILCLI_ROOT}/scripts/release/check-package-links.sh" "${UNPACKED_ARCHIVE}/mailcli_${TEST_VERSION}_darwin_arm64"
+# The archive depends only on content: modes, owners and times are fixed, and
+# repacking its content created in another order at another time reproduces it.
+LISTING="$(LC_ALL=C TZ=UTC tar -tvzf "${ARCHIVE}")"
+LC_ALL=C awk -v root="mailcli_${TEST_VERSION}_darwin_arm64" '
+  { name = $9; sub(/\/$/, "", name)
+    want = substr($1, 1, 1) == "d" || name == root "/bin/mailcli" || name == root "/install.sh" ? "rwxr-xr-x" : "rw-r--r--"
+    if (NF != 9 || substr($1, 2) != want || $3 != "0" || $4 != "0" || $8 != "1980") { print "unexpected entry: " $0; bad = 1 }
+    if (NR > 1 && name <= previous) { print "unsorted entry: " name; bad = 1 }
+    previous = name }
+  END { exit bad }' <<<"${LISTING}" >&2
+for COPY in forward reverse; do
+  mkdir "${TEST_ROOT}/repack-${COPY}"
+  ORDER=(sort)
+  [[ "${COPY}" == forward ]] || ORDER=(sort -r)
+  (
+    cd "${UNPACKED_ARCHIVE}"
+    find "mailcli_${TEST_VERSION}_darwin_arm64" -type d | LC_ALL=C "${ORDER[@]}" |
+      while IFS= read -r ENTRY; do mkdir -p "${TEST_ROOT}/repack-${COPY}/${ENTRY}"; done
+    find "mailcli_${TEST_VERSION}_darwin_arm64" -type f | LC_ALL=C "${ORDER[@]}" |
+      while IFS= read -r ENTRY; do cp "${ENTRY}" "${TEST_ROOT}/repack-${COPY}/${ENTRY}"; done
+  )
+  [[ "${COPY}" == forward ]] || find "${TEST_ROOT}/repack-${COPY}" -exec touch -t 202501020304 {} +
+  "${MAILCLI_ROOT}/scripts/release/pack-release-archive.sh" "${TEST_ROOT}/repack-${COPY}" \
+    "mailcli_${TEST_VERSION}_darwin_arm64" "${TEST_ROOT}/repack-${COPY}.tar.gz" bin/mailcli install.sh
+  cmp -s "${ARCHIVE}" "${TEST_ROOT}/repack-${COPY}.tar.gz" || {
+    printf 'Repacking identical release content (%s order) changed the archive bytes\n' "${COPY}" >&2
+    exit 1
+  }
+done
 BROKEN_LINK_PACKAGE="${TEST_ROOT}/broken-link-package"
 mkdir -p "${BROKEN_LINK_PACKAGE}/docs"
 printf '[Manual](docs/documentation.md#setup) [Site](https://example.com/x) [Top](#top)\n' >"${BROKEN_LINK_PACKAGE}/README.md"
@@ -371,7 +400,7 @@ mkdir -p "${STAGING_FAILURE_BIN}"
 cat >"${STAGING_FAILURE_BIN}/tar" <<'EOF'
 #!/bin/bash
 set -euo pipefail
-if [[ "${1:-}" == "-czf" ]]; then
+if [[ "${1:-}" == "-c" ]]; then
   printf 'injected staging ENOSPC\n' >&2
   exit 28
 fi

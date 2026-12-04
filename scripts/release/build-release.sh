@@ -411,7 +411,8 @@ if [[ "${STAGING_READY}" -eq 0 ]]; then
   cmp -s "${MAILCLI_ROOT}/docs/documentation.md" "${STAGING_ROOT}/${ARCHIVE_ROOT}/docs/documentation.md"
   "${MAILCLI_ROOT}/scripts/release/check-package-links.sh" "${STAGING_ROOT}/${ARCHIVE_ROOT}"
   diff -qr "${MAILCLI_ROOT}/skills/mailcli" "${STAGING_ROOT}/${ARCHIVE_ROOT}/skills/mailcli" >/dev/null
-  COPYFILE_DISABLE=1 tar -czf "${STAGING_ARCHIVE}" -C "${STAGING_ROOT}" "${ARCHIVE_ROOT}"
+  "${MAILCLI_ROOT}/scripts/release/pack-release-archive.sh" "${STAGING_ROOT}" "${ARCHIVE_ROOT}" \
+    "${STAGING_ARCHIVE}" bin/mailcli install.sh
   (
     cd "${STAGING_ROOT}"
     shasum -a 256 "${ARCHIVE_NAME}" >"$(basename "${STAGING_CHECKSUM}")"
