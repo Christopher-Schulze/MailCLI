@@ -113,6 +113,7 @@ for ARCH in "${ARCHITECTURES[@]}"; do
   cp "${PRODUCT_ROOT}/README.md" "${PRODUCT_ROOT}/LICENSE" "${PACKAGE}/"
   cp "${PRODUCT_ROOT}/docs/documentation.md" "${PACKAGE}/docs/"
   cp "${PRODUCT_ROOT}/scripts/release/install-linux.sh" "${PACKAGE}/install.sh"
+  "${PRODUCT_ROOT}/scripts/release/check-package-links.sh" "${PACKAGE}"
   SKILL_SOURCE="${PRODUCT_ROOT}/skills/mailcli-linux"
   SKILL_DESTINATION="${PACKAGE}/skills/mailcli"
   for SKILL_FILE in SKILL.md agents/openai.yaml \

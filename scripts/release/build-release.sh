@@ -397,15 +397,19 @@ if [[ "${STAGING_READY}" -eq 0 ]]; then
   fi
   STAGING_CREATED=1
   verify_private_staging_directory || exit 1
-  mkdir -p "${STAGING_ROOT}/${ARCHIVE_ROOT}/bin" "${STAGING_ROOT}/${ARCHIVE_ROOT}/skills"
+  mkdir -p "${STAGING_ROOT}/${ARCHIVE_ROOT}/bin" "${STAGING_ROOT}/${ARCHIVE_ROOT}/skills" \
+    "${STAGING_ROOT}/${ARCHIVE_ROOT}/docs"
   cp "${BINARY}" "${STAGING_ROOT}/${ARCHIVE_ROOT}/bin/mailcli"
   cp -R "${MAILCLI_ROOT}/skills/mailcli" "${STAGING_ROOT}/${ARCHIVE_ROOT}/skills/mailcli"
   cp "${MAILCLI_ROOT}/scripts/release/install.sh" "${STAGING_ROOT}/${ARCHIVE_ROOT}/install.sh"
   cp "${MAILCLI_ROOT}/README.md" "${STAGING_ROOT}/${ARCHIVE_ROOT}/README.md"
   cp "${MAILCLI_ROOT}/LICENSE" "${STAGING_ROOT}/${ARCHIVE_ROOT}/LICENSE"
+  cp "${MAILCLI_ROOT}/docs/documentation.md" "${STAGING_ROOT}/${ARCHIVE_ROOT}/docs/documentation.md"
   chmod 0755 "${STAGING_ROOT}/${ARCHIVE_ROOT}/bin/mailcli" "${STAGING_ROOT}/${ARCHIVE_ROOT}/install.sh"
 
   cmp -s "${BINARY}" "${STAGING_ROOT}/${ARCHIVE_ROOT}/bin/mailcli"
+  cmp -s "${MAILCLI_ROOT}/docs/documentation.md" "${STAGING_ROOT}/${ARCHIVE_ROOT}/docs/documentation.md"
+  "${MAILCLI_ROOT}/scripts/release/check-package-links.sh" "${STAGING_ROOT}/${ARCHIVE_ROOT}"
   diff -qr "${MAILCLI_ROOT}/skills/mailcli" "${STAGING_ROOT}/${ARCHIVE_ROOT}/skills/mailcli" >/dev/null
   COPYFILE_DISABLE=1 tar -czf "${STAGING_ARCHIVE}" -C "${STAGING_ROOT}" "${ARCHIVE_ROOT}"
   (

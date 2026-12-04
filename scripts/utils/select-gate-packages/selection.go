@@ -241,6 +241,9 @@ func routeTooling(path string, plan *checkPlan, checks map[string]bool) {
 		if path == "scripts/release/verify-install-linux.sh" {
 			checks["scripts/tests/test-linux-installer-json.sh"] = true
 		}
+		if path == "scripts/release/build-release.sh" || path == "scripts/release/check-package-links.sh" {
+			checks["scripts/tests/test-release.sh"] = true
+		}
 	case path == "scripts/utils/check-go-toolchain.sh" || path == "scripts/utils/run-vulnerability-check.sh":
 		checks["scripts/tests/test-verification-policy.sh"] = true
 	}

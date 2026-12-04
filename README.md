@@ -1,6 +1,6 @@
 # MailCLI
 
-[![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://github.com/Christopher-Schulze/MailCLI/blob/main/go.mod)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-000000?logo=apple)](#install-for-macos)
 [![Linux](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-354052?logo=linux&logoColor=white)](#install-for-linux)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
@@ -28,7 +28,7 @@ sh -c 'installer=$(curl -q -fsSL --proto =https --proto-redir =https --max-time 
 
 ### Build from source
 
-Use the Go version in [go.mod](go.mod). Install the Xcode Command Line Tools on macOS or a native C compiler on Linux.
+Use the Go version in [go.mod](https://github.com/Christopher-Schulze/MailCLI/blob/main/go.mod). Install the Xcode Command Line Tools on macOS or a native C compiler on Linux.
 
 ```bash
 git clone https://github.com/Christopher-Schulze/MailCLI.git

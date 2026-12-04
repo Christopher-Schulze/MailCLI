@@ -335,6 +335,29 @@ go run -mod=readonly "${MAILCLI_ROOT}/cmd/mailcli-release-sign" verify \
   --public "${TEST_PUBLIC_KEY}" \
   --input "${CHECKSUMS}" \
   --signature "${SIGNATURE}"
+UNPACKED_ARCHIVE="${TEST_ROOT}/unpacked-archive"
+mkdir "${UNPACKED_ARCHIVE}"
+tar -xzf "${ARCHIVE}" -C "${UNPACKED_ARCHIVE}"
+cmp -s "${MAILCLI_ROOT}/docs/documentation.md" \
+  "${UNPACKED_ARCHIVE}/mailcli_${TEST_VERSION}_darwin_arm64/docs/documentation.md" || {
+  printf 'Release archive does not contain the manual of the release commit\n' >&2
+  exit 1
+}
+"${MAILCLI_ROOT}/scripts/release/check-package-links.sh" "${UNPACKED_ARCHIVE}/mailcli_${TEST_VERSION}_darwin_arm64"
+BROKEN_LINK_PACKAGE="${TEST_ROOT}/broken-link-package"
+mkdir -p "${BROKEN_LINK_PACKAGE}/docs"
+printf '[Manual](docs/documentation.md#setup) [Site](https://example.com/x) [Top](#top)\n' >"${BROKEN_LINK_PACKAGE}/README.md"
+printf 'manual\n' >"${BROKEN_LINK_PACKAGE}/docs/documentation.md"
+"${MAILCLI_ROOT}/scripts/release/check-package-links.sh" "${BROKEN_LINK_PACKAGE}"
+for BROKEN_LINK in 'go.mod' '../outside.md' '/etc/hosts'; do
+  printf '[Manual](docs/documentation.md) [Broken](%s)\n' "${BROKEN_LINK}" >"${BROKEN_LINK_PACKAGE}/README.md"
+  if "${MAILCLI_ROOT}/scripts/release/check-package-links.sh" "${BROKEN_LINK_PACKAGE}" \
+    >"${TEST_ROOT}/broken-link.log" 2>&1; then
+    printf 'Package link check accepted an unresolved link: %s\n' "${BROKEN_LINK}" >&2
+    exit 1
+  fi
+  grep -Fq "does not resolve inside the package: ${BROKEN_LINK}" "${TEST_ROOT}/broken-link.log"
+done
 if [[ -e "${RELEASE_DIRECTORY}/.mailcli-release-staging-${TEST_VERSION}" ||
   -L "${RELEASE_DIRECTORY}/.mailcli-release-staging-${TEST_VERSION}" ]]; then
   printf 'Release builder retained staging after complete publication\n' >&2
