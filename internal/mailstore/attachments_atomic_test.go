@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,6 +272,54 @@ func TestWriteVerifiedExclusiveFileCopiesAndVerifiesBytes(t *testing.T) {
 	if !bytes.Equal(got, source) {
 		t.Fatalf("output bytes = %q, want %q", got, source)
 	}
+}
+
+func TestAttachmentWriteLimitStopsTheWriteAndRemovesPartialOutput(t *testing.T) {
+	t.Parallel()
+	source := []byte("0123456789")
+	directory := t.TempDir()
+	for _, test := range []struct {
+		name     string
+		limit    int64
+		verified bool
+		wantErr  bool
+	}{
+		{name: "exact limit", limit: 10},
+		{name: "streamed over limit", limit: 9, wantErr: true},
+		{name: "verified size over limit", limit: 4, verified: true, wantErr: true},
+		{name: "zero budget", limit: 0, wantErr: true},
+	} {
+		output := filepath.Join(directory, strings.ReplaceAll(test.name, " ", "-"))
+		reader := &countingReader{reader: bytes.NewReader(source)}
+		ctx := mail.WithAttachmentWriteLimit(context.Background(), test.limit)
+		var err error
+		if test.verified {
+			_, err = writeVerifiedExclusiveFileWithEvidence(ctx, output, reader, int64(len(source)), sha256.Sum256(source))
+		} else {
+			_, err = writeExclusiveFileWithEvidence(ctx, output, reader)
+		}
+		_, statErr := os.Lstat(output)
+		if test.wantErr {
+			if !errors.Is(err, mail.ErrAttachmentWriteLimit) || !os.IsNotExist(statErr) || reader.read > test.limit+1 {
+				t.Fatalf("%s: error = %v, output stat = %v, read = %d", test.name, err, statErr, reader.read)
+			}
+			continue
+		}
+		if err != nil || statErr != nil {
+			t.Fatalf("%s: error = %v, output stat = %v", test.name, err, statErr)
+		}
+	}
+}
+
+type countingReader struct {
+	reader io.Reader
+	read   int64
+}
+
+func (r *countingReader) Read(buffer []byte) (int, error) {
+	n, err := r.reader.Read(buffer)
+	r.read += int64(n)
+	return n, err
 }
 
 func TestCopyExternalAttachmentCopiesAndVerifiesBytes(t *testing.T) {

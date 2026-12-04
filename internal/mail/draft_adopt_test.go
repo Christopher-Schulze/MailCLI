@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"mime"
 	"mime/multipart"
 	stdmail "net/mail"
@@ -25,6 +26,10 @@ type adoptGateway struct {
 	saveCalls   int
 	savedPaths  []string
 	afterSave   func(string) error
+	// sparseSizes stages attachments as sparse files of the given size.
+	sparseSizes      map[string]int64
+	ignoreWriteLimit bool
+	writeLimits      []int64
 }
 
 func (g *adoptGateway) OpenDraft(_ context.Context, ref string) (Message, error) {
@@ -35,10 +40,26 @@ func (g *adoptGateway) OpenDraft(_ context.Context, ref string) (Message, error)
 	return g.message, nil
 }
 
-func (g *adoptGateway) SaveAttachmentTo(_ context.Context, messageRef string, attachmentID string, outputPath string) error {
+func (g *adoptGateway) SaveAttachmentTo(ctx context.Context, messageRef string, attachmentID string, outputPath string) error {
 	g.saveCalls++
 	if g.saveErr != nil {
 		return g.saveErr
+	}
+	limit, bounded := AttachmentWriteLimit(ctx)
+	if bounded {
+		g.writeLimits = append(g.writeLimits, limit)
+	}
+	if size, sparse := g.sparseSizes[attachmentID]; sparse {
+		// Like the store writer, a bounded write stops at the limit and
+		// removes its partial output.
+		if bounded && size > limit && !g.ignoreWriteLimit {
+			return fmt.Errorf("write attachment: %w", ErrAttachmentWriteLimit)
+		}
+		file, err := os.OpenFile(outputPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		return errors.Join(file.Truncate(size), file.Close())
 	}
 	content, ok := g.attachments[attachmentID]
 	if !ok {
@@ -220,6 +241,61 @@ func TestAdoptStoreDraftWithAttachments(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, draft.Ref+".json")); !os.IsNotExist(err) {
 		t.Fatalf("adopted draft file survived discard: %v", err)
+	}
+}
+
+func TestAdoptStoreDraftEnforcesAttachmentBudgetWhileWriting(t *testing.T) {
+	const mebibyte = int64(1024 * 1024)
+	for _, test := range []struct {
+		name        string
+		ignoreLimit bool
+	}{
+		{name: "bounded gateway stops the write"},
+		{name: "unbounded gateway is rejected after its write", ignoreLimit: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			message := storeDraftMessage()
+			message.Attachments = []Attachment{{ID: "a1", Name: "one.bin"}, {ID: "a2", Name: "two.bin"}, {ID: "a3", Name: "three.bin"}}
+			gateway := &adoptGateway{
+				message:          message,
+				sparseSizes:      map[string]int64{"a1": 300 * mebibyte, "a2": 300 * mebibyte, "a3": 300 * mebibyte},
+				ignoreWriteLimit: test.ignoreLimit,
+			}
+			service, root := adoptService(gateway)
+			defer func() { _ = os.RemoveAll(root) }()
+			_, err := service.AdoptStoreDraft(context.Background(), "msg_store_draft")
+			var outcome *DraftAdoptionError
+			if !errors.As(err, &outcome) || errorCode(err) != "invalid_argument" ||
+				!strings.Contains(err.Error(), "draft attachments exceed 512 MiB total") || outcome.PublicationStarted || outcome.StagingRetained {
+				t.Fatalf("over-budget adoption error = %v", err)
+			}
+			if gateway.saveCalls != 2 || len(gateway.writeLimits) != 2 ||
+				gateway.writeLimits[0] != MaximumDraftAttachmentBytes || gateway.writeLimits[1] != MaximumDraftAttachmentBytes-300*mebibyte {
+				t.Fatalf("save calls = %d, write limits = %v", gateway.saveCalls, gateway.writeLimits)
+			}
+			if _, err := os.Lstat(outcome.StagingPath); !os.IsNotExist(err) {
+				t.Fatalf("over-budget staging leaked: %v", err)
+			}
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+				t.Fatalf("draft root after rejected adoption = %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestAdoptStoreDraftPassesRemainingBudgetForUnknownSizes(t *testing.T) {
+	message := storeDraftMessage()
+	message.Attachments = []Attachment{{ID: "att1", Name: "report.pdf"}, {ID: "att2", Name: "notes.txt"}}
+	gateway := &adoptGateway{message: message, attachments: map[string][]byte{"att1": []byte("pdf-content"), "att2": []byte("notes")}}
+	service, root := adoptService(gateway)
+	defer func() { _ = os.RemoveAll(root) }()
+	draft, err := service.AdoptStoreDraft(context.Background(), "msg_store_draft")
+	if err != nil || len(draft.Attachments) != 2 {
+		t.Fatalf("within-budget adoption = %+v, %v", draft.Attachments, err)
+	}
+	if len(gateway.writeLimits) != 2 || gateway.writeLimits[0] != MaximumDraftAttachmentBytes ||
+		gateway.writeLimits[1] != MaximumDraftAttachmentBytes-int64(len("pdf-content")) {
+		t.Fatalf("write limits = %v", gateway.writeLimits)
 	}
 }
 

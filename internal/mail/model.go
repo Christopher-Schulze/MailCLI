@@ -2,6 +2,8 @@ package mail
 
 import (
 	"context"
+	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -183,6 +185,27 @@ type AttachmentEvidenceGateway interface {
 		attachmentID string,
 		outputPath string,
 	) (AttachmentEvidence, error)
+}
+
+// ErrAttachmentWriteLimit reports that an attachment write stopped because the
+// bytes would exceed the limit set with WithAttachmentWriteLimit. The partial
+// output is removed.
+var ErrAttachmentWriteLimit = errors.New("attachment write exceeds the remaining byte budget")
+
+type attachmentWriteLimitKey struct{}
+
+// WithAttachmentWriteLimit bounds the attachment bytes a ReadGateway writes
+// with the returned context, so a caller with a running total (draft adoption)
+// stops a write as soon as it would cross the remaining budget. Negative
+// limits are treated as zero.
+func WithAttachmentWriteLimit(ctx context.Context, limit int64) context.Context {
+	return context.WithValue(ctx, attachmentWriteLimitKey{}, min(max(limit, 0), math.MaxInt64-1))
+}
+
+// AttachmentWriteLimit returns the limit set with WithAttachmentWriteLimit.
+func AttachmentWriteLimit(ctx context.Context) (int64, bool) {
+	limit, ok := ctx.Value(attachmentWriteLimitKey{}).(int64)
+	return limit, ok
 }
 
 type SaveAttachmentRequest struct {

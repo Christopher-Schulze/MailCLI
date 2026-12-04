@@ -90,6 +90,7 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 		return Draft{}, errors.Join(errors.New("inspect adoption draft directory"), err)
 	}
 	paths := make([]string, 0, len(message.Attachments))
+	var stagedBytes int64
 	if len(message.Attachments) > 0 {
 		stage, err = newAdoptionStaging(root, draftRef, rootIdentity)
 		if err != nil {
@@ -105,7 +106,13 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 			visibleName := normalizeDraftAttachmentVisibleName(attachment.Name, index)
 			name := safeManagedAttachmentDiskName(index, visibleName)
 			destination := filepath.Join(stage.path, name)
-			if err := s.reads.SaveAttachmentTo(ctx, ref, attachment.ID, destination); err != nil {
+			// Gateways stop the write at the remaining total budget, so an
+			// over-budget adoption never stages more than the limit.
+			remaining := MaximumDraftAttachmentBytes - stagedBytes
+			if err := s.reads.SaveAttachmentTo(WithAttachmentWriteLimit(ctx, remaining), ref, attachment.ID, destination); err != nil {
+				if errors.Is(err, ErrAttachmentWriteLimit) {
+					return Draft{}, validationError("draft attachments exceed 512 MiB total")
+				}
 				return Draft{}, err
 			}
 			if err := stage.verify(); err != nil {
@@ -121,6 +128,12 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 				draftIndex:  index,
 				visibleName: visibleName,
 			})
+			// The recorded file is rolled back with the staging directory;
+			// this also bounds gateways that ignore the write limit.
+			if identity.Size() > remaining {
+				return Draft{}, validationError("draft attachments exceed 512 MiB total")
+			}
+			stagedBytes += identity.Size()
 			paths = append(paths, destination)
 		}
 	}

@@ -686,6 +686,10 @@ func writeAttachmentOutputWithEvidence(
 	if err := ctx.Err(); err != nil {
 		return attachmentOutputEvidence{}, err
 	}
+	limit, bounded := mail.AttachmentWriteLimit(ctx)
+	if bounded && expected != nil && expected.size > limit {
+		return attachmentOutputEvidence{}, mail.ErrAttachmentWriteLimit
+	}
 	parentPath := filepath.Dir(path)
 	parentIdentity, err := os.Lstat(parentPath)
 	if err != nil {
@@ -726,9 +730,16 @@ func writeAttachmentOutputWithEvidence(
 		}
 	}()
 	digest := sha256.New()
-	copied, copyErr := io.Copy(file, io.TeeReader(mimeContextReader{ctx: ctx, reader: reader}, digest))
+	source := io.Reader(mimeContextReader{ctx: ctx, reader: reader})
+	if bounded {
+		source = io.LimitReader(source, limit+1)
+	}
+	copied, copyErr := io.Copy(file, io.TeeReader(source, digest))
 	if copyErr != nil {
 		return attachmentOutputEvidence{}, fmt.Errorf("write attachment output: %w", copyErr)
+	}
+	if bounded && copied > limit {
+		return attachmentOutputEvidence{}, mail.ErrAttachmentWriteLimit
 	}
 	actualDigest := [sha256.Size]byte{}
 	copy(actualDigest[:], digest.Sum(nil))
