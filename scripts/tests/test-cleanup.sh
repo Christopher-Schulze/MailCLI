@@ -97,7 +97,7 @@ cat "${TEST_ROOT}/success.log"
 grep -Fxq 'Freed in repository: 0 KiB' "${TEST_ROOT}/repeat.log" || fail 'repeated cleanup did not reclaim zero'
 if grep -q '^Deleted:' "${TEST_ROOT}/repeat.log"; then fail 'repeated cleanup claimed a deletion'; fi
 
-for CASE in tracked-file tracked-child target-link nested-link wrong-type wrong-directory active-lease linked-script nested-script; do
+for CASE in tracked-file tracked-child target-link nested-link wrong-type wrong-directory active-lease release-staging linked-script nested-script; do
   new_repository "${CASE}"
   mkdir "${FIXTURE}/bin"
   printf 'preserved sentinel\n' >"${FIXTURE}/bin/sentinel"
@@ -129,6 +129,14 @@ for CASE in tracked-file tracked-child target-link nested-link wrong-type wrong-
     active-lease)
       mkdir "${FIXTURE}/.git/mailcli-write-lease"
       expect_refusal 'a writer lease is active'
+      [[ -d "${FIXTURE}/.git/mailcli-write-lease" ]] || fail 'a refused cleanup removed the active lease'
+      ;;
+    release-staging)
+      mkdir -p "${FIXTURE}/dist/.mailcli-release-staging-1.2.3"
+      printf 'signed asset\n' >"${FIXTURE}/dist/.mailcli-release-staging-1.2.3/SHA256SUMS"
+      expect_refusal 'retained release staging: dist/.mailcli-release-staging-1.2.3'
+      [[ -f "${FIXTURE}/dist/.mailcli-release-staging-1.2.3/SHA256SUMS" ]] || fail 'release staging was deleted'
+      [[ ! -e "${FIXTURE}/.git/mailcli-write-lease" ]] || fail 'a refused cleanup kept its lease'
       ;;
     linked-script)
       ln -s "${FIXTURE}/cleanup.sh" "${FIXTURE}/linked.sh"
@@ -165,6 +173,30 @@ mkdir "${FIXTURE}/bin" "${FIXTURE}/dist" "${FIXTURE}/graphify-out" "${FIXTURE}/.
 for DIRECTORY in bin dist graphify-out .coverage; do
   [[ ! -e "${FIXTURE}/${DIRECTORY}" ]] || fail 'an empty output directory remains'
 done
+
+# While cleanup deletes, it holds the writer lease: a writer's atomic acquire
+# fails, and the lease is gone after the run.
+new_repository 'lease held'
+mkdir "${FIXTURE}/bin"
+printf 'generated binary\n' >"${FIXTURE}/bin/mailcli"
+mkdir "${TEST_ROOT}/rm-shim"
+cat >"${TEST_ROOT}/rm-shim/rm" <<EOF
+#!/bin/sh
+if [ ! -e "${TEST_ROOT}/writer-attempt" ]; then
+  if mkdir "${FIXTURE}/.git/mailcli-write-lease" 2>/dev/null; then
+    printf 'acquired\n' >"${TEST_ROOT}/writer-attempt"
+  else
+    printf 'refused %s\n' "\$(cat "${FIXTURE}/.git/mailcli-write-lease/owner_session")" >"${TEST_ROOT}/writer-attempt"
+  fi
+fi
+exec /bin/rm "\$@"
+EOF
+chmod 0755 "${TEST_ROOT}/rm-shim/rm"
+PATH="${TEST_ROOT}/rm-shim:${PATH}" "${FIXTURE}/cleanup.sh" >"${TEST_ROOT}/lease.log"
+grep -Eq '^refused cleanup\.sh \(pid [0-9]+\)$' "${TEST_ROOT}/writer-attempt" ||
+  fail "a writer acquired the lease during cleanup: $(cat "${TEST_ROOT}/writer-attempt")"
+[[ ! -e "${FIXTURE}/bin" ]] || fail 'the lease-held cleanup did not delete its target'
+[[ ! -e "${FIXTURE}/.git/mailcli-write-lease" ]] || fail 'cleanup kept the lease after its run'
 
 new_repository 'arguments refused'
 mkdir "${FIXTURE}/bin"

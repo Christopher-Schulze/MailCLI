@@ -10,8 +10,14 @@ for VARIABLE in $(git rev-parse --local-env-vars); do unset "${VARIABLE}"; done
 GIT_ROOT="$(git -C "${ROOT}" rev-parse --show-toplevel)" || fail 'a Git checkout is required'
 [[ "${GIT_ROOT}" -ef "${ROOT}" ]] || fail 'the script must be at the checkout root'
 GIT_DIRECTORY="$(git -C "${ROOT}" rev-parse --absolute-git-dir)"
-[[ ! -e "${GIT_DIRECTORY}/mailcli-write-lease" && ! -L "${GIT_DIRECTORY}/mailcli-write-lease" ]] ||
-  fail 'a writer lease is active'
+# Cleanup owns the worktree like a writer for its whole run: the lease
+# directory is created atomically, so no writer can acquire it until exit.
+LEASE_DIRECTORY="${GIT_DIRECTORY}/mailcli-write-lease"
+mkdir -m 0700 "${LEASE_DIRECTORY}" 2>/dev/null || fail 'a writer lease is active'
+trap 'rm -f -- "${LEASE_DIRECTORY}/owner_session"; rmdir -- "${LEASE_DIRECTORY}"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf 'cleanup.sh (pid %s)\n' "$$" >"${LEASE_DIRECTORY}/owner_session"
 
 size_kib() {
   local OUTPUT
@@ -29,7 +35,7 @@ format_size() {
 }
 
 validate_target() {
-  local TARGET="$1" RELATIVE="${1#"${ROOT}/"}" TRACKED LINKS
+  local TARGET="$1" RELATIVE="${1#"${ROOT}/"}" TRACKED LINKS STAGING
   if [[ -L "${TARGET}" ]]; then
     printf 'Cleanup refused: symbolic link: %q\n' "${RELATIVE}" >&2; return 1
   fi
@@ -41,6 +47,13 @@ validate_target() {
       [[ -f "${TARGET}" ]] || { printf 'Cleanup refused: expected regular file: %q\n' "${RELATIVE}" >&2; return 1; }
       ;;
   esac
+  if [[ "${RELATIVE}" == dist ]]; then
+    STAGING="$(find "${TARGET}" -maxdepth 2 -name '.mailcli-release-staging-*' -print -quit)" || return 1
+    if [[ -n "${STAGING}" ]]; then
+      printf 'Cleanup refused: retained release staging: %q; rerun the release build to resume it, or discard it with --discard-stale-staging\n' "${STAGING#"${ROOT}/"}" >&2
+      return 1
+    fi
+  fi
   TRACKED="$(git -C "${ROOT}" ls-files -- ":(literal)${RELATIVE}")" || return 1
   if [[ -n "${TRACKED}" ]]; then
     printf 'Cleanup refused: tracked content: %q\n' "${RELATIVE}" >&2; return 1
