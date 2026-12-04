@@ -52,10 +52,16 @@ case "${MAILCLI_BUILD_OS}" in
     ;;
 esac
 
+if [[ -L "${MAILCLI_BINARY_OUTPUT}" || -e "${MAILCLI_BINARY_OUTPUT}" && ! -f "${MAILCLI_BINARY_OUTPUT}" ]]; then
+  printf 'Build output must be a regular file destination: %s\n' "${MAILCLI_BINARY_OUTPUT}" >&2
+  exit 2
+fi
 mkdir -p "$(dirname "${MAILCLI_BINARY_OUTPUT}")"
-# go build leaves an up-to-date output untouched, which would keep a binary
-# that was re-signed after the last build; always link a fresh one.
-rm -f "${MAILCLI_BINARY_OUTPUT}"
+# A new private stage always links a fresh binary (go build would keep an
+# up-to-date output that was re-signed after the last build) and keeps the
+# previous binary usable until the candidate is verified.
+MACOS_STAGE="$(mktemp -d "$(dirname "${MAILCLI_BINARY_OUTPUT}")/.mailcli-build.XXXXXXXX")"
+trap 'rm -rf -- "${MACOS_STAGE}"' EXIT
 # Retain compiler inlining for hot paths; stripping and native dead-code removal
 # keep the executable small.
 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go -C "${MAILCLI_ROOT}" build \
@@ -63,9 +69,15 @@ CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go -C "${MAILCLI_ROOT}" build \
   -ldflags='-s -w -extldflags=-dead_strip' \
   -mod=readonly \
   -trimpath \
-  -o "${MAILCLI_BINARY_OUTPUT}" \
+  -o "${MACOS_STAGE}/mailcli" \
   ./cmd/mailcli
 
 # Keep the Go-derived UUID: macOS 26 requires LC_UUID to launch the binary.
-strip "${MAILCLI_BINARY_OUTPUT}"
+strip "${MACOS_STAGE}/mailcli"
+if [[ "$(file -b "${MACOS_STAGE}/mailcli")" != *'Mach-O 64-bit executable arm64'* ]] ||
+  ! MAILCLI_OUTPUT=human "${MACOS_STAGE}/mailcli" version >/dev/null; then
+  printf 'The candidate is not a launchable macOS arm64 MailCLI executable.\n' >&2
+  exit 1
+fi
+mv -f -- "${MACOS_STAGE}/mailcli" "${MAILCLI_BINARY_OUTPUT}"
 file "${MAILCLI_BINARY_OUTPUT}"

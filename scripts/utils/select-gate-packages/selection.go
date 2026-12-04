@@ -234,6 +234,7 @@ func routeTooling(path string, plan *checkPlan, checks map[string]bool) {
 		checks["scripts/tests/test-release-authority.sh"] = true
 	case strings.HasPrefix(path, "scripts/build/"):
 		checks["scripts/tests/test-install-local.sh"] = true
+		checks["scripts/tests/test-build-output.sh"] = true
 		checks["scripts/tests/test-skill-drift.sh"] = true
 	case strings.HasPrefix(path, "scripts/release/"):
 		checks["scripts/tests/test-release-authority.sh"] = true

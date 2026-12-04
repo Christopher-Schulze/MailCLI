@@ -109,6 +109,7 @@ func TestDocumentationAndToolingRoutes(t *testing.T) {
 		{path: ".golangci.yml", check: "scripts/tests/test-verification-policy.sh"},
 		{path: "scripts/utils/golangci-lint-version", check: "scripts/tests/test-fast-gate.sh"},
 		{path: "scripts/release/verify-install-linux.sh", check: "scripts/tests/test-linux-installer-json.sh"},
+		{path: "scripts/build/build.sh", check: "scripts/tests/test-build-output.sh"},
 	}
 	for _, test := range cases {
 		t.Run(test.path, func(t *testing.T) {
