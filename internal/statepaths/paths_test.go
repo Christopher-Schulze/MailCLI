@@ -1,7 +1,9 @@
 package statepaths
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -31,6 +33,46 @@ func TestResolveXDGPaths(t *testing.T) {
 			if test.base == "" && (paths.Data != filepath.Join(test.home, ".local/share/mailcli") ||
 				paths.State != filepath.Join(test.home, ".local/state/mailcli") || paths.Cache != filepath.Join(test.home, ".cache/mailcli")) {
 				t.Fatalf("incorrect defaults: %+v", paths)
+			}
+		})
+	}
+}
+
+func TestResolveWithoutHomeNeedsEveryXDGBase(t *testing.T) {
+	root := t.TempDir()
+	variables := []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+	for _, test := range []struct {
+		name, missing, relative string
+	}{
+		{name: "all absolute"},
+		{name: "state unset", missing: "XDG_STATE_HOME"},
+		{name: "cache relative", relative: "XDG_CACHE_HOME"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("HOME", "")
+			for _, variable := range variables {
+				base := filepath.Join(root, strings.ToLower(variable))
+				if err := os.MkdirAll(base, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				switch variable {
+				case test.missing:
+					base = ""
+				case test.relative:
+					base = "relative"
+				}
+				t.Setenv(variable, base)
+			}
+			paths, err := Default()
+			needed := test.missing + test.relative
+			if needed == "" {
+				if err != nil || filepath.Base(filepath.Dir(paths.State)) != "xdg_state_home" || filepath.Base(paths.Cache) != "mailcli" {
+					t.Fatalf("absolute XDG paths without HOME = %+v, %v", paths, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), needed) || !strings.Contains(err.Error(), "HOME") {
+				t.Fatalf("missing fallback base did not name %s: %+v, %v", needed, paths, err)
 			}
 		})
 	}

@@ -16,17 +16,21 @@ type Paths struct {
 	Cache  string
 }
 
+// Default resolves the paths from the process environment. HOME is needed
+// only for an XDG variable that is unset or relative.
 func Default() (Paths, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return Paths{}, err
+		home = ""
 	}
 	return Resolve(home, os.Getenv)
 }
 
+// Resolve uses home only as the fallback base for an XDG variable that is
+// unset or relative; an empty home means HOME is unavailable.
 func Resolve(home string, getenv func(string) string) (Paths, error) {
-	if !filepath.IsAbs(home) || strings.ContainsRune(home, 0) || getenv == nil {
-		return Paths{}, errors.New("XDG resolution requires an absolute home and environment reader")
+	if strings.ContainsRune(home, 0) || getenv == nil {
+		return Paths{}, errors.New("XDG resolution requires a valid home and environment reader")
 	}
 	var paths Paths
 	var canonicalHome string
@@ -50,6 +54,9 @@ func Resolve(home string, getenv func(string) string) (Paths, error) {
 			continue
 		}
 		if canonicalHome == "" {
+			if !filepath.IsAbs(home) {
+				return Paths{}, fmt.Errorf("resolve %s: it is unset or relative, and HOME is not an absolute path", location.variable)
+			}
 			var err error
 			canonicalHome, err = resolveHomeOrXDGBase(home)
 			if err != nil {
