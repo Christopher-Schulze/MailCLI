@@ -96,6 +96,20 @@ func readDraftSummaryRecord[T storedDraftDocument | storedSendAttempt | storedDr
 	return record, nil
 }
 
+func readFullDraftRecord(file *os.File, size int64) ([]byte, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	payload, err := io.ReadAll(io.LimitReader(file, min(size, maximumDraftStateBytes)+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(payload)) != size {
+		return nil, errors.New("draft record changed while reading")
+	}
+	return payload, nil
+}
+
 func readDraftSummaryProjection(ctx context.Context, name string, state *draftStorage) (result []byte, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -116,6 +130,12 @@ func readDraftSummaryProjection(ctx context.Context, name string, state *draftSt
 		return nil, errors.New("draft record changed while opening")
 	}
 	projection, _, err := projectDraftSummaryJSON(ctx, file, opened.Size())
+	if errors.Is(err, errDraftSummaryTooLarge) {
+		// Valid drafts may carry more metadata than the summary budget (for
+		// example very large display names); only these records pay for the
+		// full read, still bounded by the draft state limit.
+		projection, err = readFullDraftRecord(file, opened.Size())
+	}
 	if err != nil {
 		return nil, err
 	}

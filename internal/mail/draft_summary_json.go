@@ -11,6 +11,10 @@ import (
 
 const maximumDraftSummaryBytes = 1024 * 1024
 
+// errDraftSummaryTooLarge marks a record whose body-free metadata exceeds the
+// summary budget; listing falls back to the full bounded record.
+var errDraftSummaryTooLarge = errors.New("draft summary metadata exceeds 1 MiB")
+
 // projectDraftSummaryJSON removes only body string contents. The resulting
 // document still passes through the existing strict typed decoder and claim
 // validators. This lexer validates skipped escapes and control bytes without
@@ -28,7 +32,7 @@ func projectDraftSummaryJSON(ctx context.Context, input io.Reader, size int64) (
 		return nil, readBytes, errors.New("draft record exceeds " + maximumDraftStateLabel)
 	}
 	if len(projection) > maximumDraftSummaryBytes {
-		return nil, readBytes, errors.New("draft summary metadata exceeds 1 MiB")
+		return nil, readBytes, errDraftSummaryTooLarge
 	}
 	if err != nil {
 		return nil, readBytes, err
@@ -50,7 +54,7 @@ func readDraftSummaryJSON(reader *bufio.Reader) ([]byte, error) {
 			return nil, err
 		}
 		if len(output) >= maximumDraftSummaryBytes {
-			return nil, errors.New("draft summary metadata exceeds 1 MiB")
+			return nil, errDraftSummaryTooLarge
 		}
 		switch value {
 		case ' ', '\t', '\r', '\n':
@@ -115,7 +119,7 @@ func readDraftSummaryString(reader *bufio.Reader, output []byte, omit bool) ([]b
 		}
 		if !omit {
 			if count > maximumDraftSummaryBytes-len(output) {
-				return nil, errors.New("draft summary metadata exceeds 1 MiB")
+				return nil, errDraftSummaryTooLarge
 			}
 			output = append(output, chunk[:count]...)
 		}
@@ -137,7 +141,7 @@ func readDraftSummaryString(reader *bufio.Reader, output []byte, omit bool) ([]b
 		}
 		if !omit {
 			if len(output) >= maximumDraftSummaryBytes {
-				return nil, errors.New("draft summary metadata exceeds 1 MiB")
+				return nil, errDraftSummaryTooLarge
 			}
 			output = append(output, value)
 		}

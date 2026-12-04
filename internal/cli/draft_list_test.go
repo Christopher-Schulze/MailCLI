@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,6 +134,26 @@ func TestDraftListCLIShowsRecordErrorsWithoutLeakingContent(t *testing.T) {
 		if !strings.Contains(stdout.String(), ref) || !strings.Contains(stdout.String(), "invalid escape") || strings.Contains(stdout.String(), "private") {
 			t.Fatalf("record error absent or content leaked: %s", stdout.String())
 		}
+		// Unknown metadata is omitted, never shown as year 0001 or a huge age.
+		if strings.Contains(stdout.String(), "0001-01-01") || strings.Contains(stdout.String(), "106751") {
+			t.Fatalf("record error shows zero metadata: %s", stdout.String())
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), service, []string{"drafts", "list", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+	var response struct {
+		Data struct {
+			Drafts []map[string]json.RawMessage `json:"drafts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || len(response.Data.Drafts) != 1 {
+		t.Fatalf("decode %s: %v", stdout.String(), err)
+	}
+	keys := slices.Sorted(maps.Keys(response.Data.Drafts[0]))
+	if !slices.Equal(keys, []string{"ref", "state_error"}) {
+		t.Fatalf("error row fields = %v", keys)
 	}
 }
 

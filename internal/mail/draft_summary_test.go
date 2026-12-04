@@ -228,3 +228,24 @@ func BenchmarkDraftSummaryBodies(b *testing.B) {
 		})
 	}
 }
+
+func TestDraftListShowsValidDraftWithOversizedSummaryMetadata(t *testing.T) {
+	service := NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
+	name := strings.Repeat("N", 1536*1024)
+	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+		From: "sender@example.com", To: []Recipient{{Name: name, Address: "recipient@example.com"}},
+		Subject: "Large display name", Body: "Body",
+	}})
+	if err != nil {
+		t.Fatalf("CreateDraft() error = %v", err)
+	}
+	page, err := service.ListDrafts(context.Background(), ListDraftsRequest{Limit: 10})
+	if err != nil || len(page.Drafts) != 1 {
+		t.Fatalf("ListDrafts() = %+v, %v", page, err)
+	}
+	summary := page.Drafts[0]
+	if summary.StateError != "" || summary.Ref != draft.Ref || summary.Kind != DraftKindNew || summary.Subject != "Large display name" ||
+		!summary.UpdatedAt.Equal(draft.UpdatedAt) || len(summary.To) != 1 || summary.To[0].Name != name {
+		t.Fatalf("large-metadata summary = ref %q kind %q state_error %q updated %v", summary.Ref, summary.Kind, summary.StateError, summary.UpdatedAt)
+	}
+}

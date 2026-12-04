@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -241,6 +242,19 @@ type draftListEntry struct {
 	AgeDays int `json:"age_days"`
 }
 
+// MarshalJSON emits only the ref and state error for an unreadable record, so
+// unknown kind, timestamps and age never appear as zero values.
+func (entry draftListEntry) MarshalJSON() ([]byte, error) {
+	if entry.StateError != "" {
+		return json.Marshal(struct {
+			Ref        string `json:"ref"`
+			StateError string `json:"state_error"`
+		}{Ref: entry.Ref, StateError: entry.StateError})
+	}
+	type healthyEntry draftListEntry
+	return json.Marshal(healthyEntry(entry))
+}
+
 func runDraftList(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("drafts list", stderr)
 	limit := flags.Int("limit", mail.DefaultDraftListLimit, "maximum drafts per page (1-200)")
@@ -319,15 +333,7 @@ func runDraftList(ctx context.Context, service *mail.Service, args []string, std
 	}
 	rows := make([][]string, 0, len(entries))
 	for _, entry := range entries {
-		sendMarker := "none"
-		if entry.EverSent {
-			sendMarker = "attempt"
-		}
-		rows = append(rows, []string{
-			oneLine(entry.Ref), string(entry.Kind), entry.UpdatedAt.Format(time.RFC3339),
-			fmt.Sprintf("%dd", entry.AgeDays), sendMarker, oneLine(entry.Subject),
-			oneLine(entry.StateError),
-		})
+		rows = append(rows, draftListHumanRow(entry))
 	}
 	if writeTerminalTable(stdout, []string{"REF", "TYPE", "UPDATED", "AGE", "SEND ATTEMPT", "SUBJECT", "STATE ERROR"}, rows) {
 		if page.Pagination.NextCursor != "" {
@@ -336,17 +342,28 @@ func runDraftList(ctx context.Context, service *mail.Service, args []string, std
 		return 0
 	}
 	for _, entry := range entries {
-		sendMarker := "none"
-		if entry.EverSent {
-			sendMarker = "attempt"
-		}
-		writeFormat(stdout, "%s\t%s\t%s\t%dd\t%s\t%s\t%s\n",
-			oneLine(entry.Ref), entry.Kind, entry.UpdatedAt.Format(time.RFC3339), entry.AgeDays, sendMarker, oneLine(entry.Subject), oneLine(entry.StateError))
+		writeFormat(stdout, "%s\n", strings.Join(draftListHumanRow(entry), "\t"))
 	}
 	if page.Pagination.NextCursor != "" {
 		writeFormat(stdout, "next_cursor\t%s\n", page.Pagination.NextCursor)
 	}
 	return 0
+}
+
+// draftListHumanRow leaves type, update time, age and send marker empty for an
+// unreadable record instead of printing zero values.
+func draftListHumanRow(entry draftListEntry) []string {
+	if entry.StateError != "" {
+		return []string{oneLine(entry.Ref), "", "", "", "", "", oneLine(entry.StateError)}
+	}
+	sendMarker := "none"
+	if entry.EverSent {
+		sendMarker = "attempt"
+	}
+	return []string{
+		oneLine(entry.Ref), string(entry.Kind), entry.UpdatedAt.Format(time.RFC3339),
+		fmt.Sprintf("%dd", entry.AgeDays), sendMarker, oneLine(entry.Subject), oneLine(entry.StateError),
+	}
 }
 
 func runDraftPrune(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
