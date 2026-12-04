@@ -45,6 +45,9 @@ const (
 	UIDValidityNotUsed       UIDValidityContract = "not_used"
 	UIDValidityObserved      UIDValidityContract = "observed"
 	UIDValidityRequiredMatch UIDValidityContract = "required_match"
+	// UIDValidityRequiredMatchIfMapped requires the mapped value when the
+	// caller names a mailbox with its UIDVALIDITY and observes it otherwise.
+	UIDValidityRequiredMatchIfMapped UIDValidityContract = "required_match_if_mapped"
 )
 
 // OperationContract is the machine-readable concurrency and session-state
@@ -63,7 +66,8 @@ var operationContracts = []OperationContract{
 	{Operation: "STATUS", Class: OperationClassStatus, Concurrency: OperationConcurrencySharedAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionNone, UIDValidity: UIDValidityObserved},
 	{Operation: "SEARCH", Class: OperationClassRead, Concurrency: OperationConcurrencySharedAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionReuseOrSelect, UIDValidity: UIDValidityObserved},
 	{Operation: "FETCH", Class: OperationClassFetch, Concurrency: OperationConcurrencySharedAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatch},
-	{Operation: "APPEND", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipDedicated, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityNotUsed},
+	{Operation: "APPEND", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipDedicated, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatchIfMapped},
+	{Operation: "IDLE", Class: OperationClassRead, Concurrency: OperationConcurrencySharedAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityObserved},
 	{Operation: "STORE", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatch},
 	{Operation: "COPY", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatch},
 	{Operation: "MOVE", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatch},

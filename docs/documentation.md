@@ -36,7 +36,7 @@ MailCLI reads accounts configured in Apple Mail on macOS. On Linux, it connects 
 - Mark, move, copy and delete run over IMAP and return typed server evidence.
 - Reviewed drafts are sent over SMTP with a Sent copy over IMAP; an accepted submission is never repeated.
 - On macOS, MailCLI reads Apple's Envelope Index and keeps a mail-derived cache of IMAP-fetched excerpts of at most 1,000 runes. On Linux, it keeps its own SQLite mirror and can run a foreground watcher by explicit invocation.
-- Every data-bearing command returns one versioned JSON envelope with typed errors and one recommended `next` action.
+- Every data-bearing command returns one versioned JSON envelope with typed errors; `next` is present when a follow-up step exists (every failure and the successful states listed under [Next action and guidance](#next-action-and-guidance)).
 
 JSON is the default for pipes and files, human text for terminals.
 Explicit `--json` or `--human` overrides `MAILCLI_OUTPUT=json|human`.
@@ -334,7 +334,7 @@ Every data-bearing command returns one envelope:
 }
 ```
 
-`data` is one flat field union; each field belongs to one command, and the emitted key order is stable.
+`data` is one flat field union with a stable emitted key order. Most fields belong to one command; shared fields such as `page`, `content_export`, `draft`, `message` and `account_change` keep one meaning in every command that emits them, and envelope-level fields (`finalization`, `store_profile`, `required_bytes`, `limit_bytes`, `measured`) and `projection` can accompany any command.
 Times are RFC 3339 with an offset; sizes are bytes.
 Envelope Index summaries keep received and sent date presence independently: non-NULL Unix zero is `1970-01-01T00:00:00Z`, negative and positive timestamps render in UTC, and SQL NULL remains an empty string in list, filter, search, detail and observation results.
 
@@ -417,8 +417,45 @@ A relative, existing or symlinked destination or a non-directory parent fails be
 `mailcli capabilities --json` is the authoritative discovery contract and opens neither the Mail store nor Mail.app.
 The outer envelope stays at schema version 1; the nested manifest has `data.capabilities.schema_version:2`.
 It reports release identity and, per command, `audience` (`human` for `drafts.edit`, `agent` otherwise), effect class, confirmation requirement, local `store_dependency`, typed `dependencies`, result states and `limit_refs`.
-Each `dependencies` entry is `{kind,target,condition}`: `kind` is `network`, `credential` or `app`; `target` is `imap`, `smtp`, `github-release`, `keychain`, `mail-app`, `editor` or `system-compose-service`; `condition` is `always`, `if-local-source-incomplete`, `if-enrichment-source-incomplete` (list, filter and search with `--with-threading` or `--with-excerpt`), `if-local-attachment-bytes-unavailable`, `if-local-store-unavailable`, `if-batch-item-requires-imap`, `if-sync-check`, `if-sync-default`, `if-doctor-live`, `if-send`, `if-smtp-accepted` or `if-transport-claim-needs-imap-reconciliation`.
-An empty array means no external dependency.
+Each `dependencies` entry is `{kind,target,condition}`; every published value is listed here, and an empty array means no external dependency.
+
+| Dependency value | Field | Meaning |
+|---|---|---|
+| `network` | kind | Contacts a remote endpoint. |
+| `credential` | kind | Reads or writes a stored account secret. |
+| `app` | kind | Starts or drives a local application or system service. |
+| `imap` | target | The account's IMAP server. |
+| `smtp` | target | The account's SMTP submission server. |
+| `github-release` | target | The MailCLI GitHub release feed and its assets. |
+| `keychain` | target | The macOS Keychain item of a send binding. |
+| `account-credentials` | target | The Linux profile's credential backend: Secret Service collection or encrypted file vault. |
+| `oauth-provider` | target | The Google or Microsoft OAuth token endpoint. |
+| `provider-discovery` | target | Provider configuration lookup for an address (built-in table, DNS and the optional Thunderbird lookup). |
+| `mail-app` | target | Mail.app through Apple Events. |
+| `editor` | target | The external editor named by `VISUAL` or `EDITOR`. |
+| `system-compose-service` | target | The visible macOS compose window. |
+| `always` | condition | Every successful invocation. |
+| `if-online` | condition | A Linux mailbox mutation or `messages.state` reaches the server (not a local-only result). |
+| `if-online-and-local-source-incomplete` | condition | A Linux read needs content the local mirror does not hold yet. |
+| `if-local-source-incomplete` | condition | The local message source is incomplete and targeted IMAP hydration runs. |
+| `if-enrichment-source-incomplete` | condition | List, filter and search with `--with-threading` or `--with-excerpt` hydrate missing local sources. |
+| `if-local-attachment-bytes-unavailable` | condition | Attachment bytes are missing locally and are fetched over IMAP. |
+| `if-local-store-unavailable` | condition | The Mail store cannot answer and Mail.app supplies the data. |
+| `if-batch-item-requires-imap` | condition | At least one batch item needs IMAP. |
+| `if-sync-check` | condition | `sync --check` compares with the server. |
+| `if-sync-default` | condition | A default `sync` asks Mail.app to synchronize. |
+| `if-sync-remote` | condition | A Linux `sync` without `--index-only` contacts the server. |
+| `if-oauth-online` | condition | An OAuth profile goes online and refreshes its access token. |
+| `if-doctor-live` | condition | `doctor --live` runs its live checks. |
+| `if-imap-configured` | condition | The profile has an IMAP endpoint to verify. |
+| `if-smtp-configured` | condition | The profile has an SMTP endpoint to verify. |
+| `if-discovering-provider` | condition | `accounts setup --discover` or an address without explicit endpoints looks up the provider. |
+| `if-configuring-account` | condition | Setup stores credentials for a configured profile (not a discovery preview). |
+| `if-writing-imap-credential` | condition | Linux `send setup` writes a credential that IMAP also uses and verifies it. |
+| `if-writing-smtp-credential` | condition | Linux `send setup` writes the SMTP credential and verifies it. |
+| `if-send` | condition | `drafts send` submits the message. |
+| `if-smtp-accepted` | condition | SMTP accepted the message and the Sent copy is appended or verified. |
+| `if-transport-claim-needs-imap-reconciliation` | condition | A retained transport claim needs the server's Sent mailbox to settle. |
 
 Each `commands[].schema` publishes a stable ID and version (`@v1` except `batch@v2`) with flags, value types, defaults, bounds, enums, required markers, positional arguments and incompatible-input constraints; draft and batch schemas also describe their JSON input and item fields, and the batch schema publishes request-level `defaults` with `view` and `fields`.
 Discovery uses one `--for` selector: an exact command ID, comma-separated IDs or a family wildcard such as `--for 'messages.*'`, expanded in canonical order; empty, unknown, repeated and overlapping entries return `invalid_argument`.
@@ -590,7 +627,7 @@ The degraded state grants no write access, no mutation relaxation and no trust i
 In [issue #2, puster reports a real-host test of MailCLI 1.5.7](https://github.com/Christopher-Schulze/MailCLI/issues/2#issuecomment-6811600561) on macOS 27.2.1 (26B131), arm64, with Mail 16.0 build `3901.200.71.1.16`. Store checks, account/mailbox/message discovery, read-status filtering, subject search, bounded subject-and-body search and complete plain-message reads passed, with returned data compared locally against Mail.app. The reported searches reached terminal pages with `coverage.complete:true` and `sources_complete:true`.
 The successful `attachments list` returned an empty list for a message without attachments; it does not validate nonempty attachment metadata. `attachments save` was not run: all five bounded attachment candidates required server content and returned `imap_credentials_missing`. Nonempty attachment metadata and exported bytes therefore remain unvalidated on that host. These are reporter-supplied results for the stated read paths, not complete compatibility certification; the profile remains `unverified`.
 
-Capability discovery, `version`, `update`, help, unknown commands and subcommands, local draft create/list/inspect/preview/edit/update/discard/prune, sending, credential setup, direct transport-claim reconciliation and visible handoff bypass Mail-store configuration, SQLite, `plutil` and Mail.app initialization.
+Capability discovery, `version`, `update`, help, unknown commands and subcommands, local draft create/list/inspect/preview/edit/update/discard/prune, sending, credential setup with `--account` or `--remove`, direct transport-claim reconciliation and visible handoff bypass Mail-store configuration, SQLite, `plutil` and Mail.app initialization.
 Reply and forward creation read the source header block from the Mail store and write only local draft files; `drafts open` and `drafts adopt` use the local store with targeted IMAP hydration and no Mail Automation; legacy baseline reconciliation uses the Mail store while direct claims do not.
 
 ### References and cursors
@@ -1668,9 +1705,10 @@ No service, daemon, process-global cache, watcher, child process or goroutine su
 IMAP sessions use a bounded pool keyed by exact host, port and username: the CLI default is two authenticated TLS connections per account, while `imapclient.NewWithOptions` accepts one through eight; the CLI has no flag to change it.
 Reads may overlap on separate sessions; APPEND and every mutation take the full account gate and exclude reads and each other.
 Repeated selected-state reads can reuse SELECT on an idle session, while mutations and FETCH re-SELECT and verify UIDVALIDITY; I/O failures discard the session, and waits observe cancellation.
-`Close` makes pending waiters return `imap_timeout`, waits for owned operations, then logs out and closes every session.
+`Close` waits for owned operations, makes every waiting borrower return `imap_canceled` ("interrupted by client Close"), then logs out and closes every session; a later operation opens a fresh pool.
+Linux mirror observation (inventory and `sync --check`) borrows a pooled read session under the shared account gate; an observation that confirms a mutation outcome takes the full account gate. An IDLE wait holds one shared read session for its interval and never takes the account gate exclusively or the cross-process mutation lock.
 Credential changes use `InvalidateCredentials`: idle sessions close, in-flight operations drain, and the next operation authenticates with current credentials; passwords never enter session identity, logs or state.
-`imapclient.OperationContracts` is the package source of truth, and `mailcli capabilities --json` publishes the same contract.
+`imapclient.OperationContracts` is the package source of truth, and `mailcli capabilities --json` publishes the same contract. `required_match_if_mapped` means APPEND requires the mapped Sent UIDVALIDITY before APPEND and in `APPENDUID` when the profile maps a Sent mailbox (Linux), and otherwise records the observed value in its evidence.
 
 | IMAP operation | Class | Concurrency | Session ownership | Mailbox selection | UIDVALIDITY |
 |---|---|---|---|---|---|
@@ -1678,7 +1716,8 @@ Credential changes use `InvalidateCredentials`: idle sessions close, in-flight o
 | STATUS | status | shared_account | pooled | none | observed |
 | SEARCH | read | shared_account | pooled | reuse_or_select | observed |
 | FETCH | fetch | shared_account | pooled | fresh_select | required_match |
-| APPEND | mutation | exclusive_account | dedicated | fresh_select | not_used |
+| APPEND | mutation | exclusive_account | dedicated | fresh_select | required_match_if_mapped |
+| IDLE | read | shared_account | pooled | fresh_select | observed |
 | STORE, COPY, MOVE, DELETE | mutation | exclusive_account | pooled | fresh_select | required_match |
 | CLOSE | close | exclusive_client | all_pooled | none | not_used |
 

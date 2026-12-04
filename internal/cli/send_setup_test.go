@@ -1126,3 +1126,41 @@ func TestSendSetupConcurrentCredentialChangePreservesOtherProcess(t *testing.T) 
 		t.Fatalf("concurrent binding overwritten: %+v, %v", document, err)
 	}
 }
+
+// Only sender resolution without --account reads the account list; an
+// explicit account or --remove never touches the Mail store.
+func TestSendSetupReadsAccountsOnlyWithoutAccount(t *testing.T) {
+	ref, err := mailref.EncodeAccount("ACCOUNT-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		args  []string
+		reads int
+	}{
+		{name: "resolve sender", args: []string{"--from", "alice@icloud.com", "--json"}, reads: 1},
+		{name: "explicit account", args: []string{"--from", "alice@icloud.com", "--account", ref, "--json"}},
+		{name: "remove", args: []string{"--from", "alice@icloud.com", "--account", ref, "--remove", "--json"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			credentials := newStubSetupCredentials()
+			credentials.stored["alice@icloud.com"] = "previous"
+			previousCredentials, previousStdin := sendSetupCredentials, sendSetupStdin
+			sendSetupCredentials = func() transport.CredentialStore { return credentials }
+			sendSetupStdin = strings.NewReader("secret\n")
+			t.Cleanup(func() { sendSetupCredentials, sendSetupStdin = previousCredentials, previousStdin })
+			reads := 0
+			lister := setupAccountLister(t, "alice@icloud.com")
+			counting := func(ctx context.Context) (mail.AccountCatalog, error) {
+				reads++
+				return lister(ctx)
+			}
+			var stdout, stderr bytes.Buffer
+			code := runSendSetup(context.Background(), test.args, &stdout, &stderr, nil, setupTestBindings(t), counting)
+			if code != 0 || reads != test.reads {
+				t.Fatalf("code = %d, account reads = %d, want %d; stdout %s stderr %s", code, reads, test.reads, &stdout, &stderr)
+			}
+		})
+	}
+}

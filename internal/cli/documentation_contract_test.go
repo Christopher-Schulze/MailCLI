@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -122,16 +123,56 @@ func TestCapabilityDependencyDocumentationMatchesRuntimeContract(t *testing.T) {
 		}
 	}
 	documentation := readRepositoryFile(t, "docs/documentation.md")
-	for _, condition := range []string{
-		"if-local-source-incomplete", "if-enrichment-source-incomplete", "if-local-attachment-bytes-unavailable",
-		"if-local-store-unavailable", "if-batch-item-requires-imap", "if-sync-check",
-		"if-sync-default", "if-doctor-live", "if-send", "if-smtp-accepted",
-		"if-transport-claim-needs-imap-reconciliation",
-	} {
-		if !strings.Contains(documentation, condition) {
-			t.Errorf("docs/documentation.md omits dependency condition %q", condition)
+	values := publishedDependencyValues(t)
+	if len(values) < 30 {
+		t.Fatalf("found only %d dependency values in capabilities.go", len(values))
+	}
+	for _, value := range values {
+		if !strings.Contains(documentation, "| `"+value.literal+"` | "+value.field+" |") {
+			t.Errorf("docs/documentation.md has no %s glossary row for %q", value.field, value.literal)
 		}
 	}
+}
+
+type dependencyValue struct {
+	field   string
+	literal string
+}
+
+// publishedDependencyValues reads every dependency kind, target and
+// condition constant from the build-tag-free capabilities.go, so both
+// platform catalogs draw from this one list.
+func publishedDependencyValues(t *testing.T) []dependencyValue {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "capabilities.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]string{"dependencyKind": "kind", "dependencyTarget": "target", "dependencyCondition": "condition"}
+	var values []dependencyValue
+	for _, declaration := range file.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range general.Specs {
+			valueSpec, ok := spec.(*ast.ValueSpec)
+			if !ok || valueSpec.Type == nil || len(valueSpec.Values) != 1 {
+				continue
+			}
+			typeName, ok := valueSpec.Type.(*ast.Ident)
+			literal, isLiteral := valueSpec.Values[0].(*ast.BasicLit)
+			if !ok || !isLiteral || fields[typeName.Name] == "" {
+				continue
+			}
+			unquoted, err := strconv.Unquote(literal.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values = append(values, dependencyValue{field: fields[typeName.Name], literal: unquoted})
+		}
+	}
+	return values
 }
 
 func TestBatchOutputDocumentationMatchesRuntimeContract(t *testing.T) {

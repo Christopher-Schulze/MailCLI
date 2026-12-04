@@ -3,6 +3,7 @@ package imapclient
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"reflect"
 	"slices"
@@ -19,7 +20,8 @@ func TestOperationContracts(t *testing.T) {
 		{Operation: "STATUS", Class: OperationClassStatus, Concurrency: OperationConcurrencySharedAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionNone, UIDValidity: UIDValidityObserved},
 		{Operation: "SEARCH", Class: OperationClassRead, Concurrency: OperationConcurrencySharedAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionReuseOrSelect, UIDValidity: UIDValidityObserved},
 		{Operation: "FETCH", Class: OperationClassFetch, Concurrency: OperationConcurrencySharedAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatch},
-		{Operation: "APPEND", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipDedicated, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityNotUsed},
+		{Operation: "APPEND", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipDedicated, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatchIfMapped},
+		{Operation: "IDLE", Class: OperationClassRead, Concurrency: OperationConcurrencySharedAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityObserved},
 		{Operation: "STORE", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatch},
 		{Operation: "COPY", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatch},
 		{Operation: "MOVE", Class: OperationClassMutation, Concurrency: OperationConcurrencyExclusiveAccount, SessionOwnership: SessionOwnershipPooled, MailboxSelection: MailboxSelectionFresh, UIDValidity: UIDValidityRequiredMatch},
@@ -194,5 +196,86 @@ func BenchmarkFetchConcurrency(b *testing.B) {
 				b.Fatalf("maximum active connections = %d, limit = %d", got, test.limit)
 			}
 		})
+	}
+}
+
+// APPEND requires the mapped Sent UIDVALIDITY before dispatch and in the
+// APPENDUID completion; an unmapped APPEND only records the observed value.
+func TestAppendUIDValidityRequiredOnlyWhenMapped(t *testing.T) {
+	messageID := "<mapped@example.com>"
+	message := []byte("Message-ID: " + messageID + "\r\n\r\nBody\r\n")
+	run := func(t *testing.T, mapped uint32) (*fakeServer, transport.AppendEvidence, error) {
+		t.Helper()
+		srv := newFakeServer(t, fakeServerConfig{authOK: true, sentMboxes: []string{"Sent"}, appendOK: true,
+			searchResponses: [][]string{nil, {"* SEARCH 100", "<tag> OK SEARCH completed"}}})
+		client, cfg := newFakeClient(t, srv)
+		t.Cleanup(func() { _ = client.Close() })
+		if mapped != 0 {
+			cfg.SentMailbox, cfg.SentUIDValidity = "Sent", mapped
+		}
+		evidence, err := client.AppendToSent(context.Background(), cfg, message, messageID)
+		return srv, evidence, err
+	}
+	srv, _, err := run(t, 999)
+	if transport.ErrorCode(err) != "mailbox_uidvalidity_changed" {
+		t.Fatalf("mapped mismatch before APPEND = %v", err)
+	}
+	if called, _, _, _ := srv.AppendRecord(); called {
+		t.Fatal("a mapped UIDVALIDITY mismatch still dispatched APPEND")
+	}
+	// The fake reports SELECT UIDVALIDITY 12345 but APPENDUID 1.
+	srv, _, err = run(t, 12345)
+	if transport.ErrorCode(err) != transport.CodeIMAPAppendOutcomeUnknown {
+		t.Fatalf("mapped APPENDUID mismatch = %v, want %s", err, transport.CodeIMAPAppendOutcomeUnknown)
+	}
+	if called, _, _, _ := srv.AppendRecord(); !called {
+		t.Fatal("the matching mapped SELECT did not dispatch APPEND")
+	}
+	_, evidence, err := run(t, 0)
+	if err != nil || !evidence.Appended || evidence.UIDValidity != 12345 {
+		t.Fatalf("unmapped APPEND = %+v, %v; want the observed UIDVALIDITY", evidence, err)
+	}
+}
+
+// An IDLE wait borrows a shared read session: it runs beside another read and
+// waits behind a held mutation, which excludes reads.
+func TestIdleWaitUsesTheSharedReadGate(t *testing.T) {
+	srv := newFakeServer(t, fakeServerConfig{authOK: true, otherMboxes: []string{"INBOX"}})
+	client, cfg := newFakeClient(t, srv)
+	t.Cleanup(func() { _ = client.Close() })
+	_, releaseRead, err := client.acquire(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A failing assertion must not leave the borrow open for Close.
+	t.Cleanup(releaseRead)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	beside := make(chan error, 1)
+	go func() {
+		supported, _, err := client.WaitForMirrorIdle(ctx, cfg, "INBOX", time.Millisecond, nil)
+		if err == nil && supported {
+			err = errors.New("the fake server does not advertise IDLE")
+		}
+		beside <- err
+	}()
+	select {
+	case err := <-beside:
+		if err != nil {
+			t.Fatalf("IDLE beside a read = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("IDLE waited behind a shared read")
+	}
+	releaseRead()
+	_, releaseMutation, err := client.acquireMutation(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseMutation()
+	blocked, cancelBlocked := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelBlocked()
+	if _, _, err := client.WaitForMirrorIdle(blocked, cfg, "INBOX", time.Millisecond, nil); transport.ErrorCode(err) != transport.CodeIMAPTimeout {
+		t.Fatalf("IDLE behind a mutation = %v, want %s", err, transport.CodeIMAPTimeout)
 	}
 }

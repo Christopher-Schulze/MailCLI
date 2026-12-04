@@ -211,7 +211,7 @@ func TestCapabilityCommandInventory(t *testing.T) {
 		manifest.Limits.MaximumIMAPListResponseBytes != imapclient.MaxListOperationResponseBytes ||
 		manifest.Limits.MaximumIMAPListResponseLines != imapclient.MaxListOperationResponseLines ||
 		manifest.Limits.MaximumIMAPListMailboxes != imapclient.MaxListOperationMailboxes ||
-		!slices.Equal(manifest.Limits.IMAPConcurrentReadOperations, []string{"LIST", "STATUS", "SEARCH", "FETCH"}) ||
+		!slices.Equal(manifest.Limits.IMAPConcurrentReadOperations, []string{"LIST", "STATUS", "SEARCH", "FETCH", "IDLE"}) ||
 		!slices.Equal(manifest.Limits.IMAPExclusiveOperations, []string{"APPEND", "STORE", "COPY", "MOVE", "DELETE"}) ||
 		!reflect.DeepEqual(manifest.Limits.IMAPOperationContract, imapclient.OperationContracts()) {
 		t.Fatalf("IMAP concurrency capability = %+v", manifest.Limits)
