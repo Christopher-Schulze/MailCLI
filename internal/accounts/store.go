@@ -33,6 +33,31 @@ type Store struct {
 	paths statepaths.Paths
 }
 
+// AccountLimitError reports a catalog that already holds the maximum number
+// of profiles. Disabled profiles count toward the limit.
+type AccountLimitError struct {
+	Maximum  int
+	Disabled int
+}
+
+func (e *AccountLimitError) Error() string {
+	return fmt.Sprintf("the account catalog already holds the maximum of %d profiles, %d of them disabled; disabled profiles count toward the limit", e.Maximum, e.Disabled)
+}
+
+// CheckNewAccountCapacity reports whether one more profile fits the catalog.
+func (c Catalog) CheckNewAccountCapacity() error {
+	if len(c.Accounts) < maximumAccounts {
+		return nil
+	}
+	disabled := 0
+	for _, account := range c.Accounts {
+		if !account.Enabled {
+			disabled++
+		}
+	}
+	return &AccountLimitError{Maximum: maximumAccounts, Disabled: disabled}
+}
+
 func NewStore(paths statepaths.Paths) *Store {
 	return &Store{paths: paths}
 }
@@ -88,6 +113,9 @@ func (s *Store) upsert(ctx context.Context, input Account, expectedRevision uint
 		if index < 0 {
 			if expectedRevision != 0 || retirement != nil {
 				return ErrProfileConflict
+			}
+			if err := catalog.CheckNewAccountCapacity(); err != nil {
+				return err
 			}
 			epoch, err := s.paths.RestoreEpoch(ctx)
 			if err != nil {

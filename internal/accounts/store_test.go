@@ -191,3 +191,36 @@ func TestLinuxProfilesRejectMalformedOrUnsafeAccountData(t *testing.T) {
 		})
 	}
 }
+
+// A full catalog refuses a new profile with the limit and disabled count,
+// while existing profiles remain updatable.
+func TestLinuxCatalogLimitCountsDisabledProfiles(t *testing.T) {
+	ctx := t.Context()
+	store := NewStore(testPaths(t))
+	var last Account
+	for index := range maximumAccounts {
+		profile := testProfile(t)
+		profile.Enabled = index%4 != 0
+		saved, err := store.Upsert(ctx, profile, 0)
+		if err != nil {
+			t.Fatalf("profile %d: %v", index, err)
+		}
+		last = saved
+	}
+	catalog, err := store.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limit *AccountLimitError
+	if err := catalog.CheckNewAccountCapacity(); !errors.As(err, &limit) || limit.Maximum != maximumAccounts || limit.Disabled != maximumAccounts/4 {
+		t.Fatalf("capacity = %v", err)
+	}
+	if _, err := store.Upsert(ctx, testProfile(t), 0); !errors.As(err, &limit) || limit.Disabled != maximumAccounts/4 ||
+		!strings.Contains(err.Error(), "disabled profiles count toward the limit") {
+		t.Fatalf("new profile on a full catalog: %v", err)
+	}
+	last.DisplayName = "Still editable"
+	if updated, err := store.Upsert(ctx, last, last.Revision); err != nil || updated.DisplayName != "Still editable" {
+		t.Fatalf("update on a full catalog: %+v, %v", updated, err)
+	}
+}

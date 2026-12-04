@@ -152,6 +152,9 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	paths, before, err := loadLinuxSelectedAccount(ctx, *accountRef, *expected)
+	if err == nil {
+		err = checkLinuxAccountCapacity(ctx, paths, before)
+	}
 	if err != nil {
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
@@ -247,6 +250,19 @@ func loadLinuxSelectedAccount(ctx context.Context, accountRef string, expected u
 		return paths, accounts.Account{}, accounts.ErrProfileConflict
 	}
 	return paths, profile, err
+}
+
+// checkLinuxAccountCapacity refuses a new profile on a full catalog before
+// any discovery, OAuth or credential work; publication checks again.
+func checkLinuxAccountCapacity(ctx context.Context, paths statepaths.Paths, before accounts.Account) error {
+	if before.ID != "" {
+		return nil
+	}
+	catalog, err := accounts.NewStore(paths).Load(ctx)
+	if err != nil {
+		return err
+	}
+	return catalog.CheckNewAccountCapacity()
 }
 
 // explicitZeroRevision reports an explicitly supplied --expected-revision 0.
@@ -420,6 +436,11 @@ func linuxAccountFailure(cause error) error {
 	var commandFailure *commandError
 	if errors.As(cause, &commandFailure) {
 		return commandFailure
+	}
+	var limit *accounts.AccountLimitError
+	if errors.As(cause, &limit) {
+		return &commandError{code: accountLimitReachedCode, message: limit.Error() +
+			"; reconfigure a disabled profile with accounts setup --account REF --expected-revision N instead", cause: cause}
 	}
 	var oauthFailure *mailoauth.Error
 	if errors.As(cause, &oauthFailure) {

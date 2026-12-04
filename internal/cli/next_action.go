@@ -64,6 +64,8 @@ func (platform platformContract) failureNextAction(failure *errorData, previous 
 	case canceled:
 		next.Do, next.Why = "stop", "The caller canceled the operation; do not restart it automatically."
 	case platform.isLinux() && failure.Code == "restore_quarantine":
+	case platform.isLinux() && failure.Code == accountLimitReachedCode:
+		next.Do, next.Why = "ask_user", "The account catalog is full and disabled profiles count; ask the user which disabled profile to reconfigure."
 	case guidance.Retryability == mail.RetryTerminal:
 		next.Do, next.Why = "stop", boundedWhy("Stop: ", failure.Message)
 		if why, found := terminalWhy[failure.Code]; found {

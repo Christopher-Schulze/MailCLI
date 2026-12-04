@@ -298,6 +298,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 const (
 	linuxPrivatePathUnsafeCode      = "linux_private_path_unsafe"
 	linuxVaultSelectionRequiredCode = "vault_selection_required"
+	accountLimitReachedCode         = "account_limit_reached"
 )
 
 var linuxAccountErrorDefinitions = []errorCodeDefinition{
@@ -307,6 +308,7 @@ var linuxAccountErrorDefinitions = []errorCodeDefinition{
 	{"account_credential_missing", "A configured credential is missing or requires protected provider input.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_credential_unlock_required", "The pinned Linux credential backend requires a valid unlock input.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
 	{"account_credential_store_unavailable", "The pinned Linux credential backend is unavailable in this session.", []string{"accounts.setup", "accounts.remove", "send.setup"}},
+	{accountLimitReachedCode, "The Linux account catalog already holds its maximum of 128 profiles; disabled profiles count toward the limit.", []string{"accounts.setup", "accounts.authorize", "send.setup"}},
 	{linuxVaultSelectionRequiredCode, "Secret Service is unavailable and use of an encrypted vault requires an explicit choice.", []string{"accounts.setup", "accounts.authorize", "send.setup"}},
 	{"account_credential_publication_unknown", "A staged Linux credential may have been published. The profile requires inspection before retrying.", []string{"accounts.setup", "send.setup"}},
 	{"account_credential_retirement_pending", "The profile update committed and an old owned credential still requires retirement.", []string{"accounts.setup", "accounts.remove", "send.setup"}},

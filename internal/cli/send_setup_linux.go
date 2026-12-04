@@ -59,6 +59,11 @@ func runPlatformSendSetup(ctx context.Context, _ *mail.Service, args []string, s
 	if before.ID != "" && !slices.ContainsFunc(before.SenderAliases, func(alias string) bool { return strings.EqualFold(alias, sender) }) {
 		return failCommand(command, *options.jsonOutput, &commandError{code: "invalid_argument", message: "the account does not own this sender alias"}, stdout, stderr)
 	}
+	if !*options.remove {
+		if err := checkLinuxAccountCapacity(ctx, paths, before); err != nil {
+			return failCommand(command, *options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+		}
+	}
 	interactive := !*options.jsonOutput
 	if *options.remove {
 		outcome, err := forgetLinuxSMTPCredential(ctx, paths, before, secretInput.unlock, interactive)

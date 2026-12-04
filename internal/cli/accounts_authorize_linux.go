@@ -75,6 +75,9 @@ func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []s
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	paths, before, err := loadLinuxSelectedAccount(ctx, options.account, options.expected)
+	if err == nil {
+		err = checkLinuxAccountCapacity(ctx, paths, before)
+	}
 	if err != nil {
 		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}

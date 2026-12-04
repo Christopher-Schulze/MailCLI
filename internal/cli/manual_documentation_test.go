@@ -2,7 +2,9 @@ package cli
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -153,6 +155,9 @@ func TestManualCommandExamplesMatchPublishedSchemas(t *testing.T) {
 					}
 				}
 			}
+			if missing := exampleOmissions(decodeTestCommandSchema(t, command.Schema), arguments); len(missing) != 0 {
+				t.Errorf("example omits required input %s", strings.Join(missing, ", "))
+			}
 			for _, field := range commandDataFields[command.ID] {
 				if !strings.Contains(block, "`"+field+"`") {
 					t.Errorf("guide omits its published data field %s", field)
@@ -179,4 +184,102 @@ func manualCommandExample(content, command string) (string, []string, error) {
 		return "", nil, fmt.Errorf("example uses a different command: %s", example)
 	}
 	return block, strings.Fields(strings.TrimPrefix(example, prefix)), nil
+}
+
+// exampleOmissions names the schema-required inputs a complete command example
+// omits: required flags, the flags of `required` constraints, one reference
+// for `reference_source` (its flag or a positional operand), and one flag of
+// each `one_of` and `at_least_one` group unless the example supplies the
+// command's JSON input, whose document carries those values.
+func exampleOmissions(schema testCommandSchema, arguments []string) []string {
+	flags := schemaFlagsByName(schema)
+	present := make(map[string]bool)
+	positional := 0
+	for index := 0; index < len(arguments); index++ {
+		name, _, inline := strings.Cut(arguments[index], "=")
+		if !strings.HasPrefix(name, "--") {
+			positional++
+			continue
+		}
+		present[name] = true
+		if flag, known := flags[name]; known && flag.TakesValue && !inline {
+			index++
+		}
+	}
+	supplied := func(name string) bool { return present[name] }
+	input := schema.JSONInput != nil && present[schema.JSONInput.Flag]
+	var missing []string
+	for _, flag := range schema.Flags {
+		if flag.Required && !present[flag.Name] {
+			missing = append(missing, flag.Name)
+		}
+	}
+	for _, constraint := range schema.Constraints {
+		switch constraint.Kind {
+		case "required":
+			for _, name := range constraint.Flags {
+				if !present[name] && !slices.Contains(missing, name) {
+					missing = append(missing, name)
+				}
+			}
+		case "reference_source":
+			if !slices.ContainsFunc(constraint.Flags, supplied) && (len(constraint.Fields) == 0 || positional == 0) {
+				missing = append(missing, strings.Join(append(slices.Clone(constraint.Flags), constraint.Fields...), " or "))
+			}
+		case "one_of", "at_least_one":
+			if !input && !slices.ContainsFunc(constraint.Flags, supplied) {
+				missing = append(missing, strings.Join(constraint.Flags, " or "))
+			}
+		}
+	}
+	return missing
+}
+
+// Skill references and the manual show commands as backticked spans. A span that starts with
+// a published command (with or without the mailcli prefix) and names at least
+// one flag is a complete invocation and must supply every required input.
+// Spans are paired per line, so a stray backtick cannot shift later pairs.
+func TestInlineCommandExamplesSupplyRequiredInputs(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(repositoryRoot(t), "skills", "*", "references", "*.md"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("skill references = %v, %v", files, err)
+	}
+	files = append(files, filepath.Join(repositoryRoot(t), "docs", "documentation.md"))
+	commands := mustCapabilities(t).Commands
+	slices.SortFunc(commands, func(left, right commandCapability) int {
+		return strings.Count(right.ID, ".") - strings.Count(left.ID, ".")
+	})
+	span := regexp.MustCompile("`([^`]+)`")
+	checked := 0
+	for _, file := range files {
+		relative, err := filepath.Rel(repositoryRoot(t), file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var matches [][]string
+		for line := range strings.Lines(readRepositoryFile(t, relative)) {
+			matches = append(matches, span.FindAllStringSubmatch(line, -1)...)
+		}
+		for _, match := range matches {
+			text := strings.TrimPrefix(match[1], "mailcli ")
+			for _, command := range commands {
+				prefix := strings.ReplaceAll(command.ID, ".", " ")
+				if !strings.HasPrefix(text, prefix+" ") {
+					continue
+				}
+				arguments := strings.Fields(strings.TrimPrefix(text, prefix))
+				if !slices.ContainsFunc(arguments, func(argument string) bool { return strings.HasPrefix(argument, "--") }) {
+					break
+				}
+				checked++
+				if missing := exampleOmissions(decodeTestCommandSchema(t, command.Schema), arguments); len(missing) != 0 {
+					t.Errorf("%s: `%s` omits required input %s", relative, match[1], strings.Join(missing, ", "))
+				}
+				break
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no skill reference command was checked")
+	}
 }
