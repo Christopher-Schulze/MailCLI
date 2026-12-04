@@ -56,9 +56,25 @@ func (s *Service) GetDraft(ref string) (Draft, error) {
 	return s.GetDraftContext(context.Background(), ref)
 }
 
+// readableDraftRoot resolves the root for single-draft reads; a missing
+// directory means the draft does not exist and is never created here.
+func (s *Service) readableDraftRoot(ref string) (string, error) {
+	root, present, err := s.resolveExistingDraftRoot()
+	if err != nil {
+		return "", err
+	}
+	if !present {
+		if _, err := draftPath(root, ref); err != nil {
+			return "", err
+		}
+		return "", &OperationError{Code: "not_found", Message: "draft not found"}
+	}
+	return root, nil
+}
+
 // GetDraftContext reads a draft for display; ctx bounds the content check.
 func (s *Service) GetDraftContext(ctx context.Context, ref string) (Draft, error) {
-	root, err := s.resolveDraftRoot()
+	root, err := s.readableDraftRoot(ref)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -72,7 +88,7 @@ func (s *Service) GetDraftContext(ctx context.Context, ref string) (Draft, error
 // GetDraftForEdit verifies that the current revision may leave the draft store
 // for an editor. UpdateDraftContext still checks revision and epoch at save.
 func (s *Service) GetDraftForEdit(ctx context.Context, ref string) (Draft, error) {
-	root, err := s.resolveDraftRoot()
+	root, err := s.readableDraftRoot(ref)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -94,9 +110,12 @@ func (s *Service) GetDraftForEdit(ctx context.Context, ref string) (Draft, error
 // Expired receipts are treated as absent; unresolved send claims are never
 // represented by this method.
 func (s *Service) GetSendReceipt(ref string) (SendReceipt, error) {
-	root, err := s.resolveDraftRoot()
+	root, present, err := s.resolveExistingDraftRoot()
 	if err != nil {
 		return SendReceipt{}, err
+	}
+	if !present {
+		return SendReceipt{}, &OperationError{Code: "not_found", Message: "send receipt not found"}
 	}
 	receipt, err := readActiveSendReceipt(root, ref)
 	if err != nil {

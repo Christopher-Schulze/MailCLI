@@ -410,7 +410,9 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 	if err := draftContextError(ctx, "reconcile"); err != nil {
 		return SendResult{}, err
 	}
-	root, err := s.resolveDraftRoot()
+	// Without a draft directory there is neither a draft nor a receipt to
+	// reconcile; the directory is not created for this.
+	root, err := s.readableDraftRoot(ref)
 	if err != nil {
 		return SendResult{}, err
 	}

@@ -363,3 +363,56 @@ func BenchmarkDraftListPage(b *testing.B) {
 		})
 	}
 }
+
+func TestReadOnlyDraftOperationsDoNotCreateTheDraftDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "xdg-data"))
+	for _, service := range []*Service{
+		NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts")),
+		NewServiceWithDraftRoot(nil, ""),
+	} {
+		root := service.draftRoot
+		if root == "" {
+			var err error
+			if root, err = defaultDraftRoot(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		absent := func(step string) {
+			t.Helper()
+			if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s created the draft directory %s: %v", step, root, err)
+			}
+		}
+		page, err := service.ListDrafts(context.Background(), ListDraftsRequest{})
+		if err != nil || len(page.Drafts) != 0 || page.Drafts == nil || page.Pagination.NextCursor != "" {
+			t.Fatalf("ListDrafts(missing root) = %+v, %v", page, err)
+		}
+		absent("drafts list")
+		ref := "draft_000000000000000000000000"
+		if _, err := service.GetDraftContext(context.Background(), ref); errorCode(err) != "not_found" {
+			t.Fatalf("GetDraftContext(missing root) error = %v", err)
+		}
+		absent("drafts inspect")
+		if _, err := service.GetDraftForEdit(context.Background(), ref); errorCode(err) != "not_found" {
+			t.Fatalf("GetDraftForEdit(missing root) error = %v", err)
+		}
+		if _, err := service.GetSendReceipt(ref); errorCode(err) != "not_found" {
+			t.Fatalf("GetSendReceipt(missing root) error = %v", err)
+		}
+		if _, err := service.ReconcileDraft(context.Background(), ref); errorCode(err) != "not_found" {
+			t.Fatalf("ReconcileDraft(missing root) error = %v", err)
+		}
+		absent("drafts reconcile")
+		if _, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+			To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Created", Body: "Body",
+		}}); err != nil {
+			t.Fatalf("CreateDraft() error = %v", err)
+		}
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("write path draft directory = %v, %v", info, err)
+		}
+	}
+}

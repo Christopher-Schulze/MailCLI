@@ -18,7 +18,7 @@ import (
 	"mailcli/internal/statepaths"
 )
 
-func (s *Service) resolveDraftRoot() (string, error) {
+func (s *Service) draftRootPath() (string, error) {
 	root := s.draftRoot
 	if root == "" {
 		var err error
@@ -29,6 +29,47 @@ func (s *Service) resolveDraftRoot() (string, error) {
 	}
 	if !filepath.IsAbs(root) {
 		return "", validationError("draft root must be absolute")
+	}
+	return root, nil
+}
+
+// resolveExistingDraftRoot resolves the draft directory for read-only
+// operations without creating or re-permissioning it; present is false when
+// it does not exist yet.
+func (s *Service) resolveExistingDraftRoot() (root string, present bool, err error) {
+	root, err = s.draftRootPath()
+	if err != nil {
+		return "", false, err
+	}
+	if runtime.GOOS == "linux" && s.draftRoot == "" {
+		directory, err := privatefile.OpenDirectory(context.Background(), root, false)
+		if errors.Is(err, os.ErrNotExist) {
+			return root, false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("open private draft directory: %w", err)
+		}
+		return root, true, directory.Close()
+	}
+	info, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return root, false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("inspect draft directory: %w", err)
+	}
+	if !info.IsDir() {
+		return "", false, errors.New("draft directory path is not a directory")
+	}
+	return root, true, nil
+}
+
+// resolveDraftRoot resolves the draft directory for write operations and
+// creates it with mode 0700 when missing.
+func (s *Service) resolveDraftRoot() (string, error) {
+	root, err := s.draftRootPath()
+	if err != nil {
+		return "", err
 	}
 	if runtime.GOOS == "linux" && s.draftRoot == "" {
 		directory, err := privatefile.OpenDirectory(context.Background(), root, true)

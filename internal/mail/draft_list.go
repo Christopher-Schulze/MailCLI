@@ -53,9 +53,17 @@ func (s *Service) ListDrafts(ctx context.Context, request ListDraftsRequest) (re
 	if err != nil {
 		return DraftPage{}, err
 	}
-	root, err := s.resolveDraftRoot()
+	root, present, err := s.resolveExistingDraftRoot()
 	if err != nil {
 		return DraftPage{}, err
+	}
+	if !present {
+		// Listing never creates the directory; a continuation into a directory
+		// that disappeared is a changed listing.
+		if request.Cursor != "" {
+			return DraftPage{}, draftListChangedError()
+		}
+		return DraftPage{Drafts: []DraftSummary{}, Pagination: DraftPagination{Limit: request.Limit}}, nil
 	}
 	pinned, err := os.OpenRoot(root)
 	if err != nil {

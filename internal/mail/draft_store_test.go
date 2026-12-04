@@ -1104,6 +1104,17 @@ func TestReconcileUnknownDraftLeavesNoLockFile(t *testing.T) {
 	if errorCode(err) != "not_found" {
 		t.Fatalf("ReconcileDraft() error = %v, want not_found", err)
 	}
+	// Reconciling never creates a missing draft directory, so no lock exists.
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("reconcile created the draft directory: %v", err)
+	}
+	// With an existing directory the unknown ref still leaves no lock behind.
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ReconcileDraft(context.Background(), "draft_000000000000000000000000"); errorCode(err) != "not_found" {
+		t.Fatalf("ReconcileDraft(existing root) error = %v, want not_found", err)
+	}
 	assertNoDraftLockFiles(t, root)
 }
 
