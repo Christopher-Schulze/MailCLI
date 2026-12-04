@@ -116,6 +116,22 @@ func (c *Client) verifySearchCandidates(
 	messageID string,
 	mailbox string,
 ) (uint32, int, error) {
+	exactUID, exactMatches, err := c.exactCandidateMatches(ctx, sess, uids, messageID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if exactMatches == 0 {
+		return 0, 0, &transport.TransportError{
+			Code:    transport.CodeIMAPMessageNotFound,
+			Message: fmt.Sprintf("message %s did not have an exact Message-ID header in mailbox %s", messageID, mailbox),
+		}
+	}
+	return exactUID, exactMatches, nil
+}
+
+// exactCandidateMatches checks every SEARCH candidate's bounded Message-ID
+// header and returns the last exact UID with the exact match count.
+func (c *Client) exactCandidateMatches(ctx context.Context, sess *session, uids []uint32, messageID string) (uint32, int, error) {
 	var exactUID uint32
 	exactMatches := 0
 	for _, candidateUID := range uids {
@@ -126,12 +142,6 @@ func (c *Client) verifySearchCandidates(
 		if matched {
 			exactUID = candidateUID
 			exactMatches++
-		}
-	}
-	if exactMatches == 0 {
-		return 0, 0, &transport.TransportError{
-			Code:    transport.CodeIMAPMessageNotFound,
-			Message: fmt.Sprintf("message %s did not have an exact Message-ID header in mailbox %s", messageID, mailbox),
 		}
 	}
 	return exactUID, exactMatches, nil

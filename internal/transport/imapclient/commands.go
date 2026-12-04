@@ -84,26 +84,6 @@ func listResponseLimitExceeded(sess *session, resource string, limit int64) *tra
 	}
 }
 
-func (c *Client) doSearch(ctx context.Context, sess *session, tag, messageID string) (int, error) {
-	normalizedMessageID, err := normalizeMessageID(messageID)
-	if err != nil {
-		return 0, err
-	}
-	if err := c.setDeadline(ctx, sess); err != nil {
-		return 0, wrapCommandIOError(ctx, err, "IMAP SEARCH deadline")
-	}
-	quotedMessageID, err := safeQuoteIMAP(normalizedMessageID)
-	if err != nil {
-		return 0, err
-	}
-	if err := c.writeLine(sess, tag+" SEARCH HEADER Message-ID "+quotedMessageID); err != nil {
-		return 0, wrapCommandIOError(ctx, err, "IMAP SEARCH write")
-	}
-
-	identities, err := c.readSearchResults(ctx, sess, tag, "SEARCH")
-	return len(identities), err
-}
-
 func (c *Client) doAppend(ctx context.Context, sess *session, tag, mbox string, msg io.Reader, size int64) (string, error) {
 	if err := c.setDeadline(ctx, sess); err != nil {
 		return "", wrapIOError(ctx, err, transport.CodeIMAPTimeout, "IMAP APPEND deadline")

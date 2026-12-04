@@ -578,6 +578,26 @@ func (s *fakeServer) handle(conn net.Conn) {
 					}
 					continue
 				}
+				// Message-ID UID SEARCH is the Sent append evidence query: it
+				// shares the scripted responses, delay, call count and delivery
+				// race of plain SEARCH.
+				messageIDSearchCall := 0
+				if len(args) >= 4 && strings.EqualFold(args[1], "HEADER") && strings.EqualFold(args[2], "Message-ID") {
+					if s.config.searchDelay > 0 {
+						time.Sleep(s.config.searchDelay)
+					}
+					s.mu.Lock()
+					s.searchCalls++
+					searchCall := s.searchCalls
+					messageIDSearchCall = searchCall
+					s.mu.Unlock()
+					if searchCall <= len(s.config.searchResponses) && s.config.searchResponses[searchCall-1] != nil {
+						for _, response := range s.config.searchResponses[searchCall-1] {
+							s.writeLine(bw, strings.ReplaceAll(response, "<tag>", tag))
+						}
+						continue
+					}
+				}
 				if len(args) == 2 && strings.EqualFold(args[1], "DELETED") {
 					uids := s.DeletedUIDs()
 					values := make([]string, len(uids))
@@ -627,6 +647,13 @@ func (s *fakeServer) handle(conn net.Conn) {
 							uid = 42
 						}
 						uids = []uint32{uid}
+						s.mu.Lock()
+						// A repeated delivery of the appended Message-ID is a
+						// second message with the same header.
+						for extra := 1; args[3] == appendedMessageID && extra < s.appendedMessageCount; extra++ {
+							uids = append(uids, uid+uint32(extra))
+						}
+						s.mu.Unlock()
 					}
 					values := make([]string, len(uids))
 					for index, uid := range uids {
@@ -646,6 +673,12 @@ func (s *fakeServer) handle(conn net.Conn) {
 					s.writeLine(bw, "* SEARCH "+strings.Join(matches, " "))
 				}
 				s.writeLine(bw, tag+" OK SEARCH completed")
+				if s.config.deliverAfterFirstSearch && messageIDSearchCall == 1 && !match {
+					s.mu.Lock()
+					s.appendedMessageID = args[3]
+					s.appendedMessageCount = 1
+					s.mu.Unlock()
+				}
 			case "STORE":
 				uid := 0
 				if len(args) > 1 {

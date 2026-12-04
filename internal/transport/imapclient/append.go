@@ -81,19 +81,11 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 		}
 	}
 
-	matchCount, err := c.doSearch(ctx, sess, sess.nextTag(), messageID)
+	uid, matchCount, err := c.exactSentMatch(ctx, sess, sentBox, messageID)
 	if err != nil {
 		return empty, err
 	}
-
-	if matchCount > 1 {
-		return empty, ambiguousMessageIDError(sentBox, messageID, matchCount)
-	}
 	if matchCount == 1 {
-		uid, err := c.verifySingleSentMatch(ctx, sess, sentBox, messageID)
-		if err != nil {
-			return empty, err
-		}
 		_ = c.doLogout(ctx, sess, sess.nextTag())
 		return transport.AppendEvidence{
 			Mailbox: sentBox, Appended: false, MatchCount: matchCount,
@@ -130,24 +122,17 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 			}, nil
 		}
 	}
-	matchCount, err = c.doSearch(ctx, sess, sess.nextTag(), messageID)
+	uid, matchCount, err = c.exactSentMatch(ctx, sess, sentBox, messageID)
 	if err != nil {
+		if transport.ErrorCode(err) == transport.CodeIMAPAmbiguousMessageID {
+			return empty, err
+		}
 		return empty, appendOutcomeUnknown(err)
 	}
 	if matchCount == 0 {
 		return empty, appendOutcomeUnknown(
 			fmt.Errorf("Message-ID %s was not visible after APPEND", messageID),
 		)
-	}
-	if matchCount > 1 {
-		return empty, ambiguousMessageIDError(sentBox, messageID, matchCount)
-	}
-	uid, err := c.verifySingleSentMatch(ctx, sess, sentBox, messageID)
-	if err != nil {
-		if transport.ErrorCode(err) == transport.CodeIMAPAmbiguousMessageID {
-			return empty, err
-		}
-		return empty, appendOutcomeUnknown(err)
 	}
 
 	_ = c.doLogout(ctx, sess, sess.nextTag())
@@ -178,21 +163,23 @@ func taggedAppendUID(completion string) (uint32, uint32, error) {
 	return validity, uid, nil
 }
 
-func (c *Client) verifySingleSentMatch(ctx context.Context, sess *session, mailbox, messageID string) (uint32, error) {
+// exactSentMatch runs one UID SEARCH (a case-insensitive substring match) and
+// verifies every candidate's exact Message-ID header. It returns the exact
+// match count; more than one exact match is ambiguous, and any incomplete
+// verification aborts before an APPEND decision.
+func (c *Client) exactSentMatch(ctx context.Context, sess *session, mailbox, messageID string) (uint32, int, error) {
 	uids, err := c.doUIDSearch(ctx, sess, sess.nextTag(), messageID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	if len(uids) != 1 {
-		if len(uids) > 1 {
-			return 0, ambiguousMessageIDError(mailbox, messageID, len(uids))
-		}
-		return 0, messageIDNotFoundError(0, messageID)
+	uid, matches, err := c.exactCandidateMatches(ctx, sess, uids, messageID)
+	if err != nil {
+		return 0, 0, err
 	}
-	if err := c.verifyMessageID(ctx, sess, uids[0], messageID); err != nil {
-		return 0, err
+	if matches > 1 {
+		return 0, matches, ambiguousMessageIDError(mailbox, messageID, matches)
 	}
-	return uids[0], nil
+	return uid, matches, nil
 }
 
 func ambiguousMessageIDError(mailbox, messageID string, count int) error {

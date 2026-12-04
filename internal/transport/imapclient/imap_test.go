@@ -65,12 +65,16 @@ func TestAppendToSent(t *testing.T) {
 			wantErrCode: transport.CodeIMAPAmbiguousMessageID,
 		},
 		{
+			// A SEARCH candidate whose header differs is no evidence, so the
+			// APPEND proceeds; this fixture keeps returning the different
+			// header, so the post-APPEND check stays unknown.
 			name: "substring candidate with mismatched Message-ID",
 			cfg: fakeServerConfig{
 				authOK: true, sentMboxes: []string{"Sent"}, searchMatchID: messageID,
 				fetchPayload: []byte("Message-ID: <different@example.com>\r\n\r\nbody\r\n"), appendOK: true,
 			},
-			wantErrCode: transport.CodeIMAPMessageNotFound,
+			wantErrCode:      transport.CodeIMAPAppendOutcomeUnknown,
+			wantAppendCalled: true,
 		},
 		{
 			name: "appended candidate with mismatched Message-ID",

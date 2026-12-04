@@ -36,10 +36,6 @@ func wireCommandFailureCases() []wireCommandFailureCase {
 			_, err := client.doSelectInfo(ctx, sess, "A001", "INBOX")
 			return err
 		}},
-		{name: "SEARCH", command: "SEARCH", rejectionCode: transport.CodeIMAPCommandRejected, call: func(ctx context.Context, client *Client, sess *session) error {
-			_, err := client.doSearch(ctx, sess, "A001", "<wire@example.com>")
-			return err
-		}},
 		{name: "UID SEARCH", command: "UID SEARCH", rejectionCode: transport.CodeIMAPCommandRejected, call: func(ctx context.Context, client *Client, sess *session) error {
 			_, err := client.doUIDSearchCriteria(ctx, sess, "A001", "ALL")
 			return err
@@ -181,11 +177,11 @@ func TestTaggedRejectionMappingsRequireCommandContext(t *testing.T) {
 		{command: "APPEND", code: "NONEXISTENT", want: transport.CodeIMAPMailboxNotFound},
 		{command: "APPEND", code: "OVERQUOTA", want: transport.CodeIMAPQuotaExceeded},
 		{command: "LIST", code: "NONEXISTENT", want: transport.CodeIMAPCommandRejected},
-		{command: "SEARCH", code: "OVERQUOTA", want: transport.CodeIMAPCommandRejected},
-		{command: "SEARCH", code: "FUTURECODE", want: transport.CodeIMAPCommandRejected},
+		{command: "UID SEARCH", code: "OVERQUOTA", want: transport.CodeIMAPCommandRejected},
+		{command: "UID SEARCH", code: "FUTURECODE", want: transport.CodeIMAPCommandRejected},
 		{command: "STATUS", status: "BAD", code: "NONEXISTENT", want: transport.CodeIMAPCommandRejected},
 		{command: "APPEND", status: "BAD", code: "OVERQUOTA", want: transport.CodeIMAPCommandRejected},
-		{command: "SEARCH", status: "BAD", code: "UNAVAILABLE", want: transport.CodeIMAPCommandRejected},
+		{command: "UID SEARCH", status: "BAD", code: "UNAVAILABLE", want: transport.CodeIMAPCommandRejected},
 		{command: "SELECT", code: "UIDVALIDITY", want: transport.CodeIMAPCommandRejected},
 	}
 	commands := taggedRejectionCommandCases()

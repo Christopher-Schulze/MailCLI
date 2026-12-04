@@ -89,8 +89,8 @@ func TestSentAppendValidSearchEvidence(t *testing.T) {
 	}{
 		{name: "empty", lines: []string{"* SEARCH"}, appended: true},
 		{name: "omitted empty", appended: true},
-		{name: "one verified", lines: []string{"* SEARCH 1"}, existing: true},
-		{name: "multiple", lines: []string{"* SEARCH 1 2"}, existing: true, code: transport.CodeIMAPAmbiguousMessageID},
+		{name: "one verified", lines: []string{"* SEARCH 42"}, existing: true},
+		{name: "multiple", lines: []string{"* SEARCH 42 43"}, existing: true, code: transport.CodeIMAPAmbiguousMessageID},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lines := append(append([]string(nil), test.lines...), "<tag> OK SEARCH completed")
@@ -116,6 +116,55 @@ func TestSentAppendValidSearchEvidence(t *testing.T) {
 			}
 			if err == nil && (evidence.UID != 42 || evidence.MatchCount != 1 || evidence.UIDValidity != 12345 || (called && !bytes.Equal(data, message))) {
 				t.Fatalf("Sent evidence = %+v, data=%q", evidence, data)
+			}
+		})
+	}
+}
+
+func TestSentAppendVerifiesEverySearchCandidateExactly(t *testing.T) {
+	messageID := "<Case-Proof@example.com>"
+	message := []byte("Message-ID: " + messageID + "\r\n\r\nBody\r\n")
+	header := func(id string) []byte { return []byte("Message-ID: " + id + "\r\n\r\nBody\r\n") }
+	for _, test := range []struct {
+		name     string
+		search   string
+		payloads map[uint32][]byte
+		appended bool
+		uid      uint32
+		searches int
+	}{
+		{name: "case-different candidate beside the exact one", search: "* SEARCH 41 42",
+			payloads: map[uint32][]byte{41: header(messageID), 42: header("<case-proof@example.com>")}, uid: 41, searches: 1},
+		{name: "only an inexact candidate", search: "* SEARCH 41",
+			payloads: map[uint32][]byte{41: header("<case-proof@example.com>")}, appended: true, uid: 42, searches: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := newFakeServer(t, fakeServerConfig{authOK: true, sentMboxes: []string{"Sent"}, appendOK: true,
+				searchResponses: [][]string{{test.search, "<tag> OK SEARCH completed"}}, fetchPayloadByUID: test.payloads})
+			client, cfg := newFakeClient(t, srv)
+			t.Cleanup(func() {
+				if err := client.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			evidence, err := client.AppendToSent(context.Background(), cfg, message, messageID)
+			if err != nil || evidence.Appended != test.appended || evidence.UID != test.uid || evidence.MatchCount != 1 {
+				t.Fatalf("APPEND = %+v, %v; want appended %t with UID %d", evidence, err, test.appended, test.uid)
+			}
+			if called, _, _, _ := srv.AppendRecord(); called != test.appended {
+				t.Fatalf("APPEND committed = %t, want %t", called, test.appended)
+			}
+			searches := 0
+			for _, command := range srv.Commands() {
+				if command == "SEARCH" {
+					t.Fatal("the Sent check sent a plain SEARCH")
+				}
+				if command == "UID SEARCH" {
+					searches++
+				}
+			}
+			if searches != test.searches || srv.SearchCalls() != test.searches {
+				t.Fatalf("UID SEARCH commands = %d (%d Message-ID searches), want one per check (%d)", searches, srv.SearchCalls(), test.searches)
 			}
 		})
 	}
