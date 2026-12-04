@@ -188,7 +188,49 @@ type mirrorComparisonSnapshot struct {
 	mailbox  LinuxMirrorMailbox
 	counts   mirrorMailboxCounts
 	uids     []uint32
-	revision int64
+	revision mirrorCheckRevision
+}
+
+// mirrorCheckRevision changes whenever a value sync --check reads for one
+// mailbox may have changed, and not for writes that touch only other
+// accounts: the account's scoped search revision (memberships, mailbox
+// identity columns, sources, catalog, documents), the mailbox row revision
+// (observation fields) and the global index generation (indexed count).
+// Schemas before the scoped revision fall back to the global revision.
+type mirrorCheckRevision struct {
+	global, account, mailbox, indexGeneration int64
+}
+
+func readMirrorCheckRevision(ctx context.Context, database mirrorQueryer, mailbox LinuxMirrorMailbox) (mirrorCheckRevision, error) {
+	var revision mirrorCheckRevision
+	var version int
+	if err := database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return revision, classifyMirrorError(err)
+	}
+	if version < mirrorScopedSearchVersion {
+		err := database.QueryRowContext(ctx, "SELECT search_revision FROM mirror_identity WHERE singleton = 1").Scan(&revision.global)
+		return revision, classifyMirrorError(err)
+	}
+	err := database.QueryRowContext(ctx, `SELECT a.search_revision, b.revision, i.index_generation
+FROM mirror_accounts a JOIN mirror_mailboxes b ON b.account_id = a.id CROSS JOIN mirror_identity i
+WHERE a.id = ? AND b.id = ? AND i.singleton = 1`, mailbox.AccountID, mailbox.ID).Scan(&revision.account, &revision.mailbox, &revision.indexGeneration)
+	if errors.Is(err, sql.ErrNoRows) {
+		return revision, ErrLinuxMirrorStale
+	}
+	return revision, classifyMirrorError(err)
+}
+
+// confirmMirrorComparison rejects a snapshot whose checked mailbox changed
+// while the remote side was compared.
+func (store *LinuxMirror) confirmMirrorComparison(ctx context.Context, snapshot mirrorComparisonSnapshot) error {
+	if err := store.verifyFiles(ctx); err != nil {
+		return classifyMirrorError(err)
+	}
+	confirmed, err := readMirrorCheckRevision(ctx, store.database, snapshot.mailbox)
+	if errors.Is(err, ErrLinuxMirrorStale) || err == nil && confirmed != snapshot.revision {
+		return ErrLinuxMirrorStale
+	}
+	return err
 }
 
 func (store *LinuxMirror) compareMirrorSnapshot(ctx context.Context, mailbox LinuxMirrorMailbox,
@@ -206,16 +248,11 @@ func (store *LinuxMirror) compareMirrorSnapshot(ctx context.Context, mailbox Lin
 			return compareErr
 		}
 	}
-	var confirmed int64
-	if err := store.verifyFiles(ctx); err != nil {
-		return classifyMirrorError(err)
-	}
-	if err := store.database.QueryRowContext(ctx, "SELECT search_revision FROM mirror_identity WHERE singleton = 1").Scan(&confirmed); err != nil {
-		return classifyMirrorError(err)
-	}
-	if confirmed != snapshot.revision {
-		row.Linux.Gap = "mailbox_observation_changed"
-		return ErrLinuxMirrorStale
+	if err := store.confirmMirrorComparison(ctx, snapshot); err != nil {
+		if errors.Is(err, ErrLinuxMirrorStale) {
+			row.Linux.Gap = "mailbox_observation_changed"
+		}
+		return err
 	}
 	current, counts := snapshot.mailbox, snapshot.counts
 	row.LocalMessagesAvailable, row.LocalMessages = true, counts.headers
@@ -258,8 +295,8 @@ FROM mirror_mailboxes WHERE account_id = ? AND id = ?`, mailbox.AccountID, mailb
 	if err != nil {
 		return snapshot, err
 	}
-	if err := connection.QueryRowContext(ctx, "SELECT search_revision FROM mirror_identity WHERE singleton = 1").Scan(&snapshot.revision); err != nil {
-		return snapshot, classifyMirrorError(err)
+	if snapshot.revision, err = readMirrorCheckRevision(ctx, connection, snapshot.mailbox); err != nil {
+		return snapshot, err
 	}
 	if serverCount != 0 && snapshot.counts.headers == serverCount {
 		snapshot.uids, err = readMirrorComparisonUIDs(ctx, connection, snapshot.mailbox, upper, serverCount)

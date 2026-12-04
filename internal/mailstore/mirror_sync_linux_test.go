@@ -358,3 +358,75 @@ func TestLinuxMirrorDoctorRoutesLegacySchemasToSearchInitialization(t *testing.T
 		})
 	}
 }
+
+// sync --check confirms its snapshot with the checked mailbox's revision:
+// writes that touch only another account keep it valid, while changes to the
+// checked account, mailbox or index generation reject it.
+func TestLinuxMirrorCheckRevisionIgnoresOtherAccounts(t *testing.T) {
+	store, _, profile := seedLinuxReadStore(t)
+	mailbox := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	if err := store.CommitInventory(t.Context(), mailbox, []LinuxMirrorHeader{readFixtureHeader(1, nil, "one", "")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() mirrorComparisonSnapshot {
+		t.Helper()
+		current, err := store.Mailbox(t.Context(), profile.ID, "INBOX")
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken, err := store.readMirrorComparison(t.Context(), current, 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return taken
+	}
+	exec := func(statement string, arguments ...any) {
+		t.Helper()
+		if _, err := store.database.ExecContext(t.Context(), statement, arguments...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taken := snapshot()
+	other := mirrorFixtureMailbox(t, store, mirrorFixtureAccountB, "INBOX", 9)
+	if err := store.CommitInventory(t.Context(), other, []LinuxMirrorHeader{readFixtureHeader(5, nil, "other", "")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.confirmMirrorComparison(t.Context(), taken); err != nil {
+		t.Fatalf("a write to another account invalidated the check: %v", err)
+	}
+	for _, change := range []struct {
+		name  string
+		apply func()
+	}{
+		{"membership flags", func() {
+			exec(`UPDATE mirror_memberships SET flags = '["\\Seen"]' WHERE account_id = ? AND uid = 1`, profile.ID)
+		}},
+		{"membership presence", func() {
+			exec(`UPDATE mirror_memberships SET present = 0 WHERE account_id = ? AND uid = 1`, profile.ID)
+		}},
+		{"raw state", func() {
+			exec(`UPDATE mirror_memberships SET raw_state = 'deferred' WHERE account_id = ? AND uid = 1`, profile.ID)
+		}},
+		{"mailbox observation", func() {
+			current, err := store.Mailbox(t.Context(), profile.ID, "INBOX")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.ObserveMailbox(t.Context(), current); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"inventory completeness", func() {
+			exec(`UPDATE mirror_mailboxes SET inventory_complete = 1 - inventory_complete WHERE account_id = ? AND id = ?`, profile.ID, mailbox.ID)
+		}},
+		{"index generation", func() {
+			exec(`UPDATE mirror_identity SET index_generation = index_generation + 1`)
+		}},
+	} {
+		taken := snapshot()
+		change.apply()
+		if err := store.confirmMirrorComparison(t.Context(), taken); !errors.Is(err, ErrLinuxMirrorStale) {
+			t.Fatalf("%s did not invalidate the check: %v", change.name, err)
+		}
+	}
+}
