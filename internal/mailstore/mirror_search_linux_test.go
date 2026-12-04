@@ -1283,3 +1283,41 @@ func (binary mirrorSearchCorpusCLI) SearchMessages(ctx context.Context, prepared
 	}
 	return response.Data.Page, nil
 }
+
+// A reordered LIST response (mailboxes and flags) leaves the stored catalog
+// and the account's search revision unchanged; a real change advances it.
+func TestLinuxMirrorCatalogOrderDoesNotAdvanceSearchRevision(t *testing.T) {
+	store, _, profile := seedLinuxReadStore(t)
+	write := func(values ...transport.MailboxInfo) (string, int64) {
+		t.Helper()
+		catalog, err := buildMirrorCatalog(values, profile.MailboxPolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.writeMirrorCatalog(t.Context(), profile, catalog, 101); err != nil {
+			t.Fatal(err)
+		}
+		var entries string
+		var revision int64
+		if err := store.database.QueryRowContext(t.Context(), `SELECT c.entries, a.search_revision
+FROM mirror_sync_catalog c JOIN mirror_accounts a ON a.id = c.account_id WHERE c.account_id = ?`, profile.ID).Scan(&entries, &revision); err != nil {
+			t.Fatal(err)
+		}
+		return entries, revision
+	}
+	inbox := transport.MailboxInfo{WireName: "INBOX", DisplayPath: []string{"INBOX"}}
+	sent := transport.MailboxInfo{WireName: "Sent", DisplayPath: []string{"Sent"}, Flags: []string{"\\Sent", "\\HasNoChildren", "\\Archive"}}
+	reorderedSent := sent
+	reorderedSent.Flags = []string{"\\Archive", "\\HasNoChildren", "\\Sent", "\\Sent"}
+	archive := transport.MailboxInfo{WireName: "Archive", DisplayPath: []string{"Archive"}}
+	firstEntries, firstRevision := write(inbox, sent, archive)
+	permutedEntries, permutedRevision := write(archive, inbox, reorderedSent)
+	if permutedEntries != firstEntries || permutedRevision != firstRevision {
+		t.Fatalf("permuted LIST changed the catalog or revision %d -> %d:\n%s\n%s", firstRevision, permutedRevision, firstEntries, permutedEntries)
+	}
+	renamed := archive
+	renamed.WireName, renamed.DisplayPath = "Archive2", []string{"Archive2"}
+	if _, renamedRevision := write(inbox, sent, renamed); renamedRevision == firstRevision {
+		t.Fatal("a renamed mailbox did not advance the search revision")
+	}
+}

@@ -103,6 +103,8 @@ func buildMirrorCatalog(values []transport.MailboxInfo, policy accounts.MailboxP
 				entry.Roles = append(entry.Roles, flag)
 			}
 		}
+		slices.Sort(entry.Roles)
+		entry.Roles = slices.Compact(entry.Roles)
 		allow := len(policy.Include) == 0
 		for _, selection := range policy.Include {
 			if entry.Selectable && matchesMirrorMailbox(entry, selection) {
@@ -123,6 +125,11 @@ func buildMirrorCatalog(values []transport.MailboxInfo, policy accounts.MailboxP
 			catalog.unmatchedInclude = append(catalog.unmatchedInclude, selection)
 		}
 	}
+	// The stored entries feed the scoped search revision, so a reordered LIST
+	// response must serialize to the same bytes. Server names are unique.
+	slices.SortFunc(catalog.entries, func(left, right mirrorCatalogEntry) int {
+		return strings.Compare(left.ServerName, right.ServerName)
+	})
 	slices.SortStableFunc(catalog.selected, func(left, right mirrorCatalogEntry) int {
 		difference := mirrorMailboxPriority(left, policy) - mirrorMailboxPriority(right, policy)
 		if difference != 0 {
