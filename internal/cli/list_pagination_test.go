@@ -241,6 +241,21 @@ func TestCatalogListsPageStableIdentitiesAboveTwoHundred(t *testing.T) {
 	})
 }
 
+func BenchmarkPaginateCatalogSinglePage(b *testing.B) {
+	items := make([]string, mail.MaximumPageLimit)
+	for index := range items {
+		items[index] = "mailbox-" + strconv.Itoa(index)
+	}
+	identity := func(value string) string { return value }
+	b.ReportAllocs()
+	for b.Loop() {
+		page, next, err := paginateCatalog(items, mail.MaximumPageLimit, "", "mailboxes.list", "account", identity)
+		if err != nil || len(page) != len(items) || next != "" {
+			b.Fatalf("page %d next %q err %v", len(page), next, err)
+		}
+	}
+}
+
 func TestCatalogCursorBindsCommand(t *testing.T) {
 	service := mail.NewService(newCatalogPagingGateway(205))
 	if runtime.GOOS == "linux" {

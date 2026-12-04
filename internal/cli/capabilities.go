@@ -498,7 +498,7 @@ func runCapabilityErrors(spec string, selectors repeatableStringFlag, otherView 
 		return invalid("--errors cannot be combined with --limits, --schemas or --outputs, and --for may be supplied once")
 	}
 	var codes []string
-	for _, code := range strings.Split(spec, ",") {
+	for code := range strings.SplitSeq(spec, ",") {
 		code = strings.TrimSpace(code)
 		if code == "" {
 			return invalid("--errors takes a comma-separated list of error codes without empty entries")

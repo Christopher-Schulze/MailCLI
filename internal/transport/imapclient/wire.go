@@ -101,6 +101,10 @@ func (c *Client) readLineWithWireByteBudget(sess *session, limit int64) (string,
 				"IMAP response line exceeds %d bytes", limit,
 			)}
 		}
+		if err == nil && line == nil {
+			// The whole line fit in the reader buffer: convert it once.
+			return strings.TrimRight(string(fragment), "\r\n"), int64(len(fragment)), nil
+		}
 		line = append(line, fragment...)
 		if err == nil {
 			return strings.TrimRight(string(line), "\r\n"), int64(len(line)), nil
@@ -204,6 +208,10 @@ func (c *Client) readLogicalLineWithLiteralReaderCounted(
 			}
 		}
 		if !hasLiteral {
+			if len(literals) == 0 && int64(len(line)) <= maxResponseBytes {
+				// A single line without literals is already the logical line.
+				return line, nil, wireBytes, nil
+			}
 			if int64(reconstructed.Len()+len(line)) > maxResponseBytes-literalBytes {
 				sess.dirty = true
 				return "", nil, wireBytes, &malformedResponseError{err: fmt.Errorf(

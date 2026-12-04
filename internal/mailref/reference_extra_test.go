@@ -1,6 +1,7 @@
 package mailref
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -269,6 +270,39 @@ func FuzzDecodeReferenceTokens(f *testing.F) {
 		_, _ = DecodeMessage(token)
 		_, _ = DecodeListCursor(token)
 	})
+}
+
+// TestDecodeTokenPayloadCanonicalDecisions compares every two-byte encoded
+// value, plus CR/LF variants of valid tokens, against the re-encoding rule.
+func TestDecodeTokenPayloadCanonicalDecisions(t *testing.T) {
+	canonical := func(encoded string) bool {
+		payload, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+		return err == nil && base64.RawURLEncoding.EncodeToString(payload) == encoded
+	}
+	check := func(encoded string) {
+		_, err := DecodeTokenPayload("msg_", "msg_"+encoded)
+		if (err == nil) != canonical(encoded) {
+			t.Fatalf("DecodeTokenPayload(%q) err = %v, canonical = %t", encoded, err, canonical(encoded))
+		}
+	}
+	for first := range 256 {
+		for second := range 256 {
+			check(string([]byte{byte(first), byte(second)}))
+		}
+	}
+	for _, encoded := range []string{"", "AA", "AAA", "AAAA", "A\nAA", "AAA\r", "\nAAAA", "AA\r\nAA", "AB", "AAB", "A"} {
+		check(encoded)
+	}
+}
+
+func BenchmarkDecodeTokenPayload(b *testing.B) {
+	token := "msg_" + base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("p", 64)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := DecodeTokenPayload("msg_", token); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func BenchmarkReferenceEncoding(b *testing.B) {

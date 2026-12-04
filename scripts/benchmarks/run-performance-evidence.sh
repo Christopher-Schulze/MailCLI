@@ -296,9 +296,30 @@ if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; t
     5
   run_group \
     reference-encoding \
-    'compact versus legacy JSON message reference encoding' \
+    'compact versus legacy JSON message reference encoding, and decoding a 64-byte token payload' \
     ./internal/mailref \
-    '^BenchmarkReferenceEncoding$' \
+    '^Benchmark(ReferenceEncoding|DecodeTokenPayload)$' \
+    50x \
+    5
+  run_group \
+    imap-wire \
+    'one short IMAP response line without literals' \
+    ./internal/transport/imapclient \
+    '^BenchmarkLogicalLineShort$' \
+    50x \
+    5
+  run_group \
+    private-state \
+    'reading a 64 KiB private state document' \
+    ./internal/privatefile \
+    '^BenchmarkReadPrivateDocument64KiB$' \
+    50x \
+    5
+  run_group \
+    cli-inputs \
+    'reading a 64 KiB regular invocation input file and paginating a 200-entry catalog that fits one page' \
+    ./internal/cli \
+    '^Benchmark(ReadInvocationInput64KiB|PaginateCatalogSinglePage)$' \
     50x \
     5
   run_group \

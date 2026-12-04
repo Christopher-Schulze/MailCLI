@@ -62,6 +62,7 @@ func BenchmarkSearchFold(b *testing.B) {
 		{"ascii_lower_1MiB", strings.Repeat("a", 1<<20)},
 		{"ascii_mixed_1MiB", strings.Repeat("Hello World ", 87381)},
 		{"unicode_normalization", strings.Repeat("Cafe\u0301 ", 1<<17)},
+		{"unicode_unchanged_1MiB", strings.Repeat("caf\u00e9 gr\u00fc\u00dfe \u65e5\u672c\u8a9e ", 1<<16)},
 	} {
 		b.Run(fixture.name, func(b *testing.B) {
 			b.ReportAllocs()

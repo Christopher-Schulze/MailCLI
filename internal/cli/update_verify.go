@@ -48,7 +48,7 @@ func parseReleasePublicKey(encoded string) (ed25519.PublicKey, error) {
 
 func checksumForArchive(archiveName string, checksums string) ([]byte, error) {
 	var matched string
-	for _, line := range strings.Split(checksums, "\n") {
+	for line := range strings.SplitSeq(checksums, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 || strings.TrimPrefix(fields[1], "*") != archiveName {
 			continue

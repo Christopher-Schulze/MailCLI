@@ -58,6 +58,9 @@ func foldSearchText(value string) string {
 }
 
 func foldUnicodeSearchText(value string) string {
+	if unicodeFoldUnchanged(value) {
+		return value
+	}
 	value = norm.NFC.String(value)
 	var folded strings.Builder
 	folded.Grow(len(value))
@@ -65,6 +68,18 @@ func foldUnicodeSearchText(value string) string {
 		folded.WriteRune(unicode.ToLower(r))
 	}
 	return folded.String()
+}
+
+// unicodeFoldUnchanged reports valid NFC text whose every rune is already
+// lowercase, which folding would return byte-identical. U+FFFD is excluded
+// because it cannot be told apart from an invalid byte here.
+func unicodeFoldUnchanged(value string) bool {
+	for _, r := range value {
+		if r == utf8.RuneError || unicode.ToLower(r) != r {
+			return false
+		}
+	}
+	return norm.NFC.IsNormalString(value)
 }
 
 type searchTextRepresentations struct {

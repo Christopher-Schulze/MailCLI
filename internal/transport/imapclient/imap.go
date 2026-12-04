@@ -144,7 +144,7 @@ func (c *Client) enableUTF8(ctx context.Context, sess *session) error {
 			return err
 		}
 		if strings.HasPrefix(strings.ToUpper(line), "* ENABLED ") {
-			for _, capability := range strings.Fields(line[len("* ENABLED "):]) {
+			for capability := range strings.FieldsSeq(line[len("* ENABLED "):]) {
 				if strings.EqualFold(capability, "UTF8=ACCEPT") {
 					enabled = true
 				}

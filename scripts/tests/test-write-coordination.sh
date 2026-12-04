@@ -462,12 +462,22 @@ printf '%s\n' \
   '## Queue' \
   '- [ ] 174 First fixture -> tasks/174-detail.md' \
   '- [ ] 175 Second fixture -> tasks/175-second.md' \
+  '- [ ] 1000 Four-digit fixture -> tasks/1000-four-digit.md' \
   '## Blocked' \
   '## Done' >"${TEST_REPOSITORY}/docs/tasks.md"
 printf '# TASK 174: First fixture\n' >"${TEST_REPOSITORY}/docs/tasks/174-detail.md"
 printf '# TASK 175: Second fixture\n' >"${TEST_REPOSITORY}/docs/tasks/175-second.md"
+printf '# TASK 1000: Four-digit fixture\n' >"${TEST_REPOSITORY}/docs/tasks/1000-four-digit.md"
 
-for INVALID_IDS in '174,174' '174,' ',174' '17,175' '174, 175' '174,999'; do
+# Four-digit IDs are accepted and grouped in numeric order.
+FOUR_DIGIT_ACQUIRE="$(MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" \
+  "${LEASE_TOOL}" acquire 1000,175 group-owner tracked.txt)"
+[[ "${FOUR_DIGIT_ACQUIRE}" == *'write_lease_task=175,1000'* ]]
+MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" \
+  "${LEASE_TOOL}" abort "$(printf '%s\n' "${FOUR_DIGIT_ACQUIRE}" | sed -n 's/^write_lease_token=//p')" >/dev/null
+[[ ! -d "${TEST_REPOSITORY}/.git/mailcli-write-lease" ]]
+
+for INVALID_IDS in '174,174' '174,' ',174' '17,175' '174, 175' '174,999' '0999' '174,01000'; do
   if MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" \
     "${LEASE_TOOL}" acquire "${INVALID_IDS}" group-owner tracked.txt >/dev/null 2>&1; then
     printf 'Acquire accepted invalid or unapproved group: %s\n' "${INVALID_IDS}" >&2

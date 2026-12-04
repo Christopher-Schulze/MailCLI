@@ -178,7 +178,7 @@ func (c *Client) enableQResync(ctx context.Context, sess *session) error {
 			return err
 		}
 		if names, found := strings.CutPrefix(strings.ToUpper(line), "* ENABLED "); found {
-			for _, name := range strings.Fields(names) {
+			for name := range strings.FieldsSeq(names) {
 				enabled = enabled || name == "QRESYNC"
 			}
 		}

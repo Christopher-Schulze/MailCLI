@@ -285,6 +285,41 @@ func TestFlagChangesRejectInvalidIntentBeforeConnecting(t *testing.T) {
 	}
 }
 
+func TestLogicalLineShortAndContinuedLines(t *testing.T) {
+	for _, test := range []struct{ name, response, want string }{
+		{"short", "* 123 EXISTS\r\n", "* 123 EXISTS"},
+		{"bare LF", "* 7 RECENT\n", "* 7 RECENT"},
+		{"longer than the reader buffer", strings.Repeat("x", 40) + "\r\n", strings.Repeat("x", 40)},
+		{"literal", "* 1 FETCH (BODY[] {3}\r\nabc)\r\n", "* 1 FETCH (BODY[] " + imapLiteralMarker + ")"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sess := &session{br: bufio.NewReaderSize(strings.NewReader(test.response), 16)}
+			line, literals, wireBytes, err := (&Client{}).readLogicalLineWithLiteralReaderCounted(sess, 64, 1024, 1, nil, nil)
+			if err != nil || line != test.want || wireBytes != int64(len(test.response)) {
+				t.Fatalf("line = %q, wire = %d, err = %v; want %q, %d", line, wireBytes, err, test.want, len(test.response))
+			}
+			if test.name == "literal" && (len(literals) != 1 || string(literals[0]) != "abc") {
+				t.Fatalf("literals = %q", literals)
+			}
+		})
+	}
+}
+
+func BenchmarkLogicalLineShort(b *testing.B) {
+	const response = "* 123 EXISTS\r\n"
+	reader := strings.NewReader(response)
+	sess := &session{br: bufio.NewReader(reader)}
+	client := &Client{}
+	b.ReportAllocs()
+	for b.Loop() {
+		reader.Reset(response)
+		sess.br.Reset(reader)
+		if line, _, _, err := client.readLogicalLineWithLiteralReaderCounted(sess, 64, 1024, 1, nil, nil); err != nil || line != "* 123 EXISTS" {
+			b.Fatalf("line = %q, err = %v", line, err)
+		}
+	}
+}
+
 func TestLogicalFlagResponseBudgetCountsTextAndLiteralsTogether(t *testing.T) {
 	for _, test := range []struct {
 		name      string

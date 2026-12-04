@@ -77,10 +77,14 @@ func readDocument(ctx context.Context, root *os.File, name string, maximum int64
 	if expected == nil {
 		return nil, ErrChanged
 	}
-	payload, err = io.ReadAll(io.LimitReader(file, maximum+1))
-	if err != nil {
+	// Presize to the observed size; MinRead spare room lets the EOF read
+	// finish without growing. A changed size still fails the identity check.
+	var buffer bytes.Buffer
+	buffer.Grow(int(min(max(expected.Size, 0), maximum)) + bytes.MinRead)
+	if _, err := buffer.ReadFrom(io.LimitReader(file, maximum+1)); err != nil {
 		return nil, err
 	}
+	payload = buffer.Bytes()
 	if int64(len(payload)) > maximum {
 		return nil, errors.New("private document exceeds its size bound")
 	}

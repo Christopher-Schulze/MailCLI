@@ -391,7 +391,7 @@ func validAttachmentID(value string) bool {
 	if value == "" {
 		return false
 	}
-	for _, component := range strings.Split(value, ".") {
+	for component := range strings.SplitSeq(value, ".") {
 		part, err := strconv.ParseInt(component, 10, 32)
 		if err != nil || part < 1 || strconv.FormatInt(part, 10) != component {
 			return false

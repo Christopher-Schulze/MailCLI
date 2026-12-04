@@ -413,7 +413,7 @@ func (c *Client) readSearchResults(ctx context.Context, sess *session, tag, comm
 				return nil, malformedSearchResponse(sess, "IMAP "+command+" returned multiple SEARCH responses")
 			}
 			seenSearch = true
-			for _, field := range strings.Fields(values) {
+			for field := range strings.FieldsSeq(values) {
 				uid, parseErr := strconv.ParseUint(field, 10, 32)
 				if parseErr != nil || uid == 0 {
 					return nil, malformedSearchResponse(

@@ -236,11 +236,12 @@ normalize_task_ids() {
   local SORTED_IDS
   local UNIQUE_IDS
   local TASK_IDS
-  [[ "${PROVIDED_IDS}" =~ ^[0-9]{3}(,[0-9]{3})*$ ]] ||
-    fail "TASK IDs must be comma-separated three-digit IDs"
+  # Three digits, or four or more without a leading zero once IDs pass 999.
+  [[ "${PROVIDED_IDS}" =~ ^([0-9]{3}|[1-9][0-9]{3,})(,([0-9]{3}|[1-9][0-9]{3,}))*$ ]] ||
+    fail "TASK IDs must be comma-separated IDs of three or more digits"
   IFS=',' read -r -a TASK_IDS <<<"${PROVIDED_IDS}"
-  SORTED_IDS="$(printf '%s\n' "${TASK_IDS[@]}" | LC_ALL=C sort)"
-  UNIQUE_IDS="$(printf '%s\n' "${TASK_IDS[@]}" | LC_ALL=C sort -u)"
+  SORTED_IDS="$(printf '%s\n' "${TASK_IDS[@]}" | LC_ALL=C sort -n)"
+  UNIQUE_IDS="$(printf '%s\n' "${TASK_IDS[@]}" | LC_ALL=C sort -n -u)"
   [[ "${SORTED_IDS}" == "${UNIQUE_IDS}" ]] || fail "TASK IDs contain duplicates"
   printf '%s\n' "${SORTED_IDS}" | paste -sd ',' -
 }

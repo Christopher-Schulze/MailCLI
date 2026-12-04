@@ -58,7 +58,7 @@ func selectChecks(root string, baseline, staged []listedPackage, rawPaths []byte
 	seeds := make(map[string]bool)
 	testOnly := make(map[string]bool)
 	checks := make(map[string]bool)
-	for _, path := range strings.Split(string(rawPaths), "\x00") {
+	for path := range strings.SplitSeq(string(rawPaths), "\x00") {
 		if path == "" {
 			continue
 		}

@@ -201,3 +201,36 @@ func TestInvocationInputPreservesCancellationAndReadFailures(t *testing.T) {
 		t.Fatalf("closed input error lost: %v", err)
 	}
 }
+
+func TestInvocationInputRegularFileSizeBoundaries(t *testing.T) {
+	root := t.TempDir()
+	for _, size := range []int{0, 1, 63, 64, 65, 40 << 10} {
+		path := filepath.Join(root, "input")
+		content := bytes.Repeat([]byte("x"), size)
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		limit := int64(64)
+		if size > 65 {
+			limit = 64 << 10
+		}
+		payload, err := readInvocationInput(context.Background(), path, limit)
+		wantLength := min(size, int(limit)+1)
+		if err != nil || !bytes.Equal(payload, content[:wantLength]) {
+			t.Fatalf("size %d limit %d: read %d bytes, err %v; want %d bytes", size, limit, len(payload), err, wantLength)
+		}
+	}
+}
+
+func BenchmarkReadInvocationInput64KiB(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "input")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), 64<<10), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if payload, err := readInvocationInput(context.Background(), path, 1<<20); err != nil || len(payload) != 64<<10 {
+			b.Fatalf("read %d bytes: %v", len(payload), err)
+		}
+	}
+}

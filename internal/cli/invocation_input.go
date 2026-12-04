@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,6 +18,7 @@ func readInvocationInput(ctx context.Context, path string, limit int64) (payload
 		return nil, err
 	}
 	file := os.Stdin
+	var sizeHint int64
 	if path != "-" {
 		fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 		if err != nil {
@@ -31,11 +33,15 @@ func readInvocationInput(ctx context.Context, path string, limit int64) (payload
 		if !info.Mode().IsRegular() {
 			return nil, invalidDraftInput("input path must resolve to a regular file; pipe streams through stdin with -")
 		}
+		sizeHint = info.Size()
 	}
-	return readInvocationFile(ctx, file, path == "-", limit)
+	return readInvocationFile(ctx, file, path == "-", limit, sizeHint)
 }
 
-func readInvocationFile(ctx context.Context, file *os.File, stdin bool, limit int64) ([]byte, error) {
+// readInvocationFile reads at most limit+1 bytes. A regular file is read
+// straight into a buffer presized to its stat size; the spare byte detects EOF
+// or growth past the limit without growing.
+func readInvocationFile(ctx context.Context, file *os.File, stdin bool, limit int64, sizeHint int64) ([]byte, error) {
 	fd := 0
 	if stdin {
 		raw, err := file.SyscallConn()
@@ -47,8 +53,7 @@ func readInvocationFile(ctx context.Context, file *os.File, stdin bool, limit in
 			return nil, errors.Join(err, statErr)
 		}
 	}
-	buffer := make([]byte, 32*1024)
-	var payload []byte
+	payload := make([]byte, 0, min(max(sizeHint, 0), limit)+1)
 	for int64(len(payload)) <= limit {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -58,7 +63,11 @@ func readInvocationFile(ctx context.Context, file *os.File, stdin bool, limit in
 				return nil, err
 			}
 		}
-		chunk := buffer[:min(int64(len(buffer)), limit+1-int64(len(payload)))]
+		if len(payload) == cap(payload) {
+			payload = slices.Grow(payload, 32*1024)
+		}
+		room := payload[len(payload):cap(payload)]
+		chunk := room[:min(int64(len(room)), limit+1-int64(len(payload)))]
 		var n int
 		var err error
 		if stdin {
@@ -70,7 +79,7 @@ func readInvocationFile(ctx context.Context, file *os.File, stdin bool, limit in
 			n, err = file.Read(chunk)
 		}
 		if n > 0 {
-			payload = append(payload, chunk[:n]...)
+			payload = payload[:len(payload)+n]
 		}
 		if errors.Is(err, io.EOF) {
 			return payload, ctx.Err()

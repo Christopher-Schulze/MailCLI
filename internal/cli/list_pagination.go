@@ -72,6 +72,10 @@ func paginateCatalog[T any](
 		seen[value] = struct{}{}
 		identities[index] = value
 	}
+	// Without a cursor, a list that fits one page needs no identity digest.
+	if rawCursor == "" && limit >= len(items) {
+		return items, "", nil
+	}
 	digest, err := catalogIdentityDigest(identities)
 	if err != nil {
 		return nil, "", fmt.Errorf("digest catalog identities: %w", err)

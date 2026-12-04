@@ -119,7 +119,7 @@ func validatePinnedPathWithoutSymlinks(root *os.Root, relative string) error {
 		return nil
 	}
 	current := ""
-	for _, component := range strings.Split(clean, string(filepath.Separator)) {
+	for component := range strings.SplitSeq(clean, string(filepath.Separator)) {
 		current = filepath.Join(current, component)
 		info, err := root.Lstat(current)
 		if err != nil {

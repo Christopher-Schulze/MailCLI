@@ -220,8 +220,8 @@ func openDirectoryPath(path string) (*os.File, error) {
 		_ = unix.Close(directoryDescriptor)
 		return nil, fmt.Errorf("open filesystem root: invalid file descriptor")
 	}
-	components := strings.Split(strings.TrimPrefix(filepath.Clean(path), string(os.PathSeparator)), string(os.PathSeparator))
-	for _, component := range components {
+	components := strings.SplitSeq(strings.TrimPrefix(filepath.Clean(path), string(os.PathSeparator)), string(os.PathSeparator))
+	for component := range components {
 		if component == "" {
 			continue
 		}

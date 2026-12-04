@@ -319,3 +319,21 @@ func TestPrivateDocumentSerializesIndependentProcesses(t *testing.T) {
 		t.Fatalf("process updates lost: counter=%q error=%v", value, err)
 	}
 }
+
+func BenchmarkReadPrivateDocument64KiB(b *testing.B) {
+	base, err := filepath.EvalSymlinks(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	root, ctx := filepath.Join(base, "state"), context.Background()
+	document := make([]byte, 64<<10)
+	if err := Update(ctx, root, "state.json", 1<<20, func([]byte) ([]byte, error) { return document, nil }); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if payload, err := Read(ctx, root, "state.json", 1<<20); err != nil || len(payload) != len(document) {
+			b.Fatalf("read %d bytes: %v", len(payload), err)
+		}
+	}
+}

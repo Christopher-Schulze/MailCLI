@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -93,19 +96,49 @@ function run(argv) {
 }
 
 func TestOSAScriptRunnerAllowsCooperativeCancellationCleanup(t *testing.T) {
-	testScript := `
+	// The script signals that it runs before the test cancels, so the check
+	// reaches cooperative cleanup regardless of process start latency.
+	startedPath := filepath.Join(t.TempDir(), "started")
+	testScript := fmt.Sprintf(`
 function run(argv) {
     ObjC.import("Foundation");
+    $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(%q, $(), $());
     while (!$.NSFileManager.defaultManager.fileExistsAtPath(argv[1])) {
         $.NSThread.sleepForTimeInterval(0.01);
     }
     return "cancelled-cleanly";
-}`
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+}`, startedPath)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	output, started, err := (osaScriptRunner{cancellationGrace: time.Second}).Run(ctx, testScript, `{}`)
-	if err != nil || !started || strings.TrimSpace(string(output)) != "cancelled-cleanly" {
-		t.Fatalf("osaScriptRunner.Run() output = %q, started = %t, error = %v", output, started, err)
+	type runResult struct {
+		output  []byte
+		started bool
+		err     error
+	}
+	done := make(chan runResult, 1)
+	go func() {
+		output, started, err := (osaScriptRunner{cancellationGrace: time.Second}).Run(ctx, testScript, `{}`)
+		done <- runResult{output: output, started: started, err: err}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(startedPath); err == nil {
+			break
+		}
+		select {
+		case result := <-done:
+			t.Fatalf("script ended before signalling its start: output = %q, error = %v", result.output, result.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("script did not signal its start within 30 seconds")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	result := <-done
+	if result.err != nil || !result.started || strings.TrimSpace(string(result.output)) != "cancelled-cleanly" {
+		t.Fatalf("osaScriptRunner.Run() output = %q, started = %t, error = %v", result.output, result.started, result.err)
 	}
 }
 

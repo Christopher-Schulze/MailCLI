@@ -185,7 +185,9 @@ func (osStore) find(account string) (string, error) {
 	if ptr == nil {
 		return "", nil
 	}
-	return string(C.GoBytes(unsafe.Pointer(ptr), C.int(n))), nil
+	// GoStringN copies once (embedded NUL bytes included), so no second
+	// []byte copy of the secret stays behind on the heap.
+	return C.GoStringN((*C.char)(unsafe.Pointer(ptr)), C.int(n)), nil
 }
 
 func (osStore) remove(account string) error {

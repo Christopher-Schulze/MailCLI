@@ -1359,7 +1359,7 @@ func helpInvocation(args []string) bool {
 }
 
 func firstOutputLine(value string) string {
-	for _, line := range strings.Split(value, "\n") {
+	for line := range strings.SplitSeq(value, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			return line
 		}

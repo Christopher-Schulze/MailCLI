@@ -496,7 +496,9 @@ func DecodeTokenPayload(prefix string, value string) ([]byte, error) {
 	if err != nil {
 		return nil, &invalidReferenceError{err: fmt.Errorf("decode %s token: %w", kind, err)}
 	}
-	if base64.RawURLEncoding.EncodeToString(payload) != encoded {
+	// Strict decoding rejects nonzero trailing bits and raw encoding has no
+	// padding, so ignored CR/LF are the only noncanonical input left.
+	if strings.ContainsAny(encoded, "\r\n") {
 		return nil, &invalidReferenceError{err: fmt.Errorf("noncanonical %s token encoding", kind)}
 	}
 	if len(payload) > MaxCompactPayloadBytes {

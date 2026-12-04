@@ -476,7 +476,7 @@ func parseProjectionFieldsFrom(target projectionTarget, value string, source pro
 	}
 	allowed := projectionFieldNames(target)
 	fields := make(map[string]struct{})
-	for _, raw := range strings.Split(value, ",") {
+	for raw := range strings.SplitSeq(value, ",") {
 		field := strings.ToLower(strings.TrimSpace(raw))
 		if field == "" {
 			return nil, projectionValidationError(source, "fields", "contains an empty field")
