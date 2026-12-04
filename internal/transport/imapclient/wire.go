@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -284,11 +285,15 @@ func parseLiteralSuffix(line string) (prefix string, size int, hasLiteral bool, 
 			return "", 0, false, fmt.Errorf("invalid IMAP literal length %q", digits)
 		}
 	}
-	size, err = strconv.Atoi(digits)
+	// A literal length is a protocol number: unsigned 32-bit.
+	length, err := strconv.ParseUint(digits, 10, 32)
+	if err == nil && length > math.MaxInt {
+		err = strconv.ErrRange
+	}
 	if err != nil {
 		return "", 0, false, fmt.Errorf("invalid IMAP literal length %q: %w", digits, err)
 	}
-	return line[:start], size, true, nil
+	return line[:start], int(length), true, nil
 }
 
 func quotedAt(s string, offset int) bool {

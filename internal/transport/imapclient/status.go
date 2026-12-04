@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -210,8 +211,12 @@ func assignStatusField(status *transport.MailboxStatus, key, value string) error
 	}
 }
 
+// parseStatusInt parses a protocol number (RFC 3501/9051: unsigned 32-bit).
 func parseStatusInt(value string) (int, error) {
-	number, err := parseStatusUint(value, strconv.IntSize)
+	number, err := parseStatusUint(value, 32)
+	if err == nil && number > math.MaxInt {
+		err = strconv.ErrRange
+	}
 	if err != nil {
 		return 0, fmt.Errorf("invalid STATUS integer %q: %w", value, err)
 	}

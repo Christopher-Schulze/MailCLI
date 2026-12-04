@@ -56,7 +56,7 @@ func (metadata *mirrorFetchMetadata) observe(key string, value fetchValue, raw s
 		}
 		metadata.internalDate = value.text
 	case "RFC822.SIZE":
-		size, err := strconv.ParseUint(value.text, 10, 63)
+		size, err := strconv.ParseUint(value.text, 10, 32) // rev1 RFC822.SIZE is a 32-bit number
 		if value.kind != fetchValueAtom || metadata.sizePresent || err != nil {
 			return errors.New("invalid or duplicate FETCH RFC822.SIZE")
 		}
