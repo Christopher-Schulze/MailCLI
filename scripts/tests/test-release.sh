@@ -568,9 +568,18 @@ HOME="${TEST_HOME}" "${PACKAGE_ROOT}/install.sh"
 cmp -s "${PACKAGE_ROOT}/bin/mailcli" "${INSTALLED_BINARY}"
 diff -qr "${PACKAGE_ROOT}/skills/mailcli" "${INSTALLED_SKILL}" >/dev/null
 
+# The installer replaces only a skill it manages, so an older installed skill
+# is produced by installing a package variant, which records its receipt.
+install_skill_variant() {
+  cp "${PACKAGE_ROOT}/skills/mailcli/SKILL.md" "${TEST_ROOT}/release-skill.md"
+  printf '%s\n' "$1" >"${PACKAGE_ROOT}/skills/mailcli/SKILL.md"
+  HOME="${TEST_HOME}" "${PACKAGE_ROOT}/install.sh" >/dev/null
+  cp "${TEST_ROOT}/release-skill.md" "${PACKAGE_ROOT}/skills/mailcli/SKILL.md"
+}
+
+install_skill_variant 'old skill'
 printf 'old binary\n' >"${INSTALLED_BINARY}"
 chmod 0755 "${INSTALLED_BINARY}"
-printf 'old skill\n' >"${INSTALLED_SKILL}/SKILL.md"
 HOME="${TEST_HOME}" "${PACKAGE_ROOT}/install.sh"
 cmp -s "${PACKAGE_ROOT}/bin/mailcli" "${INSTALLED_BINARY}"
 diff -qr "${PACKAGE_ROOT}/skills/mailcli" "${INSTALLED_SKILL}" >/dev/null
@@ -588,9 +597,9 @@ cmp -s "${TEST_ROOT}/binary-before-refusal" "${INSTALLED_BINARY}"
 diff -qr "${TEST_ROOT}/skill-before-refusal" "${INSTALLED_SKILL}" >/dev/null
 rmdir "${INSTALLED_SKILL}.mailcli-backup"
 
+install_skill_variant 'rollback skill'
 printf 'rollback binary\n' >"${INSTALLED_BINARY}"
 chmod 0755 "${INSTALLED_BINARY}"
-printf 'rollback skill\n' >"${INSTALLED_SKILL}/SKILL.md"
 cp "${INSTALLED_BINARY}" "${TEST_ROOT}/binary-before-binary-interruption"
 cp -R "${INSTALLED_SKILL}" "${TEST_ROOT}/skill-before-binary-interruption"
 INTERRUPT_ENV="${TEST_ROOT}/kill-after-live-rename.sh"
@@ -621,9 +630,9 @@ cp "${SOURCE_BINARY_COPY}" "${PACKAGE_ROOT}/bin/mailcli"
 chmod 0755 "${PACKAGE_ROOT}/bin/mailcli"
 HOME="${TEST_HOME}" "${PACKAGE_ROOT}/install.sh" >/dev/null
 
+install_skill_variant 'rollback skill again'
 printf 'rollback binary again\n' >"${INSTALLED_BINARY}"
 chmod 0755 "${INSTALLED_BINARY}"
-printf 'rollback skill again\n' >"${INSTALLED_SKILL}/SKILL.md"
 cp "${INSTALLED_BINARY}" "${TEST_ROOT}/binary-before-skill-interruption"
 cp -R "${INSTALLED_SKILL}" "${TEST_ROOT}/skill-before-skill-interruption"
 set +e

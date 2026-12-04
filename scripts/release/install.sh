@@ -133,6 +133,129 @@ tree_digest() {
     LC_ALL=C sort | shasum -a 256 | awk '{print $1}'
 }
 
+# Canonical skill digests of skills/mailcli in every published macOS archive,
+# v1.0.0 through v1.5.8 (18 tags, 14 distinct trees). A destination without
+# an ownership receipt is replaceable only when it is one of these trees.
+PUBLISHED_SKILL_DIGESTS=(
+  6d036693756470cd74a72e1ab37f1c94e57856bbfde620e1f8eaff3e4482d828
+  9c31a19e21e6bf75eefc78f7d16a8fa1637ec87011e0a056c013be33be503527
+  521e5d701eb17fb29f3703ac8606ba7c2d4b50716c903147b953c28143823541
+  47794f2b30bf47c1912b942b50c309f24752c69923655e6ffdc5c48c22b60185
+  d43f45b7200eb52d8fa738801b53a1df20d3edee00074b7ca4496cd6fc669474
+  e7fa5271c12638dd539ee8865690d97c3220d1faf8488bb206b0ebce083848b3
+  55958841077ca6d740770a4e330a8e973c451d97d07dc506ceb5258e346a7d5f
+  b2bb577629f6fdaf6125b420140d9ac49b30a3565cff2d4c8088df45d703bd77
+  7e3b096cc1d5528f99cd0cf21b70d2dc1971564c1eaca438dcd76e2d3f7fd50a
+  e4255b45808fb097fe2ba121e949e500971ccd750bf112c5e04bfe86b050ab8e
+  302c6065fd21670edb4f617a4c18ffa18ac55fb1c300702a3b90c3392fadd198
+  e173ba64fa0ae03f2f36162ce925c6b7795ed2522f309cf72772ca9e1ce2f77d
+  13ff031f1e98ae49b748cf31b19a070f1c92f5c0e97d3a2947c120ed9f3ff586
+  9420b64db8bbb469dfa1e3236a4a6fb90fb4edc430b6e786813a4f917cc18ebb
+)
+
+# skill_entries prints the canonical skill listing that managedSkillDigest and
+# the Linux installer hash: "d  ./NAME" per directory and "f SHA256  ./NAME" per
+# regular file, in bytewise name order. Any other entry type or name fails.
+skill_entries() {
+  (
+    cd "$1" || exit 1
+    find . -mindepth 1 -print | LC_ALL=C sort | while IFS= read -r entry; do
+      case "${entry}" in ./*) ;; *) exit 1 ;; esac
+      case "${entry}" in *[!A-Za-z0-9_./-]*) exit 1 ;; esac
+      if [[ -L "${entry}" ]]; then
+        exit 1
+      elif [[ -d "${entry}" ]]; then
+        printf 'd  %s\n' "${entry}"
+      elif [[ -f "${entry}" ]]; then
+        printf 'f %s  %s\n' "$(shasum -a 256 <"${entry}" | awk '{print $1}')" "${entry}"
+      else
+        exit 1
+      fi
+    done
+  )
+}
+
+skill_digest() {
+  local entries
+  entries="$(skill_entries "$1")" || return 1
+  [[ -n "${entries}" ]] || return 1
+  printf '%s\n' "${entries}" | shasum -a 256 | awk '{print $1}'
+}
+
+skill_receipt_path() {
+  printf '%s/skill-receipt-%s' "${INSTALL_LOCK_ROOT}" "$(printf '%s' "$1" | shasum -a 256 | awk '{print $1}')"
+}
+
+skill_receipt_matches() {
+  local digest="$1"
+  local receipt
+  receipt="$(skill_receipt_path "${SKILL_DESTINATION}")"
+  [[ -f "${receipt}" && ! -L "${receipt}" && -O "${receipt}" ]] || return 1
+  MAILCLI_RECEIPT_SKILL="${SKILL_DESTINATION}" MAILCLI_RECEIPT_DIGEST="${digest}" awk '
+    NR == 1 { version = $0 }
+    NR == 2 { mode = $0 }
+    NR == 4 { skill = $0 }
+    NR == 5 { digest = $0 }
+    END {
+      exit !(NR == 5 && version == "2" && mode == "managed" &&
+        skill == ENVIRON["MAILCLI_RECEIPT_SKILL"] && digest == ENVIRON["MAILCLI_RECEIPT_DIGEST"])
+    }' "${receipt}"
+}
+
+# skill_destination_is_managed accepts the tree a receipt of this installer
+# recorded for the destination, or an unmodified published tree.
+skill_destination_is_managed() {
+  local digest published
+  digest="$(skill_digest "${SKILL_DESTINATION}")" || return 1
+  if skill_receipt_matches "${digest}"; then
+    return 0
+  fi
+  for published in "${PUBLISHED_SKILL_DIGESTS[@]}"; do
+    [[ "${digest}" != "${published}" ]] || return 0
+  done
+  return 1
+}
+
+# first_unrecognized_skill_entry names the first destination path the release
+# skill does not have, else the first entry whose type or content differs.
+first_unrecognized_skill_entry() {
+  local destination_entries source_entries source_paths line
+  if ! destination_entries="$(skill_entries "${SKILL_DESTINATION}")"; then
+    printf 'an entry that is not a plain file or directory with a portable name'
+    return
+  fi
+  source_entries="$(skill_entries "${SOURCE_SKILL}")" || source_entries=""
+  source_paths="$(while IFS= read -r line; do printf '%s\n' "${line#*  }"; done <<<"${source_entries}")"
+  while IFS= read -r line; do
+    if [[ -n "${line}" ]] && ! grep -Fxq -- "${line#*  }" <<<"${source_paths}"; then
+      printf '%s' "${line#*  }"
+      return
+    fi
+  done <<<"${destination_entries}"
+  while IFS= read -r line; do
+    if [[ -n "${line}" ]] && ! grep -Fxq -- "${line}" <<<"${source_entries}"; then
+      printf '%s, which differs from this release' "${line#*  }"
+      return
+    fi
+  done <<<"${destination_entries}"
+  printf 'none; entries of a MailCLI-installed version are missing'
+}
+
+# write_skill_receipt records the committed skill tree as MailCLI-managed. A
+# committed transaction writes it before cleanup, so recovery repeats it.
+write_skill_receipt() {
+  local digest temporary
+  verify_install_lock || return 1
+  digest="$(skill_digest "${SKILL_DESTINATION}")" || return 1
+  temporary="$(mktemp "${INSTALL_LOCK_ROOT}/.skill-receipt.XXXXXX")" || return 1
+  if ! printf '2\nmanaged\n%s\n%s\n%s\n' "${BINARY_DESTINATION}" "${SKILL_DESTINATION}" "${digest}" >"${temporary}" ||
+    ! chmod 0600 "${temporary}" || ! mv -f "${temporary}" "$(skill_receipt_path "${SKILL_DESTINATION}")"; then
+    rm -f "${temporary}"
+    return 1
+  fi
+  sync_filesystem
+}
+
 verify_install_lock() {
   if ! validate_existing_directory_chain "${INSTALL_LOCK_ROOT}" ||
     [[ "$(path_identity "${INSTALL_LOCK_ROOT}")" != "${INSTALL_LOCK_ROOT_IDENTITY}" ||
@@ -566,6 +689,7 @@ finalize_committed_transaction() {
   verify_install_lock || return 1
   component_matches_snapshot binary || return 1
   component_matches_snapshot skill || return 1
+  write_skill_receipt || return 1
   if path_present "${BINARY_BACKUP}"; then
     component_original_matches binary "${BINARY_BACKUP}" || return 1
   fi
@@ -655,7 +779,8 @@ if [[ "${INSTALL_STATE_ROOT}" == */../* || "${INSTALL_STATE_ROOT}" == */.. ]]; t
   printf 'Installer state path must not contain parent traversal\n' >&2
   exit 1
 fi
-INSTALL_PATHS=("${BINARY_DESTINATION}" "${SKILL_DESTINATION}" "${BINARY_BACKUP}" "${SKILL_BACKUP}" "${INSTALL_STATE_ROOT}" "${INSTALL_LOCK_PATH}")
+SKILL_RECEIPT="$(skill_receipt_path "${SKILL_DESTINATION}")"
+INSTALL_PATHS=("${BINARY_DESTINATION}" "${SKILL_DESTINATION}" "${BINARY_BACKUP}" "${SKILL_BACKUP}" "${INSTALL_STATE_ROOT}" "${INSTALL_LOCK_PATH}" "${SKILL_RECEIPT}")
 for ((LEFT_INDEX = 0; LEFT_INDEX < ${#INSTALL_PATHS[@]}; LEFT_INDEX++)); do
   for ((RIGHT_INDEX = LEFT_INDEX + 1; RIGHT_INDEX < ${#INSTALL_PATHS[@]}; RIGHT_INDEX++)); do
     if paths_overlap "${INSTALL_PATHS[LEFT_INDEX]}" "${INSTALL_PATHS[RIGHT_INDEX]}"; then
@@ -732,6 +857,12 @@ if path_present "${SKILL_DESTINATION}"; then
   }
   if find "${SKILL_DESTINATION}" -type l -print -quit | grep -q .; then
     printf 'Skill destination must not contain symbolic links: %s\n' "${SKILL_DESTINATION}" >&2
+    exit 1
+  fi
+  if ! skill_destination_is_managed; then
+    printf 'Skill destination is not a MailCLI-managed skill: %s (first unrecognized entry: %s); nothing was changed.\n' \
+      "${SKILL_DESTINATION}" "$(first_unrecognized_skill_entry)" >&2
+    printf 'Move that directory aside or set MAILCLI_SKILL_DESTINATION to another path, then rerun the installer.\n' >&2
     exit 1
   fi
   SKILL_HAD_DESTINATION=1

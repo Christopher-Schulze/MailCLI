@@ -868,6 +868,50 @@ func createInstalledUpdateFixture(
 	if err := os.WriteFile(filepath.Join(skillRoot, "agents", "openai.yaml"), []byte("old agent\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if environment.operatingSystem != "linux" {
+		recordInstalledSkillReceipt(t, environment, skillRoot)
+	}
+}
+
+// recordInstalledSkillReceipt writes the ownership receipt the macOS installer
+// leaves after installing skillRoot; without it the fixture skill is foreign.
+func recordInstalledSkillReceipt(t *testing.T, environment updateEnvironment, skillRoot string) {
+	t.Helper()
+	entries := make(map[string]string)
+	err := filepath.WalkDir(skillRoot, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || path == skillRoot {
+			return walkErr
+		}
+		name := strings.TrimPrefix(path, skillRoot+"/")
+		if entry.IsDir() {
+			entries[name] = "d  ./" + name + "\n"
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		entries[name] = fmt.Sprintf("f %x  ./%s\n", sha256.Sum256(content), name)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	digest := sha256.New()
+	for _, name := range names {
+		digest.Write([]byte(entries[name]))
+	}
+	stateRoot := filepath.Join(environment.homeDirectory, "Library", "Application Support", "MailCLI")
+	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	receipt := fmt.Sprintf("2\nmanaged\n%s\n%s\n%x\n", environment.executablePath, skillRoot, digest.Sum(nil))
+	name := fmt.Sprintf("skill-receipt-%x", sha256.Sum256([]byte(skillRoot)))
+	if err := os.WriteFile(filepath.Join(stateRoot, name), []byte(receipt), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func buildTestUpdateArchive(t *testing.T, releaseVersion string) []byte {

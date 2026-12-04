@@ -85,7 +85,7 @@ test -f "$HOME/.agents/skills/mailcli/SKILL.md" &&
   ln -s "$HOME/.agents/skills/mailcli" "$HOME/.claude/skills/mailcli"
 ```
 
-The link follows updates to the installed skill. macOS self-update refreshes the canonical skill. Linux self-update refreshes an unchanged managed skill and preserves a binary-only installation or a locally edited skill. See [Linux installation and updates](#linux-installation-and-updates) for custom paths and recovery.
+The link follows updates to the installed skill. macOS self-update refreshes the canonical skill when MailCLI manages it; a locally edited skill stops the update before any change (see [Installer](#installer)). Linux self-update refreshes an unchanged managed skill and preserves a binary-only installation or a locally edited skill. See [Linux installation and updates](#linux-installation-and-updates) for custom paths and recovery.
 `./scripts/tests/report-skill-drift.sh` compares the default installation with the checkout's skill for the current host. Use `--repository PATH --installed PATH` for a specific package or installation. The comparison reports match, missing, mismatch or unstable state.
 
 ## Setup
@@ -130,7 +130,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
   Example: `mailcli version --json`. Output: `name`, `version`, `contract_sha256`.
 - `doctor`: inspect local setup and readiness. On macOS it checks the Mail store, permissions and optional Mail.app access. On Linux it checks the mirror, trust bundle, storage and configured credentials. The main flags are `--live` and `--diagnostics`. Linux accepts `--account` and can authenticate the selected endpoints in live mode. See [Linux diagnostics](#linux-foreground-synchronization-and-diagnostics).
   Example: `mailcli doctor --json`. Output: `checks`, `timings`.
-- `update`: verifies the Ed25519 signature and checksum, then installs the binary with rollback. On macOS it also refreshes the canonical skill. The main flags are `--check` and `--json`. A check reports `update_available` and leaves `updated` false.
+- `update`: verifies the Ed25519 signature and checksum, then installs the binary with rollback. On macOS it also refreshes the canonical skill and stops before any change when that skill is not MailCLI-managed. The main flags are `--check` and `--json`. A check reports `update_available` and leaves `updated` false.
   Example: `mailcli update --check --json`. Output: `update_result`.
 - `sync`: ask Mail.app to synchronize on macOS or advance the standalone mirror on Linux. The `--check` mode compares local and server observations over IMAP. The main flags are `--account`, `--check` and `--require-complete`. See [Linux synchronization](#linux-synchronization) for inventory evidence and index-only work.
   Example: `mailcli sync --check --account ACCOUNT_REF --json`.
@@ -1585,6 +1585,7 @@ Latest-release resolution uses HEAD, at most 10 HTTPS redirects, a 10-second con
 
 The packaged installer defaults to `~/.local/bin/mailcli` and `~/.agents/skills/mailcli`; `MAILCLI_BINARY_DESTINATION` and `MAILCLI_SKILL_DESTINATION` select other safe absolute paths.
 It rejects unsafe parent or destination symlinks and pre-existing backup paths.
+An existing skill destination is replaced only when MailCLI manages it: its tree matches the ownership receipt of an earlier installation to that path, or it is an unmodified skill tree of a published macOS release (v1.0.0 through v1.5.8). Otherwise the installer changes nothing, names the destination and its first unrecognized entry, and exits 1; move that directory aside or choose another `MAILCLI_SKILL_DESTINATION`. Editing or adding files in an installed skill therefore makes it unmanaged. The receipt (`~/Library/Application Support/MailCLI/skill-receipt-<SHA-256 of the destination path>`, mode 0600) records binary path, skill path and the tree digest in the format the Linux installer uses; the committed transaction writes it before cleanup, so recovery completes it. `mailcli update` always installs the skill to `~/.agents/skills/mailcli`.
 Both payloads are staged in their target parents, snapshotted, byte-compared and recorded in a mode-0600 transaction manifest before any live rename.
 A restart rolls back an incomplete transaction through snapshot- and identity-checked paths; a committed transaction removes only its own backups after both artifacts verify, and replaced artifacts are preserved.
 Stage identities are journaled immediately after allocation, before copying. If a prepared transaction was interrupted before an identity was recorded, recovery preserves and reports the unverified stage instead of adopting or deleting it; original destinations are still checked and restored. Terminal cleanup is journaled before snapshot removal and resumes without repeating live effects; an owned empty transaction directory left after the final manifest unlink is removed only with `rmdir`. Ambiguous nonempty or unsafe transaction paths remain refused.

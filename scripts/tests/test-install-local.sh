@@ -59,6 +59,15 @@ install_local() (
     "${SOURCE_ROOT}/scripts/build/install-local.sh" "${binary_destination}" >/dev/null
 )
 
+# The installer replaces only a skill it manages, so an older installed skill
+# is produced by installing a source variant, which records its receipt.
+install_local_skill_variant() {
+  cp "${SOURCE_ROOT}/skills/mailcli/SKILL.md" "${TEST_ROOT}/source-skill.md"
+  printf '%s\n' "$1" >"${SOURCE_ROOT}/skills/mailcli/SKILL.md"
+  install_local "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
+  cp "${TEST_ROOT}/source-skill.md" "${SOURCE_ROOT}/skills/mailcli/SKILL.md"
+}
+
 verify_install() {
   local binary_destination="$1"
   local skill_destination="$2"
@@ -107,9 +116,9 @@ verify_install "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
 }
 [[ "$(repository_binary_state)" == "${REPOSITORY_BINARY_BEFORE}" ]]
 
+install_local_skill_variant 'old skill'
 printf 'old binary\n' >"${BINARY_DESTINATION}"
 chmod 0755 "${BINARY_DESTINATION}"
-printf 'old skill\n' >"${SKILL_DESTINATION}/SKILL.md"
 # Prove the real source wrapper reaches the shared installer and waits on the
 # updater's persistent lock before replacing either destination.
 WAIT_ENV="${TEST_ROOT}/record-installer-entry.sh"
@@ -185,9 +194,9 @@ printf '%s\n' \
   '  command mv "$@"' \
   '}' >"${INTERRUPT_ENV}"
 
+install_local_skill_variant 'rollback skill'
 printf 'rollback binary\n' >"${BINARY_DESTINATION}"
 chmod 0755 "${BINARY_DESTINATION}"
-printf 'rollback skill\n' >"${SKILL_DESTINATION}/SKILL.md"
 set +e
 (
 cd "${SOURCE_ROOT}"
@@ -204,9 +213,9 @@ find "${TRANSACTION_ROOT}" -maxdepth 1 -type d -name 'txn.*' -print -quit | grep
 install_local "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
 verify_install "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
 
+install_local_skill_variant 'rollback skill again'
 printf 'rollback binary again\n' >"${BINARY_DESTINATION}"
 chmod 0755 "${BINARY_DESTINATION}"
-printf 'rollback skill again\n' >"${SKILL_DESTINATION}/SKILL.md"
 set +e
 (
 cd "${SOURCE_ROOT}"
