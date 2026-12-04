@@ -1,6 +1,8 @@
 package mailstore
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -183,4 +185,28 @@ func writeTestEMLX(t *testing.T, source []byte, trailer []byte) string {
 
 func validPlistTrailer() []byte {
 	return []byte(`<?xml version="1.0"?><plist version="1.0"><dict/></plist>`)
+}
+
+// A worker that receives a job after cancellation still closes its source.
+func TestSearchWorkerClosesSourceReceivedAfterCancellation(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "1.emlx")
+	if err := os.WriteFile(path, []byte("10\nSubject: x\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	jobs := make(chan searchJob, 1)
+	jobs <- searchJob{source: &emlxSource{file: file, length: 10, path: path}}
+	close(jobs)
+	if err := scanSearchJobs(ctx, jobs, []string{"x"}, nil, make([]candidateScan, 1)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("worker error = %v, want context.Canceled", err)
+	}
+	if err := file.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("source left open after canceled hand-over: second close = %v", err)
+	}
 }

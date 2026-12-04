@@ -310,17 +310,7 @@ func (s *Store) scanSearchBatch(
 	jobs := make(chan searchJob)
 	for worker := 0; worker < min(searchWorkerCount, len(items)); worker++ {
 		group.Go(func() error {
-			for job := range jobs {
-				if err := groupContext.Err(); err != nil {
-					return err
-				}
-				scan, err := scanCandidate(groupContext, job.item, terms, hasAttachment, job.source)
-				if err != nil {
-					return err
-				}
-				results[job.index] = scan
-			}
-			return nil
+			return scanSearchJobs(groupContext, jobs, terms, hasAttachment, results)
 		})
 	}
 	budgetLimited := false
@@ -342,6 +332,26 @@ func (s *Store) scanSearchBatch(
 // attachment-only queries: a positive catalog count decides the candidate
 // without opening the source, while catalog-zero candidates dispatch as
 // normal because the catalog can lag.
+// scanSearchJobs hands every received source to scanCandidate, which owns and
+// closes it and checks cancellation itself; a pre-check here would leak the
+// open source of the job just received.
+func scanSearchJobs(
+	ctx context.Context,
+	jobs <-chan searchJob,
+	terms []string,
+	hasAttachment *bool,
+	results []candidateScan,
+) error {
+	for job := range jobs {
+		scan, err := scanCandidate(ctx, job.item, terms, hasAttachment, job.source)
+		if err != nil {
+			return err
+		}
+		results[job.index] = scan
+	}
+	return nil
+}
+
 func (s *Store) dispatchSearchJobs(
 	ctx context.Context,
 	items []messageRecord,
