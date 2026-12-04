@@ -105,7 +105,7 @@ func runDraftReconcile(ctx context.Context, service *mail.Service, args []string
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, draftReconcileTimeout)
 	defer cancel()
-	draft, draftErr := service.GetDraft(*ref)
+	draft, draftErr := service.GetDraftContext(operationCtx, *ref)
 	if !linuxMirrorAvailable && draftErr == nil && draft.SaveAttempt != nil {
 		saved, err := service.ReconcileSavedDraft(operationCtx, *ref)
 		if err != nil {
@@ -474,7 +474,7 @@ func runDraftInspect(ctx context.Context, service *mail.Service, args []string, 
 		return failProjectedEmpty("drafts.inspect", *jsonOutput, output,
 			invalidDraftInput("missing required --ref"), stdout, stderr)
 	}
-	draft, err := service.GetDraft(*ref)
+	draft, err := service.GetDraftContext(ctx, *ref)
 	if err != nil {
 		var operation interface{ ErrorCode() string }
 		if errors.As(err, &operation) && operation.ErrorCode() == "not_found" {
@@ -568,7 +568,7 @@ func runDraftUpdate(ctx context.Context, service *mail.Service, args []string, s
 			return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
 		}
 	}
-	current, err := service.GetDraft(*ref)
+	current, err := service.GetDraftContext(ctx, *ref)
 	if err != nil {
 		return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
 	}

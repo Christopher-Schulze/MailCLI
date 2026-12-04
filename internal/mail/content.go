@@ -26,20 +26,23 @@ var markdownLegacy = goldmark.New()
 // quote/signature snapshots) with the current generation and accepts an exact
 // match from a prior generation for snapshot-free rich drafts.
 // A draft that matches none keeps the current result or rendering error.
-func matchStoredDraftRendering(draft *Draft, observer draftContentObserver) (preparedDraftContent, error) {
+func matchStoredDraftRendering(ctx context.Context, draft *Draft, observer draftContentObserver) (preparedDraftContent, error) {
 	if draft.HasSnapshots() {
 		return prepareComposedDraftContentWithObserver(
-			context.Background(), draft.BodyFormat, draft.BodySource, draft.quote, draft.signature, observer,
+			ctx, draft.BodyFormat, draft.BodySource, draft.quote, draft.signature, observer,
 		)
 	}
-	prepared, err := prepareDraftContentWithObserver(context.Background(), draft.BodyFormat, draft.BodySource, observer)
+	prepared, err := prepareDraftContentWithObserver(ctx, draft.BodyFormat, draft.BodySource, observer)
 	if err == nil && prepared.HTML == draft.BodyHTML && (prepared.Plain == draft.Body || draft.adoptedPlainAlternative) {
 		prepared.Plain = draft.Body
 		return prepared, nil
 	}
 	for _, generation := range []draftRenderingGeneration{caseFoldedLinkDraftRendering, singleBreakDraftRendering} {
-		ctx := withDraftRendering(context.Background(), generation)
-		legacy, legacyErr := prepareDraftContentWithObserver(ctx, draft.BodyFormat, draft.BodySource, nil)
+		// A canceled operation stops before the next rendering generation.
+		if contextErr := ctx.Err(); contextErr != nil {
+			return preparedDraftContent{}, contextErr
+		}
+		legacy, legacyErr := prepareDraftContentWithObserver(withDraftRendering(ctx, generation), draft.BodyFormat, draft.BodySource, nil)
 		if legacyErr == nil && legacy.HTML == draft.BodyHTML && (legacy.Plain == draft.Body || draft.adoptedPlainAlternative) {
 			legacy.Plain = draft.Body
 			return legacy, nil
@@ -360,11 +363,7 @@ func renderPlainFragmentAsHTML(plain string) string {
 	return rendered.String()
 }
 
-func validateStoredDraftContent(draft Draft) error {
-	return validateStoredDraftContentWithObserver(&draft, nil)
-}
-
-func validateStoredDraftContentWithObserver(draft *Draft, observer draftContentObserver) error {
+func validateStoredDraftContentWithObserver(ctx context.Context, draft *Draft, observer draftContentObserver) error {
 	if draft == nil {
 		return validationError("stored draft is missing")
 	}
@@ -378,7 +377,7 @@ func validateStoredDraftContentWithObserver(draft *Draft, observer draftContentO
 		if draft.BodyFormat == DraftBodyPlain && draft.BodyHTML != "" {
 			return validationError("plain draft contains unexpected HTML content")
 		}
-		prepared, err := matchStoredDraftRendering(draft, observer)
+		prepared, err := matchStoredDraftRendering(ctx, draft, observer)
 		if err != nil {
 			return err
 		}
@@ -401,7 +400,7 @@ func validateStoredDraftContentWithObserver(draft *Draft, observer draftContentO
 		if draft.BodySource == "" && (draft.Body != "" || draft.BodyHTML != "") {
 			return validationError("rich draft is missing its source body")
 		}
-		prepared, err := matchStoredDraftRendering(draft, observer)
+		prepared, err := matchStoredDraftRendering(ctx, draft, observer)
 		if err != nil {
 			return err
 		}
@@ -427,7 +426,7 @@ func validateStoredDraftContentWithObserver(draft *Draft, observer draftContentO
 // diagnostics are absent (legacy layout) still runs the canonical pass so
 // display receives computed diagnostics; a present diagnostics value is
 // trusted on read paths and re-verified canonically on mutation gates.
-func validateStoredDraftContentStructuralWithObserver(draft *Draft, observer draftContentObserver) error {
+func validateStoredDraftContentStructuralWithObserver(ctx context.Context, draft *Draft, observer draftContentObserver) error {
 	if draft == nil {
 		return validationError("stored draft is missing")
 	}
@@ -458,7 +457,7 @@ func validateStoredDraftContentStructuralWithObserver(draft *Draft, observer dra
 			return validationError("draft body exceeds 4 MiB")
 		}
 		if draft.ContentDiagnostics == nil {
-			prepared, err := matchStoredDraftRendering(draft, observer)
+			prepared, err := matchStoredDraftRendering(ctx, draft, observer)
 			if err != nil {
 				return err
 			}
@@ -482,7 +481,7 @@ func validateStoredDraftContentStructuralWithObserver(draft *Draft, observer dra
 			return validationError("draft body exceeds 4 MiB")
 		}
 		if draft.ContentDiagnostics == nil {
-			prepared, err := matchStoredDraftRendering(draft, observer)
+			prepared, err := matchStoredDraftRendering(ctx, draft, observer)
 			if err != nil {
 				return err
 			}

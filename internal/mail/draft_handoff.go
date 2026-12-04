@@ -351,9 +351,9 @@ func (s *Service) BeginDraftHandoffContext(ctx context.Context, ref string) (ses
 			resultErr = errors.Join(resultErr, lease.release())
 		}
 	}()
-	draft, err := readDraftForMutation(lease, root, ref)
+	draft, err := readDraftForMutation(ctx, lease, root, ref)
 	if err != nil {
-		return nil, err
+		return nil, classifyDraftContextError(ctx, err, "handoff")
 	}
 	// Attachment preflight and staging are byte-proportional: the staging
 	// budget scales with the stored fingerprint sizes while the caller

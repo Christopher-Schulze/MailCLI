@@ -127,7 +127,7 @@ func TestStoredRichDraftsFromThePreviousRenderingGenerationStayValid(t *testing.
 			t.Fatalf("%s rendering: validateStoredDraftContent() error = %v", name, err)
 		}
 		draft.ContentDiagnostics = nil
-		if err := validateStoredDraftContentStructuralWithObserver(&draft, nil); err != nil {
+		if err := validateStoredDraftContentStructuralWithObserver(context.Background(), &draft, nil); err != nil {
 			t.Fatalf("%s rendering: structural validation error = %v", name, err)
 		}
 	}
@@ -267,7 +267,7 @@ func TestStoredRichDraftsWithCaseFoldedLinkTargetsStayValid(t *testing.T) {
 		if err := validateStoredDraftContent(draft); err != nil {
 			t.Fatalf("stored text %q rejected: %v", text, err)
 		}
-		if err := validateStoredDraftContentStructuralWithObserver(&draft, nil); err != nil || draft.Body != text {
+		if err := validateStoredDraftContentStructuralWithObserver(context.Background(), &draft, nil); err != nil || draft.Body != text {
 			t.Fatalf("stored text %q changed to %q, error = %v", text, draft.Body, err)
 		}
 	}

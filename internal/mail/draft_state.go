@@ -180,8 +180,8 @@ func (l *draftLease) removeLock() error {
 // On a missing draft the lock file created by acquireDraftLease is removed through
 // that lease's pinned parent and file identity, so a failed mutation leaves no
 // orphan lock and cannot clean an attacker-replaced path.
-func readDraftForMutation(lease *draftLease, root string, ref string) (Draft, error) {
-	draft, err := readDraftFileWithObserver(root, ref, nil, lease.storage)
+func readDraftForMutation(ctx context.Context, lease *draftLease, root string, ref string) (Draft, error) {
+	draft, err := readDraftFileWithObserver(ctx, root, ref, nil, lease.storage)
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "not_found" {

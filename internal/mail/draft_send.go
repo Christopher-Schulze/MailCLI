@@ -43,7 +43,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		return SendResult{}, err
 	}
 	// Keep the lease's lock linked until receipt revision checks complete.
-	draft, err := readDraftFileWithObserver(root, ref, nil, storage)
+	draft, err := readDraftFileWithObserver(ctx, root, ref, nil, storage)
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "not_found" {
@@ -431,10 +431,11 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 	}
 	var draft Draft
 	if observeOnly || epoch != "" {
-		draft, err = readDraftFileWithObserver(root, ref, nil, storage)
+		draft, err = readDraftFileWithObserver(ctx, root, ref, nil, storage)
 	} else {
-		draft, err = readDraftForMutation(lease, root, ref)
+		draft, err = readDraftForMutation(ctx, lease, root, ref)
 	}
+	err = classifyDraftContextError(ctx, err, "reconcile")
 	if observeOnly {
 		if err != nil {
 			var operation *OperationError

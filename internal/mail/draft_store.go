@@ -53,11 +53,20 @@ func (s *Service) CreateDraftContext(ctx context.Context, request CreateDraftReq
 }
 
 func (s *Service) GetDraft(ref string) (Draft, error) {
+	return s.GetDraftContext(context.Background(), ref)
+}
+
+// GetDraftContext reads a draft for display; ctx bounds the content check.
+func (s *Service) GetDraftContext(ctx context.Context, ref string) (Draft, error) {
 	root, err := s.resolveDraftRoot()
 	if err != nil {
 		return Draft{}, err
 	}
-	return readDraftFileForInspection(root, ref, s.contentObserver)
+	draft, err := readDraftFileForInspection(ctx, root, ref, s.contentObserver)
+	if err != nil {
+		return Draft{}, classifyDraftContextError(ctx, err, "inspect")
+	}
+	return draft, nil
 }
 
 // GetDraftForEdit verifies that the current revision may leave the draft store
@@ -67,9 +76,9 @@ func (s *Service) GetDraftForEdit(ctx context.Context, ref string) (Draft, error
 	if err != nil {
 		return Draft{}, err
 	}
-	draft, err := readDraftFileForInspection(root, ref, s.contentObserver)
+	draft, err := readDraftFileForInspection(ctx, root, ref, s.contentObserver)
 	if err != nil {
-		return Draft{}, err
+		return Draft{}, classifyDraftContextError(ctx, err, "edit")
 	}
 	epoch, err := s.draftRestoreEpoch(ctx, root)
 	if err != nil {
@@ -111,9 +120,9 @@ func (s *Service) PrepareDraftHandoffContext(ctx context.Context, ref string) (D
 	if err := draftContextError(ctx, "handoff"); err != nil {
 		return Draft{}, err
 	}
-	draft, err := s.GetDraft(ref)
+	draft, err := s.GetDraftContext(ctx, ref)
 	if err != nil {
-		return Draft{}, err
+		return Draft{}, classifyDraftContextError(ctx, err, "handoff")
 	}
 	if err := draftContextError(ctx, "handoff"); err != nil {
 		return Draft{}, err
@@ -231,9 +240,9 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 		return Draft{}, classifyDraftContextError(ctx, err, "update")
 	}
 	defer func() { resultErr = errors.Join(resultErr, lease.release()) }()
-	current, err := readDraftForMutation(lease, root, request.Ref)
+	current, err := readDraftForMutation(ctx, lease, root, request.Ref)
 	if err != nil {
-		return Draft{}, err
+		return Draft{}, classifyDraftContextError(ctx, err, "update")
 	}
 	epoch, err := s.draftRestoreEpoch(ctx, root)
 	if err != nil {
@@ -321,9 +330,9 @@ func (s *Service) DiscardDraftContext(ctx context.Context, ref string) error {
 		return errors.Join(err, lease.release())
 	}
 	if epoch != "" {
-		draft, err := readDraftForMutation(lease, root, ref)
+		draft, err := readDraftForMutation(ctx, lease, root, ref)
 		if err != nil {
-			return errors.Join(err, lease.release())
+			return errors.Join(classifyDraftContextError(ctx, err, "discard"), lease.release())
 		}
 		if draft.restoreEpoch != epoch {
 			return errors.Join(statepaths.ErrRestoreDraft, lease.release())

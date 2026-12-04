@@ -323,7 +323,7 @@ func TestDraftMutationLeavesJSONTemporaryForConfirmedPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readDraftForMutation(lease, root, draft.Ref); err != nil {
+	if _, err := readDraftForMutation(context.Background(), lease, root, draft.Ref); err != nil {
 		t.Fatalf("readDraftForMutation() error = %v", err)
 	}
 	if err := lease.release(); err != nil {

@@ -218,7 +218,7 @@ func runDraftPreview(ctx context.Context, service *mail.Service, args []string, 
 			return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
 		}
 	}
-	draft, err := service.GetDraft(*ref)
+	draft, err := service.GetDraftContext(ctx, *ref)
 	if err != nil {
 		return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
 	}

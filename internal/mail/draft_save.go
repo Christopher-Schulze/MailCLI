@@ -60,7 +60,7 @@ func (s *Service) saveDraft(ctx context.Context, ref string, reconcileOnly bool)
 	if err := draftContextError(ctx, "save"); err != nil {
 		return SavedDraft{}, err
 	}
-	draft, err := readDraftForMutation(lease, root, ref)
+	draft, err := readDraftForMutation(ctx, lease, root, ref)
 	if err != nil {
 		return SavedDraft{}, err
 	}

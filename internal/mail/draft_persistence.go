@@ -82,29 +82,30 @@ func writeDraftFileContext(ctx context.Context, root string, draft Draft, storag
 	return replacePrivateDraftFile(ctx, state, name, encoded.Bytes(), "write draft", "publish draft")
 }
 
-func readDraftFile(root string, ref string, storage ...*draftStorage) (Draft, error) {
-	return readDraftFileWithObserver(root, ref, nil, storage...)
-}
-
-func readDraftFileWithObserver(root string, ref string, observer draftContentObserver, storage ...*draftStorage) (Draft, error) {
-	return readDraftFileChecked(root, ref, observer, true, storage...)
+func readDraftFileWithObserver(ctx context.Context, root string, ref string, observer draftContentObserver, storage ...*draftStorage) (Draft, error) {
+	return readDraftFileChecked(ctx, root, ref, observer, true, storage...)
 }
 
 // readDraftFileForInspection loads a draft for display without the canonical
 // re-render; mutation gates still verify the canonical transformation.
-func readDraftFileForInspection(root string, ref string, observer draftContentObserver, storage ...*draftStorage) (Draft, error) {
-	return readDraftFileChecked(root, ref, observer, false, storage...)
+func readDraftFileForInspection(ctx context.Context, root string, ref string, observer draftContentObserver, storage ...*draftStorage) (Draft, error) {
+	return readDraftFileChecked(ctx, root, ref, observer, false, storage...)
 }
 
-func readDraftFileChecked(root string, ref string, observer draftContentObserver, canonical bool, storage ...*draftStorage) (Draft, error) {
+func readDraftFileChecked(ctx context.Context, root string, ref string, observer draftContentObserver, canonical bool, storage ...*draftStorage) (Draft, error) {
 	draft, err := loadDraftDocument(root, ref, storage...)
 	if err != nil {
 		return Draft{}, wrapDraftStateError(root, ref, err)
 	}
 	if canonical {
-		err = validateStoredDraftContentWithObserver(&draft, observer)
+		err = validateStoredDraftContentWithObserver(ctx, &draft, observer)
 	} else {
-		err = validateStoredDraftContentStructuralWithObserver(&draft, observer)
+		err = validateStoredDraftContentStructuralWithObserver(ctx, &draft, observer)
+	}
+	// An ended operation is not a damaged draft: callers classify it as a
+	// cancellation or timeout.
+	if contextErr := ctx.Err(); err != nil && contextErr != nil {
+		return Draft{}, contextErr
 	}
 	if err != nil {
 		return Draft{}, wrapDraftStateError(root, ref, fmt.Errorf("validate draft content: %w", err))

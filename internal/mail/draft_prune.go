@@ -927,12 +927,12 @@ func pruneDraftOnce(ctx context.Context, root string, ref string, cutoff time.Ti
 		resultErr = err
 		goto release
 	}
-	draft, err = readDraftForMutation(lease, root, ref)
+	draft, err = readDraftForMutation(ctx, lease, root, ref)
 	if err != nil {
 		if errors.As(err, &operation) && operation.Code == "not_found" {
 			goto release
 		}
-		resultErr = err
+		resultErr = classifyDraftContextError(ctx, err, "prune")
 		goto release
 	}
 	if !pruneEligible(draftSummaryFrom(draft), cutoff) {

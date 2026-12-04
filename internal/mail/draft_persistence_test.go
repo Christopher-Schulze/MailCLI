@@ -2,11 +2,22 @@ package mail
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// readDraftFile and validateStoredDraftContent are test conveniences for the
+// canonical, context-bound read and validation paths.
+func readDraftFile(root string, ref string, storage ...*draftStorage) (Draft, error) {
+	return readDraftFileWithObserver(context.Background(), root, ref, nil, storage...)
+}
+
+func validateStoredDraftContent(draft Draft) error {
+	return validateStoredDraftContentWithObserver(context.Background(), &draft, nil)
+}
 
 func createSizedDraft(t *testing.T, format DraftBodyFormat, body string) (*Service, string, Draft) {
 	t.Helper()

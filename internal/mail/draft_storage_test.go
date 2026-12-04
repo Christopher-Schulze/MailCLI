@@ -61,7 +61,7 @@ func TestDraftMutationWithoutDirectoryEnumeration(t *testing.T) {
 			if removed, err := removeDraftTemporaryFiles(lease.storage, ref, nil); err != nil || removed != 0 {
 				t.Fatalf("empty inventory cleanup = %d, %v; want no enumeration", removed, err)
 			}
-			draft, err := readDraftForMutation(lease, root, ref)
+			draft, err := readDraftForMutation(context.Background(), lease, root, ref)
 			if err != nil || draft.Ref != ref || draft.Body != "complete draft bytes" {
 				t.Fatalf("single-ref mutation read = %+v, %v", draft, err)
 			}
@@ -80,7 +80,7 @@ func BenchmarkDraftMutationDirectorySize(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				draft, readErr := readDraftForMutation(lease, root, ref)
+				draft, readErr := readDraftForMutation(context.Background(), lease, root, ref)
 				if err := errors.Join(readErr, lease.release()); err != nil || draft.Ref != ref {
 					b.Fatalf("mutation read = %s, %v", draft.Ref, err)
 				}
@@ -333,7 +333,7 @@ func TestDraftLeasePinsReadsWritesClaimsAndCleanupAfterRootReplacement(t *testin
 		t.Fatalf("write replacement draft: %v", err)
 	}
 
-	loaded, err := readDraftForMutation(lease, root, draft.Ref)
+	loaded, err := readDraftForMutation(context.Background(), lease, root, draft.Ref)
 	if err != nil {
 		t.Fatalf("readDraftForMutation() error = %v", err)
 	}

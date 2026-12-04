@@ -5,12 +5,62 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"mailcli/internal/transport"
 )
+
+func TestDraftValidationUnderLeaseStopsAtTheOperationDeadline(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "drafts")
+	service := NewServiceWithDraftRoot(nil, root)
+	body := strings.Repeat(`<p>Rich <b>content</b> <a href="https://example.com/x">link</a></p>`+"\n", 2048)
+	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
+		Subject: "Rich", Body: body, BodyFormat: DraftBodyHTML,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := acquireDraftLease(context.Background(), root, draft.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The deadline has passed while the mutation holds the lease: the
+	// canonical rendering check stops instead of finishing every generation.
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, readErr := readDraftForMutation(expired, lease, root, draft.Ref)
+	if !errors.Is(readErr, context.DeadlineExceeded) {
+		t.Fatalf("readDraftForMutation(expired) error = %v", readErr)
+	}
+	if err := classifyDraftContextError(expired, readErr, "update"); errorCode(err) != "draft_operation_timeout" {
+		t.Fatalf("classified error = %v", err)
+	}
+	if err := lease.release(); err != nil {
+		t.Fatal(err)
+	}
+	// The lease is free again: the next update proceeds without waiting.
+	started := time.Now()
+	updated, err := service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
+		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
+		Subject: "Rich updated", Body: body, BodyFormat: DraftBodyHTML,
+	}})
+	if err != nil || updated.Subject != "Rich updated" || time.Since(started) > draftLockWait/2 {
+		t.Fatalf("follow-up update = %q, %v after %v", updated.Subject, err, time.Since(started))
+	}
+	// Each stored rendering generation is checked against the operation
+	// context, including the legacy fallbacks.
+	stored := updated
+	stored.BodyHTML += "<!-- matches no generation -->"
+	canceled, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := matchStoredDraftRendering(canceled, &stored, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("matchStoredDraftRendering(canceled) error = %v", err)
+	}
+}
 
 func TestDraftContextErrorDistinguishesDeadline(t *testing.T) {
 	for _, test := range []struct {
