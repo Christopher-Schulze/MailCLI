@@ -210,6 +210,79 @@ is_matching_opt_out_receipt() {
   ' "$_path"
 }
 
+# matches_identity PATH KIND ID succeeds when PATH is the unlinked file (f) or
+# directory (d) whose device:inode is ID.
+matches_identity() {
+  [ ! -L "$1" ] || return 1
+  case "$2" in
+    f) [ -f "$1" ] ;;
+    *) [ -d "$1" ] ;;
+  esac || return 1
+  [ "$(stat -c '%d:%i' -- "$1")" = "$3" ]
+}
+
+# recover_interrupted_install removes what a hard-stopped earlier attempt
+# published for this skill path, after proving every object against the
+# journal in its owner claim. The attempt's receipt stage still exists only
+# when its exit cleanup never ran. Anything unproven is left for the checks
+# that follow.
+recover_interrupted_install() {
+  [ "$INSTALL_SKILL" -eq 1 ] || return 0
+  prepare_destination "$SKILL" check allow_any || return 0
+  _skill="$resolved"
+  prepare_destination "$state_base/mailcli/journal" check allow_any || return 0
+  _state="${resolved%/*}"
+  _key="$(sha256_string "$_skill")" || return 0
+  _claim="$_state/linux-update-skill-owner-$_key"
+  [ -d "$_claim" ] && [ ! -L "$_claim" ] && [ "$(stat -c '%u:%a' -- "$_claim")" = "$OWNER:700" ] || return 0
+  if [ ! -e "$_claim/journal" ] && [ ! -L "$_claim/journal" ]; then
+    # A claim without a journal published nothing of an attempt by this
+    # installer; it is removed only while no receipt manages the skill path.
+    if check_conflicting_skill_owner "$_state" '' "$_skill" 2>/dev/null && rmdir -- "$_claim" 2>/dev/null; then
+      printf 'Removed the empty owner claim %s of an interrupted MailCLI installation\n' "$_claim" >&2
+    fi
+    return 0
+  fi
+  [ -f "$_claim/journal" ] && [ ! -L "$_claim/journal" ] || return 0
+  {
+    IFS= read -r _version && IFS= read -r _binary && IFS= read -r _binary_id && IFS= read -r _journal_skill &&
+      IFS= read -r _skill_id && IFS= read -r _receipt && IFS= read -r _binary_stage &&
+      IFS= read -r _skill_stage && IFS= read -r _receipt_stage
+  } <"$_claim/journal" || return 0
+  [ "$_version" = 1 ] && [ "$_journal_skill" = "$_skill" ] || return 0
+  case "$_skill_id" in ''|*[!0-9:]*) return 0 ;; esac
+  case "$_binary_id" in *[!0-9:]*) return 0 ;; esac
+  case "$_receipt" in "$_state"/linux-update-skill-*) ;; *) return 0 ;; esac
+  case "$_receipt_stage" in "$_state"/.mailcli-skill-receipt.????????) ;; *) return 0 ;; esac
+  case "$_skill_stage" in "${_skill%/*}"/.mailcli-skill.????????) ;; *) return 0 ;; esac
+  if [ -n "$_binary_id" ]; then
+    case "$_binary" in /*) ;; *) return 0 ;; esac
+    case "$_binary_stage" in "${_binary%/*}"/.mailcli-install.????????) ;; *) return 0 ;; esac
+  fi
+  [ -d "$_receipt_stage" ] && [ ! -L "$_receipt_stage" ] || return 0
+  [ ! -e "$_receipt" ] && [ ! -L "$_receipt" ] || return 0
+  if { [ -e "$_skill" ] || [ -L "$_skill" ]; } && ! matches_identity "$_skill" d "$_skill_id"; then
+    printf 'An interrupted MailCLI installation (claim %s) left %s occupied by an object it did not publish; inspect it and remove only verified leftovers before retrying\n' "$_claim" "$_skill" >&2
+    exit 1
+  fi
+  if [ -n "$_binary_id" ] && { [ -e "$_binary" ] || [ -L "$_binary" ]; } && ! matches_identity "$_binary" f "$_binary_id"; then
+    printf 'An interrupted MailCLI installation (claim %s) left %s occupied by an object it did not publish; inspect it and remove only verified leftovers before retrying\n' "$_claim" "$_binary" >&2
+    exit 1
+  fi
+  if [ -n "$_binary_id" ] && [ -e "$_binary" ]; then
+    rm -- "$_binary"
+  fi
+  [ ! -e "$_skill" ] || rm -rf -- "$_skill"
+  for _stage in "$_binary_stage" "$_skill_stage" "$_receipt_stage"; do
+    if [ -n "$_stage" ] && [ -d "$_stage" ] && [ ! -L "$_stage" ]; then
+      rm -rf -- "$_stage"
+    fi
+  done
+  rm -f -- "$_claim/journal"
+  rmdir -- "$_claim"
+  printf 'Removed the leftovers of an interrupted MailCLI installation (claim %s)\n' "$_claim" >&2
+}
+
 BINARY_STAGE=''
 SKILL_STAGE=''
 RECEIPT_STAGE=''
@@ -236,6 +309,7 @@ cleanup() {
     fi
     if [ "$OWNER_CLAIM_PUBLISHED" -eq 1 ] && [ ! -L "$OWNER_CLAIM" ] &&
       [ "$(stat -c '%d:%i' -- "$OWNER_CLAIM")" = "$OWNER_CLAIM_ID" ]; then
+      rm -f -- "$OWNER_CLAIM/journal"
       rmdir -- "$OWNER_CLAIM"
     fi
   fi
@@ -251,6 +325,7 @@ case "${XDG_STATE_HOME:-}" in
   *) state_base="$HOME/.local/state" ;;
 esac
 STATE_HINT="$state_base/mailcli"
+recover_interrupted_install
 if [ "$INSTALL_BINARY" -eq 1 ]; then
   if ! prepare_destination "$BINARY" check absent; then
     if [ -e "$BINARY" ] || [ -L "$BINARY" ]; then
@@ -356,6 +431,13 @@ if [ "$INSTALL_SKILL" -eq 1 ]; then
   printf '2\nmanaged\n%s\n%s\n%s\n' "$BINARY" "$SKILL" "${skill_digest%% *}" >"$RECEIPT_STAGE/receipt"
   chmod 0600 -- "$RECEIPT_STAGE/receipt"
   mkdir -m 0700 -- "$RECEIPT_STAGE/owner"
+  # The journal names every object this attempt publishes, so a rerun after a
+  # hard stop can prove which leftovers are its own.
+  journal_binary_id=''
+  [ "$INSTALL_BINARY" -eq 0 ] || journal_binary_id="$(stat -c '%d:%i' -- "$BINARY_STAGE/mailcli")"
+  printf '1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$BINARY" "$journal_binary_id" "$SKILL" \
+    "$(stat -c '%d:%i' -- "$SKILL_STAGE")" "$RECEIPT" "$BINARY_STAGE" "$SKILL_STAGE" "$RECEIPT_STAGE" \
+    >"$RECEIPT_STAGE/owner/journal"
   OWNER_CLAIM_ID="$(stat -c '%d:%i' -- "$RECEIPT_STAGE/owner")"
   OWNER_CLAIM_PUBLISHED=1
   mv -T -n -- "$RECEIPT_STAGE/owner" "$OWNER_CLAIM"

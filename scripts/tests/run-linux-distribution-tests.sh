@@ -743,48 +743,101 @@ if HOME="${RACE_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_HOME}/${RACE_
 fi
 test ! -e "${RACE_HOME}/${RACE_LOSER}/bin/mailcli"
 
-# Interrupted installation recovery diagnostics cover all three crash states
-# through the public bootstrap: leftover claim, claim plus skill, and claim
-# plus skill plus binary. Every final error line names the recovery boundary.
+# Interrupted installation recovery covers all three hard-stop states through
+# the public bootstrap: claim, claim plus skill, and claim plus skill plus
+# binary. A PATH shim kills the installer with SIGKILL immediately before the
+# next publication step, so its exit cleanup never runs; the rerun proves the
+# leftovers against the claim's journal and completes the installation.
+crash_install() {
+  local home="$1" tool="$2" target="$3" path="$4" real
+  rm -rf "${path}"
+  mkdir -m 0700 "${path}"
+  cp -a "${VERIFIER_827}/path-sleep/." "${path}/"
+  real="$(readlink "${VERIFIER_827}/path-sleep/${tool}")"
+  rm -f "${path}/${tool}"
+  printf '#!/bin/sh\nfor last do :; done\nif [ "$last" = %s ]; then kill -9 "$PPID"; exit 1; fi\nexec %s "$@"\n' \
+    "'${target}'" "'${real}'" >"${path}/${tool}"
+  chmod 0755 "${path}/${tool}"
+  env -i HOME="${home}" PATH="${path}" \
+    sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+    >"${path}.out" 2>"${path}.err" && return 1
+  jq -e '.ok == false' "${path}.out" >/dev/null
+}
 for crash_state in claim skill binary; do
   CRASH_HOME="${VERIFIER_827}/home-crash-${crash_state}"
   mkdir -m 0700 "${CRASH_HOME}"
   CRASH_SKILL="${CRASH_HOME}/.agents/skills/mailcli"
   CRASH_BIN="${CRASH_HOME}/.local/bin/mailcli"
-  mkdir -p "${CRASH_HOME}/.local/state/mailcli"
-  chmod 0700 "${CRASH_HOME}/.local" "${CRASH_HOME}/.local/state" "${CRASH_HOME}/.local/state/mailcli"
+  CRASH_STATE_DIR="${CRASH_HOME}/.local/state/mailcli"
   CRASH_SKILL_KEY="$(printf '%s' "${CRASH_SKILL}" | sha256sum)"
-  CRASH_CLAIM="${CRASH_HOME}/.local/state/mailcli/linux-update-skill-owner-${CRASH_SKILL_KEY%% *}"
-  mkdir -m 0700 "${CRASH_CLAIM}"
-  if [ "${crash_state}" != claim ]; then
-    mkdir -m 0700 "${CRASH_HOME}/.agents" "${CRASH_HOME}/.agents/skills" "${CRASH_SKILL}"
-  fi
-  if [ "${crash_state}" = binary ]; then
-    mkdir -m 0700 "${CRASH_HOME}/.local/bin"
-    cp "${BIN}" "${CRASH_BIN}"
-    chmod 0755 "${CRASH_BIN}"
-  fi
-  CRASH_STATUS=0
+  CRASH_BIN_KEY="$(printf '%s' "${CRASH_BIN}" | sha256sum)"
+  CRASH_CLAIM="${CRASH_STATE_DIR}/linux-update-skill-owner-${CRASH_SKILL_KEY%% *}"
+  CRASH_RECEIPT="${CRASH_STATE_DIR}/linux-update-skill-${CRASH_BIN_KEY%% *}"
+  case "${crash_state}" in
+    claim) crash_install "${CRASH_HOME}" mv "${CRASH_SKILL}" "${VERIFIER_827}/path-crash-${crash_state}" ;;
+    skill) crash_install "${CRASH_HOME}" ln "${CRASH_BIN}" "${VERIFIER_827}/path-crash-${crash_state}" ;;
+    binary) crash_install "${CRASH_HOME}" ln "${CRASH_RECEIPT}" "${VERIFIER_827}/path-crash-${crash_state}" ;;
+  esac
+  test -f "${CRASH_CLAIM}/journal"
+  test ! -e "${CRASH_RECEIPT}"
+  case "${crash_state}" in
+    claim) test ! -e "${CRASH_SKILL}"; test ! -e "${CRASH_BIN}" ;;
+    skill) test -d "${CRASH_SKILL}"; test ! -e "${CRASH_BIN}" ;;
+    binary) test -d "${CRASH_SKILL}"; test -f "${CRASH_BIN}" ;;
+  esac
   env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
     sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
-    >"${VERIFIER_827}/crash-${crash_state}.out" 2>"${VERIFIER_827}/crash-${crash_state}.err" || CRASH_STATUS=$?
-  test "${CRASH_STATUS}" != 0
-  jq -e '.ok == false' "${VERIFIER_827}/crash-${crash_state}.out"
-  grep -Fq 'remove only verified leftovers' "${VERIFIER_827}/crash-${crash_state}.out"
-  case "${crash_state}" in
-    claim) grep -Fq "claim ${CRASH_CLAIM}" "${VERIFIER_827}/crash-${crash_state}.out" ;;
-    skill) grep -Fq 'Skill destination is occupied' "${VERIFIER_827}/crash-${crash_state}.out" ;;
-    binary)
-      grep -Fq 'Binary destination is occupied (' "${VERIFIER_827}/crash-${crash_state}.out"
-      if grep -Fq 'fails the installer safety checks' "${VERIFIER_827}/crash-${crash_state}.out"; then
-        printf 'crash_recovery_binary: safe occupied binary must not mention installer safety checks\n' >&2
-        exit 1
-      fi
-      ;;
-  esac
-  test -d "${CRASH_CLAIM}"
+    >"${VERIFIER_827}/crash-${crash_state}.out" 2>"${VERIFIER_827}/crash-${crash_state}.err"
+  jq -e '.ok == true' "${VERIFIER_827}/crash-${crash_state}.out" >/dev/null
+  cmp "${BIN}" "${CRASH_BIN}"
+  diff -qr "${PACKAGE}/skills/mailcli" "${CRASH_SKILL}"
+  test -f "${CRASH_RECEIPT}"
+  test -f "${CRASH_CLAIM}/journal"
+  if [[ -n "$(find "${CRASH_HOME}" -name '.mailcli-*')" ]]; then
+    printf 'crash_recovery_%s: staging leftovers remain after the rerun\n' "${crash_state}" >&2
+    exit 1
+  fi
   printf 'crash_recovery_%s=passed\n' "${crash_state}"
 done
+
+# A leftover claim whose published skill was replaced is never touched: the
+# rerun names the foreign object and preserves it and the claim.
+CRASH_HOME="${VERIFIER_827}/home-crash-foreign"
+mkdir -m 0700 "${CRASH_HOME}"
+CRASH_SKILL="${CRASH_HOME}/.agents/skills/mailcli"
+CRASH_BIN="${CRASH_HOME}/.local/bin/mailcli"
+CRASH_SKILL_KEY="$(printf '%s' "${CRASH_SKILL}" | sha256sum)"
+CRASH_CLAIM="${CRASH_HOME}/.local/state/mailcli/linux-update-skill-owner-${CRASH_SKILL_KEY%% *}"
+crash_install "${CRASH_HOME}" ln "${CRASH_BIN}" "${VERIFIER_827}/path-crash-foreign"
+mv "${CRASH_SKILL}" "${CRASH_HOME}/published-skill"
+mkdir -m 0700 "${CRASH_SKILL}"
+printf 'foreign\n' >"${CRASH_SKILL}/SKILL.md"
+CRASH_STATUS=0
+env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+  >"${VERIFIER_827}/crash-foreign.out" 2>"${VERIFIER_827}/crash-foreign.err" || CRASH_STATUS=$?
+test "${CRASH_STATUS}" != 0
+jq -e '.ok == false' "${VERIFIER_827}/crash-foreign.out" >/dev/null
+grep -Fq "left ${CRASH_SKILL} occupied by an object it did not publish" "${VERIFIER_827}/crash-foreign.out"
+grep -Fxq foreign "${CRASH_SKILL}/SKILL.md"
+test -f "${CRASH_CLAIM}/journal"
+test ! -e "${CRASH_BIN}"
+printf 'crash_recovery_foreign=passed\n'
+
+# An empty claim without a journal published nothing; the rerun removes it
+# and installs.
+CRASH_HOME="${VERIFIER_827}/home-crash-empty-claim"
+mkdir -m 0700 "${CRASH_HOME}"
+mkdir -p "${CRASH_HOME}/.local/state/mailcli"
+chmod 0700 "${CRASH_HOME}/.local" "${CRASH_HOME}/.local/state" "${CRASH_HOME}/.local/state/mailcli"
+CRASH_SKILL_KEY="$(printf '%s' "${CRASH_HOME}/.agents/skills/mailcli" | sha256sum)"
+mkdir -m 0700 "${CRASH_HOME}/.local/state/mailcli/linux-update-skill-owner-${CRASH_SKILL_KEY%% *}"
+env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+  >"${VERIFIER_827}/crash-empty-claim.out" 2>"${VERIFIER_827}/crash-empty-claim.err"
+jq -e '.ok == true' "${VERIFIER_827}/crash-empty-claim.out" >/dev/null
+cmp "${BIN}" "${CRASH_HOME}/.local/bin/mailcli"
+printf 'crash_recovery_empty_claim=passed\n'
 
 # An occupied binary inside a group-writable directory reports both facts.
 CRASH_HOME="${VERIFIER_827}/home-crash-unsafe"
