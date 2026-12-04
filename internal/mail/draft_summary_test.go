@@ -59,10 +59,21 @@ func TestDraftSummaryProjectionBoundsMetadataAndReadsBodyFully(t *testing.T) {
 	if _, _, err := projectDraftSummaryJSON(context.Background(), strings.NewReader(payload), int64(len(payload))); err == nil {
 		t.Fatal("oversized metadata accepted")
 	}
-	payload = `{"body":"` + strings.Repeat("b", int(maximumDraftStateBytes)) + `"}`
-	if _, _, err := projectDraftSummaryJSON(context.Background(), strings.NewReader(payload), int64(len(payload))); err == nil {
+	// Stream the oversized body instead of materializing a 128 MiB string.
+	record := io.MultiReader(strings.NewReader(`{"body":"`),
+		io.LimitReader(repeatedByteReader('b'), maximumDraftStateBytes), strings.NewReader(`"}`))
+	if _, _, err := projectDraftSummaryJSON(context.Background(), record, maximumDraftStateBytes+int64(len(`{"body":""}`))); err == nil {
 		t.Fatal("oversized record accepted")
 	}
+}
+
+type repeatedByteReader byte
+
+func (r repeatedByteReader) Read(buffer []byte) (int, error) {
+	for index := range buffer {
+		buffer[index] = byte(r)
+	}
+	return len(buffer), nil
 }
 
 func TestDraftSummaryProjectionCancelsDuringLargeBody(t *testing.T) {

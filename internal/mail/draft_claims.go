@@ -558,7 +558,7 @@ func encodeDraftSaveAttempt(ref string, attempt DraftSaveAttempt) ([]byte, error
 	}
 	payload = append(payload, '\n')
 	if int64(len(payload)) > maximumDraftStateBytes {
-		return nil, validationError("draft-save claim exceeds 20 MiB")
+		return nil, validationError("draft-save claim exceeds " + maximumDraftStateLabel)
 	}
 	return payload, nil
 }

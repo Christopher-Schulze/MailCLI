@@ -13,7 +13,21 @@ import (
 	"mailcli/internal/mailref"
 )
 
-const maximumDraftStateBytes = int64(20 * 1024 * 1024)
+// maximumDraftStateBytes bounds one stored draft JSON document. It is derived
+// from the product limits so that every draft passing input validation fits:
+// five body representations (body, body_source, body_html, quote.body,
+// signature.body), each at most MaximumDraftBodyBytes (4 MiB), expand at most
+// 6x under JSON encoding without HTML escaping (a C0 control character
+// becomes \u00XX), so 5 x 4 MiB x 6 = 120 MiB, plus an 8 MiB allowance for
+// metadata (subject and five quote headers at 64 KiB each, 200 recipients,
+// 100 attachment entries) = 128 MiB.
+const (
+	draftStateBodyRepresentations = 5
+	maximumJSONEscapeExpansion    = 6
+	draftStateMetadataAllowance   = 8 * 1024 * 1024
+	maximumDraftStateBytes        = int64(draftStateBodyRepresentations*MaximumDraftBodyBytes*maximumJSONEscapeExpansion + draftStateMetadataAllowance)
+	maximumDraftStateLabel        = "128 MiB"
+)
 
 type storedDraftDocument struct {
 	Draft
@@ -45,25 +59,27 @@ func writeDraftFileContext(ctx context.Context, root string, draft Draft, storag
 		state = lease.storage
 	}
 	name := draft.Ref + ".json"
-	var err error
 	draft.SendAttempt = nil
 	draft.SaveAttempt = nil
 	draft.HandoffAttempt = nil
-	payload, err := json.Marshal(storedDraftDocument{
+	// HTML escaping is off so `&`, `<` and `>` stay one byte; Encode appends
+	// the trailing newline. Readers accept both encodings.
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(storedDraftDocument{
 		Draft:                   draft,
 		RestoreEpoch:            draft.restoreEpoch,
 		AdoptedPlainAlternative: draft.adoptedPlainAlternative,
 		Quote:                   cloneDraftQuoteSnapshot(draft.quote),
 		Signature:               cloneDraftSignatureSnapshot(draft.signature),
-	})
-	if err != nil {
+	}); err != nil {
 		return fmt.Errorf("encode draft: %w", err)
 	}
-	payload = append(payload, '\n')
-	if int64(len(payload)) > maximumDraftStateBytes {
-		return validationError("draft state exceeds 20 MiB")
+	if int64(encoded.Len()) > maximumDraftStateBytes {
+		return validationError("draft state exceeds " + maximumDraftStateLabel)
 	}
-	return replacePrivateDraftFile(ctx, state, name, payload, "write draft", "publish draft")
+	return replacePrivateDraftFile(ctx, state, name, encoded.Bytes(), "write draft", "publish draft")
 }
 
 func readDraftFile(root string, ref string, storage ...*draftStorage) (Draft, error) {

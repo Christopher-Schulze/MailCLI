@@ -25,7 +25,7 @@ func projectDraftSummaryJSON(ctx context.Context, input io.Reader, size int64) (
 	projection, err := readDraftSummaryJSON(reader)
 	readBytes := maximumDraftStateBytes + 1 - limited.N
 	if readBytes > maximumDraftStateBytes {
-		return nil, readBytes, errors.New("draft record exceeds 20 MiB")
+		return nil, readBytes, errors.New("draft record exceeds " + maximumDraftStateLabel)
 	}
 	if len(projection) > maximumDraftSummaryBytes {
 		return nil, readBytes, errors.New("draft summary metadata exceeds 1 MiB")

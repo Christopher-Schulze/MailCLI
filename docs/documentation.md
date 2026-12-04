@@ -957,7 +957,7 @@ Successful updates remove the temporary directory; never blindly replay the edit
 `drafts list --limit N [--cursor CURSOR]` defaults to 20 summaries and accepts 1 through 200.
 JSON keeps summaries at `data.drafts` and exposes `limit`, `revision` and optional `next_cursor` at `data.page`; records use ascending reference order, and `--limit 0` is invalid.
 Summaries hold ref, subject, recipients, timestamps, format, attachment count, age in days, whether a send attempt was recorded, and redacted send, save and handoff attempt metadata, never bodies, HTML, raw MIME or attachment bytes.
-A corrupt draft appears as a minimal `state_error` entry; each file is bounded to 20 MiB and retained summary metadata to 1 MiB.
+A corrupt draft appears as a minimal `state_error` entry; each file is bounded to 128 MiB and retained summary metadata to 1 MiB. Draft JSON is written without HTML escaping (`&`, `<`, `>` stay one byte); the bound is derived from the product limits (five body representations at 4 MiB, at most 6x JSON expansion, plus 8 MiB metadata), so every draft that passes input validation can be stored. Older escaped files read unchanged.
 The listing revision binds the root, directory identity and modification time; changes during or between pages return `invalid_cursor`, requiring a restart without `--cursor`.
 It is change detection, not a content copy, and it never authorizes update or send.
 `drafts inspect` fails closed on structurally invalid state with the file and remediation, and `drafts preview` renders plain, source or sanitized HTML without fetching remote resources or truncating bodies.
