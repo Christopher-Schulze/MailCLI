@@ -9,7 +9,7 @@ Resolve the executable with `command -v mailcli` and keep that path for the sess
 
 For a known intent, choose its command IDs from the table below. Read `mailcli version --json` for the installed contract digest. Cache scoped contracts by executable path, platform, digest, selected IDs and view. On a cache miss, request only `mailcli capabilities --for ID --schemas --json` for parameters or `--output-schema` for reachable result fields. Group known IDs in one comma-separated selection. Use broader discovery when the intent does not map to a known command. Read [Setup](references/setup.md) for account setup or environment problems.
 
-Use `--json` for structured calls. Check the exit status, `ok`, `next.do` and retained effect evidence. Copy opaque refs, revisions and cursors from output. For one failure, use `mailcli capabilities --errors CODE --json`. Honor a local-only request with `--offline`. A request for current server mail authorizes the necessary read or sync. Ask before changing accounts, credentials or provider state unless the user authorized that change.
+Use `--json` for structured calls. Check the exit status, `ok`, `next.do` and retained effect evidence. Copy opaque refs, revisions and cursors from output. For one failure, use `mailcli capabilities --for ID --errors CODE --json` with the failing command ID. Honor a local-only request with `--offline`. A request for current server mail authorizes the necessary read or sync. Ask before changing accounts, credentials or provider state unless the user authorized that change.
 
 ## Choose the command
 
@@ -27,8 +27,8 @@ Use `--json` for structured calls. Check the exit status, `ok`, `next.do` and re
 
 | Workflow | Commands and evidence |
 | --- | --- |
-| Check for new mail | Use `mailcli messages new --json`. Continue with the exact returned server ref when reading a result. |
-| Refresh the local mirror | Use `mailcli sync --account REF --json` for a current server-backed search or read that needs fresh coverage. Read with the original scope after sync. |
+| Check for new mail | Use `mailcli messages new --json`. Read with the returned server ref; replies, forwards and threads need a local ref (ref table in [Reading](references/reading.md)). |
+| Refresh the local mirror | Use `mailcli sync --account REF --json` for a current server-backed search or read that needs fresh coverage. Re-read the original scope after sync and judge completion only from that read. |
 | Read existing local mail | Use `--offline` where available. Report the observed age and incomplete coverage. |
 
 An empty result establishes absence only within verified coverage. For search and filter, require terminal `coverage.complete:true` and `coverage.sources_complete:true` on every page of the same scan. Continue with the same query and the emitted cursor. For lists, check the scoped `local_coverage` and observation age.

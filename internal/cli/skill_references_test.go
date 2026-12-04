@@ -66,6 +66,36 @@ func validateSkillBudgets(root string) error {
 	return err
 }
 
+// TestSkillIntentBudgets bounds what an agent loads together for the three
+// most common intents: the entry point plus the one reference it routes to.
+func TestSkillIntentBudgets(t *testing.T) {
+	for _, test := range []struct {
+		skill     string
+		reference string
+		budget    int64
+	}{
+		{skill: "mailcli", reference: "reading.md", budget: 11290},
+		{skill: "mailcli", reference: "drafts.md", budget: 10000},
+		{skill: "mailcli", reference: "setup.md", budget: 9500},
+		{skill: "mailcli-linux", reference: "reading.md", budget: 7300},
+		{skill: "mailcli-linux", reference: "drafts.md", budget: 8200},
+		{skill: "mailcli-linux", reference: "setup.md", budget: 8400},
+	} {
+		root := filepath.Join("..", "..", "skills", test.skill)
+		var total int64
+		for _, path := range []string{filepath.Join(root, "SKILL.md"), filepath.Join(root, "references", test.reference)} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += info.Size()
+		}
+		if total > test.budget {
+			t.Errorf("%s entry plus %s is %d bytes, budget %d", test.skill, test.reference, total, test.budget)
+		}
+	}
+}
+
 func TestSkillBudgetsEnforceExactBoundariesAndAllAssets(t *testing.T) {
 	for _, test := range []struct {
 		name       string

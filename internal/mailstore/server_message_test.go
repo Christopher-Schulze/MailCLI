@@ -369,8 +369,11 @@ func TestServerRefIsRejectedByEveryWriteAndLocalOnlyCommand(t *testing.T) {
 	_, checks["state"] = client.MessageState(ctx, ref)
 	_, checks["thread"] = client.MessageThread(ctx, mail.MessageThreadRequest{Ref: ref, Limit: 5})
 	_, checks["open draft"] = client.OpenDraft(ctx, ref)
+	_, checks["reply source"] = client.MessageThreadSource(ctx, ref)
+	_, checks["forward source"] = client.OpenForwardSource(ctx, ref, true, false)
 	for name, err := range checks {
-		if err == nil || (!strings.Contains(err.Error(), "server ref") && !strings.Contains(err.Error(), "read-only server evidence")) {
+		if err == nil || (!strings.Contains(err.Error(), "server ref") && !strings.Contains(err.Error(), "read-only server evidence") &&
+			!strings.Contains(err.Error(), "store-bound source message ref")) {
 			t.Errorf("%s accepted or mis-reported a server ref: %v", name, err)
 		}
 		if typed, ok := err.(interface{ ErrorCode() string }); ok && typed.ErrorCode() != "invalid_reference" {

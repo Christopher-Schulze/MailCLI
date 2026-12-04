@@ -51,7 +51,7 @@ Help remains human text; machines discover the contract through `capabilities`.
 4. Cache the contract per `data.capabilities.contract_sha256`.
    `mailcli version --json` returns the same digest without the contract, so a cache check costs one small read; reread the contract when it differs.
    `mailcli capabilities --outputs --json` is the complete export of every command.
-5. Reply matching: `mailcli messages search --after 2026-09-01 --with-threading --with-excerpt --json`, follow `data.page.next_cursor`, and match each sent Message-ID against `summary.in_reply_to[]` and `summary.references[]`.
+5. Reply matching: `mailcli messages search --after 2026-09-01 --with-threading --json`, follow `data.page.next_cursor`, and match each sent Message-ID against `summary.in_reply_to[]` and `summary.references[]`. Add `--with-excerpt` only when the IDs leave a relation open or content is requested.
    The sender domain is only a candidate; `threading_complete:false` means unknown.
 
 Never invent refs, attachment IDs, cursors or reviewed revisions; obtain them from MailCLI output.
@@ -312,7 +312,7 @@ Evaluate only the selected command's conditional dependencies, keep page scope u
 4. Reply: create a reply draft, inspect the full result and its revision, apply authorized updates, then send that reviewed revision only after approval.
 5. Send: set up credentials locally, create and fully review a draft, retain `data.draft.revision`, then send with `--expected-revision` and `--confirm`.
    Reconcile uncertain outcomes instead of submitting again.
-6. Replies: search `--after DATE --with-threading --with-excerpt`, follow `data.page.next_cursor`, and match each stored sent Message-ID against both `summary.in_reply_to[]` and `summary.references[]`.
+6. Replies: search `--after DATE --with-threading`, follow `data.page.next_cursor`, and match each stored sent Message-ID against both `summary.in_reply_to[]` and `summary.references[]`. IDs decide most cases; `--with-excerpt` reads up to 256 KiB of local source or a 64 KiB IMAP prefix per message, so add it only when IDs leave the relation open or content is requested.
    Treat the domain of `summary.from.address` only as a candidate and `threading_complete:false` as unknown.
    All steps are read-only.
 
@@ -1547,7 +1547,7 @@ Use the `msg_` ref from a listing with `messages get`, `messages raw`, `messages
 
 Copies with identical complete headers and shared verified original hashes or IMAP EMAILIDs can join one logical thread. Each current mailbox membership keeps its own reference. The conversation ID is scoped to the store, restore epoch, account and complete root headers, so a confirmed folder move of the same root preserves it. Conflicting original hashes or unproven duplicate Message-IDs keep the affected ancestry ambiguous. New and migrated mirrors use indexed thread lookups. An older mirror can still list threads offline before its next writable open.
 
-A `srv_` ref from `messages new` can fetch its exact server message before it appears in the mirror. The ref binds the installation, epoch, receiving endpoint, exact server mailbox, UIDVALIDITY and UID. Reply and forward require the original thread headers, either from local data or an authenticated fetch. For mailbox mutations the mailbox and UIDVALIDITY must already match the current mirror, and the server must confirm the exact target. Once synchronized, the same ref can use the local bytes and disclose the corresponding `local_ref`. A service vault can use `--unlock-fd FD` for a single-reference online read. Mailbox and thread listing stay local. A mirror remains attached to its original receiving identity when its profile changes endpoints. Use a separate profile to synchronize a different provider or IMAP principal.
+A `srv_` ref from `messages new` can fetch its exact server message before it appears in the mirror. The ref binds the installation, epoch, receiving endpoint, exact server mailbox, UIDVALIDITY and UID. Reply, forward and thread require a local `msg_` ref: a `srv_` ref fails with `invalid_reference`, so use the disclosed `local_ref` after synchronization. For mailbox mutations the mailbox and UIDVALIDITY must already match the current mirror, and the server must confirm the exact target. Once synchronized, the same ref can use the local bytes and disclose the corresponding `local_ref`. A service vault can use `--unlock-fd FD` for a single-reference online read. Mailbox and thread listing stay local. A mirror remains attached to its original receiving identity when its profile changes endpoints. Use a separate profile to synchronize a different provider or IMAP principal.
 
 ### Linux search
 
