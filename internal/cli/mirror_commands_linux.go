@@ -109,8 +109,7 @@ func openMirrorCommand(ctx context.Context, accountRef string, options mirrorCom
 		}
 	}
 	if options.unlockFD != -1 {
-		profile := command.profiles[0]
-		if profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService {
+		if !linuxServiceVaultAccount(command.profiles[0]) {
 			return command, &commandError{code: "invalid_argument", message: "--unlock-fd requires a service vault account"}
 		}
 	}

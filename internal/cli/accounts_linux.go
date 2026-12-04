@@ -288,6 +288,17 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 	if err != nil {
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
+	// The descriptor can only open the credentials of the profile whose
+	// retirement this run performs; reject it before the profile changes.
+	retired := before
+	if !before.Enabled {
+		if index := linuxRetirementIndex(before, before.Revision-1); index >= 0 {
+			retired = before.CredentialRetirements[index].PreviousProfile(before)
+		}
+	}
+	if *unlock != -1 && !linuxServiceVaultAccount(retired) {
+		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "--unlock-fd requires a service vault account"}, stdout, stderr)
+	}
 	disabled := before
 	var publicationErr error
 	retireRevision := before.Revision - 1
@@ -330,7 +341,7 @@ func retryLinuxCredentialRetirement(ctx context.Context, paths statepaths.Paths,
 	if !exists {
 		return completeLinuxRetirement(ctx, paths, profile, revision, nil, interactive)
 	}
-	if unlock != -1 && (previous.Vault == nil || previous.Vault.Mode != accounts.VaultService) {
+	if unlock != -1 && !linuxServiceVaultAccount(previous) {
 		return credentials.ErrUnsafeUnlockSource
 	}
 	backend, err := openLinuxCredentialBackend(ctx, paths, previous, unlock, interactive, false)

@@ -37,6 +37,13 @@ func WithLinuxCredentialScope(ctx context.Context) (context.Context, func() erro
 	}
 }
 
+// linuxServiceVaultAccount reports whether a profile's credentials live in a
+// service vault, the only backend an --unlock-fd identity can open.
+func linuxServiceVaultAccount(profile accounts.Account) bool {
+	return profile.CredentialBackend == accounts.CredentialVault && profile.Vault != nil &&
+		profile.Vault.Mode == accounts.VaultService
+}
+
 func captureLinuxCredentialInputs(ctx context.Context, descriptors ...int) error {
 	for _, fd := range descriptors {
 		if fd != -1 {

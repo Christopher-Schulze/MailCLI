@@ -2,12 +2,77 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"mailcli/internal/accounts"
+	"mailcli/internal/credentials"
 	"mailcli/internal/mailref"
+	"mailcli/internal/statepaths"
 )
+
+func TestLinuxRemoveRejectsAnUnlockDescriptorForANonServiceVaultBeforeDisabling(t *testing.T) {
+	public, private, err := credentials.GenerateServiceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		vault *accounts.VaultSettings
+		store accounts.CredentialBackend
+	}{
+		{name: "secret service", store: accounts.CredentialSecretService},
+		{name: "service vault", store: accounts.CredentialVault, vault: &accounts.VaultSettings{Mode: accounts.VaultService, Recipient: public}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			paths := statepaths.Paths{Config: filepath.Join(root, "config", "mailcli"), Data: filepath.Join(root, "data", "mailcli"),
+				State: filepath.Join(root, "state", "mailcli")}
+			profile, err := accounts.NewStore(paths).Upsert(t.Context(), accounts.Account{
+				ID: "22222222-2222-4222-8222-222222222222", Enabled: true, DisplayName: "Descriptor fixture",
+				PrimarySender: "owner@example.org", SenderAliases: []string{"owner@example.org"},
+				CredentialBackend: test.store, Vault: test.vault,
+				SMTP: &accounts.Endpoint{Host: "127.0.0.1", Port: 1, Username: "sender", TLSMode: accounts.TLSImplicit,
+					AuthMethod: accounts.AuthPassword, CredentialID: "fixture-smtp"},
+			}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref, err := mailref.EncodeAccount(profile.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exit := 0
+			if test.vault == nil {
+				exit = 2
+			}
+			result := runLinuxFixtureProcess(t, "TestLinuxAccountCLIProcess", root, "/dev/null", nil, []string{private}, exit, 10*time.Second, nil,
+				"accounts", "remove", "--account", ref, "--expected-revision", "1", "--confirm", "--unlock-fd", "3", "--json")
+			catalog, err := accounts.NewStore(paths).Load(t.Context())
+			if err != nil || len(catalog.Accounts) != 1 {
+				t.Fatalf("catalog unavailable after removal: %v", err)
+			}
+			after := catalog.Accounts[0]
+			if test.vault == nil {
+				if result.OK || result.Error == nil || result.Error.Code != "invalid_argument" ||
+					result.Error.Message != "--unlock-fd requires a service vault account" {
+					t.Fatalf("an unsuitable descriptor was not rejected: %+v", result.Error)
+				}
+				if !after.Enabled || after.Revision != profile.Revision || len(after.CredentialRetirements) != 0 {
+					t.Fatalf("the rejected removal changed the profile: enabled=%v revision=%d retirements=%d",
+						after.Enabled, after.Revision, len(after.CredentialRetirements))
+				}
+				return
+			}
+			if !result.OK || result.Data.AccountChange == nil || result.Data.AccountChange.State != "disabled" || after.Enabled ||
+				after.Revision != profile.Revision+1 {
+				t.Fatalf("service vault removal with a descriptor did not disable the account: %+v", result.Error)
+			}
+		})
+	}
+}
 
 func TestLinuxExplicitZeroExpectedRevisionIsRejectedAtEntry(t *testing.T) {
 	account, err := mailref.EncodeAccount("fixture-account")
