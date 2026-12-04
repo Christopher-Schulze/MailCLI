@@ -313,8 +313,75 @@ func TestValidatePublicKeyMatch(t *testing.T) {
 		t.Fatalf("GenerateKey error = %v", err)
 	}
 	encoded := base64.StdEncoding.EncodeToString(public)
-	if err := validatePublicKey(privateKey, encoded); err != nil {
+	if _, err := validatePublicKey(privateKey, encoded); err != nil {
 		t.Fatalf("validatePublicKey error = %v", err)
+	}
+}
+
+func TestRunSignRejectsCorruptedSeedWithIntactPublicHalf(t *testing.T) {
+	dir := t.TempDir()
+	privatePath := filepath.Join(dir, "private.key")
+	inputPath := filepath.Join(dir, "input.txt")
+	outputPath := filepath.Join(dir, "sig.txt")
+	public, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey error = %v", err)
+	}
+	privateKey[0] ^= 0xff
+	encodedKey := base64.StdEncoding.EncodeToString(privateKey) + "\n"
+	if err := os.WriteFile(privatePath, []byte(encodedKey), 0o600); err != nil {
+		t.Fatalf("WriteFile error = %v", err)
+	}
+	if err := os.WriteFile(inputPath, []byte("manifest"), 0o644); err != nil {
+		t.Fatalf("WriteFile error = %v", err)
+	}
+	err = runSign([]string{
+		"-private", privatePath,
+		"-input", inputPath,
+		"-output", outputPath,
+		"-expected-public", base64.StdEncoding.EncodeToString(public),
+	}, os.Stderr)
+	if err == nil || !strings.Contains(err.Error(), "does not match the expected release public key") {
+		t.Fatalf("runSign error = %v, want key mismatch", err)
+	}
+	if _, statErr := os.Lstat(outputPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("signature output exists after a rejected key: %v", statErr)
+	}
+}
+
+func TestRunSignWritesSignatureThatVerifiesAgainstExpectedKey(t *testing.T) {
+	dir := t.TempDir()
+	privatePath := filepath.Join(dir, "private.key")
+	inputPath := filepath.Join(dir, "input.txt")
+	outputPath := filepath.Join(dir, "sig.txt")
+	var keygenStdout bytes.Buffer
+	if err := runKeygen([]string{"-private", privatePath}, &keygenStdout, os.Stderr); err != nil {
+		t.Fatalf("runKeygen error = %v", err)
+	}
+	publicEncoded := strings.TrimSpace(keygenStdout.String())
+	manifest := []byte("manifest")
+	if err := os.WriteFile(inputPath, manifest, 0o644); err != nil {
+		t.Fatalf("WriteFile error = %v", err)
+	}
+	if err := runSign([]string{
+		"-private", privatePath,
+		"-input", inputPath,
+		"-output", outputPath,
+		"-expected-public", publicEncoded,
+	}, os.Stderr); err != nil {
+		t.Fatalf("runSign error = %v", err)
+	}
+	publicKey, err := decodePublicKey(publicEncoded)
+	if err != nil {
+		t.Fatalf("decodePublicKey error = %v", err)
+	}
+	written, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("ReadFile error = %v", err)
+	}
+	signature, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(string(written)))
+	if err != nil || !ed25519.Verify(publicKey, manifest, signature) {
+		t.Fatalf("written signature does not verify against the expected key: %v", err)
 	}
 }
 
@@ -328,7 +395,7 @@ func TestValidatePublicKeyMismatch(t *testing.T) {
 		t.Fatalf("GenerateKey error = %v", err)
 	}
 	encoded := base64.StdEncoding.EncodeToString(public1)
-	err = validatePublicKey(privateKey2, encoded)
+	_, err = validatePublicKey(privateKey2, encoded)
 	if err == nil {
 		t.Fatal("validatePublicKey error = nil, want mismatch error")
 	}

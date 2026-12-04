@@ -96,7 +96,8 @@ func runSign(args []string, stderr io.Writer) error {
 		return err
 	}
 	defer clearPrivateKey(privateKey)
-	if err := validatePublicKey(privateKey, *expectedPublic); err != nil {
+	publicKey, err := validatePublicKey(privateKey, *expectedPublic)
+	if err != nil {
 		return err
 	}
 	manifest, err := readBoundedFile(*inputPath, maximumSigningInputBytes)
@@ -104,6 +105,9 @@ func runSign(args []string, stderr io.Writer) error {
 		return fmt.Errorf("read signing input: %w", err)
 	}
 	signature := ed25519.Sign(privateKey, manifest)
+	if !ed25519.Verify(publicKey, manifest, signature) {
+		return fmt.Errorf("signature does not verify against the expected release public key")
+	}
 	encoded := base64.StdEncoding.EncodeToString(signature) + "\n"
 	if err := writeExclusive(*outputPath, []byte(encoded), 0o644); err != nil {
 		return fmt.Errorf("write signature: %w", err)
@@ -111,16 +115,22 @@ func runSign(args []string, stderr io.Writer) error {
 	return nil
 }
 
-func validatePublicKey(privateKey ed25519.PrivateKey, expected string) error {
+// validatePublicKey requires the key derived from the seed, the stored public
+// half and the expected release key to be identical: Public() only returns the
+// stored half, so a corrupted seed would otherwise sign with a foreign key.
+func validatePublicKey(privateKey ed25519.PrivateKey, expected string) (ed25519.PublicKey, error) {
 	decoded, err := decodePublicKey(expected)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	actual, ok := privateKey.Public().(ed25519.PublicKey)
-	if !ok || !actual.Equal(decoded) {
-		return fmt.Errorf("private key does not match the expected release public key")
+	derivedPrivate := ed25519.NewKeyFromSeed(privateKey.Seed())
+	defer clearPrivateKey(derivedPrivate)
+	derived, derivedOK := derivedPrivate.Public().(ed25519.PublicKey)
+	stored, storedOK := privateKey.Public().(ed25519.PublicKey)
+	if !derivedOK || !storedOK || !derived.Equal(stored) || !derived.Equal(decoded) {
+		return nil, fmt.Errorf("private key does not match the expected release public key")
 	}
-	return nil
+	return decoded, nil
 }
 
 func runVerify(args []string, stderr io.Writer) error {
