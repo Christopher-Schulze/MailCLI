@@ -999,6 +999,9 @@ type linuxMirrorFixture struct {
 	mutations    *mirrorFixtureMutations
 	sending      *mirrorFixtureSending
 	watching     *mirrorFixtureWatch
+	// examineHook runs with the running EXAMINE count before the selection
+	// is written; it may change the fixture under its own lock.
+	examineHook func(examines int)
 }
 
 type mirrorFixtureSending struct {
@@ -1304,7 +1307,11 @@ func (fixture *linuxMirrorFixture) serve(connection net.Conn) (resultErr error) 
 			if verb == "EXAMINE" {
 				fixture.mu.Lock()
 				fixture.examines++
+				examines, hook := fixture.examines, fixture.examineHook
 				fixture.mu.Unlock()
+				if hook != nil {
+					hook(examines)
+				}
 			}
 			next := strings.Trim(name, "\"")
 			if selected != "" && selected != next && (strings.Contains(capabilities, " QRESYNC") || strings.Contains(capabilities, " CONDSTORE")) {
@@ -2095,6 +2102,54 @@ func TestLinuxMirrorCheckResumesDeepHistory(t *testing.T) {
 	if err != nil || !resumed.Complete || len(resumed.Failures) != 0 || row.IdentityMatches == nil || !*row.IdentityMatches ||
 		*row.Linux.ComparedThroughUID != 1 || *row.Linux.ComparedUpperUID != deepest || row.Linux.ResumeCursor != "" {
 		t.Fatalf("continuation did not complete the comparison: %+v %+v, %v", resumed, *row.Linux, err)
+	}
+
+	// A mailbox that changes before the base comparison is confirmed claims
+	// no compared range.
+	cursor = bounded().Linux.ResumeCursor
+	fixture.mu.Lock()
+	verifying := fixture.examines + 2
+	fixture.examineHook = func(examines int) {
+		if examines == verifying {
+			fixture.mu.Lock()
+			inbox.next++
+			fixture.mu.Unlock()
+		}
+	}
+	fixture.mu.Unlock()
+	unconfirmed, err := check(profile, mail.SyncCheckRequest{MailboxRef: "inbox", Cursor: cursor})
+	fixture.mu.Lock()
+	fixture.examineHook = nil
+	inbox.next--
+	fixture.mu.Unlock()
+	row = inboxRow(unconfirmed)
+	if err != nil || unconfirmed.Complete || row.IdentityMatches != nil || *row.Linux.ComparedThroughUID != 0 {
+		t.Fatalf("an unconfirmed base comparison claimed a range: %+v %+v, %v", unconfirmed, *row.Linux, err)
+	}
+
+	// A partial IMAP catalog offers no continuation in either check form.
+	for _, request := range []mail.SyncCheckRequest{{MailboxRef: "inbox"}, {}} {
+		fixture.mu.Lock()
+		fixture.partialList = true
+		fixture.mu.Unlock()
+		partial, err := check(profile, request)
+		incomplete := slices.ContainsFunc(partial.Failures, func(failure mail.SyncCheckFailure) bool { return failure.Code == "mailbox_catalog_incomplete" })
+		if row := inboxRow(partial); err != nil || !incomplete || row.Linux.ResumeCursor != "" {
+			t.Fatalf("partial catalog check %+v offered a continuation: %+v, %v", request, *row.Linux, err)
+		}
+	}
+
+	// An unusable cursor is a plain invalid_argument before any IMAP command.
+	fixture.mu.Lock()
+	connections := fixture.connections
+	fixture.mu.Unlock()
+	invalid := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, nil, []string{private}, 2, 60*time.Second, nil,
+		"sync", "--check", "--account", setup.Data.AccountChange.Ref, "--mailbox", "inbox", "--cursor", "AAAA", "--unlock-fd", "3", "--json")
+	fixture.mu.Lock()
+	opened := fixture.connections - connections
+	fixture.mu.Unlock()
+	if invalid.Error == nil || invalid.Error.Code != "invalid_argument" || invalid.Data.SyncCheck != nil || opened != 0 {
+		t.Fatalf("invalid cursor: error %+v, sync_check %+v, %d IMAP connections", invalid.Error, invalid.Data.SyncCheck, opened)
 	}
 
 	// A difference below the first call's window is found by the continuation.

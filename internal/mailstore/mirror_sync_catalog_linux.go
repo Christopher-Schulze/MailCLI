@@ -96,11 +96,13 @@ func buildMirrorCatalog(values []transport.MailboxInfo, policy accounts.MailboxP
 		}
 		seen[entry.ServerName] = struct{}{}
 		for _, flag := range info.Flags {
-			switch strings.ToLower(flag) {
+			switch lower := strings.ToLower(flag); lower {
 			case "\\noselect", "\\nonexistent":
 				entry.Selectable = false
 			case "\\all", "\\archive", "\\drafts", "\\flagged", "\\junk", "\\sent", "\\trash", "\\important":
-				entry.Roles = append(entry.Roles, flag)
+				// Store the canonical spelling so a server's case change is no
+				// catalog difference.
+				entry.Roles = append(entry.Roles, "\\"+strings.ToUpper(lower[1:2])+lower[2:])
 			}
 		}
 		slices.Sort(entry.Roles)

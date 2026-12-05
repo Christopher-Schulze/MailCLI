@@ -41,7 +41,7 @@ func (store *LinuxMirror) CheckAccount(ctx context.Context, client *imapclient.C
 	if request.Cursor != "" {
 		cursor, err := decodeMirrorCheckCursor(request.Cursor)
 		if err != nil || request.MailboxRef == "" || cursor.account != mirrorCheckAccountDigest(profile.ID) {
-			return result, errMirrorCheckCursor
+			return result, mail.ErrSyncCheckCursor
 		}
 		resume = &cursor
 	}
@@ -69,8 +69,12 @@ func (store *LinuxMirror) CheckAccount(ctx context.Context, client *imapclient.C
 			return result, errors.Join(err, listErr)
 		}
 		row, err := store.compareMirrorMailbox(ctx, client, profile, config, ref, entry, resume)
-		if errors.Is(err, errMirrorCheckCursor) {
-			return result, errMirrorCheckCursor
+		if errors.Is(err, mail.ErrSyncCheckCursor) {
+			return result, mail.ErrSyncCheckCursor
+		}
+		// A continuation of a check over a partial catalog would hide that gap.
+		if listErr != nil && row.Linux != nil {
+			row.Linux.ResumeCursor = ""
 		}
 		if err != nil {
 			code, message := mirrorCheckFailure(err)
@@ -91,6 +95,9 @@ func (store *LinuxMirror) CheckAccount(ctx context.Context, client *imapclient.C
 	}
 	for _, entry := range catalog.selected {
 		row, err := store.compareMirrorMailbox(ctx, client, profile, config, ref, entry, nil)
+		if listErr != nil && row.Linux != nil {
+			row.Linux.ResumeCursor = ""
+		}
 		if err != nil {
 			code, message := mirrorCheckFailure(err)
 			result.Failures = append(result.Failures, mail.SyncCheckFailure{
@@ -184,6 +191,10 @@ func (store *LinuxMirror) compareMirrorMailbox(ctx context.Context, client *imap
 			return row, err
 		}
 	}
+	// A cursor for another local mailbox identity fails before STATUS and EXAMINE.
+	if resume != nil && (mailbox.ID != resume.mailboxID || mailbox.UIDValidity != resume.uidValidity) {
+		return row, mail.ErrSyncCheckCursor
+	}
 	status, err := client.CheckStatus(ctx, config, entry.ServerName)
 	if err != nil {
 		row.State = mail.MailboxDeltaStateInaccessible
@@ -202,9 +213,8 @@ func (store *LinuxMirror) compareMirrorMailbox(ctx context.Context, client *imap
 			if selection.UIDNext > 0 {
 				*row.Linux.ComparedUpperUID = selection.UIDNext - 1
 			}
-			if resume != nil && (mailbox.ID != resume.mailboxID || mailbox.UIDValidity != resume.uidValidity ||
-				selection.UIDValidity != resume.uidValidity || resume.upper >= selection.UIDNext) {
-				return errMirrorCheckCursor
+			if resume != nil && (selection.UIDValidity != resume.uidValidity || resume.upper >= selection.UIDNext) {
+				return mail.ErrSyncCheckCursor
 			}
 			if mailbox.ID == 0 {
 				match := selection.Exists == 0
@@ -239,6 +249,10 @@ type mirrorCheckRevision struct {
 	global, account, mailbox, indexGeneration int64
 }
 
+// readMirrorCheckRevision includes the global index_generation although it is
+// not account-scoped: the indexed count of every mailbox is computed against
+// it (m.index_generation = i.index_generation in readMirrorCounts), and only
+// RefreshSearchIndex with rebuild raises it, which invalidates every count.
 func readMirrorCheckRevision(ctx context.Context, database mirrorQueryer, mailbox LinuxMirrorMailbox) (mirrorCheckRevision, error) {
 	var revision mirrorCheckRevision
 	var version int
@@ -287,7 +301,7 @@ func (store *LinuxMirror) compareMirrorSnapshot(ctx context.Context, mailbox Lin
 		return err
 	}
 	if resume != nil && snapshot.revision != resume.revision {
-		return errMirrorCheckCursor
+		return mail.ErrSyncCheckCursor
 	}
 	delta := row.ServerMessages - snapshot.counts.headers
 	var matches bool
@@ -404,7 +418,10 @@ func compareMirrorUIDs(ctx context.Context, known []uint32, remote *imapclient.M
 			if len(known) != 0 {
 				return false, through, nil
 			}
-			return true, 1, remote.VerifyInventory(ctx)
+			if err := remote.VerifyInventory(ctx); err != nil {
+				return false, 0, err
+			}
+			return true, 1, nil
 		}
 		before = batch.Entries[0].UID
 		through = before

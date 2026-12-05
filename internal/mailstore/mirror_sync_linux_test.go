@@ -505,3 +505,64 @@ func TestLinuxMirrorDeferredQueueRotatesAcrossPasses(t *testing.T) {
 		t.Fatalf("a new UIDVALIDITY generation kept the old position: %+v, %v", reset, err)
 	}
 }
+
+// The deferred rotation persists the reached position when the caller
+// cancels, and never moves past a job that failed with a transient error.
+func TestLinuxMirrorDeferredCursorKeepsReachedPosition(t *testing.T) {
+	store, _, profile := seedLinuxReadStore(t)
+	mailbox := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	const candidates = 20
+	headers := make([]LinuxMirrorHeader, 0, candidates)
+	for uid := uint32(1); uid <= candidates; uid++ {
+		header := readFixtureHeader(uid, nil, fmt.Sprintf("m%d", uid), "")
+		octets := int64(1000 + uid)
+		header.DeclaredOctets = &octets
+		headers = append(headers, header)
+	}
+	if err := store.CommitInventory(t.Context(), mailbox, headers, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.write(t.Context(), func(ctx context.Context, transaction *sql.Tx) error {
+		if _, err := transaction.ExecContext(ctx, `UPDATE mirror_memberships SET raw_state = 'deferred' WHERE account_id = ?`, profile.ID); err != nil {
+			return err
+		}
+		return writeMirrorSyncProgress(ctx, transaction, mailbox, mirrorSyncProgress{coveredUIDNext: candidates + 1, historyDone: true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	persisted := func() mirrorSourceJob {
+		t.Helper()
+		cursor, err := store.deferredMirrorCursor(t.Context(), mailbox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cursor
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var reached mirrorSourceJob
+	_, err := store.walkMirrorQueue(ctx, mailbox, linuxSyncDeferredLimit, true, func(jobs []mirrorSourceJob) (int, bool, error) {
+		reached = jobs[1]
+		cancel()
+		return 2, false, ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) || reached.uid == 0 || persisted() != reached {
+		t.Fatalf("canceled pass: error %v, persisted %+v, want the reached job %+v", err, persisted(), reached)
+	}
+
+	transient := errors.New("IMAP connection reset")
+	var gap error
+	var finished, failed mirrorSourceJob
+	_, err = store.walkMirrorQueue(t.Context(), mailbox, linuxSyncDeferredLimit, true, func(jobs []mirrorSourceJob) (int, bool, error) {
+		finished, failed = jobs[0], jobs[1]
+		return attemptMirrorJobs(jobs, true, &gap, func(job mirrorSourceJob) error {
+			if job == failed {
+				return transient
+			}
+			return nil
+		})
+	})
+	if !errors.Is(err, transient) || gap != nil || persisted() != finished {
+		t.Fatalf("transient failure: error %v, persisted %+v, want the last finished job %+v before the failed %+v", err, persisted(), finished, failed)
+	}
+}

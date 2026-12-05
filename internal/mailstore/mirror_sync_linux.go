@@ -405,29 +405,42 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 				if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
 					return err
 				}
-				for _, job := range jobs {
-					err := store.materializeMirrorSource(ctx, profile, remote, mailbox, job)
-					tried++
-					var deferral *mirrorRawDeferral
-					if errors.As(err, &deferral) {
-						if gap == nil {
-							gap = deferral
-						}
-						// A larger source cannot satisfy the same disk reserve,
-						// but it may reuse an object at the account quota.
-						if deferred && errors.Is(err, ErrLinuxMirrorSpace) {
-							stopForDisk = true
-							break
-						}
-					} else if err != nil {
-						return err
-					}
-				}
-				return nil
+				var err error
+				tried, stopForDisk, err = attemptMirrorJobs(jobs, deferred, &gap, func(job mirrorSourceJob) error {
+					return store.materializeMirrorSource(ctx, profile, remote, mailbox, job)
+				})
+				return err
 			})
 		return tried, stopForDisk, err
 	})
 	return processed, gap, err
+}
+
+// attemptMirrorJobs materializes jobs in order and counts a job as tried only
+// once it finished or was deferred, so the deferred rotation cursor never
+// passes a job that failed with another error: that job is retried first.
+func attemptMirrorJobs(jobs []mirrorSourceJob, deferred bool, gap *error,
+	materialize func(mirrorSourceJob) error) (tried int, stopForDisk bool, resultErr error) {
+	for _, job := range jobs {
+		err := materialize(job)
+		var deferral *mirrorRawDeferral
+		if err != nil && !errors.As(err, &deferral) {
+			return tried, false, err
+		}
+		tried++
+		if deferral == nil {
+			continue
+		}
+		if *gap == nil {
+			*gap = deferral
+		}
+		// A larger source cannot satisfy the same disk reserve, but it may
+		// reuse an object at the account quota.
+		if deferred && errors.Is(err, ErrLinuxMirrorSpace) {
+			return tried, true, nil
+		}
+	}
+	return tried, false, nil
 }
 
 // walkMirrorQueue hands queued sources to attempt in batches until limit
@@ -447,7 +460,10 @@ func (store *LinuxMirror) walkMirrorQueue(ctx context.Context, mailbox LinuxMirr
 		cursor = start
 		defer func() {
 			if last.uid != 0 {
-				resultErr = errors.Join(resultErr, store.saveDeferredMirrorCursor(ctx, mailbox, last))
+				// The reached position survives a caller timeout or cancellation.
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer cancel()
+				resultErr = errors.Join(resultErr, store.saveDeferredMirrorCursor(saveCtx, mailbox, last))
 			}
 		}()
 	}

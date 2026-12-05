@@ -527,3 +527,31 @@ func TestFinalizationUsesRetainedDraftInspection(t *testing.T) {
 		})
 	}
 }
+
+// A global index pass with several pending accounts continues globally; only
+// a single pending account narrows the continuation to it.
+func TestIndexOnlyNextKeepsGlobalScopeForSeveralPendingAccounts(t *testing.T) {
+	pending := func(refs ...string) *mail.SyncResult {
+		result := &mail.SyncResult{IndexOnly: true}
+		for _, ref := range refs {
+			result.Linux = append(result.Linux, mail.LinuxSyncAccountReport{AccountRef: ref, Gap: "index_pending"})
+		}
+		return result
+	}
+	for _, test := range []struct {
+		name   string
+		result *mail.SyncResult
+		want   []string
+	}{
+		{"two accounts", pending("acct_a", "acct_b"), []string{"--index-only", "--json"}},
+		{"one account", pending("acct_a"), []string{"--index-only", "--account", "acct_a", "--json"}},
+	} {
+		next := pendingNextAction(responseData{SyncResult: test.result})
+		if next == nil || next.Command != "sync" || !slices.Equal(next.Args, test.want) {
+			t.Fatalf("%s: next = %+v, want sync %v", test.name, next, test.want)
+		}
+	}
+	if next := pendingNextAction(responseData{SyncResult: &mail.SyncResult{IndexOnly: true}}); next != nil {
+		t.Fatalf("finished index pass next = %+v, want none", next)
+	}
+}

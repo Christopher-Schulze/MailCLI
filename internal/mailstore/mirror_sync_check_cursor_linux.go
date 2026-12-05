@@ -30,9 +30,6 @@ type mirrorCheckCursor struct {
 	nextBelow   uint32
 }
 
-var errMirrorCheckCursor = &mail.OperationError{Code: "invalid_argument",
-	Message: "the sync check cursor does not match the current mailbox comparison; restart without --cursor"}
-
 func mirrorCheckAccountDigest(accountID string) [16]byte {
 	sum := sha256.Sum256([]byte(accountID))
 	return [16]byte(sum[:16])
@@ -57,11 +54,11 @@ func encodeMirrorCheckCursor(cursor mirrorCheckCursor) string {
 func decodeMirrorCheckCursor(value string) (mirrorCheckCursor, error) {
 	var cursor mirrorCheckCursor
 	if base64.RawURLEncoding.DecodedLen(len(value)) != mirrorCheckCursorBytes {
-		return cursor, errMirrorCheckCursor
+		return cursor, mail.ErrSyncCheckCursor
 	}
 	payload, err := base64.RawURLEncoding.Strict().DecodeString(value)
 	if err != nil || len(payload) != mirrorCheckCursorBytes || payload[0] != mirrorCheckCursorVersion || payload[1] != mirrorCheckCursorKind {
-		return cursor, errMirrorCheckCursor
+		return cursor, mail.ErrSyncCheckCursor
 	}
 	copy(cursor.account[:], payload[2:18])
 	cursor.mailboxID = int64(binary.BigEndian.Uint64(payload[18:26]))
@@ -73,7 +70,7 @@ func decodeMirrorCheckCursor(value string) (mirrorCheckCursor, error) {
 	cursor.upper = binary.BigEndian.Uint32(payload[62:66])
 	cursor.nextBelow = binary.BigEndian.Uint32(payload[66:70])
 	if cursor.mailboxID <= 0 || cursor.uidValidity == 0 || cursor.nextBelow <= 1 || cursor.nextBelow > cursor.upper {
-		return cursor, errMirrorCheckCursor
+		return cursor, mail.ErrSyncCheckCursor
 	}
 	return cursor, nil
 }

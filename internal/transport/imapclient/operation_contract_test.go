@@ -255,6 +255,24 @@ func TestQuietIdlePeriodKeepsTheSession(t *testing.T) {
 	}
 }
 
+// A quiet IDLE period whose connection died fails only the DONE exchange: the
+// wait ends without an error, and the next wait reconnects.
+func TestQuietIdlePeriodOnADeadConnectionReconnects(t *testing.T) {
+	srv := newFakeServer(t, fakeServerConfig{authOK: true, capabilities: []string{"IMAP4rev1", "IDLE"}, otherMboxes: []string{"INBOX"}, dropIdleDone: true,
+		selectResponse: "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 1] next\r\n<tag> OK [READ-ONLY] EXAMINE completed\r\n"})
+	client, cfg := newFakeClient(t, srv)
+	t.Cleanup(func() { _ = client.Close() })
+	for wait := range 2 {
+		supported, changed, err := client.WaitForMirrorIdle(t.Context(), cfg, "INBOX", 30*time.Millisecond, nil)
+		if err != nil || !supported || changed {
+			t.Fatalf("quiet wait %d on a dead connection: supported=%t changed=%t err=%v", wait, supported, changed, err)
+		}
+	}
+	if connections := srv.ConnectionCount(); connections != 2 {
+		t.Fatalf("two IDLE periods on dying connections opened %d connections, want a reconnect", connections)
+	}
+}
+
 // An IDLE wait borrows a shared read session: it runs beside another read and
 // waits behind a held mutation, which excludes reads.
 func TestIdleWaitUsesTheSharedReadGate(t *testing.T) {

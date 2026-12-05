@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -107,5 +108,38 @@ func TestLinuxReadTransportAsksForOAuthAccessPerConnectionAndCachesOnlyPasswords
 	if opens.Load() != 2 || store.reads.Load() != 1 || refreshes.Load() != 11 {
 		t.Fatalf("password connections opened %d backends with %d reads and %d refreshes; want 2, 1 and 11",
 			opens.Load(), store.reads.Load(), refreshes.Load())
+	}
+}
+
+// A deadline that ends one caller's credential lookup is not cached: a later
+// lookup of the same invocation with a live context resolves anew.
+func TestLinuxReadTransportDoesNotCacheContextFailures(t *testing.T) {
+	openBackend := linuxOpenReadBackend
+	t.Cleanup(func() { linuxOpenReadBackend = openBackend })
+	root := t.TempDir()
+	paths := statepaths.Paths{Config: filepath.Join(root, "config"), Data: filepath.Join(root, "data"), State: filepath.Join(root, "state")}
+	store := &countingReadStore{}
+	var opens atomic.Int64
+	linuxOpenReadBackend = func(ctx context.Context, _ statepaths.Paths, _ accounts.Account, _ int, _ bool, _ bool) (credentials.Store, error) {
+		if opens.Add(1) == 1 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return store, nil
+	}
+	password := accounts.Account{ID: "44444444-4444-4444-8444-444444444444", Revision: 2, Enabled: true, DisplayName: "Password fixture",
+		PrimarySender: "reader@example.org", SenderAliases: []string{"reader@example.org"},
+		CredentialBackend: accounts.CredentialSecretService,
+		IMAP: &accounts.Endpoint{Host: "imap.example.org", Port: 993, TLSMode: accounts.TLSImplicit, Username: "reader",
+			AuthMethod: accounts.AuthPassword, CredentialID: "fixture-password"}}
+	ctx := context.WithValue(t.Context(), linuxReadAccessKey{}, &linuxReadAccess{unlock: -1})
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := ConfigureLinuxReadTransport(short, paths, password); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first lookup = %v, want its deadline", err)
+	}
+	config, err := ConfigureLinuxReadTransport(ctx, paths, password)
+	if err != nil || config.Password != "fixture IMAP password" || opens.Load() != 2 {
+		t.Fatalf("lookup after a deadline = %v (opens %d), want a fresh resolution", err, opens.Load())
 	}
 }

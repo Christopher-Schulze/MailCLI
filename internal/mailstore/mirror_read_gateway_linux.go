@@ -82,10 +82,16 @@ func (gateway *LinuxReadGateway) open(ctx context.Context) (resultErr error) {
 	}
 	profiles, err := accounts.NewStore(paths).Load(ctx)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return operationErrorWithCause("account_configuration_failed", "read the Linux account catalog", err)
 	}
 	store, err := OpenLinuxMirrorForCommand(ctx, paths, false)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if errors.Is(err, statepaths.ErrRestoreMarker) {
 			return err
 		}
@@ -98,7 +104,10 @@ func (gateway *LinuxReadGateway) open(ctx context.Context) (resultErr error) {
 	}()
 	identity, err := linuxReferenceIdentity(ctx, paths, store, profiles.StoreID)
 	if err != nil {
-		if store == nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if store == nil || errors.Is(err, statepaths.ErrRestoreMarker) {
 			return err
 		}
 		return operationErrorWithCause(CodeLinuxMirrorStore, "the Linux accounts and mail mirror do not share a store identity", err)

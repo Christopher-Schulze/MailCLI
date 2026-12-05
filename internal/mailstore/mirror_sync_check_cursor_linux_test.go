@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"mailcli/internal/mail"
 )
 
 func TestMirrorCheckCursorEncodesOnlyBoundedValidPositions(t *testing.T) {
@@ -52,7 +54,7 @@ func TestMirrorCheckCursorEncodesOnlyBoundedValidPositions(t *testing.T) {
 		invalid[fmt.Sprintf("zero identity %d", index)] = encodeMirrorCheckCursor(cursor)
 	}
 	for name, value := range invalid {
-		if _, err := decodeMirrorCheckCursor(value); !errors.Is(err, errMirrorCheckCursor) {
+		if _, err := decodeMirrorCheckCursor(value); !errors.Is(err, mail.ErrSyncCheckCursor) {
 			t.Errorf("%s cursor %q decoded: %v", name, value, err)
 		}
 	}

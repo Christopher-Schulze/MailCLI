@@ -1399,3 +1399,53 @@ func TestLinuxMirrorSearchBudgetsSourceVerification(t *testing.T) {
 		t.Fatal("a source health change did not advance the account search revision")
 	}
 }
+
+// A missing or unreadable original above the prefix costs only the prefix
+// attempt and degrades the source instead of demanding its full size; a
+// cancellation of the stamp check stays a cancellation.
+func TestLinuxMirrorSearchDegradesUnreadableSourcesWithinBudget(t *testing.T) {
+	for _, damage := range []string{"missing", "unreadable"} {
+		t.Run(damage, func(t *testing.T) {
+			store, reader, profile := seedLinuxReadStore(t)
+			box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 7)
+			commitMirrorSearchFixture(t, store, box, 1, searchCorpus()[0], true)
+			const prefix = 64
+			reader.searchPrefixBytes = prefix
+			var digest, stamp string
+			var octets int64
+			if err := store.database.QueryRowContext(t.Context(), "SELECT sha256, file_stamp, octet_length FROM mirror_sources").Scan(&digest, &stamp, &octets); err != nil {
+				t.Fatal(err)
+			}
+			if octets <= prefix {
+				t.Fatalf("fixture source of %d bytes does not exceed the %d-byte prefix", octets, prefix)
+			}
+			blob := filepath.Join(store.directory, "objects", profile.ID, digest[:2], digest)
+			if damage == "missing" {
+				if err := os.Remove(blob); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if os.Geteuid() == 0 {
+					t.Skip("root reads a mode 000 file")
+				}
+				if err := os.Chmod(blob, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(blob, 0o600) })
+			}
+			prepared, err := mail.PrepareQuery(mail.Query{Text: "foobar", MailboxRef: "inbox", MaxBytes: octets - 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := reader.SearchMessages(t.Context(), prepared)
+			if err != nil || page.Coverage.SourcesComplete || page.Coverage.ScannedBytes > prefix {
+				t.Fatalf("%s source: coverage %+v, error %v; want a degraded page within the prefix", damage, page.Coverage, err)
+			}
+			canceled, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := reader.searchSourceBytes(canceled, mirrorSearchSource{account: profile.ID, hash: digest, stamp: stamp, octets: octets}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled stamp check = %v, want context.Canceled", err)
+			}
+		})
+	}
+}

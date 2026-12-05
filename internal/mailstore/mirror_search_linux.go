@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	stdmail "net/mail"
+	"os"
 	"slices"
 	"strings"
 
@@ -463,17 +464,24 @@ CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END AS qualified_id, CO
 			if documentID > 0 && len(terms) > 0 && !validSearchBodyStart(indexed.text, indexed.bodyStart) {
 				documentID = 0
 			}
-			remaining := query.MaxBytes - page.Coverage.ScannedBytes - page.Coverage.VerifiedBytes
-			if needed := gateway.searchSourceBytes(ctx, source); documentID == 0 && health == "verified" && needed > remaining {
-				if processed == 0 {
-					required, ok := roundSearchBudgetBytes(needed)
-					if !ok {
-						return page, operationError("search_budget_too_small", "required search byte budget cannot be represented")
-					}
-					return page, &searchBudgetTooSmallError{requiredBytes: required, maximumBytes: query.MaxBytes}
+			if documentID == 0 && health == "verified" {
+				needed, err := gateway.searchSourceBytes(ctx, source)
+				if err != nil {
+					page.Coverage.SourcesComplete, page.Coverage.Complete, page.Coverage.CandidateMessagesExact = false, false, false
+					page.Coverage.CandidateMessages = visited
+					return page, err
 				}
-				last, more, inclusive = item, true, true
-				break
+				if needed > query.MaxBytes-page.Coverage.ScannedBytes-page.Coverage.VerifiedBytes {
+					if processed == 0 {
+						required, ok := roundSearchBudgetBytes(needed)
+						if !ok {
+							return page, operationError("search_budget_too_small", "required search byte budget cannot be represented")
+						}
+						return page, &searchBudgetTooSmallError{requiredBytes: required, maximumBytes: query.MaxBytes}
+					}
+					last, more, inclusive = item, true, true
+					break
+				}
 			}
 			scan, err := gateway.scanMirrorSearchSource(ctx, query, terms, source, health, documentID, indexed)
 			if err != nil {
@@ -523,15 +531,20 @@ CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END AS qualified_id, CO
 
 // searchSourceBytes is the I/O reading one source costs: its prefix, or the
 // whole source when its verified file stamp no longer matches and the read
-// must hash everything.
-func (gateway *LinuxReadGateway) searchSourceBytes(ctx context.Context, source mirrorSearchSource) int64 {
+// must hash everything. A missing or unreadable blob costs only the prefix
+// attempt, which then degrades the source; a cancellation stays one.
+func (gateway *LinuxReadGateway) searchSourceBytes(ctx context.Context, source mirrorSearchSource) (int64, error) {
 	if source.octets <= gateway.searchPrefixBytes {
-		return source.octets
+		return source.octets, nil
 	}
-	if privatefile.CheckBlobStamp(ctx, gateway.store.root, source.account, source.hash, source.stamp) != nil {
-		return source.octets
+	err := privatefile.CheckBlobStamp(ctx, gateway.store.root, source.account, source.hash, source.stamp)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, ctxErr
 	}
-	return gateway.searchPrefixBytes
+	if errors.Is(err, privatefile.ErrChanged) && !errors.Is(err, os.ErrNotExist) {
+		return source.octets, nil
+	}
+	return gateway.searchPrefixBytes, nil
 }
 
 func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, query mail.Query,

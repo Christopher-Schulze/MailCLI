@@ -82,6 +82,36 @@ func TestLinuxNewMessagesStopsOnCallerCancellation(t *testing.T) {
 	}
 }
 
+// sync --check stops at a caller cancellation like messages new: no later
+// account is checked and the command fails; a cursor that does not match
+// carries no partial data.
+func TestLinuxSyncCheckStopsOnCallerCancellation(t *testing.T) {
+	parent, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	var checked []string
+	result, err := collectLinuxSyncCheck(parent, "", newMessagesCancelProfiles, func(ctx context.Context, profile accounts.Account) (mail.SyncCheckResult, error) {
+		checked = append(checked, profile.ID)
+		if len(checked) == 2 {
+			cancel(errors.New("caller stopped"))
+			return mail.SyncCheckResult{}, errors.New("IMAP connection closed")
+		}
+		return mail.SyncCheckResult{Mailboxes: []mail.MailboxDelta{{MailboxRef: "mbx_" + profile.ID[:8]}}}, nil
+	}, func(error) string { return "" })
+	if errorCode(err) != "operation_canceled" || len(checked) != 2 || len(result.Mailboxes) != 1 || result.Complete {
+		t.Fatalf("result = %+v, error = %v, checked %v; want one row, operation_canceled and no later account", result, err, checked)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := failCommandWithData("sync", true, responseData{SyncCheck: &result}, err, &stdout, &stderr); code == 0 {
+		t.Fatalf("a canceled sync check exited 0: %s", &stdout)
+	}
+	result, err = collectLinuxSyncCheck(t.Context(), "", newMessagesCancelProfiles[:1], func(context.Context, accounts.Account) (mail.SyncCheckResult, error) {
+		return mail.SyncCheckResult{Failures: []mail.SyncCheckFailure{{Code: "mailbox_catalog_incomplete"}}}, mail.ErrSyncCheckCursor
+	}, func(error) string { return "" })
+	if !errors.Is(err, mail.ErrSyncCheckCursor) || errorCode(err) != "invalid_argument" || result.Mailboxes != nil || result.Failures != nil {
+		t.Fatalf("cursor rejection = %+v, %v; want a plain invalid_argument", result, err)
+	}
+}
+
 func TestLinuxNewMessagesKeepsPartialResultOnDeadline(t *testing.T) {
 	operation, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer stop()

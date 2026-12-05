@@ -548,3 +548,16 @@ func requireMirrorReadCode(t *testing.T, err error, expected string) {
 		t.Fatalf("read returned %v, want %s", err, expected)
 	}
 }
+
+// A cancellation while the read gateway opens surfaces as the cancellation,
+// not as an account or store failure.
+func TestLinuxReadGatewayOpenReportsCancellation(t *testing.T) {
+	_, reader, _ := seedLinuxReadStore(t)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := reader.open(canceled)
+	var storeFailure *Error
+	if !errors.Is(err, context.Canceled) || errors.As(err, &storeFailure) {
+		t.Fatalf("canceled open = %v, want the bare cancellation", err)
+	}
+}

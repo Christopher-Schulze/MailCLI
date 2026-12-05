@@ -282,7 +282,8 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 	}
 	oauth := profile.IMAP != nil && profile.IMAP.AuthMethod == accounts.AuthOAuth
 	entry := &linuxReadCredential{ready: make(chan struct{})}
-	if existing, loaded := access.configs.LoadOrStore(linuxReadCredentialKey{profile.ID, profile.Revision}, entry); loaded {
+	key := linuxReadCredentialKey{profile.ID, profile.Revision}
+	if existing, loaded := access.configs.LoadOrStore(key, entry); loaded {
 		entry = existing.(*linuxReadCredential)
 		if !entry.done.Load() {
 			select {
@@ -294,12 +295,21 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 		if err := ctx.Err(); err != nil {
 			return transport.ImapConfig{}, err
 		}
+		if linuxReadCredentialContextFailure(entry.err) {
+			// The owner removed its entry before closing ready; resolve anew.
+			return ConfigureLinuxReadTransport(ctx, paths, profile)
+		}
 		if entry.err != nil || !oauth {
 			return entry.config, entry.err
 		}
 		return linuxMirrorIMAPConfig(ctx, paths, profile, entry.backend, access.interactive)
 	}
 	defer func() {
+		// A deadline or cancellation belongs to this caller only and is
+		// never cached for later lookups of the invocation.
+		if linuxReadCredentialContextFailure(entry.err) {
+			access.configs.Delete(key)
+		}
 		entry.done.Store(true)
 		close(entry.ready)
 	}()
@@ -319,6 +329,10 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 	}
 	entry.config, entry.err = linuxMirrorIMAPConfig(ctx, paths, profile, entry.backend, access.interactive)
 	return entry.config, entry.err
+}
+
+func linuxReadCredentialContextFailure(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirrorCommandOptions) (_ mail.SyncResult, resultErr error) {
@@ -397,14 +411,34 @@ func platformSyncCheck(ctx context.Context, _ *mail.Service, ref string, options
 		return mail.SyncCheckResult{}, &commandError{code: "invalid_argument",
 			message: "--mailbox with a role or path needs --account when several accounts are enabled"}
 	}
+	return collectLinuxSyncCheck(ctx, ref, command.profiles, func(ctx context.Context, profile accounts.Account) (mail.SyncCheckResult, error) {
+		config, err := command.configure(ctx, profile)
+		if err != nil {
+			return mail.SyncCheckResult{}, err
+		}
+		return command.store.CheckAccount(ctx, command.client, profile, config, request)
+	}, command.binding.errorCode)
+}
+
+// collectLinuxSyncCheck checks each profile in order. A caller cancellation
+// stops before the next profile and returns operation_canceled with the
+// collected rows; a cursor that does not match is a plain invalid_argument
+// without partial data.
+func collectLinuxSyncCheck(ctx context.Context, ref string, profiles []accounts.Account,
+	check func(context.Context, accounts.Account) (mail.SyncCheckResult, error), classify func(error) string) (mail.SyncCheckResult, error) {
 	result := mail.SyncCheckResult{AccountRef: ref, Mailboxes: []mail.MailboxDelta{}}
 	var lastFailure error
 	observed := false
-	for _, profile := range command.profiles {
-		config, err := command.configure(ctx, profile)
-		var captured mail.SyncCheckResult
-		if err == nil {
-			captured, err = command.store.CheckAccount(ctx, command.client, profile, config, request)
+	for _, profile := range profiles {
+		if canceled := linuxCallerCanceled(ctx, nil, "sync check"); canceled != nil {
+			return result, canceled
+		}
+		captured, err := check(ctx, profile)
+		if errors.Is(err, mail.ErrSyncCheckCursor) {
+			return mail.SyncCheckResult{}, err
+		}
+		if canceled := linuxCallerCanceled(ctx, err, "sync check"); canceled != nil {
+			return result, canceled
 		}
 		result.Mailboxes = append(result.Mailboxes, captured.Mailboxes...)
 		result.Failures = append(result.Failures, captured.Failures...)
@@ -415,7 +449,7 @@ func platformSyncCheck(ctx context.Context, _ *mail.Service, ref string, options
 			if refErr != nil {
 				return result, refErr
 			}
-			lastFailure = linuxSyncCommandError(err, command.binding.errorCode)
+			lastFailure = linuxSyncCommandError(err, classify)
 			result.Failures = append(result.Failures, mail.SyncCheckFailure{
 				Account: accountRef, Code: errorCode(lastFailure), Message: lastFailure.Error(),
 			})
@@ -467,12 +501,12 @@ func collectLinuxNewMessages(ctx context.Context, profiles []accounts.Account, r
 	result := mail.NewMessagesResult{Mailboxes: []mail.NewMailbox{}, Skipped: []mail.SyncCheckSkip{}, Failures: []mail.NewMessagesFailure{}}
 	var lastFailure error
 	for _, profile := range profiles {
-		if canceled := linuxNewMessagesCanceled(ctx, nil); canceled != nil {
+		if canceled := linuxCallerCanceled(ctx, nil, "new-message discovery"); canceled != nil {
 			return result, canceled
 		}
 		row, err := observe(ctx, profile)
 		if err != nil {
-			if canceled := linuxNewMessagesCanceled(ctx, err); canceled != nil {
+			if canceled := linuxCallerCanceled(ctx, err, "new-message discovery"); canceled != nil {
 				return result, canceled
 			}
 			lastFailure = linuxSyncCommandError(err, classify)
@@ -500,14 +534,15 @@ func collectLinuxNewMessages(ctx context.Context, profiles []accounts.Account, r
 	return result, nil
 }
 
-// linuxNewMessagesCanceled reports caller cancellation, including a wrapped
-// cancellation cause, like macOS discovery does; a deadline is not one.
-func linuxNewMessagesCanceled(ctx context.Context, err error) error {
+// linuxCallerCanceled reports caller cancellation of a per-account loop,
+// including a wrapped cancellation cause, like macOS discovery does; a
+// deadline is not one.
+func linuxCallerCanceled(ctx context.Context, err error, operation string) error {
 	contextErr := ctx.Err()
 	if contextErr != context.Canceled && (contextErr != nil || !errors.Is(err, context.Canceled)) {
 		return nil
 	}
-	return &commandError{code: "operation_canceled", message: "new-message discovery canceled", cause: errors.Join(context.Canceled, err)}
+	return &commandError{code: "operation_canceled", message: operation + " canceled", cause: errors.Join(context.Canceled, err)}
 }
 
 func initialLinuxMirrorPreview(ctx context.Context, paths statepaths.Paths, profile accounts.Account,

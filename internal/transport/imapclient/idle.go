@@ -56,7 +56,13 @@ func (c *Client) WaitForMirrorIdle(ctx context.Context, config transport.ImapCon
 			if _, err := session.br.Peek(1); err != nil {
 				var network net.Error
 				if errors.As(err, &network) && network.Timeout() && ctx.Err() == nil {
-					return true, changed, c.finishMirrorIdle(ctx, session, tag, &completed)
+					// A connection that died silently fails the DONE exchange.
+					// The deferred mark discards the session like a timed-out
+					// read; the next periodic inventory reconnects.
+					if err := c.finishMirrorIdle(ctx, session, tag, &completed); err != nil && ctx.Err() != nil {
+						return true, changed, err
+					}
+					return true, changed, nil
 				}
 				session.dirty = true
 				return true, changed, wrapCommandIOError(ctx, err, "IMAP IDLE read")

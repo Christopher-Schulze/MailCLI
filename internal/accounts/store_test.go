@@ -116,8 +116,8 @@ func TestLinuxCatalogSnapshotSharesUnchangedCatalog(t *testing.T) {
 	}
 	mismatched := paths
 	mismatched.Data = testPaths(t).Data
-	if _, err := NewStore(mismatched).LoadShared(ctx, &snapshot); !errors.Is(err, ErrDifferentStore) {
-		t.Fatalf("cached catalog skipped the store binding: %v", err)
+	if foreign, err := NewStore(mismatched).LoadShared(ctx, &snapshot); !errors.Is(err, ErrDifferentStore) || foreign.Accounts != nil || foreign.StoreID != "" {
+		t.Fatalf("cached catalog skipped the store binding or returned it anyway: %+v, %v", foreign, err)
 	}
 	profile.DisplayName = "Renamed"
 	if _, err := store.Upsert(ctx, profile, profile.Revision); err != nil {

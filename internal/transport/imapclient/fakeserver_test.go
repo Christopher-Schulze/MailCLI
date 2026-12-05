@@ -97,6 +97,10 @@ type fakeServerConfig struct {
 	statusDelay        time.Duration
 	fetchDelay         time.Duration
 	fetchStartedEvents chan<- struct{}
+
+	// dropIdleDone closes the connection when DONE arrives instead of
+	// completing IDLE, like a connection that died during a quiet period.
+	dropIdleDone bool
 }
 
 type fakeServer struct {
@@ -390,6 +394,9 @@ func (s *fakeServer) handle(conn net.Conn) {
 			if strings.TrimRight(done, "\r\n") != "DONE" {
 				s.writeLine(bw, tag+" BAD expected DONE")
 				continue
+			}
+			if s.config.dropIdleDone {
+				return
 			}
 			s.writeLine(bw, tag+" OK IDLE terminated")
 		case "SELECT", "EXAMINE":

@@ -250,6 +250,37 @@ WHERE account_id = ? ORDER BY server_name`, profile.ID)
 	}
 }
 
+// A server that changes only the case of a role flag produces the identical
+// stored catalog and no account search revision.
+func TestLinuxMirrorCatalogStoresCanonicalRoleFlags(t *testing.T) {
+	store, _, profile := seedLinuxReadStore(t)
+	stored := func(flag string) (string, int64) {
+		t.Helper()
+		catalog, err := buildMirrorCatalog([]transport.MailboxInfo{
+			{WireName: "INBOX", Delimiter: "/", DisplayPath: []string{"INBOX"}},
+			{WireName: "Sent", Delimiter: "/", DisplayPath: []string{"Sent"}, Flags: []string{flag, `\HasNoChildren`}},
+		}, profile.MailboxPolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.writeMirrorCatalog(t.Context(), profile, catalog, 102); err != nil {
+			t.Fatal(err)
+		}
+		var entries string
+		var revision int64
+		if err := store.database.QueryRowContext(t.Context(), `SELECT c.entries, a.search_revision FROM mirror_sync_catalog c
+JOIN mirror_accounts a ON a.id = c.account_id WHERE c.account_id = ?`, profile.ID).Scan(&entries, &revision); err != nil {
+			t.Fatal(err)
+		}
+		return entries, revision
+	}
+	canonical, before := stored(`\Sent`)
+	lower, after := stored(`\sent`)
+	if lower != canonical || after != before || !strings.Contains(canonical, `"\\Sent"`) {
+		t.Fatalf("role case change: entries %s -> %s, revision %d -> %d", canonical, lower, before, after)
+	}
+}
+
 // An original already indexed for one mailbox is only linked when it appears
 // in another: the pass succeeds even though the retained original is gone.
 func TestLinuxMirrorSearchLinksIndexedOriginalWithoutReread(t *testing.T) {

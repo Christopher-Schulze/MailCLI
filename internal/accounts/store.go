@@ -99,8 +99,11 @@ func (s *Store) LoadShared(ctx context.Context, snapshot *CatalogSnapshot) (Cata
 	catalog, cached := snapshot.catalog, snapshot.payload != nil && bytes.Equal(snapshot.payload, payload)
 	snapshot.mu.Unlock()
 	if cached {
+		if err := s.requireBoundStore(ctx, catalog); err != nil {
+			return Catalog{}, err
+		}
 		catalog.Accounts = slices.Clone(catalog.Accounts)
-		return catalog, s.requireBoundStore(ctx, catalog)
+		return catalog, nil
 	}
 	catalog, err = s.readBoundCatalog(ctx, payload)
 	if err != nil {
