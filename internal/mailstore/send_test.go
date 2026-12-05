@@ -26,6 +26,9 @@ type sentMessageFixture struct {
 	Body           string
 	RecipientTypes []int
 	Attachments    []fixtureAttachment
+	// Subjectless stores a NULL subject column and no Subject header, as for
+	// a message sent without a subject.
+	Subjectless bool
 }
 
 func hashRegularFileForTest(path string) ([sha256.Size]byte, error) {
@@ -409,6 +412,23 @@ func TestAttachmentFingerprintsAllowOnlyMaterializedMailOwnedExtras(t *testing.T
 	}
 }
 
+func TestSentObservationFindsSubjectlessMessage(t *testing.T) {
+	store, _ := newSearchFixture(t)
+	closeTestResource(t, store, "test store")
+	installSentMailboxFixture(t, store)
+	baseline, err := store.captureSendBaseline(context.Background())
+	if err != nil {
+		t.Fatalf("captureSendBaseline() error = %v", err)
+	}
+	insertSentMessageFixtureWithDetails(t, store, 104, sentMessageFixture{Body: "Body", RecipientTypes: []int{0}, Subjectless: true})
+	draft := observedDraft("Body")
+	draft.Subject = ""
+	message, found, err := store.findSentCandidate(context.Background(), baseline, draft)
+	if err != nil || !found || message.Subject != "" || message.Ref == "" {
+		t.Fatalf("findSentCandidate() = %+v, found = %t, error = %v", message, found, err)
+	}
+}
+
 func TestSentObservationFailsClosedWhenCandidatesAreAmbiguous(t *testing.T) {
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
@@ -426,6 +446,42 @@ func TestSentObservationFailsClosedWhenCandidatesAreAmbiguous(t *testing.T) {
 	})
 	if err != nil || found {
 		t.Fatalf("findSentCandidate() found = %t, error = %v", found, err)
+	}
+}
+
+// Candidates are read newest first; after the second exact match the oldest
+// candidate, whose source is unreadable, is never opened (opening it would
+// fail the observation with a permission error).
+func TestSentObservationStopsReadingAtTheSecondMatch(t *testing.T) {
+	store, _ := newSearchFixture(t)
+	closeTestResource(t, store, "test store")
+	installSentMailboxFixture(t, store)
+	baseline, err := store.captureSendBaseline(context.Background())
+	if err != nil {
+		t.Fatalf("captureSendBaseline() error = %v", err)
+	}
+	for _, rowID := range []int64{104, 105, 106} {
+		insertSentMessageFixture(t, store, rowID)
+	}
+	location, err := parseMailboxURL("imap://" + testAccountID + "/%5BGmail%5D/All")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := store.messageBasePath(location, 104)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base+".emlx", 0); err != nil {
+		t.Fatalf("make the oldest candidate source unreadable: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(base+".emlx", 0o600); err != nil {
+			t.Errorf("restore candidate source mode: %v", err)
+		}
+	})
+	_, found, err := store.findSentCandidate(context.Background(), baseline, observedDraft("Body"))
+	if err != nil || found {
+		t.Fatalf("findSentCandidate() found = %t, error = %v; want an undetermined result without reading the third candidate", found, err)
 	}
 }
 
@@ -693,6 +749,10 @@ func insertSentMessageFixtureWithDetails(
 	databasePath := filepath.Join(store.versionRoot, "MailData", envelopeIndexName)
 	writer := openTestWriter(t, databasePath)
 	subjectID := rowID + 1000
+	var subjectColumn any = subjectID
+	if fixture.Subjectless {
+		subjectColumn = nil
+	}
 	summaryID := rowID + 2000
 	statements := []struct {
 		query string
@@ -706,12 +766,15 @@ func insertSentMessageFixtureWithDetails(
 				mailbox,flags,read,flagged,deleted,size,conversation_id,type,display_date,flag_color
 			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			args: []any{
-				rowID, rowID + 3000, rowID + 4000, 1, subjectID, summaryID,
+				rowID, rowID + 3000, rowID + 4000, 1, subjectColumn, summaryID,
 				time.Now().Unix(), time.Now().Unix(), 2, 0, 1, 0, 0, 100, rowID, 0,
 				time.Now().Unix(), 0,
 			},
 		},
 		{query: `INSERT INTO labels(message_id,mailbox_id) VALUES (?,4)`, args: []any{rowID}},
+	}
+	if fixture.Subjectless {
+		statements = statements[1:]
 	}
 	for _, statement := range statements {
 		if _, err := writer.Exec(statement.query, statement.args...); err != nil {
@@ -750,7 +813,9 @@ func sentFixtureSource(rowID int64, fixture sentMessageFixture) []byte {
 	var source strings.Builder
 	source.WriteString("From: Alice <alice@example.com>\r\n")
 	source.WriteString("To: Christopher <christopher@example.com>\r\n")
-	source.WriteString("Subject: Observed send\r\n")
+	if !fixture.Subjectless {
+		source.WriteString("Subject: Observed send\r\n")
+	}
 	if len(fixture.Attachments) == 0 {
 		source.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
 		source.WriteString(fixture.Body)

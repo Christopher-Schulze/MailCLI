@@ -147,6 +147,20 @@ func (s *Store) SearchMessages(ctx context.Context, prepared mail.PreparedQuery)
 		}
 		return mail.SearchPage{}, err
 	}
+	// The probe runs before the closing revision check, so the page data and
+	// its coverage come from one revision bracket.
+	if plan.danglingProbeSQL != "" {
+		var undecidable bool
+		if err := s.database.QueryRowContext(ctx, plan.danglingProbeSQL, plan.danglingProbeArguments...).Scan(&undecidable); err != nil {
+			return mail.SearchPage{}, fmt.Errorf("probe Envelope Index dangling metadata: %w", err)
+		}
+		if undecidable {
+			page.Coverage.SourcesComplete, page.Coverage.Complete = false, false
+		}
+		if s.searchProbeObserved != nil {
+			s.searchProbeObserved()
+		}
+	}
 	currentRevision, err := s.searchIndexRevision(ctx)
 	if err != nil {
 		return mail.SearchPage{}, err
@@ -156,15 +170,6 @@ func (s *Store) SearchMessages(ctx context.Context, prepared mail.PreparedQuery)
 			"search_index_changed",
 			"Mail's Envelope Index changed during the search; retry the page",
 		)
-	}
-	if plan.danglingProbeSQL != "" {
-		var undecidable bool
-		if err := s.database.QueryRowContext(ctx, plan.danglingProbeSQL, plan.danglingProbeArguments...).Scan(&undecidable); err != nil {
-			return mail.SearchPage{}, fmt.Errorf("probe Envelope Index dangling metadata: %w", err)
-		}
-		if undecidable {
-			page.Coverage.SourcesComplete, page.Coverage.Complete = false, false
-		}
 	}
 	page.Coverage.Consistency = mail.SearchConsistencyBestEffort
 	page.Coverage.IndexRevision = indexRevision

@@ -238,9 +238,11 @@ func (s *Store) findMailboxCandidate(
 			if matchesDraft {
 				matches = append(matches, item)
 			}
-		}
-		if len(matches) > 1 {
-			return mail.MessageSummary{}, false, nil
+			// A second exact match already decides the observation; the
+			// remaining candidates need not be read.
+			if len(matches) > 1 {
+				return mail.MessageSummary{}, false, nil
+			}
 		}
 		examined += len(page)
 		if !overflow {
@@ -342,7 +344,7 @@ func mailboxCandidateQuery(
 		LEFT JOIN subjects subject ON subject.ROWID = m.subject
 		LEFT JOIN addresses sender ON sender.ROWID = m.sender
 		LEFT JOIN summaries summary ON summary.ROWID = m.summary
-		WHERE m.ROWID > ? AND m.deleted = 0 AND subject.subject = ?` + dateClause + senderClause + beforeClause + `
+		WHERE m.ROWID > ? AND m.deleted = 0 AND COALESCE(subject.subject, '') = ?` + dateClause + senderClause + beforeClause + `
 		ORDER BY m.ROWID DESC
 		LIMIT ?
 	`

@@ -45,6 +45,9 @@ type Store struct {
 	// candidate records returned by metadata page queries, including the
 	// bounded continuation row.
 	searchMetadataRowsLoaded atomic.Int64
+	// searchProbeObserved is a per-store test hook that runs after the
+	// dangling-metadata probe of a search page; nil in normal use.
+	searchProbeObserved func()
 
 	// readMetrics is enabled only by tests that measure message-read work.
 	readMetrics *readMetrics

@@ -81,7 +81,9 @@ func parseMailboxURL(value string) (mailboxLocation, error) {
 // matched by mailboxPredicate ("= ?" or "IN (?,...)"). It keeps only messages
 // whose physical mailbox URL has the same account authority as the label
 // mailbox: a label row crossing accounts is inconsistent Envelope Index data
-// and never projects another account's message. Every label path uses it.
+// and never projects another account's message. Every label path uses it or
+// labelExistsSQL. The joined message is aliased "labeled", so a predicate
+// may also filter it ("= ? AND labeled.deleted = 0").
 func labelMembersSQL(mailboxPredicate string) string {
 	return `SELECT label.message_id FROM labels label
 		JOIN messages labeled ON labeled.ROWID = label.message_id
@@ -89,6 +91,18 @@ func labelMembersSQL(mailboxPredicate string) string {
 		JOIN mailboxes logical ON logical.ROWID = label.mailbox_id
 		WHERE label.mailbox_id ` + mailboxPredicate + `
 		  AND ` + mailboxAccountSQL("physical.url") + ` = ` + mailboxAccountSQL("logical.url")
+}
+
+// labelExistsSQL tests whether a label attaches the message row aliased
+// messageAlias to the mailbox mailboxExpr, with the same account boundary as
+// labelMembersSQL. A point check uses it to probe one label key instead of
+// materializing every member of a large label.
+func labelExistsSQL(messageAlias string, mailboxExpr string) string {
+	return `EXISTS (SELECT 1 FROM labels label
+		JOIN mailboxes physical ON physical.ROWID = ` + messageAlias + `.mailbox
+		JOIN mailboxes logical ON logical.ROWID = label.mailbox_id
+		WHERE label.message_id = ` + messageAlias + `.ROWID AND label.mailbox_id = ` + mailboxExpr + `
+		  AND ` + mailboxAccountSQL("physical.url") + ` = ` + mailboxAccountSQL("logical.url") + `)`
 }
 
 // mailboxAccountSQL extracts the upper-cased authority between "://" and the

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -181,14 +182,16 @@ func appendSearchBoolArg(args []string, name string, value *bool) []string {
 }
 
 func writeSearchResults(stdout io.Writer, page mail.SearchPage) {
-	rows := make([][]string, 0, len(page.Messages))
-	summaries := make([]mail.MessageSummary, 0, len(page.Messages))
-	for _, result := range page.Messages {
-		message := result.Summary
-		rows = append(rows, []string{message.Ref, message.DateReceived, message.Sender, message.Subject, result.Snippet})
-		summaries = append(summaries, message)
+	enriched := slices.ContainsFunc(page.Messages, func(result mail.SearchMessage) bool { return messageEnriched(result.Summary) })
+	var rows [][]string
+	if !enriched {
+		rows = make([][]string, 0, len(page.Messages))
+		for _, result := range page.Messages {
+			message := result.Summary
+			rows = append(rows, []string{message.Ref, message.DateReceived, message.Sender, message.Subject, result.Snippet})
+		}
 	}
-	if !enrichmentRequested(summaries) && writeTerminalTable(stdout, []string{"REF", "RECEIVED", "FROM", "SUBJECT", "MATCH"}, rows) {
+	if !enriched && writeTerminalTable(stdout, []string{"REF", "RECEIVED", "FROM", "SUBJECT", "MATCH"}, rows) {
 		if page.NextCursor != "" {
 			writeFormat(stdout, "\nNext cursor: %s\n", page.NextCursor)
 		}

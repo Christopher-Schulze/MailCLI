@@ -289,7 +289,7 @@ func (s *Store) mailboxMembership(ctx context.Context, mailboxRowID int64) (bool
 	var hasPhysical, hasLabels bool
 	if err := s.database.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM messages WHERE mailbox = ? AND deleted = 0),
-		       EXISTS(SELECT 1 FROM messages m WHERE m.deleted = 0 AND m.ROWID IN (`+labelMembersSQL("= ?")+`))
+		       EXISTS(`+labelMembersSQL("= ? AND labeled.deleted = 0")+`)
 	`, mailboxRowID, mailboxRowID).Scan(&hasPhysical, &hasLabels); err != nil {
 		return false, false, fmt.Errorf("check Envelope Index visible mailbox membership: %w", err)
 	}

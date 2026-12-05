@@ -714,6 +714,8 @@ func TestHumanOutputShowsRequestedEnrichment(t *testing.T) {
 			ExcerptRequested: true, Excerpt: "partial", ExcerptSource: mail.ExcerptSourceIMAPPartial, ThreadingRequested: true},
 		{Ref: "msg_c", DateReceived: "2026-08-23T12:00:00Z", Sender: "c@example.com", Subject: "C",
 			ExcerptRequested: true, ExcerptSource: mail.ExcerptSourceUnavailable, EnrichmentError: mail.EnrichmentBudgetExhausted},
+		{Ref: "msg_d", DateReceived: "2026-08-23T13:00:00Z", Sender: "d@example.com", Subject: "D",
+			ExcerptRequested: true, ExcerptComplete: true},
 	}
 	want := "msg_a\t2026-08-23T10:00:00Z\ta@example.com\tA\n" +
 		"  excerpt: first line [31m end (source=local)\n" +
@@ -723,7 +725,9 @@ func TestHumanOutputShowsRequestedEnrichment(t *testing.T) {
 		"  thread: in_reply_to= references=0 (incomplete)\n" +
 		"msg_c\t2026-08-23T12:00:00Z\tc@example.com\tC\n" +
 		"  excerpt: (source=unavailable, incomplete)\n" +
-		"  enrichment_error: " + mail.EnrichmentBudgetExhausted + "\n"
+		"  enrichment_error: " + mail.EnrichmentBudgetExhausted + "\n" +
+		"msg_d\t2026-08-23T13:00:00Z\td@example.com\tD\n" +
+		"  excerpt:\n"
 	var list bytes.Buffer
 	if code := writeMessagePage(&list, "messages.list", mail.MessagePage{Messages: summaries}, false); code != 0 || list.String() != want {
 		t.Fatalf("list output = %q\nwant %q", list.String(), want)

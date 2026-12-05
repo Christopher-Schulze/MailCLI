@@ -111,7 +111,11 @@ function resolvedAccounts(mail, resolution) {
 }
 
 function resolveAccount(mail, accountID, resolution) {
-    const matches = resolvedAccounts(mail, resolution).filter(account => account.id === accountID);
+    const accounts = resolvedAccounts(mail, resolution);
+    const matches = accounts.filter(account => account.id === accountID);
+    if (matches.length === 0 && accounts.some(account => account.unobserved && account.unobserved.includes("id"))) {
+        bridgeError("mail_error", "an account identifier could not be read; the account may exist");
+    }
     if (matches.length === 0) {
         bridgeError("not_found", "enabled account not found");
     }

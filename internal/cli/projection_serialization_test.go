@@ -277,7 +277,7 @@ func TestProjectionSerializedKeysMatchEveryRegistry(t *testing.T) {
 					}
 				}
 				if (target == projectionTargetListPage || target == projectionTargetSearchPage) &&
-					(selected == "read" || selected == "flagged" || selected == "deleted") {
+					(selected == "read" || selected == "flagged" || selected == "junk" || selected == "deleted") {
 					want = append(want, "flags_state")
 				}
 				// A healthy draft summary never invents a corrupt-state diagnostic.
@@ -375,7 +375,7 @@ func serializedRegistryFixture(t *testing.T, target projectionTarget, fields map
 func TestMessageFlagEvidenceSurvivesPageAndDetailProjections(t *testing.T) {
 	for _, state := range []string{"", "observed", "missing", "unverified"} {
 		for _, target := range []projectionTarget{projectionTargetListPage, projectionTargetSearchPage} {
-			for _, selector := range []string{"read", "flagged", "deleted", "read,flagged,deleted", "flags_state", "subject", "all"} {
+			for _, selector := range []string{"read", "flagged", "junk", "deleted", "read,flagged,deleted", "flags_state", "subject", "all"} {
 				t.Run(state+"/"+string(target)+"/"+selector, func(t *testing.T) {
 					fields, err := parseProjectionFields(target, selector)
 					if err != nil {
@@ -387,12 +387,12 @@ func TestMessageFlagEvidenceSurvivesPageAndDetailProjections(t *testing.T) {
 					if present != wantPresent || present && string(value) != `"`+state+`"` {
 						t.Fatalf("flag evidence changed: state=%q projection=%v", state, actual)
 					}
-					for _, flag := range []string{"read", "flagged", "deleted"} {
+					for _, flag := range []string{"read", "flagged", "junk", "deleted"} {
 						if raw, present := actual[flag]; present && string(raw) != "false" {
 							t.Fatalf("zero flag changed: %s=%s", flag, raw)
 						}
 					}
-					if state != "" && (selector == "read" || selector == "flagged" || selector == "deleted") {
+					if state != "" && (selector == "read" || selector == "flagged" || selector == "junk" || selector == "deleted") {
 						declared := projectionFields(target, registryFixtureOptions(target, fields), false)
 						if !slices.Contains(declared, "flags_state") {
 							t.Fatalf("contract drops mandatory evidence peer: %v", declared)

@@ -256,6 +256,31 @@ func BenchmarkPaginateCatalogSinglePage(b *testing.B) {
 	}
 }
 
+// A catalog that fits one page without a cursor allocates only the duplicate
+// check, never the identity slice that a digest would need.
+func TestSinglePageCatalogAllocatesNoIdentitySlice(t *testing.T) {
+	items := make([]string, 150)
+	for index := range items {
+		items[index] = "identity-" + strconv.Itoa(index)
+	}
+	identity := func(item string) string { return item }
+	duplicateCheck := testing.AllocsPerRun(50, func() {
+		seen := make(map[string]struct{}, len(items))
+		for _, item := range items {
+			seen[identity(item)] = struct{}{}
+		}
+	})
+	singlePage := testing.AllocsPerRun(50, func() {
+		page, next, err := paginateCatalog(items, 200, "", "accounts.list", "", identity)
+		if err != nil || next != "" || len(page) != len(items) {
+			t.Fatalf("single page = %d items, next %q, %v", len(page), next, err)
+		}
+	})
+	if singlePage != duplicateCheck {
+		t.Fatalf("single-page catalog allocations = %.0f; want %.0f, the duplicate check alone", singlePage, duplicateCheck)
+	}
+}
+
 func TestCatalogCursorBindsCommand(t *testing.T) {
 	service := mail.NewService(newCatalogPagingGateway(205))
 	if runtime.GOOS == "linux" {

@@ -59,7 +59,13 @@ func paginateCatalog[T any](
 	if err := validatePageLimit(limit); err != nil {
 		return nil, "", err
 	}
-	identities := make([]string, len(items))
+	// Without a cursor, a list that fits one page needs no identity digest,
+	// so the identities are validated without being kept.
+	needsDigest := rawCursor != "" || limit < len(items)
+	var identities []string
+	if needsDigest {
+		identities = make([]string, len(items))
+	}
 	seen := make(map[string]struct{}, len(items))
 	for index, item := range items {
 		value := identity(item)
@@ -70,10 +76,11 @@ func paginateCatalog[T any](
 			return nil, "", &mail.OperationError{Code: "list_identity_invalid", Message: "list contains duplicate stable identities"}
 		}
 		seen[value] = struct{}{}
-		identities[index] = value
+		if needsDigest {
+			identities[index] = value
+		}
 	}
-	// Without a cursor, a list that fits one page needs no identity digest.
-	if rawCursor == "" && limit >= len(items) {
+	if !needsDigest {
 		return items, "", nil
 	}
 	digest, err := catalogIdentityDigest(identities)

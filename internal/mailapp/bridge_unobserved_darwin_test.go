@@ -65,3 +65,40 @@ function run(_) {
 		t.Fatalf("failed message = %+v; want unobserved %v with fallbacks", result.Failed, want)
 	}
 }
+
+// TestBridgeUnreadableAccountIdentifierIsNotNotFound resolves an account
+// reference while another account's id() read fails: the wanted account may
+// be that one, so the bridge reports mail_error instead of not_found.
+func TestBridgeUnreadableAccountIdentifierIsNotNotFound(t *testing.T) {
+	testScript := bridgeScript + `
+function run(_) {
+    const fail = () => { throw new Error("property read failed"); };
+    const observed = {id: () => "A", enabled: () => true, name: () => "A", emailAddresses: () => []};
+    const unreadable = {id: fail, enabled: () => true, name: () => "B", emailAddresses: () => []};
+    const respond = accounts => {
+        try {
+            return dispatch({accounts: () => accounts, synchronize: () => {}}, {operation: "mail.sync", account_id: "B"});
+        } catch (error) {
+            return bridgeFailure(error);
+        }
+    };
+    return JSON.stringify([respond([observed, unreadable]), respond([observed])]);
+}`
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	output, _, err := (osaScriptRunner{}).Run(ctx, testScript, `{}`)
+	if err != nil {
+		t.Fatalf("osaScriptRunner.Run() error = %v", err)
+	}
+	var results []bridgeResponse
+	if err := json.Unmarshal(output, &results); err != nil || len(results) != 2 {
+		t.Fatalf("decode %q: %v", output, err)
+	}
+	unreadable, absent := results[0], results[1]
+	if unreadable.OK || unreadable.Dispatched || unreadable.Error == nil || unreadable.Error.Code != "mail_error" {
+		t.Fatalf("lookup beside an unreadable id = %+v; want mail_error without dispatch", unreadable)
+	}
+	if absent.OK || absent.Error == nil || absent.Error.Code != "not_found" {
+		t.Fatalf("lookup with every id read = %+v; want not_found", absent)
+	}
+}

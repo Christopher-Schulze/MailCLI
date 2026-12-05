@@ -758,7 +758,7 @@ func projectMessageSummary(message mail.MessageSummary, fields map[string]struct
 		return include
 	}
 	projected := messagePageItemProjection{Ref: message.Ref, EnrichmentError: message.EnrichmentError}
-	if message.FlagsState != "" && (selected("flags_state") || selected("read") || selected("flagged") || selected("deleted")) {
+	if message.FlagsState != "" && (selected("flags_state") || selected("read") || selected("flagged") || selected("junk") || selected("deleted")) {
 		projected.FlagsState = &message.FlagsState
 	}
 	if selected("mailbox_ref") {
@@ -899,7 +899,7 @@ func messageStateProjectionField(field string) bool {
 func (o outputOptions) includes(field string) bool {
 	if o.fieldsProvided {
 		if (o.target == projectionTargetListPage || o.target == projectionTargetSearchPage) && field == "flags_state" {
-			for _, peer := range []string{"read", "flagged", "deleted"} {
+			for _, peer := range []string{"read", "flagged", "junk", "deleted"} {
 				if _, selected := o.fields[peer]; selected {
 					return true
 				}

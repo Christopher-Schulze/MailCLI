@@ -4,7 +4,7 @@
 - `messages list` is the newest-first unified inbox. `--mailbox` takes a ref, a role (`inbox`, `sent`, `drafts`, `trash`, `junk`, `archive`) or an exact slash path, as do filter and search, where a role covers every account unless `--account` is given; `list` needs `--account` or a ref when several match. Read all mail by paging each mailbox.
 - Degraded, stale or ambiguous account coverage blocks transport: check `complete`, `identity_coverage`, `direct_ops_supported` and `direct_ops_reason`; an unsupported provider needs [setup](setup.md) with explicit hosts.
 - Follow `page.next_cursor` until absent. An output-budget overflow returns no rows and no cursor. Cursors bind store and query, so restart an invalid one; refresh refs after copy, move, delete or sync.
-- `--fields` returns `ref` plus the named selectors (`all` alone keeps the defaults); invalid selectors fail before reading. A server-derived `read`, `flagged` or `deleted` keeps its `flags_state` peer. List rows carry `ref`; search and filter rows nest it under `summary`.
+- `--fields` returns `ref` plus the named selectors (`all` alone keeps the defaults); invalid selectors fail before reading. A `read`, `flagged`, `junk` or `deleted` keeps its `flags_state` peer. `size: 0` on Mail.app fallback rows means unknown, not empty. List rows carry `ref`; search and filter rows nest it under `summary`.
 
 | Action | Ref | Missing mapping and next step |
 | --- | --- | --- |

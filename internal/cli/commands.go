@@ -1059,16 +1059,17 @@ func writeMessagePage(stdout io.Writer, command string, page mail.MessagePage, j
 		}
 		writeLine(stdout)
 	}
-	enriched := enrichmentRequested(page.Messages)
-	rows := make([][]string, 0, len(page.Messages))
-	for _, message := range page.Messages {
-		rows = append(rows, []string{message.Ref, message.DateReceived, message.Sender, message.Subject})
-	}
-	if !enriched && writeTerminalTable(stdout, []string{"REF", "RECEIVED", "FROM", "SUBJECT"}, rows) {
-		if page.NextCursor != "" {
-			writeFormat(stdout, "\nNext cursor: %s\n", page.NextCursor)
+	if !enrichmentRequested(page.Messages) {
+		rows := make([][]string, 0, len(page.Messages))
+		for _, message := range page.Messages {
+			rows = append(rows, []string{message.Ref, message.DateReceived, message.Sender, message.Subject})
 		}
-		return 0
+		if writeTerminalTable(stdout, []string{"REF", "RECEIVED", "FROM", "SUBJECT"}, rows) {
+			if page.NextCursor != "" {
+				writeFormat(stdout, "\nNext cursor: %s\n", page.NextCursor)
+			}
+			return 0
+		}
 	}
 	for _, message := range page.Messages {
 		writeFormat(stdout, "%s\t%s\t%s\t%s\n", message.Ref, message.DateReceived, oneLine(message.Sender), oneLine(message.Subject))
@@ -1150,9 +1151,11 @@ func writeMessage(stdout io.Writer, message mail.Message) error {
 // metadata, an excerpt or an enrichment error; human output then uses one
 // block per message instead of a table.
 func enrichmentRequested(messages []mail.MessageSummary) bool {
-	return slices.ContainsFunc(messages, func(message mail.MessageSummary) bool {
-		return message.ThreadingRequested || message.ExcerptRequested || message.EnrichmentError != ""
-	})
+	return slices.ContainsFunc(messages, messageEnriched)
+}
+
+func messageEnriched(message mail.MessageSummary) bool {
+	return message.ThreadingRequested || message.ExcerptRequested || message.EnrichmentError != ""
 }
 
 // writeEnrichmentDetails prints the enrichment JSON carries for one message
@@ -1171,7 +1174,11 @@ func writeEnrichmentDetails(stdout io.Writer, message mail.MessageSummary) {
 		if len(qualifiers) > 0 {
 			parts = append(parts, "("+strings.Join(qualifiers, ", ")+")")
 		}
-		writeFormat(stdout, "  excerpt: %s\n", strings.Join(parts, " "))
+		if len(parts) == 0 {
+			writeRaw(stdout, "  excerpt:\n")
+		} else {
+			writeFormat(stdout, "  excerpt: %s\n", strings.Join(parts, " "))
+		}
 	}
 	if message.ThreadingRequested {
 		writeFormat(stdout, "  thread: in_reply_to=%s references=%d", oneLine(strings.Join(message.InReplyTo, " ")), len(message.References))

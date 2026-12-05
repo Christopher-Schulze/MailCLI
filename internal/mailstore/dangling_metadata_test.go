@@ -2,6 +2,7 @@ package mailstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -150,5 +151,29 @@ func TestDanglingMetadataMakesFilteredSearchIncompleteOnEveryPage(t *testing.T) 
 				t.Fatalf("matches = %d over %d pages, want %d over at least 2", matches, pages, test.wantMatches)
 			}
 		})
+	}
+}
+
+// An Envelope Index change between the page data and the dangling-metadata
+// probe invalidates the page instead of combining two revisions.
+func TestDanglingMetadataProbeRunsInsideTheRevisionBracket(t *testing.T) {
+	t.Parallel()
+	store, fixture := danglingMetadataFixture(t, danglingSubjectRow, statusUpdateRow)
+	query := mustPrepareQuery(t, mail.Query{MailboxRef: fixture.inboxRef, Subject: "Status", Limit: 20})
+	probes := 0
+	store.searchProbeObserved = func() {
+		probes++
+		if probes == 1 {
+			mutateSearchIndex(t, store, `UPDATE messages SET read = 0 WHERE ROWID = 111`)
+		}
+	}
+	_, err := store.SearchMessages(context.Background(), query)
+	var storeErr *Error
+	if probes != 1 || !errors.As(err, &storeErr) || storeErr.Code != "search_index_changed" {
+		t.Fatalf("search across a revision change after the probe = %v (probes %d); want search_index_changed", err, probes)
+	}
+	page, err := store.SearchMessages(context.Background(), query)
+	if err != nil || probes != 2 || page.Coverage.Complete || len(page.Messages) != 2 {
+		t.Fatalf("retried search = %d messages, coverage %+v, probes %d, %v; want 2 incomplete", len(page.Messages), page.Coverage, probes, err)
 	}
 }
