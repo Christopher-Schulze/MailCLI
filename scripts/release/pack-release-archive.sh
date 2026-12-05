@@ -4,8 +4,9 @@ export LC_ALL=C TZ=UTC
 
 # Packs PARENT/ROOT into a gzip-compressed ustar archive whose bytes depend
 # only on content: sorted entries, fixed 1980-01-01 UTC times, root ownership
-# without names, normalized modes (0755 directories, executables and
-# EXECUTABLE paths; 0644 otherwise) and no gzip name or timestamp.
+# without names, normalized modes (0755 directories and EXECUTABLE paths;
+# 0644 for every other file, even an executable one) and no gzip name or
+# timestamp. Entries other than files and directories are refused.
 if [[ "$#" -lt 3 || ! -d "$1/$2" || "$2" == */* || "$3" != /* ]]; then
   printf 'Usage: pack-release-archive.sh PARENT ROOT ABSOLUTE_OUTPUT [EXECUTABLE_PATH...]\n' >&2
   exit 2

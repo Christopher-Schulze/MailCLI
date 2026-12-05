@@ -334,8 +334,11 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 	return nil
 }
 
-// The global revision still protects sync consistency. Page tokens use the
-// selected accounts and ignore observation-only changes within each account.
+// Schema 8 adds a per-account search revision. Search page tokens bind the
+// selected accounts' revisions and sync --check its account and mailbox
+// revisions, both with the index generation, so writes to other accounts and
+// observation-only changes keep them valid; the global revision is read only
+// for stores below schema 8.
 func initializeMirrorScopedSearch(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, "ALTER TABLE mirror_accounts ADD COLUMN search_revision INTEGER NOT NULL DEFAULT 1"); err != nil {
 		return err

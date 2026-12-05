@@ -1017,7 +1017,9 @@ func runMessageCopy(ctx context.Context, service *mail.Service, args []string, s
 	return runMessageTransfer(ctx, service, true, args, stdout, stderr)
 }
 
-// NormalizeGlobalJSON moves a global --json flag to the command tail.
+// NormalizeGlobalJSON collects global --json flags into one: directly after
+// the command words of a published command (before any -- delimiter),
+// otherwise at the command tail.
 func NormalizeGlobalJSON(args []string) ([]string, bool) {
 	if normalized, requested, handled := normalizeCommandGlobalJSON(args); handled {
 		return normalized, requested

@@ -86,7 +86,7 @@ func IsTransientIMAPReadRejection(err error) bool {
 		return false
 	}
 	switch rejection.Command {
-	case "LIST", "SEARCH", "UID SEARCH", "STATUS", "SELECT":
+	case "LIST", "UID SEARCH", "STATUS", "SELECT":
 		return true
 	default:
 		return false
