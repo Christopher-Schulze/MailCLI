@@ -520,8 +520,14 @@ func collectLinuxNewMessages(ctx context.Context, profiles []accounts.Account, r
 			continue
 		}
 		if row.State != mail.NewMailboxStateChecked {
+			code := "mailbox_uidvalidity_changed"
+			if row.State == mail.NewMailboxStateUnresolved {
+				// Linux leaves a mailbox unresolved only when the mirror
+				// belongs to another receiving identity.
+				code = "account_binding_changed"
+			}
 			result.Failures = append(result.Failures, mail.NewMessagesFailure{
-				Account: row.AccountRef, Mailbox: row.MailboxRef, Code: "mailbox_uidvalidity_changed", Message: row.Reason,
+				Account: row.AccountRef, Mailbox: row.MailboxRef, Code: code, Message: row.Reason,
 			})
 		}
 		result.Mailboxes = append(result.Mailboxes, row)

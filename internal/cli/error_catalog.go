@@ -114,7 +114,7 @@ func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, linuxReadCommands...)
 					commands = append(commands, "doctor")
 					if definition.Code == "account_binding_changed" {
-						commands = append(commands, "sync")
+						commands = append(commands, "sync", "messages.new")
 						definition.Meaning = "The account revision or the bound receiving endpoint changed."
 					}
 				case "mailbox_catalog_incomplete":

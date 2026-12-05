@@ -478,7 +478,8 @@ func mirrorCheckFailure(err error) (code, message string) {
 // newMessagesServerScope returns the scope of the server refs that
 // NewAccountMessages issues, resolved like every reader resolves it, and
 // whether the local mirror may be compared (store present and bound to the
-// profile's receiving endpoint).
+// profile's receiving endpoint). A mirror bound to another receiving identity
+// returns the scope together with errMirrorReceivingScope.
 func (store *LinuxMirror) newMessagesServerScope(ctx context.Context, paths statepaths.Paths, profile accounts.Account) (mailref.ServerScope, bool, error) {
 	storeID, err := paths.ReadStoreID(ctx)
 	if err != nil {
@@ -496,7 +497,7 @@ func (store *LinuxMirror) newMessagesServerScope(ctx context.Context, paths stat
 		if !errors.Is(err, errMirrorReceivingScope) {
 			return mailref.ServerScope{}, false, err
 		}
-		return scope, false, nil
+		return scope, false, err
 	}
 	return scope, true, nil
 }
@@ -509,7 +510,8 @@ func (store *LinuxMirror) NewAccountMessages(ctx context.Context, paths statepat
 		return mail.NewMailbox{}, errors.New("invalid Linux recent message limit")
 	}
 	scope, compareLocal, err := store.newMessagesServerScope(ctx, paths, profile)
-	if err != nil {
+	foreignIdentity := errors.Is(err, errMirrorReceivingScope)
+	if err != nil && !foreignIdentity {
 		return mail.NewMailbox{}, err
 	}
 	listed, err := client.ListMailboxes(ctx, config)
@@ -537,6 +539,11 @@ func (store *LinuxMirror) NewAccountMessages(ctx context.Context, paths statepat
 	result := mail.NewMailbox{
 		AccountRef: accountRef, MailboxRef: mailboxRef, Name: path[len(path)-1],
 		State: mail.NewMailboxStateChecked, MatchedBy: mail.NewMatchedByUID, Messages: []mail.NewMessage{},
+	}
+	if foreignIdentity {
+		// The mirror holds another receiving identity's mail, so its absence
+		// proves nothing; the scanned window stays listed but unverified.
+		result.State, result.Reason = mail.NewMailboxStateUnresolved, errMirrorReceivingScope.Message
 	}
 	var mailbox LinuxMirrorMailbox
 	if compareLocal {

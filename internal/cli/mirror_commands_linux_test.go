@@ -348,8 +348,55 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 				testLinuxMirrorSourceLimitsAndHealth(t, fixture, paths, accountID.AccountID, invoke)
 				testLinuxMirrorConcurrentObservation(t, fixture, paths, ca, accountID.AccountID, invoke)
 				testLinuxMirrorDeferredDoesNotStarveSmaller(t, fixture, paths, accountID.AccountID, invoke, readMirror)
+				testLinuxMirrorNewMessagesForeignIdentity(t, paths, accountID.AccountID, invoke, func(args ...string) envelope {
+					t.Helper()
+					flags := append(slices.Clone(args), "--unlock-fd", "3", "--json")
+					result, payload := captureLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, nil, []string{private}, 0, 90*time.Second, nil, flags...)
+					validateCommandFixture(t, payload, manifest, outputs)
+					return result
+				})
 			}
 		})
+	}
+}
+
+// testLinuxMirrorNewMessagesForeignIdentity binds the mirror catalog to
+// another receiving identity: messages new must not compare against it, must
+// report the scanned window as unresolved with account_binding_changed and
+// must keep its server refs readable from the server alone.
+func testLinuxMirrorNewMessagesForeignIdentity(t *testing.T, paths statepaths.Paths, account string,
+	invoke func(int, ...string) envelope, read func(...string) envelope) {
+	t.Helper()
+	address := url.URL{Scheme: "file", Path: filepath.Join(paths.Data, "mirror", "mail.sqlite3")}
+	database, err := sql.Open("sqlite3", address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows int64
+	changed, err := database.ExecContext(t.Context(), "UPDATE mirror_sync_catalog SET endpoint_scope = ? WHERE account_id = ?",
+		[]byte(strings.Repeat("x", 32)), account)
+	if err == nil {
+		rows, err = changed.RowsAffected()
+	}
+	if err = errors.Join(err, database.Close()); err != nil || rows != 1 {
+		t.Fatalf("the mirror catalog was not bound to another identity: %d rows, %v", rows, err)
+	}
+	result := invoke(3, "messages", "new", "--require-complete", "--limit", "3")
+	recent := result.Data.NewMessages
+	if recent == nil || recent.Complete || len(recent.Mailboxes) != 1 || len(recent.Failures) != 1 || result.Next == nil || result.Next.Do != "ask_user" {
+		t.Fatalf("a foreign mirror produced a complete comparison: %+v, next %+v", recent, result.Next)
+	}
+	row, failure := recent.Mailboxes[0], recent.Failures[0]
+	if row.State != mail.NewMailboxStateUnresolved || !strings.Contains(row.Reason, "mirror's receiving identity") ||
+		row.ScannedMessages == 0 || row.NewCount != row.ScannedMessages || len(row.Messages) == 0 {
+		t.Fatalf("the scanned window lost its unresolved evidence: %+v", row)
+	}
+	if failure.Code != "account_binding_changed" || failure.Mailbox != row.MailboxRef || failure.Message != row.Reason {
+		t.Fatalf("the unresolved mailbox carries the wrong failure: %+v", failure)
+	}
+	message := read("messages", "get", row.Messages[0].ServerRef, "--view", "full").Data.Message
+	if message == nil || message.Summary.LocalRef != "" || !message.ContentComplete {
+		t.Fatalf("a server ref from the unresolved window was not read from the server: %+v", message)
 	}
 }
 
