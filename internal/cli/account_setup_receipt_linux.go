@@ -2,7 +2,7 @@ package cli
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,6 +27,9 @@ const (
 	// linuxSetupOwnerProbe bounds the wait for a receipt's owner lock: a
 	// live attempt holds it for its whole publication, a dead one never.
 	linuxSetupOwnerProbe = 50 * time.Millisecond
+	// linuxSetupPublishWait bounds how long a publication waits for another
+	// live publication of the same account to end.
+	linuxSetupPublishWait = 30 * time.Second
 )
 
 // linuxSetupReceipt durably names every credential slot one account
@@ -55,14 +58,22 @@ func linuxSetupReceiptDirectory(paths statepaths.Paths) string {
 	return filepath.Join(paths.State, "account-setup")
 }
 
+// newLinuxSetupJournal names the receipt and its owner lock after the account
+// and its credential backend identity. Publications to one backend serialize
+// on that owner lock and reuse the same two files; a receipt that recovery
+// keeps because it belongs to another backend never shares their name.
 func newLinuxSetupJournal(paths statepaths.Paths, planned accounts.Account) (*linuxSetupJournal, error) {
-	nonce := make([]byte, 8)
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("create account setup receipt name: %w", err)
+	identity, err := json.Marshal(struct {
+		Backend accounts.CredentialBackend `json:"backend"`
+		Vault   *accounts.VaultSettings    `json:"vault"`
+	}{planned.CredentialBackend, planned.Vault})
+	if err != nil {
+		return nil, fmt.Errorf("name the account setup receipt: %w", err)
 	}
+	digest := sha256.Sum256(identity)
 	return &linuxSetupJournal{
 		directory: linuxSetupReceiptDirectory(paths),
-		name:      planned.ID + "-" + hex.EncodeToString(nonce) + linuxSetupReceiptSuffix,
+		name:      planned.ID + "-" + hex.EncodeToString(digest[:8]) + linuxSetupReceiptSuffix,
 		receipt:   linuxSetupReceipt{Version: linuxSetupReceiptVersion, Planned: planned, Slots: []linuxSetupReceiptSlot{}},
 	}, nil
 }
@@ -141,6 +152,7 @@ func recoverLinuxSetupReceipts(ctx context.Context, paths statepaths.Paths, targ
 	}
 	for _, entry := range entries {
 		name := entry.Name()
+		// <id>-<backend digest> receipts and legacy <id>-<nonce> receipts.
 		if !strings.HasPrefix(name, target.ID+"-") || !strings.HasSuffix(name, linuxSetupReceiptSuffix) {
 			continue
 		}
@@ -170,7 +182,9 @@ func recoverLinuxSetupReceipt(ctx context.Context, paths statepaths.Paths, direc
 	var receipt linuxSetupReceipt
 	if err := json.Unmarshal(payload, &receipt); err != nil || receipt.Version != linuxSetupReceiptVersion ||
 		receipt.Planned.ID != target.ID {
-		return fmt.Errorf("account setup receipt %s is invalid; inspect it before removing it: %w", name, errors.Join(err, credentials.ErrInvalidRecord))
+		return &commandError{code: "account_configuration_failed",
+			message: "account setup receipt " + filepath.Join(directory, name) + " is damaged; inspect it, then remove it before retrying the account change",
+			cause:   errors.Join(err, credentials.ErrInvalidRecord)}
 	}
 	if !sameLinuxCredentialBackend(receipt.Planned, target) {
 		return nil

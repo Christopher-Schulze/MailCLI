@@ -43,9 +43,10 @@ func runPlatformSendSetup(ctx context.Context, _ *mail.Service, args []string, s
 		return failCommand(command, *options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	paths, before, err := loadLinuxSelectedAccount(ctx, *options.accountRef, 0)
+	var catalog *accounts.Catalog
 	if err == nil && *options.accountRef == "" {
-		var catalog accounts.Catalog
-		catalog, err = accounts.NewStore(paths).Load(ctx)
+		catalog = &accounts.Catalog{}
+		*catalog, err = accounts.NewStore(paths).Load(ctx)
 		if err == nil {
 			before, err = catalog.ResolveSender(sender, "")
 			if errors.Is(err, accounts.ErrProfileNotFound) && !*options.remove {
@@ -60,8 +61,15 @@ func runPlatformSendSetup(ctx context.Context, _ *mail.Service, args []string, s
 		return failCommand(command, *options.jsonOutput, &commandError{code: "invalid_argument", message: "the account does not own this sender alias"}, stdout, stderr)
 	}
 	if !*options.remove {
-		if err := checkLinuxAccountCapacity(ctx, paths, before); err != nil {
-			return failCommand(command, *options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+		// The sender lookup already loaded the catalog; check it in place.
+		var capacityErr error
+		if catalog != nil && before.ID == "" {
+			capacityErr = catalog.CheckNewAccountCapacity()
+		} else {
+			capacityErr = checkLinuxAccountCapacity(ctx, paths, before)
+		}
+		if capacityErr != nil {
+			return failCommand(command, *options.jsonOutput, linuxAccountFailure(capacityErr), stdout, stderr)
 		}
 	}
 	interactive := !*options.jsonOutput

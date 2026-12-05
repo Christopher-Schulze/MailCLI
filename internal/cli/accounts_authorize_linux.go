@@ -35,6 +35,9 @@ type linuxOAuthOptions struct {
 	vault                                         accounts.VaultSettings
 	jsonOutput, showChallenge                     bool
 	recoverVault                                  bool
+	// imap and smtp carry the endpoints interactive setup confirmed; a new
+	// profile uses them instead of the provider defaults.
+	imap, smtp *linuxSetupEndpoint
 }
 
 func runPlatformAccountsAuthorize(ctx context.Context, _ *mail.Service, args []string, stdout, stderr io.Writer) int {
@@ -170,6 +173,15 @@ func prepareLinuxOAuthAccount(ctx context.Context, paths statepaths.Paths, optio
 	profile := before
 	if before.ID == "" {
 		document := linuxDefaultOAuthSetup(options.address, name, options.protocol)
+		if options.imap != nil || options.smtp != nil {
+			document.IMAP, document.SMTP = nil, nil
+			if options.protocol != "smtp" {
+				document.IMAP = options.imap
+			}
+			if options.protocol != "imap" {
+				document.SMTP = options.smtp
+			}
+		}
 		var err error
 		profile, err = linuxSetupProfile(document, before)
 		if err != nil {

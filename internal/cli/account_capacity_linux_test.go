@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
@@ -135,5 +139,47 @@ func TestLinuxNewAccountStopsOnFullCatalogBeforeExternalWork(t *testing.T) {
 	var limit *accounts.AccountLimitError
 	if !errors.As(published, &limit) {
 		t.Fatalf("publication-time limit lost its cause: %v", published)
+	}
+}
+
+// send setup for a new sender resolves the sender and checks capacity on one
+// read of the catalog document.
+func TestLinuxSendSetupReadsTheCatalogOnce(t *testing.T) {
+	root := t.TempDir()
+	paths := seedFullLinuxCatalog(t, root)
+	watch, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(watch) })
+	if _, err := unix.InotifyAddWatch(watch, paths.Config, unix.IN_OPEN); err != nil {
+		t.Fatal(err)
+	}
+	response := runLinuxAccountFixtureCLI(t, root, filepath.Join(root, "no-ca.pem"), nil, []string{"fixture smtp password"}, 1,
+		"send", "setup", "--from", "new@example.org", "--credential-fd", "3", "--json")
+	if response.Error == nil || response.Error.Code != accountLimitReachedCode {
+		t.Fatalf("send setup on a full catalog = %+v", response.Error)
+	}
+	opens := 0
+	buffer := make([]byte, 64<<10)
+	for {
+		count, err := unix.Read(watch, buffer)
+		if errors.Is(err, unix.EAGAIN) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for offset := 0; offset+unix.SizeofInotifyEvent <= count; {
+			event := (*unix.InotifyEvent)(unsafe.Pointer(&buffer[offset]))
+			name := buffer[offset+unix.SizeofInotifyEvent : offset+unix.SizeofInotifyEvent+int(event.Len)]
+			if string(bytes.TrimRight(name, "\x00")) == "accounts.json" {
+				opens++
+			}
+			offset += unix.SizeofInotifyEvent + int(event.Len)
+		}
+	}
+	if opens != 1 {
+		t.Fatalf("send setup opened the catalog document %d times", opens)
 	}
 }

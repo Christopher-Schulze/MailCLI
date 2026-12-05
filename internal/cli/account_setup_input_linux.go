@@ -92,9 +92,11 @@ func linuxPasswordEndpoint(input *linuxSetupEndpoint, sender string, protocol st
 }
 
 // linuxOAuthSetupChoice reports an accepted OAuth offer: interactive setup
-// continues with the authorization flow instead of a password document.
+// continues with the authorization flow instead of a password document, for
+// exactly the endpoints the user confirmed.
 type linuxOAuthSetupChoice struct {
 	provider, address, protocol string
+	imap, smtp                  *linuxSetupEndpoint
 }
 
 func (choice *linuxOAuthSetupChoice) Error() string {
@@ -164,7 +166,8 @@ func readLinuxSetup(ctx context.Context, terminal io.Reader, stderr io.Writer, d
 		}
 		if linuxSetupYes(answer, true) {
 			if candidate.AuthMethod == accounts.AuthOAuth {
-				return document, &linuxOAuthSetupChoice{provider: candidate.OAuthProvider, address: sender, protocol: candidate.OAuthProtocol}
+				return document, &linuxOAuthSetupChoice{provider: candidate.OAuthProvider, address: sender, protocol: candidate.OAuthProtocol,
+					imap: candidate.IMAP, smtp: candidate.SMTP}
 			}
 			document.IMAP, document.SMTP = candidate.IMAP, candidate.SMTP
 		}

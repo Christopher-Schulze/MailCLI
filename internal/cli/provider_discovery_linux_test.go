@@ -206,8 +206,13 @@ func TestLinuxAcceptedOAuthOfferContinuesWithAuthorization(t *testing.T) {
 			var stderr bytes.Buffer
 			_, err := readLinuxSetup(t.Context(), strings.NewReader("reader@hosted.example\n\n"), &stderr, discovery)
 			var choice *linuxOAuthSetupChoice
-			if !errors.As(err, &choice) || *choice != (linuxOAuthSetupChoice{provider: "google", address: "reader@hosted.example", protocol: test.protocol}) {
+			if !errors.As(err, &choice) || choice.provider != "google" || choice.address != "reader@hosted.example" || choice.protocol != test.protocol {
 				t.Fatalf("accepted OAuth offer = %+v, %v; %s", choice, err, &stderr)
+			}
+			if (choice.imap != nil) != (test.protocol != "smtp") || (choice.smtp != nil) != (test.protocol != "imap") ||
+				choice.imap != nil && (choice.imap.Host != "imap.gmail.com" || choice.imap.Port != 993 || choice.imap.TLSMode != accounts.TLSImplicit) ||
+				choice.smtp != nil && (choice.smtp.Host != "smtp.gmail.com" || choice.smtp.Port != 587 || choice.smtp.TLSMode != accounts.TLSStart) {
+				t.Fatalf("accepted OAuth offer lost the confirmed endpoints: imap %+v, smtp %+v", choice.imap, choice.smtp)
 			}
 			command := "Authorize with: mailcli accounts authorize --provider google --address reader@hosted.example --protocol " + test.protocol
 			if !strings.Contains(stderr.String(), command) {
@@ -250,10 +255,60 @@ func TestLinuxAcceptedOAuthOfferContinuesWithAuthorization(t *testing.T) {
 			t.Fatalf("authorization calls = %+v, want one %+v", calls, want)
 		}
 		options.input.shared = 4
-		if code := continueLinuxOAuthSetup(t.Context(), "accounts.setup", statepaths.Paths{}, accounts.Account{}, choice, options, &stdout, &stderr); code == 0 || len(calls) != 1 {
-			t.Fatalf("a password descriptor reached OAuth authorization: exit %d, calls %d", code, len(calls))
+		rejected := continueLinuxOAuthSetup(t.Context(), "accounts.setup", statepaths.Paths{}, accounts.Account{}, choice, options, &stdout, &stderr)
+		if rejected == 0 || len(calls) != 1 {
+			t.Fatalf("a password descriptor reached OAuth authorization: exit %d, calls %d", rejected, len(calls))
+		}
+		options.input.shared, options.input.previousUnlock = -1, 6
+		if code := continueLinuxOAuthSetup(t.Context(), "accounts.setup", statepaths.Paths{}, accounts.Account{}, choice, options, &stdout, &stderr); code != rejected || len(calls) != 1 {
+			t.Fatalf("an unused previous unlock descriptor reached OAuth authorization: exit %d (password descriptor %d), calls %d", code, rejected, len(calls))
 		}
 	})
+}
+
+func TestLinuxOAuthSetupKeepsConfirmedEndpoints(t *testing.T) {
+	google, microsoft, directory := linuxGoogleOAuthClientID, linuxMicrosoftOAuthClientID, linuxMicrosoftOAuthDirectory
+	t.Cleanup(func() {
+		linuxGoogleOAuthClientID, linuxMicrosoftOAuthClientID, linuxMicrosoftOAuthDirectory = google, microsoft, directory
+	})
+	linuxGoogleOAuthClientID = "packaged-fixture.apps.googleusercontent.com"
+	linuxMicrosoftOAuthClientID = "11111111-1111-4111-8111-111111111111"
+	linuxMicrosoftOAuthDirectory = "organizations"
+	for _, test := range []struct {
+		name, provider, address, protocol string
+		imap, smtp                        *linuxSetupEndpoint
+	}{
+		{name: "google implicit SMTP", provider: "google", address: "reader@hosted.example", protocol: "both",
+			imap: &linuxSetupEndpoint{Host: "imap.gmail.com", Port: 993, TLSMode: accounts.TLSImplicit, Username: "reader@hosted.example"},
+			smtp: &linuxSetupEndpoint{Host: "smtp.gmail.com", Port: 465, TLSMode: accounts.TLSImplicit, Username: "reader@hosted.example"}},
+		{name: "microsoft consumer SMTP host", provider: "microsoft", address: "reader@contoso.example", protocol: "smtp",
+			smtp: &linuxSetupEndpoint{Host: "smtp-mail.outlook.com", Port: 587, TLSMode: accounts.TLSStart, Username: "reader@contoso.example"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			paths := linuxSetupReceiptPaths(t.TempDir())
+			options := linuxOAuthOptions{address: test.address, provider: test.provider, protocol: test.protocol, imap: test.imap, smtp: test.smtp}
+			profile, _, imap, smtp, err := prepareLinuxOAuthAccount(t.Context(), paths, options, accounts.Account{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, leg := range []struct {
+				used      bool
+				confirmed *linuxSetupEndpoint
+				stored    *accounts.Endpoint
+			}{{imap, test.imap, profile.IMAP}, {smtp, test.smtp, profile.SMTP}} {
+				if leg.confirmed == nil {
+					if leg.used || leg.stored != nil {
+						t.Fatalf("an unconfirmed leg was configured: %+v", leg.stored)
+					}
+					continue
+				}
+				if !leg.used || leg.stored == nil || leg.stored.Host != leg.confirmed.Host || leg.stored.Port != leg.confirmed.Port ||
+					leg.stored.TLSMode != leg.confirmed.TLSMode || leg.stored.AuthMethod != accounts.AuthOAuth {
+					t.Fatalf("confirmed %+v, stored %+v", leg.confirmed, leg.stored)
+				}
+			}
+		})
+	}
 }
 
 func linuxDiscoveryDNSFixture(t *testing.T) *net.Resolver {

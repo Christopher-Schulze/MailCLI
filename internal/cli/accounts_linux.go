@@ -210,11 +210,11 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 func continueLinuxOAuthSetup(ctx context.Context, command string, paths statepaths.Paths, before accounts.Account,
 	choice *linuxOAuthSetupChoice, options linuxSetupOptions, stdout, stderr io.Writer) int {
 	secrets := options.input
-	if secrets.shared != -1 || secrets.imap != -1 || secrets.smtp != -1 || options.rekeyVault || options.recoverVault {
-		return failCommand(command, false, &mail.ValidationError{Message: "OAuth setup accepts no provider password descriptor, --rekey-vault or --recover-vault"}, stdout, stderr)
+	if secrets.shared != -1 || secrets.imap != -1 || secrets.smtp != -1 || secrets.previousUnlock != -1 || options.rekeyVault || options.recoverVault {
+		return failCommand(command, false, &mail.ValidationError{Message: "OAuth setup accepts no provider password descriptor, --previous-unlock-fd, --rekey-vault or --recover-vault"}, stdout, stderr)
 	}
 	authorize := linuxOAuthOptions{address: choice.address, provider: choice.provider, protocol: choice.protocol,
-		backend: options.requestedBackend, unlock: secrets.unlock}
+		backend: options.requestedBackend, unlock: secrets.unlock, imap: choice.imap, smtp: choice.smtp}
 	if options.vault != nil {
 		authorize.vault = *options.vault
 	}

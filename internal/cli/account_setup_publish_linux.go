@@ -43,11 +43,22 @@ func publishLinuxAccount(ctx context.Context, paths statepaths.Paths, before, pr
 		return accounts.Account{}, err
 	}
 	var saved accounts.Account
-	err = privatefile.WithLockWait(ctx, journal.directory, journal.ownerName(), linuxSetupOwnerProbe, func() error {
+	entered := false
+	err = privatefile.WithLockWait(ctx, journal.directory, journal.ownerName(), linuxSetupPublishWait, func() error {
+		entered = true
+		// An attempt that died after the recovery above left its receipt
+		// under this name; recover it before this attempt replaces it.
+		if err := recoverLinuxSetupReceipt(ctx, paths, journal.directory, journal.name, profile, backend, interactive); err != nil {
+			return fmt.Errorf("recover an interrupted account setup: %w", err)
+		}
 		var publishErr error
 		saved, publishErr = publishLinuxAccountJournaled(ctx, paths, before, profile, previous, backend, planned, interactive, journal)
 		return publishErr
 	})
+	if !entered && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return accounts.Account{}, &commandError{code: "account_configuration_failed",
+			message: "another change of this account is still being published; retry after it ends", cause: err}
+	}
 	return saved, err
 }
 
@@ -70,8 +81,13 @@ func publishLinuxAccountJournaled(ctx context.Context, paths statepaths.Paths, b
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		if resultErr == nil || saved.ID != "" {
+			// A committed profile is the result even if its receipt stays:
+			// the next publication's recovery finds every slot referenced
+			// and removes the receipt.
 			if journal != nil {
-				resultErr = errors.Join(resultErr, journal.remove(cleanup))
+				if err := journal.remove(cleanup); err != nil && saved.ID == "" {
+					resultErr = errors.Join(resultErr, err)
+				}
 			}
 			return
 		}

@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"mailcli/internal/accounts"
@@ -225,6 +227,120 @@ func TestLinuxSetupReceiptRecoversSlotsOfAKilledSetup(t *testing.T) {
 		}
 		fixture.requireReceipts(t, 0)
 	})
+}
+
+// publishNext publishes the planned profile again with a fresh IMAP slot.
+func (fixture *linuxSetupReceiptFixture) publishNext(t *testing.T) (accounts.Account, error) {
+	t.Helper()
+	next := fixture.base
+	endpoint := *next.IMAP
+	endpoint.CredentialID = linuxSetupReceiptUUID(t)
+	next.IMAP = &endpoint
+	slot, err := credentials.SlotFor(next, credentials.IMAP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := publishLinuxAccount(context.Background(), fixture.paths, fixture.base, next, fixture.vault, fixture.vault,
+		[]linuxCredentialWrite{{slot: slot, value: credentials.Value{Password: "next value"}}}, false)
+	if saved.ID != "" {
+		fixture.base = saved
+	}
+	return saved, err
+}
+
+func (fixture linuxSetupReceiptFixture) receiptDirectoryNames(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(fixture.receipts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func TestLinuxSetupReceiptNamesDoNotGrow(t *testing.T) {
+	fixture := newLinuxSetupReceiptFixture(t)
+	var first []string
+	for attempt := range 4 {
+		if saved, err := fixture.publishNext(t); err != nil || saved.ID == "" {
+			t.Fatalf("publication %d = %+v, %v", attempt, saved, err)
+		}
+		names := fixture.receiptDirectoryNames(t)
+		if attempt == 0 {
+			first = names
+			continue
+		}
+		if !slices.Equal(names, first) {
+			t.Fatalf("publication %d left %v, the first left %v", attempt, names, first)
+		}
+	}
+	t.Run("legacy nonce receipt", func(t *testing.T) {
+		fixture := newLinuxSetupReceiptFixture(t)
+		fixture.crash(t)
+		names := fixture.requireReceipts(t, 1)
+		legacy := fixture.base.ID + "-00112233445566ff" + linuxSetupReceiptSuffix
+		if err := os.Rename(filepath.Join(fixture.receipts, names[0]), filepath.Join(fixture.receipts, legacy)); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := fixture.publishNext(t); err != nil || saved.ID == "" {
+			t.Fatalf("publication after a legacy receipt = %+v, %v", saved, err)
+		}
+		if _, err := fixture.vault.Read(context.Background(), fixture.newSlot, false); !errors.Is(err, credentials.ErrNotFound) {
+			t.Fatalf("the legacy receipt's slot remained: %v", err)
+		}
+		fixture.requireReceipts(t, 0)
+	})
+}
+
+func TestLinuxSetupReceiptDamageNamesTheFile(t *testing.T) {
+	fixture := newLinuxSetupReceiptFixture(t)
+	name := fixture.base.ID + "-0123456789abcdef" + linuxSetupReceiptSuffix
+	if err := os.MkdirAll(fixture.receipts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture.receipts, name), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := linuxAccountFailure(recoverLinuxSetupReceipts(context.Background(), fixture.paths, fixture.planned, fixture.vault, false))
+	if errorCode(err) != "account_configuration_failed" || !strings.Contains(err.Error(), filepath.Join(fixture.receipts, name)) ||
+		commandExitCodeFor("accounts.setup", err, false) != 1 {
+		t.Fatalf("damaged receipt = %q, %v (exit %d)", errorCode(err), err, commandExitCodeFor("accounts.setup", err, false))
+	}
+}
+
+func TestLinuxSetupReceiptCleanupFailureKeepsTheCommit(t *testing.T) {
+	fixture := newLinuxSetupReceiptFixture(t)
+	t.Cleanup(func() { linuxSetupAfterCredentialWrite = nil })
+	// Removing the receipt needs a writable directory; the profile commit
+	// and the credential slots live elsewhere.
+	linuxSetupAfterCredentialWrite = func() {
+		if err := os.Chmod(fixture.receipts, 0o500); err != nil {
+			t.Error(err)
+		}
+	}
+	saved, err := fixture.publishNext(t)
+	linuxSetupAfterCredentialWrite = nil
+	if chmodErr := os.Chmod(fixture.receipts, 0o700); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	if err != nil || saved.Revision != fixture.planned.Revision+1 {
+		t.Fatalf("committed publication with a stuck receipt = revision %d, %v", saved.Revision, err)
+	}
+	fixture.requireReceipts(t, 1)
+	if err := recoverLinuxSetupReceipts(context.Background(), fixture.paths, saved, fixture.vault, false); err != nil {
+		t.Fatal(err)
+	}
+	fixture.requireReceipts(t, 0)
+	slot, err := credentials.SlotFor(saved, credentials.IMAP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record, err := fixture.vault.Read(context.Background(), slot, false); err != nil || record.Value.Password != "next value" {
+		t.Fatalf("recovery touched the committed slot: %v", err)
+	}
 }
 
 func (fixture linuxSetupReceiptFixture) requireActiveSlot(t *testing.T) {
