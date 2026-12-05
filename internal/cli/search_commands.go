@@ -66,6 +66,9 @@ func runMessagesQuery(
 		return failCommand(command, *jsonOutput, err, stdout, stderr)
 	}
 	pageFields, projection, err := pageProjectionOptions(flags, projectionTargetSearchPage, *fields)
+	if err == nil {
+		err = validatePageEnrichmentFields(strings.ReplaceAll(command, ".", " "), pageFields, enrichment)
+	}
 	if err != nil {
 		return failCommand(command, *jsonOutput, err, stdout, stderr)
 	}

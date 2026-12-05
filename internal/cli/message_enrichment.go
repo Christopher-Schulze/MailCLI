@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"flag"
+	"fmt"
 
 	"mailcli/internal/mail"
 )
@@ -24,6 +25,36 @@ const excerptLengthContract = "maximum excerpt runes (1-1000); takes effect only
 func validateMessageEnrichment(request mail.MessageEnrichmentRequest) error {
 	if request.ExcerptLength < 1 || request.ExcerptLength > mail.MaximumExcerptLength {
 		return &commandError{code: "invalid_argument", message: "--excerpt-length must be between 1 and 1000"}
+	}
+	return nil
+}
+
+// validatePageEnrichmentFields rejects page fields that only their enrichment
+// flag reads, so a named key never appears as an unread placeholder. A nil
+// request marks a command that offers neither flag; "all" keeps unrequested
+// keys absent and stays valid.
+func validatePageEnrichmentFields(command string, fields map[string]struct{}, request *mail.MessageEnrichmentRequest) error {
+	if _, all := fields["all"]; all {
+		return nil
+	}
+	groups := []struct {
+		names     []string
+		flag      string
+		requested bool
+	}{
+		{[]string{"from", "in_reply_to", "references", "threading_complete"}, "--with-threading", request != nil && request.Threading},
+		{[]string{"excerpt", "excerpt_complete", "excerpt_source"}, "--with-excerpt", request != nil && request.Excerpt},
+	}
+	for _, group := range groups {
+		for _, name := range group.names {
+			if _, selected := fields[name]; !selected || group.requested {
+				continue
+			}
+			if request == nil {
+				return &commandError{code: "invalid_argument", message: fmt.Sprintf("%s does not read %s; use messages get", command, name)}
+			}
+			return &commandError{code: "invalid_argument", message: fmt.Sprintf("--fields %s requires %s", name, group.flag)}
+		}
 	}
 	return nil
 }

@@ -357,6 +357,9 @@ func runMessagesList(ctx context.Context, service *mail.Service, args []string, 
 		return failCommand("messages.list", *jsonOutput, err, stdout, stderr)
 	}
 	pageFields, projection, err := pageProjectionOptions(flags, projectionTargetListPage, *fields)
+	if err == nil {
+		err = validatePageEnrichmentFields("messages list", pageFields, enrichment)
+	}
 	if err != nil {
 		return failCommand("messages.list", *jsonOutput, err, stdout, stderr)
 	}
@@ -408,6 +411,9 @@ func runMessageThread(ctx context.Context, service *mail.Service, args []string,
 		return failCommand("messages.thread", *jsonOutput, err, stdout, stderr)
 	}
 	selectedFields, projection, projectionErr := pageProjectionOptions(flags, projectionTargetListPage, *fields)
+	if projectionErr == nil {
+		projectionErr = validatePageEnrichmentFields("messages thread", selectedFields, nil)
+	}
 	if projectionErr != nil {
 		return failCommand("messages.thread", *jsonOutput, projectionErr, stdout, stderr)
 	}

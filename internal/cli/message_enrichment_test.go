@@ -75,6 +75,66 @@ func TestRealStorePageEnrichmentFlagMatrix(t *testing.T) {
 	}
 }
 
+func TestPageFieldsRequireTheirEnrichmentFlag(t *testing.T) {
+	service := mail.NewService(goldenWorkflowStore(t))
+	var list struct {
+		Data struct {
+			Page struct {
+				Messages []struct {
+					Ref string `json:"ref"`
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(captureOutputFixture(t, service, "messages", "list", "--limit", "1"), &list); err != nil || len(list.Data.Page.Messages) != 1 {
+		t.Fatalf("seed list: %v %+v", err, list)
+	}
+	ref := list.Data.Page.Messages[0].Ref
+	rejected := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"list threading key without flag", []string{"messages", "list", "--fields", "sender,in_reply_to"}, "--fields in_reply_to requires --with-threading"},
+		{"filter excerpt key with the other flag", []string{"messages", "filter", "--with-threading", "--fields", "excerpt"}, "--fields excerpt requires --with-excerpt"},
+		{"search threading key with the other flag", []string{"messages", "search", "--with-excerpt", "--fields", "threading_complete"}, "--fields threading_complete requires --with-threading"},
+		{"list from without flag", []string{"messages", "list", "--fields", "from"}, "--fields from requires --with-threading"},
+		{"thread offers no enrichment", []string{"messages", "thread", "--ref", ref, "--fields", "references"}, "messages thread does not read references; use messages get"},
+	}
+	for _, test := range rejected {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := Run(context.Background(), service, append(test.args, "--json"), &stdout, &stderr)
+			var response struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code == 0 ||
+				response.Error.Code != "invalid_argument" || !strings.Contains(response.Error.Message, test.want) {
+				t.Fatalf("code=%d stdout=%s stderr=%s err=%v", code, &stdout, &stderr, err)
+			}
+		})
+	}
+	accepted := []struct {
+		name string
+		args []string
+		key  string
+	}{
+		{"all without flags", []string{"messages", "list", "--limit", "1", "--fields", "all"}, `"subject"`},
+		{"threading key with its flag", []string{"messages", "list", "--limit", "1", "--with-threading", "--fields", "in_reply_to"}, `"in_reply_to"`},
+		{"excerpt key with its flag", []string{"messages", "search", "--limit", "1", "--with-excerpt", "--fields", "excerpt_source"}, `"excerpt_source"`},
+	}
+	for _, test := range accepted {
+		t.Run(test.name, func(t *testing.T) {
+			if data := captureOutputFixture(t, service, test.args...); !bytes.Contains(data, []byte(test.key)) {
+				t.Fatalf("missing %s: %s", test.key, data)
+			}
+		})
+	}
+}
+
 func TestRealStoreMessageExcerptAndOrderedHeaders(t *testing.T) {
 	service := mail.NewService(goldenWorkflowStore(t))
 	list := captureOutputFixture(t, service, "messages", "list", "--limit", "1")
