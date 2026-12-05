@@ -117,6 +117,7 @@ func TestGuidanceForProtocolFailuresBeforeTerminators(t *testing.T) {
 }
 
 func TestSentMirrorFailureGuidanceNeverRepeatsSMTP(t *testing.T) {
+	overquota := "OVERQUOTA"
 	rejected := &transport.TransportError{
 		Code: transport.CodeIMAPCommandRejected, Message: "APPEND rejected",
 		IMAPRejection: &transport.IMAPCommandRejection{Command: "APPEND", Status: "NO", Text: "rejected"},
@@ -135,6 +136,11 @@ func TestSentMirrorFailureGuidanceNeverRepeatsSMTP(t *testing.T) {
 			instruction: "Use an IMAP server or profile that supports the required Sent mirror capabilities, then run drafts.reconcile; never repeat SMTP."},
 		{name: "send tagged rejection", command: "drafts.send", err: mirrorPendingError(rejected),
 			instruction: "Inspect error.imap_rejection, correct the server-side cause, then run drafts.reconcile; never repeat SMTP."},
+		{name: "send append quota", command: "drafts.send", err: mirrorPendingError(&transport.TransportError{
+			Code: transport.CodeIMAPQuotaExceeded, Message: "APPEND rejected",
+			IMAPRejection: &transport.IMAPCommandRejection{Command: "APPEND", Status: "NO", ResponseCode: &overquota, Text: "[OVERQUOTA] quota reached"},
+		}),
+			instruction: "Free space in the Sent mailbox or correct its quota, then run drafts.reconcile; never repeat SMTP."},
 		{name: "reconcile AUTHENTICATE unavailable", command: "drafts.reconcile",
 			err:         &transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "AUTHENTICATE unavailable"},
 			instruction: "Wait for the IMAP service to recover, then run drafts.reconcile; never repeat SMTP."},
@@ -163,6 +169,34 @@ func TestSentMirrorFailureGuidanceNeverRepeatsSMTP(t *testing.T) {
 	before := GuidanceForError("drafts.send", &transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "AUTHENTICATE unavailable"})
 	if before.Phase == OperationPhaseMirror || before.Recovery.Action == RecoveryReconcile {
 		t.Fatalf("pre-submission drafts.send guidance = %+v", before)
+	}
+	// A tagged rejection without the mirror marker comes from the Sent
+	// mailbox resolution before SMTP, so it keeps the read guidance.
+	unavailable := "UNAVAILABLE"
+	preSubmission := []struct {
+		name         string
+		rejection    transport.IMAPCommandRejection
+		retryability Retryability
+		replay       bool
+		recovery     RecoveryAction
+	}{
+		{name: "LIST NO", rejection: transport.IMAPCommandRejection{Command: "LIST", Status: "NO", Text: "rejected"},
+			retryability: RetryTerminal, recovery: RecoveryInspect},
+		{name: "LIST NO UNAVAILABLE", rejection: transport.IMAPCommandRejection{Command: "LIST", Status: "NO", ResponseCode: &unavailable, Text: "[UNAVAILABLE] busy"},
+			retryability: RetrySafe, replay: true, recovery: RecoveryRetry},
+	}
+	for _, test := range preSubmission {
+		t.Run("send before SMTP "+test.name, func(t *testing.T) {
+			rejection := test.rejection
+			got := GuidanceForError("drafts.send", &transport.TransportError{
+				Code: transport.CodeIMAPCommandRejected, Message: "IMAP LIST was rejected with NO", IMAPRejection: &rejection,
+			})
+			if got.Phase != OperationPhaseRead || got.EffectCertainty != EffectNone ||
+				got.Retryability != test.retryability || got.ReplayAllowed != test.replay ||
+				got.Recovery.Action != test.recovery || strings.Contains(got.Recovery.Instruction, "drafts.reconcile") {
+				t.Fatalf("pre-submission drafts.send guidance = %+v", got)
+			}
+		})
 	}
 }
 

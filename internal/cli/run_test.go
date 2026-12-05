@@ -1260,7 +1260,7 @@ func TestTaggedIMAPRejectionJSONCarriesEvidenceAndSafeGuidance(t *testing.T) {
 			recovery: mail.RecoveryInspect,
 		},
 		{
-			name: "append quota after accepted submission", command: "drafts.send", code: transport.CodeIMAPQuotaExceeded,
+			name: "reconcile append quota after accepted submission", command: "drafts.reconcile", code: transport.CodeIMAPQuotaExceeded,
 			rejection: &transport.IMAPCommandRejection{Command: "APPEND", Status: "NO", ResponseCode: &overquota, Text: "[OVERQUOTA] quota reached"},
 			phase:     mail.OperationPhaseMirror, effect: mail.EffectPartial, retryability: mail.RetryObserveRequired,
 			recovery: mail.RecoveryReconcile, instruction: "correct its quota",

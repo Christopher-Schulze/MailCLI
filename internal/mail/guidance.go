@@ -140,8 +140,11 @@ func GuidanceForError(command string, err error) OperationGuidance {
 		(mutation.Evidence.IsStore() || mutation.Evidence.Command == "COPY" || mutation.Evidence.Command == "MOVE" || mutation.Evidence.Command == "DELETE") {
 		return guidanceForMutationUnknown(err)
 	}
+	var mirrorFailure *sentMirrorFailure
 	if rejection, rejected := transport.TaggedIMAPRejection(err); rejected {
-		if command == "drafts.send" || command == "drafts.reconcile" {
+		// Under drafts.send only the mirror marker proves that SMTP accepted
+		// the message; an unmarked rejection precedes submission.
+		if command == "drafts.reconcile" || command == "drafts.send" && errors.As(err, &mirrorFailure) {
 			guidance := guidanceForMirrorUnknown()
 			switch {
 			case code == transport.CodeIMAPQuotaExceeded:
@@ -179,7 +182,6 @@ func GuidanceForError(command string, err error) OperationGuidance {
 			return guidanceForTerminalRead()
 		}
 	}
-	var mirrorFailure *sentMirrorFailure
 	if command == "drafts.reconcile" || command == "drafts.send" && errors.As(err, &mirrorFailure) {
 		// AUTHENTICATE and capability failures carry no tagged rejection;
 		// SMTP has already accepted the message.
