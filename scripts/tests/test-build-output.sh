@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # The macOS build keeps the previous binary until a verified candidate
-# replaces it in one rename, and leaves no stage behind.
+# replaces it in one rename, and leaves no stage behind. Both build branches
+# ignore an ambient GOFLAGS.
 MAILCLI_ROOT="${MAILCLI_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/mailcli-build-output-test.XXXXXX")"
 cleanup() {
@@ -17,7 +18,10 @@ fail() {
   exit 1
 }
 
-[[ "$(uname -s)" == Darwin ]] || { printf 'test-build-output: macOS build only, skipped on %s\n' "$(uname -s)"; exit 0; }
+case "$(uname -s)" in
+  Darwin | Linux) ;;
+  *) printf 'test-build-output: macOS and Linux builds only, skipped on %s\n' "$(uname -s)"; exit 0 ;;
+esac
 SOURCE_ROOT="${TEST_ROOT}/source"
 OUTPUT="${TEST_ROOT}/output/mailcli"
 mkdir -p "${SOURCE_ROOT}/scripts/build" "${SOURCE_ROOT}/scripts/utils" "${TEST_ROOT}/output"
@@ -29,6 +33,19 @@ build() { MAILCLI_BUILD_OUTPUT="${OUTPUT}" "${SOURCE_ROOT}/scripts/build/build.s
 require_no_stage() {
   [[ -z "$(find "${TEST_ROOT}/output" -name '.mailcli-build.*' -print -quit)" ]] || fail "a build stage remained after $1"
 }
+# An ambient GOFLAGS that the build does not neutralize is recorded in the
+# binary's build settings.
+build_ignoring_ambient_goflags() {
+  GOFLAGS='-gcflags=all=-l' build >"${TEST_ROOT}/ambient.log" 2>&1 || { cat "${TEST_ROOT}/ambient.log" >&2; fail 'the build failed under an ambient GOFLAGS'; }
+  ! go version -m "${OUTPUT}" | grep -q -- '-gcflags' || fail 'the build applied the ambient GOFLAGS'
+}
+
+if [[ "$(uname -s)" == Linux ]]; then
+  build_ignoring_ambient_goflags
+  [[ "$(MAILCLI_OUTPUT=human "${OUTPUT}" version)" == "mailcli "* ]] || fail 'the built Linux binary does not launch'
+  require_no_stage 'a Linux build'
+  exit 0
+fi
 
 printf 'previous binary\n' >"${OUTPUT}"
 PREVIOUS_DIGEST="$(shasum -a 256 "${OUTPUT}" | awk '{print $1}')"
@@ -41,7 +58,7 @@ fi
 require_no_stage 'a failed build'
 
 rm "${SOURCE_ROOT}/cmd/mailcli/broken_build_test_fixture.go"
-build >"${TEST_ROOT}/success.log" 2>&1 || { cat "${TEST_ROOT}/success.log" >&2; fail 'the build failed'; }
+build_ignoring_ambient_goflags
 [[ "$(shasum -a 256 "${OUTPUT}" | awk '{print $1}')" != "${PREVIOUS_DIGEST}" ]] || fail 'a successful build kept the previous binary'
 otool -l "${OUTPUT}" | awk '$1 == "cmd" && $2 == "LC_UUID" { count++ } END { exit(count != 1) }' ||
   fail 'the built binary must retain exactly one Mach-O LC_UUID'

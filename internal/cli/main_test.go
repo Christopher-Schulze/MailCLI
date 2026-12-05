@@ -19,6 +19,12 @@ func TestMain(m *testing.M) {
 }
 
 func runCLITestSuite(m *testing.M) (code int) {
+	const isolated = "MAILCLI_TEST_CLI_HOME_ISOLATED"
+	if os.Getenv(isolated) == "1" {
+		// A reexecuted test child keeps its parent's private TMPDIR, so a killed
+		// child leaves no directory of its own behind.
+		return m.Run()
+	}
 	root, err := os.MkdirTemp("", "mailcli-cli-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "create test TMPDIR:", err)
@@ -36,8 +42,7 @@ func runCLITestSuite(m *testing.M) (code int) {
 		fmt.Fprintln(os.Stderr, "set test TMPDIR:", err)
 		return 1
 	}
-	const isolated = "MAILCLI_TEST_CLI_HOME_ISOLATED"
-	if runtime.GOOS == "linux" && os.Getenv(isolated) != "1" {
+	if runtime.GOOS == "linux" {
 		// Reexecuted tests inherit this marker with their explicit fixture overrides.
 		// The Go driver and compiler keep the real environment and central cache.
 		runtimeDirectory := filepath.Join(root, "run")

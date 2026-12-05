@@ -68,11 +68,15 @@ jobs:
       - name: Run native special cases
         run: |
           if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
-          bash scripts/tests/run-linux-platform-tests.sh --special-cases | tee "$RUNNER_TEMP/special-cases.tsv"
+          # A failed case still writes the summary; the step then fails with
+          # the runner's status.
+          status=0
+          bash scripts/tests/run-linux-platform-tests.sh --special-cases | tee "$RUNNER_TEMP/special-cases.tsv" || status=$?
           {
             printf '### Native special cases (%s)\n\n| Case | Status | Detail |\n| --- | --- | --- |\n' "$(uname -m)"
             awk -F '\t' '$1 != "special_case" && NF >= 2 {printf "| %s | %s | %s |\n", $1, $2, $3}' "$RUNNER_TEMP/special-cases.tsv"
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Run the complete native Go suite and analysis
         run: |
           if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi

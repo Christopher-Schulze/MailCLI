@@ -22,7 +22,7 @@ validate_full_receipt() {
 # the current scanner and database state.
 validate_vulnerability_receipt() {
   local PROOF_PATH="$1" LOG_PATH="$2" VULNERABILITY_IDENTITY="$3"
-  [[ -n "${VULNERABILITY_IDENTITY}" && -f "${LOG_PATH}" && ! -L "${LOG_PATH}" ]] || return 1
+  [[ -n "${VULNERABILITY_IDENTITY}" && -f "${PROOF_PATH}" && ! -L "${PROOF_PATH}" && -f "${LOG_PATH}" && ! -L "${LOG_PATH}" ]] || return 1
   grep -qx 'vulnerability_check=passed' "${LOG_PATH}" || return 1
   local RECEIPT_HASH
   RECEIPT_HASH="$(shasum -a 256 "${LOG_PATH}" | awk '{print $1}')" || return 1
@@ -48,10 +48,16 @@ build_identity() {
     go version || return 1
     go env -json GOVERSION GOTOOLCHAIN GOOS GOARCH GOARM64 GOAMD64 GOEXPERIMENT CGO_ENABLED GOFLAGS GOWORK \
       CC CXX CGO_CFLAGS CGO_CPPFLAGS CGO_CXXFLAGS CGO_LDFLAGS || return 1
-    local COMPILER
+    local COMPILER COMPILER_VERSION LINTER LINTER_DIGEST
     COMPILER="$(go env CC)" || return 1
-    printf 'cc_version=%s\n' "$("${COMPILER}" --version 2>/dev/null | head -n 1)"
-    shasum -a 256 "$(proof_tool_path golangci-lint)" | awk '{print $1}' || return 1
+    COMPILER_VERSION="$("${COMPILER}" --version 2>/dev/null || true)"
+    COMPILER_VERSION="${COMPILER_VERSION%%$'\n'*}"
+    [[ -n "${COMPILER_VERSION}" ]] || { printf 'Full proof requires a C compiler that reports its version: %s\n' "${COMPILER}" >&2; return 1; }
+    printf 'cc_version=%s\n' "${COMPILER_VERSION}"
+    LINTER="$(proof_tool_path golangci-lint)" || return 1
+    LINTER_DIGEST="$(shasum -a 256 "${LINTER}" | awk '{print $1}')"
+    [[ -n "${LINTER_DIGEST}" ]] || { printf 'Full proof could not hash %s\n' "${LINTER}" >&2; return 1; }
+    printf '%s\n' "${LINTER_DIGEST}"
     printf 'cpus=%s\npackages=%s\n' "${MAILCLI_TEST_CPUS:-4}" "${MAILCLI_TEST_PACKAGES:-4}"
   } | shasum -a 256 | awk '{print $1}'
 }

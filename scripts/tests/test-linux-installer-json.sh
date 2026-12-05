@@ -70,6 +70,22 @@ run_verifier "${TEST_ROOT}/prefix" --latest --json --prefix relative/dir >"${TES
 require_one_object "${TEST_ROOT}/prefix.out" invalid_arguments
 [[ ! -e "${TEST_ROOT}/prefix/curl.log" ]] || fail "relative prefix reached the network: $(cat "${TEST_ROOT}/prefix/curl.log")"
 
+# --binary-only is accepted with --latest: the same relative prefix still fails
+# as the only argument error, and the --latest usage names the option.
+status=0
+run_verifier "${TEST_ROOT}/prefix" --latest --json --binary-only --prefix relative/dir >"${TEST_ROOT}/binary-only.out" 2>/dev/null || status=$?
+[[ "${status}" == 2 ]] || fail "binary-only relative prefix exit ${status}"
+require_one_object "${TEST_ROOT}/binary-only.out" invalid_arguments
+jq -e '.error.message | contains("--prefix")' "${TEST_ROOT}/binary-only.out" >/dev/null ||
+  fail "binary-only was not accepted: $(cat "${TEST_ROOT}/binary-only.out")"
+status=0
+run_verifier "${TEST_ROOT}/prefix" --latest --json --binary-only extra >"${TEST_ROOT}/binary-only-usage.out" 2>/dev/null || status=$?
+[[ "${status}" == 2 ]] || fail "latest usage exit ${status}"
+require_one_object "${TEST_ROOT}/binary-only-usage.out" invalid_arguments
+jq -e '.error.message | contains("[--binary-only]")' "${TEST_ROOT}/binary-only-usage.out" >/dev/null ||
+  fail "latest usage omits --binary-only: $(cat "${TEST_ROOT}/binary-only-usage.out")"
+[[ ! -e "${TEST_ROOT}/prefix/curl.log" ]] || fail "binary-only argument errors reached the network: $(cat "${TEST_ROOT}/prefix/curl.log")"
+
 # SIGTERM during a download answers with one canceled object.
 make_shims "${TEST_ROOT}/term" 'sleep 3; exit 28' real
 run_verifier "${TEST_ROOT}/term" --latest --json >"${TEST_ROOT}/term.out" 2>/dev/null &

@@ -150,6 +150,7 @@ func TestDocumentationAndToolingRoutes(t *testing.T) {
 		{path: "scripts/release/check-package-links.sh", check: "scripts/tests/test-release.sh"},
 		{path: "scripts/release/pack-release-archive.sh", check: "scripts/tests/test-release.sh"},
 		{path: "scripts/tests/report-release-state.sh", check: "scripts/tests/test-release-state.sh"},
+		{path: "scripts/tests/report-skill-drift.sh", check: "scripts/tests/test-skill-drift.sh"},
 		{path: "scripts/benchmarks/summarize-performance-evidence.sh", check: "scripts/tests/test-benchmark-summary.sh"},
 		{path: "scripts/benchmarks/run-performance-evidence.sh", check: "scripts/tests/test-benchmark-summary.sh"},
 		{path: "scripts/release/install.sh", check: "scripts/tests/test-install-skill-ownership.sh"},
@@ -173,6 +174,26 @@ func TestDocumentationAndToolingRoutes(t *testing.T) {
 				t.Fatalf("non-Go path unexpectedly selected packages: %v", plan.Packages)
 			}
 		})
+	}
+}
+
+// A production Go file under internal/ selects the error catalog tests; test
+// files, other Go files and documentation do not.
+func TestProductionGoChangesSelectTheErrorCatalog(t *testing.T) {
+	for _, test := range []struct {
+		path string
+		want bool
+	}{
+		{path: "internal/mailapp/client.go", want: true},
+		{path: "internal/cli/run.go", want: true},
+		{path: "internal/mailapp/client_test.go", want: false},
+		{path: "cmd/mailcli/main.go", want: false},
+		{path: "docs/documentation.md", want: false},
+	} {
+		plan, err := selectChecks(t.TempDir(), fixtureGraph(), fixtureGraph(), []byte(test.path+"\x00"))
+		if err != nil || plan.ErrorCatalog != test.want {
+			t.Fatalf("%s: error catalog selection = %t, %v; want %t", test.path, plan.ErrorCatalog, err, test.want)
+		}
 	}
 }
 

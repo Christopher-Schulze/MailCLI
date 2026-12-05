@@ -103,6 +103,18 @@ printf 'user notes\n' >"${SKILL_DESTINATION}/notes.txt"
 expect_refusal "./notes.txt"
 rm -f "${SKILL_DESTINATION}/notes.txt"
 
+# An unreadable file in the destination is named; the tree is not reported as
+# unmanaged and stays unchanged.
+chmod 0000 "${SKILL_DESTINATION}/SKILL.md"
+if output="$(run_installer 2>&1)"; then
+  chmod 0600 "${SKILL_DESTINATION}/SKILL.md"
+  fail "Installer replaced a skill destination with an unreadable file"
+fi
+chmod 0600 "${SKILL_DESTINATION}/SKILL.md"
+grep -Fq "Could not read ${SKILL_DESTINATION}/SKILL.md" <<<"${output}" || fail "Unreadable entry was not named: ${output}"
+! grep -Fq 'is not a MailCLI-managed skill' <<<"${output}" || fail "Unreadable destination was reported as unmanaged: ${output}"
+expect_installed
+
 # Durability boundaries: a sync shim counts the installer's global syncs and
 # SIGKILLs the installer right after the Nth one. Every boundary of an update
 # and of a first installation must resume to the complete release on rerun.

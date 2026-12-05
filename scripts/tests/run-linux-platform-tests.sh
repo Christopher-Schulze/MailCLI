@@ -113,7 +113,9 @@ run_special_cases() {
   printf 'special_case\tstatus\tdetail\n'
   for entry in "${cases[@]}"; do
     IFS='|' read -r name label flag reason <<<"${entry}"
-    result="$(jq -r --arg test "${name}" 'select(.Test == $test and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action' "${events}" 2>/dev/null | tail -n 1)"
+    # The events file also holds stderr lines; parse each line on its own so a
+    # non-JSON line never hides the events after it.
+    result="$(jq -rR --arg test "${name}" 'fromjson? | select(.Test == $test and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action' "${events}" | tail -n 1)"
     detail=""
     case "${result}" in
       pass) result=executed ;;
@@ -122,14 +124,14 @@ run_special_cases() {
         if [[ -n "${reason}" ]]; then
           detail="not available on this runner: ${reason}"
         else
-          detail="$(jq -r --arg test "${name}" 'select(.Test == $test and .Action == "output") | .Output' "${events}" |
+          detail="$(jq -rR --arg test "${name}" 'fromjson? | select(.Test == $test and .Action == "output") | .Output' "${events}" |
             sed -n 's/^ *[A-Za-z0-9_]*_test\.go:[0-9]*: //p' | head -n 1)"
         fi
         ;;
       fail)
         result=failed
         failed=1
-        jq -r --arg test "${name}" 'select((.Test // "" | startswith($test)) and .Action == "output") | .Output' "${events}" >&2
+        jq -rR --arg test "${name}" 'fromjson? | select((.Test // "" | startswith($test)) and .Action == "output") | .Output' "${events}" >&2
         ;;
       *)
         result=failed

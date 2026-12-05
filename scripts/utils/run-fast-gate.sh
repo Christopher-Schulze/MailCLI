@@ -109,9 +109,22 @@ if [[ "${MODE}" == --fast ]]; then
     MAILCLI_ROOT="${PRODUCT_ROOT}" MAILCLI_LIVE_TESTS= MAILCLI_KEYCHAIN_LIVE= \
       go test -mod=readonly -vet=off -count=1 -p "${MAILCLI_TEST_PACKAGES:-4}" "${PACKAGES[@]}"
   fi
+  # Without the whole CLI package, documentation changes run every test of the
+  # documentation and skill test files, and production Go changes under
+  # internal/ run the error catalog tests, which scan all emitted codes.
+  CLI_TEST_FILES=()
   if [[ "${CLI_SELECTED}" == false && "$(jq -r '.Documentation' "${TEST_ROOT}/plan")" == true ]]; then
+    CLI_TEST_FILES+=("${PRODUCT_ROOT}"/internal/cli/*documentation*_test.go "${PRODUCT_ROOT}"/internal/cli/*skill*_test.go)
+  fi
+  if [[ "${CLI_SELECTED}" == false && "$(jq -r '.ErrorCatalog' "${TEST_ROOT}/plan")" == true ]]; then
+    CLI_TEST_FILES+=("${PRODUCT_ROOT}/internal/cli/error_catalog_test.go")
+  fi
+  if [[ "${#CLI_TEST_FILES[@]}" -gt 0 ]]; then
+    CLI_TESTS="$(awk '/^func Test[A-Za-z0-9_]+\(/ { sub(/^func /, ""); sub(/\(.*/, ""); print }' "${CLI_TEST_FILES[@]}" | LC_ALL=C sort -u | paste -sd '|' -)"
+    [[ -n "${CLI_TESTS}" ]] || { printf 'No CLI documentation, skill or error catalog tests were found to run\n' >&2; exit 1; }
+    printf 'selected_cli_tests=%s\n' "${CLI_TESTS}"
     MAILCLI_ROOT="${PRODUCT_ROOT}" MAILCLI_LIVE_TESTS= MAILCLI_KEYCHAIN_LIVE= \
-      go test -mod=readonly -vet=off -count=1 ./internal/cli -run '^Test.*(Documentation|Skill)'
+      go test -mod=readonly -vet=off -count=1 ./internal/cli -run "^(${CLI_TESTS})$"
   fi
 fi
 [[ "$(git rev-parse HEAD)" == "${BASELINE_HEAD}" && "$(git write-tree)" == "${INDEX_TREE}" ]]

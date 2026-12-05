@@ -87,9 +87,10 @@ PRODUCT_REFS_BEFORE="$(git -C "${PRODUCT_ROOT}" for-each-ref --format='%(refname
 mkdir "${BASELINE_ROOT}"
 BASELINE_PATHS=(scripts/tests)
 # Tests honoring MAILCLI_ROOT inspect the staged product. The summary test
-# instead sources this support file relative to its own archived script path.
-# Missing baseline support stays missing, even if another tree supplies it.
-BASELINE_SUPPORT_FILES=(scripts/benchmarks/summarize-performance-evidence.sh)
+# instead sources the summarizer and lists the evidence groups relative to its
+# own archived script path. Missing baseline support stays missing, even if
+# another tree supplies it.
+BASELINE_SUPPORT_FILES=(scripts/benchmarks/summarize-performance-evidence.sh scripts/benchmarks/run-performance-evidence.sh)
 for SUPPORT_PATH in "${BASELINE_SUPPORT_FILES[@]}"; do
   SUPPORT_ENTRY="$(git -C "${SOURCE_ROOT}" ls-tree "${BASELINE_HEAD}" -- "${SUPPORT_PATH}")"
   [[ -n "${SUPPORT_ENTRY}" ]] || continue

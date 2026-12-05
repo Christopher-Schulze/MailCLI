@@ -29,7 +29,7 @@ case "${MAILCLI_BUILD_OS}" in
     mkdir -p "$(dirname "${MAILCLI_BINARY_OUTPUT}")"
     LINUX_STAGE="$(mktemp -d "$(dirname "${MAILCLI_BINARY_OUTPUT}")/.mailcli-build.XXXXXXXX")"
     trap 'rm -rf -- "${LINUX_STAGE}"' EXIT
-    CGO_ENABLED=1 GOOS=linux go -C "${MAILCLI_ROOT}" build -mod=readonly -tags sqlite_fts5 \
+    GOFLAGS=' ' CGO_ENABLED=1 GOOS=linux go -C "${MAILCLI_ROOT}" build -mod=readonly -tags sqlite_fts5 \
       -buildvcs=false -trimpath -ldflags='-s -w' -o "${LINUX_STAGE}/mailcli" ./cmd/mailcli
     PROBE_STATUS=0
     PROBE="$(XDG_CONFIG_HOME="${LINUX_STAGE}/config" XDG_DATA_HOME="${LINUX_STAGE}/data" \
@@ -64,7 +64,7 @@ MACOS_STAGE="$(mktemp -d "$(dirname "${MAILCLI_BINARY_OUTPUT}")/.mailcli-build.X
 trap 'rm -rf -- "${MACOS_STAGE}"' EXIT
 # Retain compiler inlining for hot paths; stripping and native dead-code removal
 # keep the executable small.
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go -C "${MAILCLI_ROOT}" build \
+GOFLAGS=' ' CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go -C "${MAILCLI_ROOT}" build \
   -buildvcs=false \
   -ldflags='-s -w -extldflags=-dead_strip' \
   -mod=readonly \

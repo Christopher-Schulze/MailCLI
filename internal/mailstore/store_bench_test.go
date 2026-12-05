@@ -966,22 +966,45 @@ func BenchmarkSearchTextRepresentations(b *testing.B) {
 	}
 }
 
+// benchmarkSearchTerm returns the term a search benchmark looks for: a
+// realistic one in the personal store, else one the generated fixture holds
+// (subjects "Status Update", bodies "needle extra N").
+func benchmarkSearchTerm(personal, generated string) string {
+	if os.Getenv(personalStoreBenchmarkVariable) == "1" {
+		return personal
+	}
+	return generated
+}
+
+// reportSearchHits records the hits of the last page; on the generated
+// fixture a search benchmark must hit messages to measure the match path.
+func reportSearchHits(b *testing.B, page mail.SearchPage) {
+	b.Helper()
+	if os.Getenv(personalStoreBenchmarkVariable) != "1" && len(page.Messages) == 0 {
+		b.Fatal("search benchmark found no message in the generated fixture")
+	}
+	b.ReportMetric(float64(len(page.Messages)), "hits")
+}
+
 // BenchmarkSearchMetadataSubject measures the pure SQL metadata path
 // (`messages filter --subject ...` equivalent) without any .emlx body scan.
 func BenchmarkSearchMetadataSubject(b *testing.B) {
 	store := openBenchmarkStore(b)
 	ctx := context.Background()
+	subject := benchmarkSearchTerm("invoice", "Status")
+	var page mail.SearchPage
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		prepared, err := mail.PrepareQuery(mail.Query{Subject: "invoice", Limit: 25})
+		prepared, err := mail.PrepareQuery(mail.Query{Subject: subject, Limit: 25})
 		if err != nil {
 			b.Fatalf("prepare query: %v", err)
 		}
-		if _, err := store.SearchMessages(ctx, prepared); err != nil {
+		if page, err = store.SearchMessages(ctx, prepared); err != nil {
 			b.Fatalf("search metadata: %v", err)
 		}
 	}
+	reportSearchHits(b, page)
 }
 
 // BenchmarkSearchBodySmallINBOX measures a single-term body search scoped to
@@ -990,17 +1013,20 @@ func BenchmarkSearchBodySmallINBOX(b *testing.B) {
 	store := openBenchmarkStore(b)
 	_, mailboxRef := resolveGmailINBOX(b, store)
 	ctx := context.Background()
+	text := benchmarkSearchTerm("invoice", "needle")
+	var page mail.SearchPage
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		prepared, err := mail.PrepareQuery(mail.Query{Text: "invoice", MailboxRef: mailboxRef, Limit: 25})
+		prepared, err := mail.PrepareQuery(mail.Query{Text: text, MailboxRef: mailboxRef, Limit: 25})
 		if err != nil {
 			b.Fatalf("prepare query: %v", err)
 		}
-		if _, err := store.SearchMessages(ctx, prepared); err != nil {
+		if page, err = store.SearchMessages(ctx, prepared); err != nil {
 			b.Fatalf("search bodies: %v", err)
 		}
 	}
+	reportSearchHits(b, page)
 }
 
 // BenchmarkSearchBodySmallINBOXExactCount measures the explicit bounded
@@ -1010,19 +1036,21 @@ func BenchmarkSearchBodySmallINBOXExactCount(b *testing.B) {
 	_, mailboxRef := resolveGmailINBOX(b, store)
 	ctx := context.Background()
 	prepared, err := mail.PrepareQuery(mail.Query{
-		Text: "invoice", MailboxRef: mailboxRef, Limit: 25,
+		Text: benchmarkSearchTerm("invoice", "needle"), MailboxRef: mailboxRef, Limit: 25,
 		MaxMessages: mail.MaximumSearchMaxMessages, ExactCount: true,
 	})
 	if err != nil {
 		b.Fatalf("prepare query: %v", err)
 	}
+	var page mail.SearchPage
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := store.SearchMessages(ctx, prepared); err != nil {
+		if page, err = store.SearchMessages(ctx, prepared); err != nil {
 			b.Fatalf("search bodies with exact count: %v", err)
 		}
 	}
+	reportSearchHits(b, page)
 }
 
 // BenchmarkSearchBodyLargeStore measures a multi-term body search across all
@@ -1031,19 +1059,20 @@ func BenchmarkSearchBodySmallINBOXExactCount(b *testing.B) {
 func BenchmarkSearchBodyLargeStore(b *testing.B) {
 	store := openBenchmarkStore(b)
 	ctx := context.Background()
+	text := benchmarkSearchTerm("invoice receipt payment confirmation", "needle extra")
+	var page mail.SearchPage
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		prepared, err := mail.PrepareQuery(mail.Query{
-			Text: "invoice receipt payment confirmation", Limit: 25,
-		})
+		prepared, err := mail.PrepareQuery(mail.Query{Text: text, Limit: 25})
 		if err != nil {
 			b.Fatalf("prepare query: %v", err)
 		}
-		if _, err := store.SearchMessages(ctx, prepared); err != nil {
+		if page, err = store.SearchMessages(ctx, prepared); err != nil {
 			b.Fatalf("search bodies: %v", err)
 		}
 	}
+	reportSearchHits(b, page)
 }
 
 // BenchmarkSearchBodyRareLimitOne measures `messages search --limit 1` with a
@@ -1076,11 +1105,12 @@ func BenchmarkSearchBodyHeapRebound(b *testing.B) {
 	var baseline uint64
 
 	// Warmup: one full search outside the measured loop.
-	prepared, err := mail.PrepareQuery(mail.Query{Text: "invoice", MailboxRef: mailboxRef, Limit: 25})
+	prepared, err := mail.PrepareQuery(mail.Query{Text: benchmarkSearchTerm("invoice", "needle"), MailboxRef: mailboxRef, Limit: 25})
 	if err != nil {
 		b.Fatalf("prepare query: %v", err)
 	}
-	if _, err := store.SearchMessages(ctx, prepared); err != nil {
+	warmup, err := store.SearchMessages(ctx, prepared)
+	if err != nil {
 		b.Fatalf("search bodies: %v", err)
 	}
 	runtime.GC()
@@ -1093,6 +1123,7 @@ func BenchmarkSearchBodyHeapRebound(b *testing.B) {
 		}
 	}
 	b.StopTimer()
+	reportSearchHits(b, warmup)
 	runtime.GC()
 	retained := int64(heapAlloc()) - int64(baseline)
 	b.ReportMetric(float64(retained)/float64(b.N), "retained-B/op")

@@ -13,6 +13,7 @@ usage() {
     '  manage-write-lease.sh review TOKEN [--diff]' \
     '  manage-write-lease.sh gate TOKEN [--fast|--full|--checks REGISTERED_PATH... [--expect-baseline-failure PATH EXACT_FINAL_LINE]]' \
     '  manage-write-lease.sh precommit' \
+    '  manage-write-lease.sh commit-msg MESSAGE_FILE' \
     '  manage-write-lease.sh push-check' \
     '  manage-write-lease.sh release TOKEN' \
     '  manage-write-lease.sh abort TOKEN'
@@ -170,6 +171,8 @@ allowed_state_digest() {
   local FINGERPRINT
   {
     printf 'head=%s\n' "$(<"$(lease_file baseline_head)")"
+    # The task set decides the commit subject, so the gate binds it too.
+    printf 'task=%s\n' "$(<"$(lease_file task)")"
     while IFS= read -r RELATIVE_PATH; do
       FINGERPRINT="$(fingerprint_path "${RELATIVE_PATH}")" ||
         fail "Could not fingerprint allowed path"
@@ -658,6 +661,28 @@ precommit_check() {
     fail "Commit refused: the staged patch differs from the patch that passed the gate"
 }
 
+# commit-msg is run by the local commit-msg hook: while a lease is active, the
+# subject must carry the lease's TASK prefix that release requires. Git runs
+# the hook before its own cleanup, so the subject is the first line that is
+# neither blank nor a comment, without trailing whitespace.
+commit_message_check() {
+  local MESSAGE_FILE="$1"
+  [[ -d "${LEASE_DIRECTORY}" ]] || return 0
+  [[ -f "$(lease_file task)" ]] || fail "Commit refused: write lease metadata is incomplete"
+  [[ -f "${MESSAGE_FILE}" && -r "${MESSAGE_FILE}" ]] ||
+    fail "Commit refused: cannot read the commit message: ${MESSAGE_FILE}"
+  local TASK_ID SUBJECT_PREFIX LINE SUBJECT=""
+  TASK_ID="$(<"$(lease_file task)")"
+  SUBJECT_PREFIX="TASK ${TASK_ID//,/, }: "
+  while IFS= read -r LINE || [[ -n "${LINE}" ]]; do
+    [[ "${LINE}" =~ ^[[:space:]]*$ || "${LINE}" == '#'* ]] && continue
+    SUBJECT="${LINE%"${LINE##*[![:space:]]}"}"
+    break
+  done <"${MESSAGE_FILE}"
+  [[ "${SUBJECT}" == "${SUBJECT_PREFIX}"* && "${SUBJECT}" != "${SUBJECT_PREFIX}" ]] ||
+    fail "Commit refused: the subject must start with ${SUBJECT_PREFIX}and describe the change"
+}
+
 abort_lease() {
   local TOKEN="$1"
   require_token "${TOKEN}"
@@ -705,6 +730,10 @@ case "${COMMAND}" in
   precommit)
     [[ "$#" -eq 1 ]] || fail 'precommit accepts no additional arguments'
     precommit_check
+    ;;
+  commit-msg)
+    [[ "$#" -eq 2 ]] || fail 'commit-msg requires exactly one message file'
+    commit_message_check "$2"
     ;;
   release)
     [[ "$#" -eq 2 ]] || fail "${COMMAND} requires exactly one lease token"

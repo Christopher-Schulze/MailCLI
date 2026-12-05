@@ -438,7 +438,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     *)
       if [ "$LATEST" -eq 1 ]; then
-        fail_args 'Usage: sh verify-install-linux.sh [--public-key BASE64] --latest [--json] [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]'
+        fail_args 'Usage: sh verify-install-linux.sh [--public-key BASE64] --latest [--json] [--binary-only] [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]'
       elif [ -z "$DOWNLOADS" ]; then
         DOWNLOADS="$1"
         shift

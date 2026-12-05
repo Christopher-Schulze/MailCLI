@@ -774,6 +774,7 @@ test ! -e "${RACE_HOME}/${RACE_LOSER}/bin/mailcli"
 # leftovers against the claim's journal and completes the installation.
 crash_install() {
   local home="$1" tool="$2" target="$3" path="$4" real
+  shift 4
   rm -rf "${path}"
   mkdir -m 0700 "${path}"
   cp -a "${VERIFIER_827}/path-sleep/." "${path}/"
@@ -783,7 +784,7 @@ crash_install() {
     "'${target}'" "'${real}'" >"${path}/${tool}"
   chmod 0755 "${path}/${tool}"
   env -i HOME="${home}" PATH="${path}" \
-    sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+    sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" "$@" \
     >"${path}.out" 2>"${path}.err" && return 1
   jq -e '.ok == false' "${path}.out" >/dev/null
 }
@@ -823,6 +824,40 @@ for crash_state in claim skill binary; do
   fi
   printf 'crash_recovery_%s=passed\n' "${crash_state}"
 done
+
+# A --skill-only attempt over an opt_out receipt killed before the receipt swap
+# leaves the claim, the published skill and the unchanged opt_out receipt; the
+# --skill-only rerun recovers and replaces the receipt.
+CRASH_HOME="${VERIFIER_827}/home-crash-opt-out"
+mkdir -m 0700 "${CRASH_HOME}"
+CRASH_SKILL="${CRASH_HOME}/.agents/skills/mailcli"
+CRASH_BIN="${CRASH_HOME}/.local/bin/mailcli"
+CRASH_STATE_DIR="${CRASH_HOME}/.local/state/mailcli"
+CRASH_SKILL_KEY="$(printf '%s' "${CRASH_SKILL}" | sha256sum)"
+CRASH_BIN_KEY="$(printf '%s' "${CRASH_BIN}" | sha256sum)"
+CRASH_CLAIM="${CRASH_STATE_DIR}/linux-update-skill-owner-${CRASH_SKILL_KEY%% *}"
+CRASH_RECEIPT="${CRASH_STATE_DIR}/linux-update-skill-${CRASH_BIN_KEY%% *}"
+env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --no-skill \
+  >"${VERIFIER_827}/crash-opt-out-first.out" 2>"${VERIFIER_827}/crash-opt-out-first.err"
+[[ "$(sed -n 2p "${CRASH_RECEIPT}")" == opt_out ]]
+crash_install "${CRASH_HOME}" mv "${CRASH_RECEIPT}" "${VERIFIER_827}/path-crash-opt-out" --skill-only
+test -f "${CRASH_CLAIM}/journal"
+test -d "${CRASH_SKILL}"
+[[ "$(sed -n 2p "${CRASH_RECEIPT}")" == opt_out ]]
+env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --skill-only \
+  >"${VERIFIER_827}/crash-opt-out.out" 2>"${VERIFIER_827}/crash-opt-out.err"
+jq -e '.ok == true' "${VERIFIER_827}/crash-opt-out.out" >/dev/null
+[[ "$(sed -n 2p "${CRASH_RECEIPT}")" == managed ]]
+diff -qr "${PACKAGE}/skills/mailcli" "${CRASH_SKILL}"
+cmp "${BIN}" "${CRASH_BIN}"
+test -f "${CRASH_CLAIM}/journal"
+if [[ -n "$(find "${CRASH_HOME}" -name '.mailcli-*')" ]]; then
+  printf 'crash_recovery_opt_out: staging leftovers remain after the rerun\n' >&2
+  exit 1
+fi
+printf 'crash_recovery_opt_out=passed\n'
 
 # A leftover claim whose published skill was replaced is never touched: the
 # rerun names the foreign object and preserves it and the claim.

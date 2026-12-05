@@ -155,7 +155,8 @@ PUBLISHED_SKILL_DIGESTS=(
 
 # skill_entries prints the canonical skill listing that managedSkillDigest and
 # the Linux installer hash: "d  ./NAME" per directory and "f SHA256  ./NAME" per
-# regular file, in bytewise name order. Any other entry type or name fails.
+# regular file, in bytewise name order. Any other entry type or name fails; an
+# unreadable file is named on stderr and fails with status 3.
 skill_entries() {
   (
     cd "$1" || exit 1
@@ -167,7 +168,12 @@ skill_entries() {
       elif [[ -d "${entry}" ]]; then
         printf 'd  %s\n' "${entry}"
       elif [[ -f "${entry}" ]]; then
-        printf 'f %s  %s\n' "$(shasum -a 256 <"${entry}" | awk '{print $1}')" "${entry}"
+        digest="$(shasum -a 256 <"${entry}" | awk '{print $1}')"
+        if [[ -z "${digest}" ]]; then
+          printf 'Could not read %s/%s\n' "$1" "${entry#./}" >&2
+          exit 3
+        fi
+        printf 'f %s  %s\n' "${digest}" "${entry}"
       else
         exit 1
       fi
@@ -177,7 +183,7 @@ skill_entries() {
 
 skill_digest() {
   local entries
-  entries="$(skill_entries "$1")" || return 1
+  entries="$(skill_entries "$1")" || return
   [[ -n "${entries}" ]] || return 1
   printf '%s\n' "${entries}" | shasum -a 256 | awk '{print $1}'
 }
@@ -206,7 +212,7 @@ skill_receipt_matches() {
 # recorded for the destination, or an unmodified published tree.
 skill_destination_is_managed() {
   local digest published
-  digest="$(skill_digest "${SKILL_DESTINATION}")" || return 1
+  digest="$(skill_digest "${SKILL_DESTINATION}")" || return
   if skill_receipt_matches "${digest}"; then
     return 0
   fi
@@ -872,7 +878,13 @@ if path_present "${SKILL_DESTINATION}"; then
     printf 'Skill destination must not contain symbolic links: %s\n' "${SKILL_DESTINATION}" >&2
     exit 1
   fi
-  if ! skill_destination_is_managed; then
+  MANAGED_STATUS=0
+  skill_destination_is_managed || MANAGED_STATUS=$?
+  if [[ "${MANAGED_STATUS}" == 3 ]]; then
+    printf 'The skill destination could not be read: %s; nothing was changed.\n' "${SKILL_DESTINATION}" >&2
+    exit 1
+  fi
+  if [[ "${MANAGED_STATUS}" != 0 ]]; then
     printf 'Skill destination is not a MailCLI-managed skill: %s (first unrecognized entry: %s); nothing was changed.\n' \
       "${SKILL_DESTINATION}" "$(first_unrecognized_skill_entry)" >&2
     printf 'Move that directory aside or set MAILCLI_SKILL_DESTINATION to another path, then rerun the installer.\n' >&2

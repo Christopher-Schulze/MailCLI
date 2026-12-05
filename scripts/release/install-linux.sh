@@ -260,7 +260,9 @@ recover_interrupted_install() {
     case "$_binary_stage" in "${_binary%/*}"/.mailcli-install.????????) ;; *) return 0 ;; esac
   fi
   [ -d "$_receipt_stage" ] && [ ! -L "$_receipt_stage" ] || return 0
-  [ ! -e "$_receipt" ] && [ ! -L "$_receipt" ] || return 0
+  # A --skill-only attempt over an opt_out receipt stops before it swaps that
+  # receipt, which therefore still matches this binary and skill path.
+  { [ ! -e "$_receipt" ] && [ ! -L "$_receipt" ]; } || is_matching_opt_out_receipt "$_receipt" "$_binary" "$_skill" || return 0
   if { [ -e "$_skill" ] || [ -L "$_skill" ]; } && ! matches_identity "$_skill" d "$_skill_id"; then
     printf 'An interrupted MailCLI installation (claim %s) left %s occupied by an object it did not publish; inspect it and remove only verified leftovers before retrying\n' "$_claim" "$_skill" >&2
     exit 1

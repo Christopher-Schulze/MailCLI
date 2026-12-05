@@ -207,6 +207,31 @@ VULNERABILITY_BASE="$(identity_in_fixture vulnerability_identity)"
 if MAILCLI_TEST_VULNERABILITY_DB='' identity_in_fixture vulnerability_identity >/dev/null; then
   printf 'Vulnerability identity accepted a scanner without database state\n' >&2; exit 1
 fi
+# A compiler without a version line or a missing linter fails the build
+# identity instead of hashing an empty value.
+printf '#!/bin/bash\nexit 0\n' >"${COMPILER_STUB}/silent-cc"
+chmod 0755 "${COMPILER_STUB}/silent-cc"
+if CC="${COMPILER_STUB}/silent-cc" identity_in_fixture build_identity >/dev/null 2>&1; then
+  printf 'Build identity accepted a compiler without a version\n' >&2; exit 1
+fi
+GO_ONLY="${TEST_ROOT}/go-only"
+mkdir -p "${GO_ONLY}" "${TEST_ROOT}/empty-gopath"
+ln -s "$(command -v go)" "${GO_ONLY}/go"
+if PATH="${GO_ONLY}:/usr/bin:/bin" GOPATH="${TEST_ROOT}/empty-gopath" CC="${COMPILER_STUB}/cc" MAILCLI_TEST_CC_VERSION=1 \
+  identity_in_fixture build_identity >/dev/null 2>&1; then
+  printf 'Build identity accepted a missing golangci-lint\n' >&2; exit 1
+fi
+# The vulnerability receipt must be a regular file, not a symbolic link.
+printf 'vulnerability_check=passed\n' >"${TEST_ROOT}/vulnerability.log"
+jq -n --arg receipt "$(shasum -a 256 "${TEST_ROOT}/vulnerability.log" | awk '{print $1}')" \
+  '{schema: 2, vulnerability_identity: "fixture", vulnerability_check: "passed", vulnerability_receipt_sha256: $receipt}' \
+  >"${TEST_ROOT}/vulnerability-proof.json"
+ln -s "${TEST_ROOT}/vulnerability-proof.json" "${TEST_ROOT}/vulnerability-proof-link.json"
+validate_vulnerability_receipt "${TEST_ROOT}/vulnerability-proof.json" "${TEST_ROOT}/vulnerability.log" fixture ||
+  { printf 'Vulnerability receipt fixture was rejected\n' >&2; exit 1; }
+if validate_vulnerability_receipt "${TEST_ROOT}/vulnerability-proof-link.json" "${TEST_ROOT}/vulnerability.log" fixture; then
+  printf 'Vulnerability receipt accepted a symbolic link\n' >&2; exit 1
+fi
 
 # A newer vulnerability database invalidates only the vulnerability verdict:
 # check names it, and run repeats only the scan while keeping the full log.

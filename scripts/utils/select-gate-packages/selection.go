@@ -48,6 +48,9 @@ type checkPlan struct {
 	Packages      []string
 	ShellChecks   []string
 	Documentation bool
+	// ErrorCatalog selects the error catalog tests of internal/cli, which
+	// scan every production package for emitted codes.
+	ErrorCatalog  bool
 	LintAll       bool
 	VerifyModules bool
 	ChangedPaths  []string
@@ -253,6 +256,9 @@ func routePath(root, path string, plan *checkPlan, checks map[string]bool) {
 	if path == "README.md" || strings.HasPrefix(path, "docs/") || strings.HasPrefix(path, "skills/") {
 		plan.Documentation = true
 	}
+	if strings.HasPrefix(path, "internal/") && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+		plan.ErrorCatalog = true
+	}
 	if path == "README.md" {
 		// The bootstrap test pins the README's signed install script.
 		checks["scripts/tests/test-bootstrap.sh"] = true
@@ -278,6 +284,8 @@ func routeTooling(path string, plan *checkPlan, checks map[string]bool) {
 		checks["scripts/tests/test-cleanup.sh"] = true
 	case path == "scripts/tests/report-release-state.sh":
 		checks["scripts/tests/test-release-state.sh"] = true
+	case path == "scripts/tests/report-skill-drift.sh":
+		checks["scripts/tests/test-skill-drift.sh"] = true
 	case path == "scripts/utils/manage-write-lease.sh":
 		checks["scripts/tests/test-write-coordination.sh"] = true
 		fallthrough

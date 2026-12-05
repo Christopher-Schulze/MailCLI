@@ -66,7 +66,7 @@ case "${PLATFORM}" in
   Linux:aarch64) ARTIFACT_TARGET=linux_arm64; REPOSITORY_SKILL=mailcli-linux; CHECKSUM=sha256sum ;;
   *) printf 'Unsupported release platform: %s\n' "${PLATFORM}" >&2; exit 2 ;;
 esac
-for command_name in git "${CHECKSUM}" diff wc awk grep cmp; do
+for command_name in git "${CHECKSUM}" diff wc awk grep cmp tar sed mktemp; do
   require_command "${command_name}"
 done
 if ((REMOTE_REQUIRED)); then
@@ -309,17 +309,26 @@ else
   SKILL_RECEIPT="${STATE_BASE}/mailcli/linux-update-skill-$(string_sha256 "$(canonical_path "${BINARY_DESTINATION}")")"
 fi
 RECEIPT_MODE=""
+RECEIPT_BINARY=""
 RECEIPT_SKILL=""
 RECEIPT_DIGEST=""
 if [[ -f "${SKILL_RECEIPT}" && ! -L "${SKILL_RECEIPT}" ]]; then
   RECEIPT_LINES="$(awk 'NR <= 5' "${SKILL_RECEIPT}")"
   if [[ "$(awk 'END { print NR }' "${SKILL_RECEIPT}")" == 5 && "$(sed -n 1p <<<"${RECEIPT_LINES}")" == 2 ]]; then
     RECEIPT_MODE="$(sed -n 2p <<<"${RECEIPT_LINES}")"
+    RECEIPT_BINARY="$(sed -n 3p <<<"${RECEIPT_LINES}")"
     RECEIPT_SKILL="$(sed -n 4p <<<"${RECEIPT_LINES}")"
     RECEIPT_DIGEST="$(sed -n 5p <<<"${RECEIPT_LINES}")"
   fi
   case "${RECEIPT_MODE}" in
-    managed | opt_out) report skill_receipt present "${RECEIPT_MODE}: ${SKILL_RECEIPT}" ;;
+    managed | opt_out)
+      report skill_receipt present "${RECEIPT_MODE}: ${SKILL_RECEIPT}"
+      if [[ "$(canonical_path "${RECEIPT_BINARY}")" == "$(canonical_path "${BINARY_DESTINATION}")" ]]; then
+        report skill_receipt_binary match "${RECEIPT_BINARY}"
+      else
+        mismatch skill_receipt_binary "receipt records ${RECEIPT_BINARY:-no binary}, not ${BINARY_DESTINATION}"
+      fi
+      ;;
     *) mismatch skill_receipt "unreadable version-2 receipt: ${SKILL_RECEIPT}" ;;
   esac
 else

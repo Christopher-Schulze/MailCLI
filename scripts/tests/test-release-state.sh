@@ -58,7 +58,7 @@ receipt_path() {
 RECEIPT="$(receipt_path)"
 mkdir -p "$(dirname "${RECEIPT}")"
 write_receipt() {
-  printf '2\n%s\n%s\n%s\n%s\n' "$1" "${BINARY}" "${SKILL}" "$2" >"${RECEIPT}"
+  printf '2\n%s\n%s\n%s\n%s\n' "$1" "${3:-${BINARY}}" "${SKILL}" "$2" >"${RECEIPT}"
   chmod 0600 "${RECEIPT}"
 }
 
@@ -82,8 +82,14 @@ run_report
 expect_line dist_signature_check pass
 expect_line installed_binary match
 expect_line skill_receipt present
+expect_line skill_receipt_binary match
 expect_line installed_skill_receipt match
 expect_line installed_skill match
+
+write_receipt managed "$(skill_digest "${SKILL}")" "${INSTALL_HOME}/other/mailcli"
+run_report
+expect_line skill_receipt_binary mismatch
+write_receipt managed "$(skill_digest "${SKILL}")"
 
 printf 'drift\n' >"${SKILL}/drift.md"
 run_report

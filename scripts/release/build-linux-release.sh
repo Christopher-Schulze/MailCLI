@@ -113,7 +113,6 @@ for ARCH in "${ARCHITECTURES[@]}"; do
   cp "${PRODUCT_ROOT}/README.md" "${PRODUCT_ROOT}/LICENSE" "${PACKAGE}/"
   cp "${PRODUCT_ROOT}/docs/documentation.md" "${PACKAGE}/docs/"
   cp "${PRODUCT_ROOT}/scripts/release/install-linux.sh" "${PACKAGE}/install.sh"
-  "${PRODUCT_ROOT}/scripts/release/check-package-links.sh" "${PACKAGE}"
   SKILL_SOURCE="${PRODUCT_ROOT}/skills/mailcli-linux"
   SKILL_DESTINATION="${PACKAGE}/skills/mailcli"
   for SKILL_FILE in SKILL.md agents/openai.yaml \
@@ -125,6 +124,8 @@ for ARCH in "${ARCHITECTURES[@]}"; do
     mkdir -p "${SKILL_DESTINATION}/$(dirname "${SKILL_FILE}")"
     cp "${SKILL_SOURCE}/${SKILL_FILE}" "${SKILL_DESTINATION}/${SKILL_FILE}"
   done
+  # The link check covers the complete package, including the copied skill.
+  "${PRODUCT_ROOT}/scripts/release/check-package-links.sh" "${PACKAGE}"
   chmod 0755 "${PACKAGE}/bin/mailcli" "${PACKAGE}/install.sh"
   ASSETS+=("${ARCHIVE_ROOT}.tar.gz")
   tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --format=ustar \

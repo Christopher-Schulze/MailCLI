@@ -705,11 +705,47 @@ MAILCLI_TEST_GATE_STATUS=1 MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" \
 expect_precommit_refusal 'the active write lease has no passed gate'
 MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" gate "${EXTEND_TOKEN}" >/dev/null
 MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" precommit
+
+# commit-msg (run by the local commit-msg hook) requires the lease's TASK
+# prefix on the first line that is neither blank nor a comment.
+check_commit_message() {
+  printf '%b' "$1" >"${TEST_ROOT}/commit-message"
+  MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" commit-msg "${TEST_ROOT}/commit-message" 2>&1
+}
+check_commit_message 'TASK 178: Extend the fixture\n' >/dev/null
+check_commit_message '\n# Please enter the commit message\n\nTASK 178: Extend the fixture  \n\nBody\n' >/dev/null
+for REFUSED_MESSAGE in 'TASK 178: \n' 'TASK 178:\n' 'TASK 179: Extend the fixture\n' '# TASK 178: only a comment\n' 'Extend the fixture\nTASK 178: late\n'; do
+  if OUTPUT="$(check_commit_message "${REFUSED_MESSAGE}")"; then
+    printf 'commit-msg accepted a wrong subject: %s\n' "${REFUSED_MESSAGE}" >&2
+    exit 1
+  fi
+  [[ "${OUTPUT}" == *'the subject must start with TASK 178: and describe the change'* ]] || {
+    printf 'commit-msg refused for the wrong reason: %s\n' "${OUTPUT}" >&2
+    exit 1
+  }
+done
+
+# The task set is part of the reviewed state: editing it after review breaks
+# the gate, so a commit subject can never name tasks the gate did not bind.
+cp "${LEASE_METADATA}/task" "${TEST_ROOT}/lease-task"
+printf '179\n' >"${LEASE_METADATA}/task"
+if OUTPUT="$(MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" gate "${EXTEND_TOKEN}" 2>&1)"; then
+  printf 'Gate accepted a task set edited after review\n' >&2
+  exit 1
+fi
+[[ "${OUTPUT}" == *'Allowed file content changed after review'* ]] || {
+  printf 'Gate refused an edited task set for the wrong reason: %s\n' "${OUTPUT}" >&2
+  exit 1
+}
+cp "${TEST_ROOT}/lease-task" "${LEASE_METADATA}/task"
+MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" gate "${EXTEND_TOKEN}" >/dev/null
 printf 'changed after the gate\n' >"${TEST_REPOSITORY}/other.txt"
 stage_fixture_path other.txt 100644
 expect_precommit_refusal 'the staged patch differs from the patch that passed the gate'
 git -C "${TEST_REPOSITORY}" read-tree --reset -u "${GROUP_COMMIT}"
 MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" abort "${EXTEND_TOKEN}" >/dev/null
 MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" precommit
+# Without a lease, commit-msg accepts any subject.
+check_commit_message 'Unrelated subject\n' >/dev/null
 
 printf 'Write coordination passed: ownership, path and asset scope, failure-preserving gate, tested commit identity, and exact grouped TASK membership\n'
