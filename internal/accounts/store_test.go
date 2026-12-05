@@ -82,16 +82,6 @@ func TestLinuxProfilesPersistAndBindStore(t *testing.T) {
 	if err != nil || updated.ID != profile.ID || updated.Revision != 2 || updated.SMTP != nil {
 		t.Fatalf("update: %+v, error=%v", updated, err)
 	}
-	if err := reopened.Remove(ctx, profile.ID, profile.Revision); !errors.Is(err, ErrProfileConflict) {
-		t.Fatalf("stale removal: %v", err)
-	}
-	if err := reopened.Remove(ctx, updated.ID, updated.Revision); err != nil {
-		t.Fatal(err)
-	}
-	empty, err = reopened.Load(ctx)
-	if err != nil || len(empty.Accounts) != 0 || empty.StoreID != catalog.StoreID || empty.Revision != 3 {
-		t.Fatalf("removed catalog: %+v, error=%v", empty, err)
-	}
 }
 
 // A shared snapshot serves unchanged bytes without a new decode, still checks

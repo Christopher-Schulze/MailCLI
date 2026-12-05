@@ -7,6 +7,8 @@ import (
 	"mailcli/internal/mail"
 )
 
+type composeHandoffFunc func(context.Context, compose.Request) (compose.Result, error)
+
 func runDraftHandoffWith(
 	ctx context.Context,
 	service *mail.Service,

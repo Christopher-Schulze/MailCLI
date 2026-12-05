@@ -195,7 +195,15 @@ func exampleOmissions(schema testCommandSchema, arguments []string) []string {
 	flags := schemaFlagsByName(schema)
 	present := make(map[string]bool)
 	positional := 0
+	depth := 0
 	for index := 0; index < len(arguments); index++ {
+		// An optional [...] group is neither positional nor present; a value
+		// consumed by its flag never reaches this check.
+		before := depth
+		depth += strings.Count(arguments[index], "[") - strings.Count(arguments[index], "]")
+		if before > 0 || depth > 0 || strings.Contains(arguments[index], "[") {
+			continue
+		}
 		name, _, inline := strings.Cut(arguments[index], "=")
 		if !strings.HasPrefix(name, "--") {
 			positional++
@@ -235,6 +243,34 @@ func exampleOmissions(schema testCommandSchema, arguments []string) []string {
 	return missing
 }
 
+// An optional [...] group in an example supplies nothing, whether it spans
+// several tokens or closes on its own token; inputs after it still count.
+func TestExampleOmissionsIgnoreOptionalGroups(t *testing.T) {
+	schemas := make(map[string]testCommandSchema)
+	for _, command := range mustCapabilities(t).Commands {
+		schemas[command.ID] = decodeTestCommandSchema(t, command.Schema)
+	}
+	for _, test := range []struct {
+		command string
+		example string
+		want    []string
+	}{
+		{command: "mailboxes.resolve", example: "[--account REF] --path INBOX", want: []string{"--account"}},
+		{command: "messages.get", example: "[--ref REF] --view plain", want: []string{"--ref or REF"}},
+		{command: "messages.move", example: "[--allow-draft --json] --mailbox inbox", want: []string{"--ref or REF"}},
+		{command: "messages.move", example: "REF [--json] --mailbox inbox", want: nil},
+		{command: "messages.get", example: "--ref REF [--view plain]", want: nil},
+	} {
+		schema, ok := schemas[test.command]
+		if !ok {
+			t.Fatalf("command %s is not published", test.command)
+		}
+		if got := exampleOmissions(schema, strings.Fields(test.example)); !slices.Equal(got, test.want) {
+			t.Errorf("%s %s: omissions = %q, want %q", test.command, test.example, got, test.want)
+		}
+	}
+}
+
 // Skill references and the manual show commands as backticked spans. A span that starts with
 // a published command (with or without the mailcli prefix) and names at least
 // one flag is a complete invocation and must supply every required input.
@@ -244,7 +280,12 @@ func TestInlineCommandExamplesSupplyRequiredInputs(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("skill references = %v, %v", files, err)
 	}
-	files = append(files, filepath.Join(repositoryRoot(t), "docs", "documentation.md"))
+	skills, err := filepath.Glob(filepath.Join(repositoryRoot(t), "skills", "*", "SKILL.md"))
+	if err != nil || len(skills) == 0 {
+		t.Fatalf("skill entry files = %v, %v", skills, err)
+	}
+	files = append(files, skills...)
+	files = append(files, filepath.Join(repositoryRoot(t), "docs", "documentation.md"), filepath.Join(repositoryRoot(t), "README.md"))
 	commands := mustCapabilities(t).Commands
 	slices.SortFunc(commands, func(left, right commandCapability) int {
 		return strings.Count(right.ID, ".") - strings.Count(left.ID, ".")

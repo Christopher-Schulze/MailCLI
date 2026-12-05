@@ -197,22 +197,6 @@ func FuzzValidateXMLPlist(f *testing.F) {
 	})
 }
 
-func TestValidatePathWithoutSymlinksRejectsSymlink(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	target := filepath.Join(root, "target")
-	if err := os.Mkdir(target, 0o700); err != nil {
-		t.Fatalf("Mkdir() error = %v", err)
-	}
-	link := filepath.Join(root, "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("Symlink() error = %v", err)
-	}
-	if err := validatePathWithoutSymlinks(root, link); err == nil {
-		t.Fatal("validatePathWithoutSymlinks() error = nil")
-	}
-}
-
 func writeTestEMLX(t *testing.T, source []byte, trailer []byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.emlx")

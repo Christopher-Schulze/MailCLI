@@ -11,17 +11,6 @@ func (options *draftInputFlags) read(ctx context.Context) (mailmodel.DraftInput,
 	return options.readMode(ctx, true)
 }
 
-func readBoundedDraftBody(reader io.Reader) (string, error) {
-	payload, err := io.ReadAll(io.LimitReader(reader, mailmodel.MaximumDraftBodyBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("read draft body: %w", err)
-	}
-	if len(payload) > mailmodel.MaximumDraftBodyBytes {
-		return "", invalidDraftInput("draft body exceeds 4 MiB")
-	}
-	return string(payload), nil
-}
-
 func decodeDraftInput(reader io.Reader) (mailmodel.DraftInput, error) {
 	return decodeDraftInputMode(reader, true)
 }

@@ -591,6 +591,28 @@ func TestExcerptUsesCompleteLargeLocalSourceWithoutIMAP(t *testing.T) {
 	}
 }
 
+// A source file shorter than its declared EMLX length is rejected before any
+// excerpt byte is read, instead of yielding a short prefix as complete.
+func TestExcerptSourceRejectsATruncatedFile(t *testing.T) {
+	store, ref, raw := newLargeReadIntentFixture(t, 1024)
+	_, source, err := store.openMessageSource(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := source.path
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, emlxPrefixBytes+int64(len(raw))-1); err != nil {
+		t.Fatal(err)
+	}
+	data, complete, localPartial, skipped, err := store.readExcerptSourceUnless(context.Background(), ref, nil)
+	if errorCodeForTest(err) != "invalid_emlx" || !strings.Contains(err.Error(), "shorter than its declared length") ||
+		data != nil || complete || localPartial || skipped {
+		t.Fatalf("truncated source: bytes=%d complete=%t partial=%t skipped=%t err=%v", len(data), complete, localPartial, skipped, err)
+	}
+}
+
 func TestEnrichmentReportsTheFailureInsteadOfHidingIt(t *testing.T) {
 	store, _, _ := newLargeReadIntentFixture(t, 1024)
 	client := &Client{store: store}

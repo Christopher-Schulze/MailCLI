@@ -1164,3 +1164,46 @@ func TestSendSetupReadsAccountsOnlyWithoutAccount(t *testing.T) {
 		})
 	}
 }
+
+// --remove without --account deletes the --from credential and invalidates
+// it without reading the account list or naming an account reference.
+func TestSendSetupRemoveWithoutAccount(t *testing.T) {
+	credentials := newStubSetupCredentials()
+	credentials.stored["alice@icloud.com"] = "previous"
+	credentials.stored["bob@icloud.com"] = "other"
+	previousCredentials := sendSetupCredentials
+	sendSetupCredentials = func() transport.CredentialStore { return credentials }
+	t.Cleanup(func() { sendSetupCredentials = previousCredentials })
+	reads := 0
+	listAccounts := func(context.Context) (mail.AccountCatalog, error) {
+		reads++
+		return mail.AccountCatalog{}, nil
+	}
+	var invalidated []string
+	var stdout, stderr bytes.Buffer
+	code := runSendSetup(context.Background(), []string{"--from", "Alice <alice@icloud.com>", "--remove", "--json"},
+		&stdout, &stderr, func(account string) { invalidated = append(invalidated, account) }, setupTestBindings(t), listAccounts)
+	if code != 0 || reads != 0 {
+		t.Fatalf("code = %d, account reads = %d; stdout %s stderr %s", code, reads, &stdout, &stderr)
+	}
+	var response struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			SendSetup sendSetupResult `json:"send_setup"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
+		t.Fatalf("decode %s: %v", &stdout, err)
+	}
+	result := response.Data.SendSetup
+	if !response.OK || result.Action != "removed" || result.Account != "alice@icloud.com" ||
+		result.CredentialAccount != "alice@icloud.com" || result.AccountRef != "" {
+		t.Fatalf("result = %+v", response)
+	}
+	if _, kept := credentials.stored["alice@icloud.com"]; kept || credentials.stored["bob@icloud.com"] != "other" {
+		t.Fatalf("stored credentials after removal = %v", credentials.stored)
+	}
+	if !slices.Equal(invalidated, []string{"alice@icloud.com"}) {
+		t.Fatalf("invalidated credentials = %v", invalidated)
+	}
+}

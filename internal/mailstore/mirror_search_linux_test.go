@@ -1434,8 +1434,9 @@ func TestLinuxMirrorSearchBudgetsSourceVerification(t *testing.T) {
 	if !errors.As(err, &budget) {
 		t.Fatalf("a verification above the byte budget = %v, want search_budget_too_small", err)
 	}
-	// sync renews a verified stamp with a compare-and-set update; that alone
-	// must keep search cursors valid, while a health change still advances.
+	// The sync blob audit renews the changed stamp with a compare-and-set
+	// update; that alone keeps search cursors valid and ends the rehash, while
+	// a health change still advances the revision.
 	revision := func() int64 {
 		t.Helper()
 		var value int64
@@ -1444,12 +1445,36 @@ func TestLinuxMirrorSearchBudgetsSourceVerification(t *testing.T) {
 		}
 		return value
 	}
+	stamp := func() (string, string) {
+		t.Helper()
+		var value, health string
+		if err := store.database.QueryRowContext(t.Context(), "SELECT file_stamp, health FROM mirror_sources WHERE sha256 = ?", digest).Scan(&value, &health); err != nil {
+			t.Fatal(err)
+		}
+		return value, health
+	}
 	before := revision()
-	if _, err := store.database.ExecContext(t.Context(), "UPDATE mirror_sources SET file_stamp = 'renewed' WHERE sha256 = ?", digest); err != nil {
+	staleStamp, _ := stamp()
+	if _, err := store.database.ExecContext(t.Context(), `INSERT OR IGNORE INTO mirror_sync_progress
+(account_id, mailbox_id, uid_validity, covered_uid_next, history_complete, highest_mod_sequence) VALUES (?, ?, ?, 2, 1, '0')`,
+		box.AccountID, box.ID, box.UIDValidity); err != nil {
 		t.Fatal(err)
+	}
+	if audited, err := store.auditMirrorBlobs(t.Context(), box); err != nil || audited != 1 {
+		t.Fatalf("blob audit = %d sources, %v; want 1", audited, err)
+	}
+	if renewedStamp, health := stamp(); renewedStamp == staleStamp || health != "verified" {
+		t.Fatalf("blob audit left stamp %q (was %q) with health %s", renewedStamp, staleStamp, health)
 	}
 	if renewed := revision(); renewed != before {
 		t.Fatalf("a stamp renewal advanced the account search revision %d -> %d", before, renewed)
+	}
+	query.MaxBytes = 0
+	if page := runMirrorFixtureSearch(t, reader, query); page.Coverage.VerifiedBytes != 0 || page.Coverage.ScannedBytes != prefix {
+		t.Fatalf("search after the stamp renewal: coverage = %+v, want no verification", page.Coverage)
+	}
+	if renewed := revision(); renewed != before {
+		t.Fatalf("a search after the stamp renewal advanced the account search revision %d -> %d", before, renewed)
 	}
 	if _, err := store.database.ExecContext(t.Context(), "UPDATE mirror_sources SET health = 'corrupt' WHERE sha256 = ?", digest); err != nil {
 		t.Fatal(err)

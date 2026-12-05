@@ -7,30 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	mailmodel "mailcli/internal/mail"
 )
-
-func TestReadBoundedDraftBody(t *testing.T) {
-	t.Parallel()
-
-	body, err := readBoundedDraftBody(strings.NewReader("hello body"))
-	if err != nil {
-		t.Fatalf("readBoundedDraftBody() error = %v", err)
-	}
-	if body != "hello body" {
-		t.Fatalf("body = %q", body)
-	}
-}
-
-func TestReadBoundedDraftBodyRejectsOversize(t *testing.T) {
-	t.Parallel()
-
-	_, err := readBoundedDraftBody(bytes.NewReader(bytes.Repeat([]byte("x"), mailmodel.MaximumDraftBodyBytes+1)))
-	if err == nil {
-		t.Fatal("error = nil, want oversize")
-	}
-}
 
 func TestReadDraftBodyRequiresPath(t *testing.T) {
 	t.Parallel()

@@ -68,7 +68,6 @@ type draftHandoffResult struct {
 	DraftRetained     bool                `json:"draft_retained"`
 }
 
-type composeHandoffFunc func(context.Context, compose.Request) (compose.Result, error)
 type composeDispatchHandoffFunc func(context.Context, compose.Request, compose.DispatchObserver) (compose.Result, error)
 
 func runDraftHandoff(

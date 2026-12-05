@@ -338,26 +338,6 @@ func decodeListCursorPayload(payload []byte) (*ListCursor, error) {
 	}, nil
 }
 
-// CompactSearchCursor carries the fields needed to continue a search.
-type CompactSearchCursor struct {
-	Fingerprint    string
-	StoreUUID      string
-	IndexRevision  string
-	ReceivedAt     int64
-	ReceivedAtNull bool
-	RowID          int64
-	Inclusive      bool
-}
-
-// CompactStoreListCursor carries the fields needed to continue a store list.
-type CompactStoreListCursor struct {
-	StoreUUID        string
-	MailboxRef       string
-	DateReceived     int64
-	DateReceivedNull bool
-	RowID            int64
-}
-
 func isCompactPayload(payload []byte) bool {
 	return len(payload) >= 2 && payload[0] == compactPayloadMarker
 }

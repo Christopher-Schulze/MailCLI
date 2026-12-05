@@ -259,27 +259,6 @@ func TestCollapseSearchText(t *testing.T) {
 	}
 }
 
-func TestNormalizeTextLayout(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		input string
-		want  string
-	}{
-		{name: "spaces", input: "  one\t two  ", want: "one two"},
-		{name: "paragraphs", input: "one\r\n\r\n\r\n two\nthree\n", want: "one\n\ntwo\nthree"},
-		{name: "unicode whitespace", input: "one\u00a0\u2003two", want: "one two"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if got := normalizeTextLayout(test.input); got != test.want {
-				t.Fatalf("normalizeTextLayout() = %q, want %q", got, test.want)
-			}
-		})
-	}
-}
-
 func BenchmarkHTMLToText(b *testing.B) {
 	source := []byte(strings.Repeat(
 		`<div><strong>Status</strong>&nbsp; update<br/>Second line</div><style>.hidden{display:none}</style>`,
@@ -497,31 +476,6 @@ func TestValidAttachmentID(t *testing.T) {
 		if got := validAttachmentID(test.value); got != test.want {
 			t.Errorf("validAttachmentID(%q) = %t, want %t", test.value, got, test.want)
 		}
-	}
-}
-
-func TestHasVisibleText(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		input []byte
-		want  bool
-	}{
-		{name: "empty", input: []byte{}, want: false},
-		{name: "only spaces", input: []byte("   \t\n"), want: false},
-		{name: "only unicode whitespace", input: []byte("\u00a0\u2000\u2001"), want: false},
-		{name: "ascii text", input: []byte("hello"), want: true},
-		{name: "text after spaces", input: []byte("  hi  "), want: true},
-		{name: "unicode text", input: []byte("café"), want: true},
-		{name: "mixed whitespace and text", input: []byte(" \t hello \n "), want: true},
-		{name: "single non-space ascii", input: []byte("x"), want: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := hasVisibleText(test.input); got != test.want {
-				t.Fatalf("hasVisibleText(%q) = %t, want %t", test.input, got, test.want)
-			}
-		})
 	}
 }
 

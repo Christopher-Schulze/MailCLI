@@ -286,6 +286,20 @@ func TestServerRefDisambiguatesADuplicateLocalUIDByMessageID(t *testing.T) {
 	}
 }
 
+// Two live local rows with one server UID whose sources carry the same RFC
+// Message-ID stay indistinguishable: no row is picked.
+func TestServerRefRefusesDuplicateUIDRowsWithOneMessageID(t *testing.T) {
+	client, _ := serverReadFixture(t, "srv-duplicate-message-id@gmail.com")
+	updateFixtureMessage(t, client.store, `UPDATE messages SET remote_id = 5001 WHERE ROWID IN (102, 103)`)
+	writeFixtureEMLX(t, client.store, 103, "imap://"+testAccountID+"/INBOX",
+		[]byte("Message-ID: <102@example.com>\r\nSubject: Copy\r\n\r\nSame message, second row\r\n"))
+	server := mailref.Server{AccountID: testAccountID, MailboxPath: []string{"INBOX"}, UIDValidity: 900, UID: 5001}
+	ref, err := client.store.localRefForServerMessage(context.Background(), server, []byte("Message-ID: <102@example.com>\r\n\r\n"))
+	if err != nil || ref != "" {
+		t.Fatalf("duplicate Message-ID rows = %q, %v; want no local ref", ref, err)
+	}
+}
+
 func TestServerRefLocalLookupUsesVisibleMembershipAndGeneration(t *testing.T) {
 	for _, test := range []struct {
 		name           string
