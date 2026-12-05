@@ -180,6 +180,7 @@ type outputProjectionCapability struct {
 	DraftListOptionalFields   []string `json:"draft_list_optional_fields"`
 	ListPageFields            []string `json:"list_page_fields"`
 	SearchPageFields          []string `json:"search_page_fields"`
+	ThreadPageFields          []string `json:"thread_page_fields"`
 	SignatureListFields       []string `json:"signature_list_fields"`
 	MessageDefaultView        string   `json:"message_default_view"`
 	DraftDefaultView          string   `json:"draft_default_view"`
@@ -243,6 +244,7 @@ func (platform platformContract) manifestForCapabilities(commands []commandCapab
 		DraftListOptionalFields:   projectionOptionalFieldNames(projectionTargetDraftList),
 		ListPageFields:            projectionFieldNames(projectionTargetListPage),
 		SearchPageFields:          projectionFieldNames(projectionTargetSearchPage),
+		ThreadPageFields:          projectionFieldNames(projectionTargetThreadPage),
 		SignatureListFields:       projectionFieldNames(projectionTargetSignatureList),
 		MessageDefaultView:        defaultMessageOutputView,
 		DraftDefaultView:          defaultDraftOutputView,

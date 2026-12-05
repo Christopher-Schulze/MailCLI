@@ -30,10 +30,9 @@ func validateMessageEnrichment(request mail.MessageEnrichmentRequest) error {
 }
 
 // validatePageEnrichmentFields rejects page fields that only their enrichment
-// flag reads, so a named key never appears as an unread placeholder. A nil
-// request marks a command that offers neither flag; "all" keeps unrequested
-// keys absent and stays valid.
-func validatePageEnrichmentFields(command string, fields map[string]struct{}, request *mail.MessageEnrichmentRequest) error {
+// flag reads, so a named key never appears as an unread placeholder; "all"
+// keeps unrequested keys absent and stays valid.
+func validatePageEnrichmentFields(fields map[string]struct{}, request mail.MessageEnrichmentRequest) error {
 	if _, all := fields["all"]; all {
 		return nil
 	}
@@ -42,16 +41,13 @@ func validatePageEnrichmentFields(command string, fields map[string]struct{}, re
 		flag      string
 		requested bool
 	}{
-		{[]string{"from", "in_reply_to", "references", "threading_complete"}, "--with-threading", request != nil && request.Threading},
-		{[]string{"excerpt", "excerpt_complete", "excerpt_source"}, "--with-excerpt", request != nil && request.Excerpt},
+		{[]string{"from", "in_reply_to", "references", "threading_complete"}, "--with-threading", request.Threading},
+		{[]string{"excerpt", "excerpt_complete", "excerpt_source"}, "--with-excerpt", request.Excerpt},
 	}
 	for _, group := range groups {
 		for _, name := range group.names {
 			if _, selected := fields[name]; !selected || group.requested {
 				continue
-			}
-			if request == nil {
-				return &commandError{code: "invalid_argument", message: fmt.Sprintf("%s does not read %s; use messages get", command, name)}
 			}
 			return &commandError{code: "invalid_argument", message: fmt.Sprintf("--fields %s requires %s", name, group.flag)}
 		}

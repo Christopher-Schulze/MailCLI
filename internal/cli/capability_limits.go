@@ -39,6 +39,8 @@ func commandLimitReferences(contract commandContract) []string {
 		refs = append(refs, "output_projection.list_page_fields")
 	case projectionTargetSearchPage:
 		refs = append(refs, "output_projection.search_page_fields")
+	case projectionTargetThreadPage:
+		refs = append(refs, "output_projection.thread_page_fields")
 	case projectionTargetSignatureList:
 		refs = append(refs, "output_projection.signature_list_fields")
 	}

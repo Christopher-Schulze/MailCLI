@@ -339,8 +339,8 @@ func TestEveryProjectionSchemaEnumMatchesItsTargetRegistry(t *testing.T) {
 			seen[target] = true
 		}
 	}
-	if len(seen) != 8 {
-		t.Fatalf("schemas cover %d projection targets, want eight", len(seen))
+	if len(seen) != 9 {
+		t.Fatalf("schemas cover %d projection targets, want nine", len(seen))
 	}
 	batch := decodeTestCommandSchema(t, schemaForCommand("batch"))
 	fields := jsonFieldByName(batch.JSONInput.ItemFields, "fields")

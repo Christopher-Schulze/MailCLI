@@ -44,6 +44,9 @@ const (
 	projectionTargetDraftList  projectionTarget = "draft list"
 	projectionTargetListPage   projectionTarget = "list page"
 	projectionTargetSearchPage projectionTarget = "search page"
+	// projectionTargetThreadPage selects thread members, which never read
+	// reply metadata or excerpts.
+	projectionTargetThreadPage projectionTarget = "thread page"
 	// projectionTargetSignatureList selects signature entries of
 	// signatures show, set and remove.
 	projectionTargetSignatureList projectionTarget = "signature list"
@@ -684,6 +687,9 @@ func projectionRegistry(target projectionTarget) projectionFieldRegistry {
 	case projectionTargetListPage:
 		return projectionFieldRegistry{core: []string{"ref"},
 			optional: []string{"account", "attachment_count", "conversation_id", "date_received", "date_sent", "deleted", "excerpt", "excerpt_complete", "excerpt_source", "flagged", "flags_state", "from", "in_reply_to", "junk", "mailbox_ref", "message_id", "read", "references", "sender", "server_truth", "size", "staleness_note", "subject", "threading_complete"}}
+	case projectionTargetThreadPage:
+		return projectionFieldRegistry{core: []string{"ref"},
+			optional: []string{"account", "attachment_count", "conversation_id", "date_received", "date_sent", "deleted", "flagged", "flags_state", "junk", "mailbox_ref", "message_id", "read", "sender", "server_truth", "size", "staleness_note", "subject"}}
 	case projectionTargetSignatureList:
 		return projectionFieldRegistry{core: []string{"account_id", "format", "from"}, optional: []string{"body"}}
 	case projectionTargetSearchPage:
@@ -898,7 +904,7 @@ func messageStateProjectionField(field string) bool {
 //go:noinline
 func (o outputOptions) includes(field string) bool {
 	if o.fieldsProvided {
-		if (o.target == projectionTargetListPage || o.target == projectionTargetSearchPage) && field == "flags_state" {
+		if (o.target == projectionTargetListPage || o.target == projectionTargetSearchPage || o.target == projectionTargetThreadPage) && field == "flags_state" {
 			for _, peer := range []string{"read", "flagged", "junk", "deleted"} {
 				if _, selected := o.fields[peer]; selected {
 					return true

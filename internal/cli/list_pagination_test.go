@@ -614,8 +614,8 @@ func TestMessageThreadFieldProjection(t *testing.T) {
 		})
 	}
 	fields := schemaFlagsByName(decodeTestCommandSchema(t, schemaForCommand("messages.thread")))["--fields"]
-	if !fields.TakesValue || strings.Join(fields.Values, ",") != strings.Join(projectionFieldNames(projectionTargetListPage), ",") {
-		t.Fatalf("thread schema does not expose the shared field registry: %+v", fields)
+	if !fields.TakesValue || strings.Join(fields.Values, ",") != strings.Join(projectionFieldNames(projectionTargetThreadPage), ",") {
+		t.Fatalf("thread schema does not expose the thread page field registry: %+v", fields)
 	}
 }
 

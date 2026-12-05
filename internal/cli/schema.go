@@ -287,8 +287,10 @@ func projectionTargetForCommand(id string) (projectionTarget, bool) {
 		return projectionTargetRaw, true
 	case "drafts.list":
 		return projectionTargetDraftList, true
-	case "messages.list", "messages.thread":
+	case "messages.list":
 		return projectionTargetListPage, true
+	case "messages.thread":
+		return projectionTargetThreadPage, true
 	case "messages.search", "messages.filter":
 		return projectionTargetSearchPage, true
 	case "signatures.show", "signatures.set", "signatures.remove":

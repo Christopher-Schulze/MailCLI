@@ -99,7 +99,7 @@ func TestPageFieldsRequireTheirEnrichmentFlag(t *testing.T) {
 		{"filter excerpt key with the other flag", []string{"messages", "filter", "--with-threading", "--fields", "excerpt"}, "--fields excerpt requires --with-excerpt"},
 		{"search threading key with the other flag", []string{"messages", "search", "--with-excerpt", "--fields", "threading_complete"}, "--fields threading_complete requires --with-threading"},
 		{"list from without flag", []string{"messages", "list", "--fields", "from"}, "--fields from requires --with-threading"},
-		{"thread offers no enrichment", []string{"messages", "thread", "--ref", ref, "--fields", "references"}, "messages thread does not read references; use messages get"},
+		{"thread offers no enrichment", []string{"messages", "thread", "--ref", ref, "--fields", "references"}, `unknown thread page field "references"`},
 	}
 	for _, test := range rejected {
 		t.Run(test.name, func(t *testing.T) {
@@ -132,6 +132,50 @@ func TestPageFieldsRequireTheirEnrichmentFlag(t *testing.T) {
 				t.Fatalf("missing %s: %s", test.key, data)
 			}
 		})
+	}
+}
+
+// Every --fields value a page schema publishes must run, given only the
+// enrichment flag its group requires.
+func TestPageSchemaFieldValuesRunWithTheirEnrichmentFlag(t *testing.T) {
+	service := mail.NewService(goldenWorkflowStore(t))
+	var list struct {
+		Data struct {
+			Page struct {
+				Messages []struct {
+					Ref string `json:"ref"`
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(captureOutputFixture(t, service, "messages", "list", "--limit", "1"), &list); err != nil || len(list.Data.Page.Messages) != 1 {
+		t.Fatalf("seed list: %v %+v", err, list)
+	}
+	requiredFlag := map[string]string{
+		"from": "--with-threading", "in_reply_to": "--with-threading", "references": "--with-threading", "threading_complete": "--with-threading",
+		"excerpt": "--with-excerpt", "excerpt_complete": "--with-excerpt", "excerpt_source": "--with-excerpt",
+	}
+	for _, command := range []string{"list", "filter", "search", "thread"} {
+		schema := decodeTestCommandSchema(t, schemaForCommand("messages."+command))
+		values := schemaFlagsByName(schema)["--fields"].Values
+		if len(values) == 0 {
+			t.Fatalf("messages.%s schema publishes no --fields values", command)
+		}
+		if command != "thread" && !schemaHasFlagConstraint(schema, "conditional", []string{"--fields", "--with-threading", "--with-excerpt"}) {
+			t.Fatalf("messages.%s schema omits the enrichment field constraint: %+v", command, schema.Constraints)
+		}
+		for _, value := range values {
+			t.Run(command+"/"+value, func(t *testing.T) {
+				args := []string{"messages", command, "--limit", "1", "--fields", value}
+				if command == "thread" {
+					args = append(args, "--ref", list.Data.Page.Messages[0].Ref)
+				}
+				if flag := requiredFlag[value]; flag != "" {
+					args = append(args, flag)
+				}
+				captureOutputFixture(t, service, args...)
+			})
+		}
 	}
 }
 

@@ -408,6 +408,7 @@ func TestProjectionCapabilityPublishesSchemasAndLimits(t *testing.T) {
 		!slices.Equal(projection.DraftListOptionalFields, projectionOptionalFieldNames(projectionTargetDraftList)) ||
 		!slices.Equal(projection.ListPageFields, projectionFieldNames(projectionTargetListPage)) ||
 		!slices.Equal(projection.SearchPageFields, projectionFieldNames(projectionTargetSearchPage)) ||
+		!slices.Equal(projection.ThreadPageFields, projectionFieldNames(projectionTargetThreadPage)) ||
 		!slices.Equal(projection.ExportCommands, []string{"messages.get", "messages.raw", "drafts.inspect", "drafts.preview"}) {
 		t.Fatalf("output projection schema = %+v", projection)
 	}

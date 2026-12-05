@@ -210,6 +210,15 @@
       "description": "the all page field cannot be combined with any other page field"
     },
     {
+      "kind": "conditional",
+      "flags": [
+        "--fields",
+        "--with-threading",
+        "--with-excerpt"
+      ],
+      "description": "naming from, in_reply_to, references or threading_complete requires --with-threading and naming excerpt, excerpt_complete or excerpt_source requires --with-excerpt; all needs neither"
+    },
+    {
       "kind": "ordered",
       "fields": [
         "after",
