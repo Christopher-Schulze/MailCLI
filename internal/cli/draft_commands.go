@@ -509,16 +509,16 @@ func writeSendReceiptResponse(stdout io.Writer, command string, receipt mail.Sen
 		receipt.StartedAt.Format(time.RFC3339), receipt.CompletedAt.Format(time.RFC3339),
 		receipt.ExpiresAt.Format(time.RFC3339))
 	if receipt.DraftRevision != "" {
-		writeFormat(stdout, "Reviewed revision: %s\n", receipt.DraftRevision)
+		writeFormat(stdout, "Reviewed revision: %s\n", oneLine(receipt.DraftRevision))
 	}
 	if receipt.MessageID != "" {
-		writeFormat(stdout, "Message-ID: %s\n", receipt.MessageID)
+		writeFormat(stdout, "Message-ID: %s\n", oneLine(receipt.MessageID))
 	}
 	if receipt.ServerResponse != "" {
-		writeFormat(stdout, "SMTP response: %s\n", receipt.ServerResponse)
+		writeFormat(stdout, "SMTP response: %s\n", oneLine(receipt.ServerResponse))
 	}
 	if receipt.SentMailbox != "" {
-		writeFormat(stdout, "Sent mailbox: %s\n", receipt.SentMailbox)
+		writeFormat(stdout, "Sent mailbox: %s\n", oneLine(receipt.SentMailbox))
 	}
 	if receipt.UIDValidity != 0 || receipt.UID != 0 {
 		writeFormat(stdout, "Sent UIDVALIDITY/UID: %d/%d\n", receipt.UIDValidity, receipt.UID)
@@ -826,7 +826,7 @@ func writeDraftResponse(ctx context.Context, stdout io.Writer, command string, d
 		}, output)
 	}
 	if output.exportPath != "" {
-		writeFormat(stdout, "%s\t%d\t%s\n", exported.Path, exported.Size, exported.SHA256)
+		writeFormat(stdout, "%s\t%d\t%s\n", oneLine(exported.Path), exported.Size, exported.SHA256)
 		return 0
 	}
 	writeFormat(stdout, "%s\t%s\t%s\n", draft.Ref, draft.Kind, oneLine(draft.Subject))

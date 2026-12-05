@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/mattn/go-sqlite3"
 	"golang.org/x/sys/unix"
@@ -371,6 +372,74 @@ func TestLinuxMirrorCollectionDefersOnUnreadableDrafts(t *testing.T) {
 	}
 	if _, err := os.Lstat(objectPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("collection after recovery kept the object: %v", err)
+	}
+}
+
+// A draft directory change during the dependency scan defers collection as
+// incomplete, not as an unreadable store, and keeps every candidate.
+func TestLinuxMirrorCollectionDefersOnConcurrentDraftChange(t *testing.T) {
+	ctx := t.Context()
+	paths := mirrorProcessFixture(t)
+	store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorOpenExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	mailbox, err := store.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := seedMirrorCollectionSource(t, store, mailbox, false)
+	objectPath := filepath.Join(store.directory, "objects", mailbox.AccountID, digest[:2], digest)
+	drafts := filepath.Join(paths.Data, "drafts")
+	if err := os.MkdirAll(drafts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for index := range 3000 {
+		ref := fmt.Sprintf("draft_%024d", index)
+		if err := os.WriteFile(filepath.Join(drafts, ref+".json"), fmt.Appendf(nil, `{"ref":%q}`, ref), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watch, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unix.InotifyAddWatch(watch, drafts, unix.IN_OPEN); err != nil {
+		_ = unix.Close(watch)
+		t.Fatal(err)
+	}
+	changed := make(chan error, 1)
+	go func() {
+		defer func() { _ = unix.Close(watch) }()
+		buffer := make([]byte, 64<<10)
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+			if _, err := unix.Poll([]unix.PollFd{{Fd: int32(watch), Events: unix.POLLIN}}, 100); err != nil && !errors.Is(err, unix.EINTR) {
+				changed <- err
+				return
+			}
+			// Any named open below the drafts directory is a draft record.
+			if count, err := unix.Read(watch, buffer); err == nil && count > unix.SizeofInotifyEvent &&
+				(*unix.InotifyEvent)(unsafe.Pointer(&buffer[0])).Len > 0 {
+				changed <- os.WriteFile(filepath.Join(drafts, "concurrent-change"), nil, 0o600)
+				return
+			}
+		}
+		changed <- errors.New("the scan opened no draft record")
+	}()
+	deferred, err := store.collectAbsentMirrorSources(ctx, paths, mailbox.AccountID, "")
+	if changeErr := <-changed; changeErr != nil {
+		t.Fatal(changeErr)
+	}
+	if err != nil || deferred == nil || deferred.State != "deferred" || deferred.Reason != "draft_dependencies_incomplete" {
+		t.Fatalf("draft change during the scan = %+v, %v", deferred, err)
+	}
+	if payload, err := os.ReadFile(objectPath); err != nil || string(payload) != mirrorFixtureSource {
+		t.Fatalf("a deferred pass removed a candidate: %v", err)
 	}
 }
 

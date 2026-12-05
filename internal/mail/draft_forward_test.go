@@ -1579,3 +1579,52 @@ func TestCreateForwardDraftAmbiguousSenderBindingAndExplicitEmptyFrom(t *testing
 		}
 	}
 }
+
+// The per-attachment forward fallback passes the remaining total budget to
+// the source and reports a write over it as the total-size limit.
+func TestCreateForwardDraftFallbackEnforcesRemainingBudget(t *testing.T) {
+	accountRef, sourceRef := forwardTestSourceRef(t)
+	for _, overBudget := range []bool{false, true} {
+		base := canonicalTempDir(t)
+		explicit := filepath.Join(base, "notes.txt")
+		if err := os.WriteFile(explicit, []byte("caller-owned notes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var limits []int64
+		source := &stubForwardSource{
+			message: Message{
+				Summary:     MessageSummary{Ref: sourceRef},
+				Attachments: []Attachment{{ID: "2", Name: "report.pdf", Size: 6, SizeKnown: true, Downloaded: true}},
+			},
+			payloads: map[string][]byte{"2": []byte("report")},
+			onSave: func(ctx context.Context, _, _ string) error {
+				limit, bounded := AttachmentWriteLimit(ctx)
+				if !bounded {
+					limit = -1
+				}
+				limits = append(limits, limit)
+				if overBudget {
+					return fmt.Errorf("write attachment: %w", ErrAttachmentWriteLimit)
+				}
+				return nil
+			},
+			bodyComplete:        true,
+			attachmentsComplete: true,
+		}
+		service := NewServiceWithDraftRoot(&forwardTestGateway{
+			accounts: []Account{{Ref: accountRef, EmailAddresses: []string{"sender@example.com"}}},
+			source:   source,
+		}, filepath.Join(base, "drafts"))
+		_, err := service.CreateForwardDraft(context.Background(), CreateForwardDraftRequest{
+			SourceRef: sourceRef, IncludeAttachments: true, NoSignature: true,
+			Input: DraftInput{To: []Recipient{{Address: "bob@example.com"}}, Body: "Hi", Attachments: []string{explicit}},
+		})
+		want := MaximumDraftAttachmentBytes - int64(len("caller-owned notes"))
+		if len(limits) != 1 || limits[0] != want {
+			t.Fatalf("over budget %t: source write limits = %v, want [%d]", overBudget, limits, want)
+		}
+		if overBudget != (errorCode(err) == "invalid_argument" && strings.Contains(err.Error(), "512 MiB total")) || !overBudget && err != nil {
+			t.Fatalf("over budget %t: forward error = %v", overBudget, err)
+		}
+	}
+}

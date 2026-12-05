@@ -182,7 +182,7 @@ func readSendAttempt(root string, ref string, storage ...*draftStorage) (*SendAt
 	if !info.Mode().IsRegular() || info.Size() > maximumDraftStateBytes {
 		return nil, errors.New("send claim is not a bounded regular file")
 	}
-	payload, err := readBoundedRegularFile(name, info, maximumDraftStateBytes, state)
+	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumDraftStateBytes, state)
 	if err != nil {
 		return nil, fmt.Errorf("read send claim: %w", err)
 	}
@@ -407,7 +407,7 @@ func readSendReceipt(root string, ref string, storage ...*draftStorage) (*SendRe
 	if !info.Mode().IsRegular() || info.Size() > maximumSendReceiptBytes {
 		return nil, &OperationError{Code: "send_receipt_invalid", Message: "send receipt is not a bounded regular file"}
 	}
-	payload, err := readBoundedRegularFile(name, info, maximumSendReceiptBytes, state)
+	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumSendReceiptBytes, state)
 	if err != nil {
 		return nil, fmt.Errorf("read send receipt: %w", err)
 	}
@@ -576,7 +576,7 @@ func readDraftSaveAttempt(root string, ref string, storage ...*draftStorage) (*D
 	if !info.Mode().IsRegular() || info.Size() > maximumDraftStateBytes {
 		return nil, errors.New("draft-save claim is not a bounded regular file")
 	}
-	payload, err := readBoundedRegularFile(name, info, maximumDraftStateBytes, state)
+	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumDraftStateBytes, state)
 	if err != nil {
 		return nil, fmt.Errorf("read draft-save claim: %w", err)
 	}

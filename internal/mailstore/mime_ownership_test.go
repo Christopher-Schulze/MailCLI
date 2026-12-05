@@ -2,7 +2,9 @@ package mailstore
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"strings"
 	"testing"
@@ -80,6 +82,35 @@ func TestMIMETextPartSizeHintOnPartialAndCompleteSources(t *testing.T) {
 				t.Fatalf("content = %q, want %q, error = %v", document.Content, test.body, err)
 			}
 		})
+	}
+}
+
+// firstReadSource returns its first result once, then EOF.
+type firstReadSource struct {
+	payload string
+	err     error
+	reads   int
+}
+
+func (s *firstReadSource) Read(buffer []byte) (int, error) {
+	s.reads++
+	if s.reads > 1 {
+		return 0, io.EOF
+	}
+	return copy(buffer, s.payload), s.err
+}
+
+func TestMIMEBoundedPartFirstRead(t *testing.T) {
+	const hint = 8 << 20
+	failure := errors.New("source failed")
+	body, truncated, err := readBoundedPartContext(t.Context(), &firstReadSource{payload: "x", err: failure}, hint, hint, true, false)
+	if !errors.Is(err, failure) || truncated || string(body) != "x" || cap(body) >= hint {
+		t.Fatalf("(1, error) first read = %q (cap %d), truncated %t, %v", body, cap(body), truncated, err)
+	}
+	short := &firstReadSource{payload: "short part", err: io.EOF}
+	body, truncated, err = readBoundedPartContext(t.Context(), short, hint, hint, true, false)
+	if err != nil || truncated || string(body) != "short part" || cap(body) >= hint || short.reads != 1 {
+		t.Fatalf("(n, EOF) first read = %q (cap %d, %d reads), truncated %t, %v", body, cap(body), short.reads, truncated, err)
 	}
 }
 

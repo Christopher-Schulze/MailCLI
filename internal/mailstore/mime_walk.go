@@ -424,19 +424,29 @@ func readBoundedPartContext(
 	// empty placeholder. MinRead spare room lets the final EOF read finish
 	// without doubling the buffer.
 	var buf bytes.Buffer
+	complete := false
 	if hasSizeHint && sizeHint > 0 && maximum > 0 {
+		// One first read: an error ends the part unread, an EOF completes a
+		// short part without the hint-sized buffer, and only a part that
+		// continues gets it.
 		var first [bytes.MinRead]byte
-		n, err := io.ReadAtLeast(limited, first[:], 1)
-		if n > 0 {
+		n, err := limited.Read(first[:])
+		switch {
+		case err != nil && !errors.Is(err, io.EOF):
+			buf.Write(first[:n])
+			return buf.Bytes(), false, err
+		case err != nil:
+			buf.Write(first[:n])
+			complete = true
+		case n > 0:
 			buf.Grow(int(min(sizeHint, maximum)) + bytes.MinRead)
 			buf.Write(first[:n])
 		}
-		if err != nil && !errors.Is(err, io.EOF) {
+	}
+	if !complete {
+		if _, err := io.Copy(&buf, limited); err != nil {
 			return buf.Bytes(), false, err
 		}
-	}
-	if _, err := io.Copy(&buf, limited); err != nil {
-		return buf.Bytes(), false, err
 	}
 	body := buf.Bytes()
 	truncated := int64(len(body)) > maximum

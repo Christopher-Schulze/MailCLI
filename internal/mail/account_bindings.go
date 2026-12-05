@@ -541,7 +541,7 @@ func loadAccountBindingsFromStorage(storage *draftStorage, name string) (Account
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > maximumAccountBindingBytes {
 		return AccountBindingFile{}, nil, &AccountBindingError{Code: "account_binding_invalid", Message: "account-binding file must be a bounded regular file"}
 	}
-	payload, err := readBoundedRegularFile(name, info, maximumAccountBindingBytes, storage)
+	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumAccountBindingBytes, storage)
 	if err != nil {
 		return AccountBindingFile{}, nil, &AccountBindingError{Code: "account_binding_unavailable", Message: "read account-binding file", Err: err}
 	}

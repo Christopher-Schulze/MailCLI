@@ -1390,3 +1390,66 @@ func TestCreateDraftIsAtomic(t *testing.T) {
 		}
 	}
 }
+
+// expiringContext reports a deadline from its expireAt-th Err check on.
+type expiringContext struct {
+	context.Context
+	checks, expireAt int
+}
+
+func (c *expiringContext) Err() error {
+	c.checks++
+	if c.checks >= c.expireAt {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestDraftHandoffTimeoutNamesTheHandoff(t *testing.T) {
+	service := NewServiceWithDraftRoot(nil, t.TempDir())
+	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+		To: []Recipient{{Address: "recipient@example.com"}}, Body: "Reviewed",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first check admits the handoff; the deadline passes inside the
+	// draft read, which reports the handoff.
+	_, err = service.PrepareDraftHandoffContext(&expiringContext{Context: context.Background(), expireAt: 2}, draft.Ref)
+	if errorCode(err) != "draft_operation_timeout" || !strings.Contains(err.Error(), "draft handoff timed out") {
+		t.Fatalf("handoff timeout = %q, %v", errorCode(err), err)
+	}
+}
+
+func TestFullDraftReadsStopOnCancellation(t *testing.T) {
+	root := t.TempDir()
+	service := NewServiceWithDraftRoot(nil, root)
+	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+		To: []Recipient{{Address: "recipient@example.com"}}, BodyFormat: DraftBodyHTML,
+		Body: "<p>" + strings.Repeat("Large reviewed content. ", 40000) + "</p>",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if loaded, err := loadDraftDocument(canceled, root, draft.Ref); !errors.Is(err, context.Canceled) || loaded.Ref != "" {
+		t.Fatalf("canceled full draft read = %q, %v", loaded.Ref, err)
+	}
+	file, err := os.Open(filepath.Join(root, draft.Ref+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload, err := readFullDraftRecord(canceled, file, info.Size()); !errors.Is(err, context.Canceled) || payload != nil {
+		t.Fatalf("canceled full record read = %d bytes, %v", len(payload), err)
+	}
+	// A cancellation during the read is not damaged draft state.
+	if _, err := readDraftFileForInspection(canceled, root, draft.Ref, nil); !errors.Is(err, context.Canceled) || errorCode(err) == "draft_state_error" {
+		t.Fatalf("canceled inspection read = %q, %v", errorCode(err), err)
+	}
+}

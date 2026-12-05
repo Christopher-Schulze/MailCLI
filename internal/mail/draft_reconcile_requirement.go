@@ -1,6 +1,9 @@
 package mail
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // DraftReconcileRequiresMailStore reports whether the selected retained send
 // claim needs the local Mail store's observation baseline. It only reads the
@@ -12,7 +15,7 @@ func DraftReconcileRequiresMailStore(ref string) bool {
 	if err != nil {
 		return true
 	}
-	draft, err := loadDraftDocument(root, ref)
+	draft, err := loadDraftDocument(context.Background(), root, ref)
 	if err != nil {
 		if !isDraftNotFound(err) {
 			return true

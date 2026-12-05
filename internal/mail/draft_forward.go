@@ -213,6 +213,9 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 		diskName := safeManagedAttachmentDiskName(index, visibleName)
 		destination := filepath.Join(stage.path, diskName)
 		if err := save(destination, MaximumDraftAttachmentBytes-runningBytes); err != nil {
+			if errors.Is(err, ErrAttachmentWriteLimit) {
+				return validationError("draft attachments exceed 512 MiB total")
+			}
 			return classifyDraftContextError(ctx, err, "forward")
 		}
 		if err := stage.verify(); err != nil {
@@ -251,7 +254,9 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 	}
 	if !streamed {
 		for index, attachment := range message.Attachments {
-			if err := stagePart(index, func(path string, _ int64) error { return forwardSource.SaveAttachmentTo(ctx, attachment.ID, path) }); err != nil {
+			if err := stagePart(index, func(path string, remaining int64) error {
+				return forwardSource.SaveAttachmentTo(WithAttachmentWriteLimit(ctx, remaining), attachment.ID, path)
+			}); err != nil {
 				return Draft{}, err
 			}
 		}

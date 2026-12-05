@@ -414,6 +414,36 @@ func TestCopyExternalAttachmentReturnsVerifiedEvidence(t *testing.T) {
 	}
 }
 
+// An external attachment over the remaining budget fails before hashing: its
+// unreadable source is never opened.
+func TestCopyExternalAttachmentRejectsOverBudgetBeforeHashing(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	rootDirectory, err := openVersionDirectory(root)
+	if err != nil {
+		t.Fatalf("openVersionDirectory() error = %v", err)
+	}
+	closeTestResource(t, rootDirectory, "test root")
+	store := &Store{versionRoot: root, versionDirectory: rootDirectory}
+	path := filepath.Join(root, "attachment.bin")
+	if err := os.WriteFile(path, []byte("over budget attachment"), 0o000); err != nil {
+		t.Fatalf("WriteFile() source error = %v", err)
+	}
+	identity, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("Lstat() source error = %v", err)
+	}
+	output := filepath.Join(root, "output.bin")
+	ctx := mail.WithAttachmentWriteLimit(context.Background(), identity.Size()-1)
+	_, err = store.copyExternalAttachmentWithEvidence(ctx, externalAttachment{Path: path, Size: identity.Size(), identity: identity}, output)
+	if !errors.Is(err, mail.ErrAttachmentWriteLimit) {
+		t.Fatalf("over-budget external attachment = %v, want ErrAttachmentWriteLimit", err)
+	}
+	if _, err := os.Lstat(output); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("over-budget external attachment wrote output: %v", err)
+	}
+}
+
 func TestWriteVerifiedExclusiveFileRejectsSameSizeSourceMutation(t *testing.T) {
 	t.Parallel()
 	expected := []byte("reviewed bytes")

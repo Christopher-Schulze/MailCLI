@@ -197,7 +197,20 @@ func (s *Service) PruneDraftsContext(ctx context.Context, request PruneDraftsReq
 			"older-than must be at least 1 day; every never-sent draft would be pruned at lower values",
 		)
 	}
-	root, err := s.resolveDraftRoot()
+	// A dry run only reads: a missing directory has nothing to prune and is
+	// never created.
+	var root string
+	var err error
+	if request.Confirm {
+		root, err = s.resolveDraftRoot()
+	} else {
+		var present bool
+		root, present, err = s.resolveExistingDraftRoot()
+		if err == nil && !present {
+			stable := true
+			return PruneDraftsResult{DryRun: true, Stable: &stable}, nil
+		}
+	}
 	if err != nil {
 		return PruneDraftsResult{}, err
 	}

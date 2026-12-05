@@ -3,8 +3,10 @@ package mail
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"mailcli/internal/privatefile"
 )
@@ -18,12 +20,12 @@ type DraftSourceDependencies struct {
 // dependencies could not be established; callers keep every candidate.
 var ErrDraftDependenciesUnreadable = errors.New("draft source dependencies are unreadable")
 
-// draftDependencyPageSize bounds each keyset page of draft references.
-const draftDependencyPageSize = 512
+// draftDependencyBatchSize bounds each directory read of the dependency scan.
+const draftDependencyBatchSize = 256
 
 // ReadDraftSourceDependencies returns the references needed to keep raw mail
-// reachable from locally stored drafts. It reads every draft in keyset pages
-// over the pinned directory and leaves missing storage untouched. A changed
+// reachable from locally stored drafts. It reads every draft in one pass over
+// the pinned directory and leaves missing storage untouched. A changed
 // directory returns privatefile.ErrChanged; any other failure except
 // cancellation is wrapped in ErrDraftDependenciesUnreadable.
 func ReadDraftSourceDependencies(ctx context.Context, directory string) (DraftSourceDependencies, error) {
@@ -58,27 +60,46 @@ func readDraftSourceDependencies(ctx context.Context, directory string) (_ Draft
 		return dependencies, errors.Join(privatefile.ErrChanged, err)
 	}
 	state := &draftStorage{rootName: directory, root: root, directory: pinned}
-	if err := verifyDraftListDirectory(state, identity); err != nil {
+	// A directory change makes the scan incomplete, not the store unreadable.
+	changed := func(cause error) error {
+		if err := verifyDraftListDirectory(state, identity); err != nil {
+			return errors.Join(privatefile.ErrChanged, err, cause)
+		}
+		return cause
+	}
+	if err := changed(nil); err != nil {
 		return dependencies, err
 	}
-	for after := ""; ; {
-		if _, err := pinned.Seek(0, io.SeekStart); err != nil {
+	// One linear pass over the pinned directory; the identity check between
+	// batches and at the end proves the pass saw one directory state.
+	for {
+		if err := ctx.Err(); err != nil {
 			return dependencies, err
 		}
-		refs, err := selectDraftListRefs(ctx, root, pinned, after, draftDependencyPageSize)
-		if err != nil {
-			return dependencies, err
+		names, err := pinned.Readdirnames(draftDependencyBatchSize)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return dependencies, changed(fmt.Errorf("list drafts: %w", err))
 		}
-		for _, ref := range refs {
-			if !validDraftReference(ref) {
-				return dependencies, errors.New("cannot establish the identity of a retained draft")
+		for _, name := range names {
+			if !strings.HasPrefix(name, "draft_") || !strings.HasSuffix(name, ".json") {
+				continue
 			}
-			document, err := readDraftSummaryRecord[storedDraftDocument](ctx, ref+".json", state)
+			if info, inspectErr := root.Lstat(name); inspectErr == nil && info.IsDir() {
+				continue
+			}
+			ref := strings.TrimSuffix(name, ".json")
+			if !validDraftReference(ref) {
+				return dependencies, changed(errors.New("cannot establish the identity of a retained draft"))
+			}
+			document, err := readDraftSummaryRecord[storedDraftDocument](ctx, name, state)
 			if err != nil {
-				return dependencies, err
+				if ctx.Err() != nil {
+					return dependencies, err
+				}
+				return dependencies, changed(err)
 			}
 			if document.Ref != ref {
-				return dependencies, errors.New("draft reference does not match its file")
+				return dependencies, changed(errors.New("draft reference does not match its file"))
 			}
 			if document.SourceRef != "" {
 				dependencies.SourceRefs = append(dependencies.SourceRefs, document.SourceRef)
@@ -87,13 +108,11 @@ func readDraftSourceDependencies(ctx context.Context, directory string) (_ Draft
 				dependencies.AttachmentSums = append(dependencies.AttachmentSums, attachment.SHA256)
 			}
 		}
-		if len(refs) < draftDependencyPageSize {
-			break
+		if err := changed(nil); err != nil {
+			return dependencies, err
 		}
-		after = refs[len(refs)-1]
+		if len(names) == 0 || errors.Is(err, io.EOF) {
+			return dependencies, nil
+		}
 	}
-	if err := verifyDraftListDirectory(state, identity); err != nil {
-		return dependencies, err
-	}
-	return dependencies, nil
 }

@@ -91,7 +91,7 @@ func readHandoffAttempt(ref string, state *draftStorage) (*HandoffAttempt, error
 	if !info.Mode().IsRegular() || info.Size() > maximumDraftStateBytes {
 		return nil, errors.New("handoff claim is not a bounded regular file")
 	}
-	payload, err := readBoundedRegularFile(name, info, maximumDraftStateBytes, state)
+	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumDraftStateBytes, state)
 	if err != nil {
 		return nil, fmt.Errorf("read handoff claim: %w", err)
 	}

@@ -65,7 +65,7 @@ func TestDraftDiagnosticsSurviveCreationAndUpdate(t *testing.T) {
 					}
 					// Inspect the serialized document before legacy reconstruction can
 					// hide an omission in the creation or replacement result.
-					stored, err := loadDraftDocument(root, draft.Ref)
+					stored, err := loadDraftDocument(context.Background(), root, draft.Ref)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -106,7 +106,7 @@ func TestDraftUpdateReplacesContentDiagnostics(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, err := loadDraftDocument(root, updated.Ref)
+			stored, err := loadDraftDocument(context.Background(), root, updated.Ref)
 			if err != nil || !reflect.DeepEqual(updated.ContentDiagnostics, test.want) || !reflect.DeepEqual(stored.ContentDiagnostics, test.want) || updated.Ref != draft.Ref || updated.Revision == draft.Revision || updated.CreatedAt != draft.CreatedAt {
 				t.Fatalf("replacement retained obsolete content metadata: %+v, %v", updated, err)
 			}

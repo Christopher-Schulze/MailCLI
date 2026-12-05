@@ -820,6 +820,41 @@ func TestDraftStorageSpoolBecomesRecoverySpoolWithoutCopy(t *testing.T) {
 	}
 }
 
+// A spool whose size differs from the hashed bytes is rejected instead of
+// carrying a digest that does not describe it.
+func TestDraftStorageSpoolRejectsUnhashedBytes(t *testing.T) {
+	root := t.TempDir()
+	pinnedRoot, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.Open(root)
+	if err != nil {
+		_ = pinnedRoot.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = pinnedRoot.Close()
+		_ = directory.Close()
+	})
+	previous := composeSpoolFlushedHook
+	t.Cleanup(func() { composeSpoolFlushedHook = previous })
+	composeSpoolFlushedHook = func(file *os.File) {
+		if _, err := file.Write([]byte("appended behind the digest")); err != nil {
+			t.Error(err)
+		}
+	}
+	state := &draftStorage{rootName: root, root: pinnedRoot, directory: directory}
+	draft := Draft{From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Spool", Body: "body"}
+	message, err := composeDraftSpool(context.Background(), draft, "<spool@example.com>", &spoolPlacement{storage: state, ref: "draft_123456789012345678901234"})
+	if message != nil || err == nil || !strings.Contains(err.Error(), "differs from the hashed bytes") {
+		t.Fatalf("composed spool with unhashed bytes = %v, %v", message, err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("rejected spool left files: %v, %v", entries, err)
+	}
+}
+
 func TestBuildMessageForwardWithThreading(t *testing.T) {
 	draft := Draft{
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},

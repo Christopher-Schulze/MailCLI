@@ -90,7 +90,10 @@ func readDraftFileForInspection(ctx context.Context, root string, ref string, ob
 }
 
 func readDraftFileChecked(ctx context.Context, root string, ref string, observer draftContentObserver, canonical bool, storage ...*draftStorage) (Draft, error) {
-	draft, err := loadDraftDocument(root, ref, storage...)
+	draft, err := loadDraftDocument(ctx, root, ref, storage...)
+	if contextErr := ctx.Err(); err != nil && contextErr != nil {
+		return Draft{}, contextErr
+	}
 	if err != nil {
 		return Draft{}, wrapDraftStateError(root, ref, err)
 	}
@@ -140,7 +143,7 @@ func wrapDraftStateError(root, ref string, err error) error {
 // loadDraftDocument decodes one draft file: bounded regular file, exactly
 // one JSON object with strict fields, reference match. No content
 // validation and no attempt sidecars; callers add what their path needs.
-func loadDraftDocument(root string, ref string, storage ...*draftStorage) (Draft, error) {
+func loadDraftDocument(ctx context.Context, root string, ref string, storage ...*draftStorage) (Draft, error) {
 	state := draftStorageFor(root, storage...)
 	if _, err := draftPath(root, ref); err != nil {
 		return Draft{}, err
@@ -156,7 +159,7 @@ func loadDraftDocument(root string, ref string, storage ...*draftStorage) (Draft
 	if !info.Mode().IsRegular() || info.Size() > maximumDraftStateBytes {
 		return Draft{}, errors.New("draft is not a bounded regular file")
 	}
-	payload, err := readBoundedRegularFile(name, info, maximumDraftStateBytes, state)
+	payload, err := readBoundedRegularFile(ctx, name, info, maximumDraftStateBytes, state)
 	if err != nil {
 		return Draft{}, fmt.Errorf("read draft: %w", err)
 	}
@@ -229,7 +232,7 @@ func syncDirectory(path string) error {
 	return nil
 }
 
-func readBoundedRegularFile(name string, expected os.FileInfo, maximum int64, storage ...*draftStorage) ([]byte, error) {
+func readBoundedRegularFile(ctx context.Context, name string, expected os.FileInfo, maximum int64, storage ...*draftStorage) ([]byte, error) {
 	state := draftStorageFor("", storage...)
 	file, _, err := state.openFile(name, expected, os.O_RDONLY, 0)
 	if err != nil {
@@ -240,7 +243,7 @@ func readBoundedRegularFile(name string, expected os.FileInfo, maximum int64, st
 	// reallocation, and growth past maximum is still detected.
 	var payload bytes.Buffer
 	payload.Grow(int(min(expected.Size(), maximum)) + bytes.MinRead)
-	_, readErr := payload.ReadFrom(io.LimitReader(file, maximum+1))
+	_, readErr := payload.ReadFrom(io.LimitReader(contextReader{ctx: ctx, reader: file}, maximum+1))
 	closeErr := file.Close()
 	if readErr != nil || closeErr != nil {
 		return nil, errors.Join(readErr, closeErr)

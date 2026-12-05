@@ -423,10 +423,18 @@ func TestReadOnlyDraftOperationsDoNotCreateTheDraftDirectory(t *testing.T) {
 		if _, err := service.GetSendReceipt(ref); errorCode(err) != "not_found" {
 			t.Fatalf("GetSendReceipt(missing root) error = %v", err)
 		}
+		if _, err := service.GetSendReceipt("../receipt"); errorCode(err) != "invalid_argument" {
+			t.Fatalf("GetSendReceipt(missing root, malformed ref) error = %v", err)
+		}
 		if _, err := service.ReconcileDraft(context.Background(), ref); errorCode(err) != "not_found" {
 			t.Fatalf("ReconcileDraft(missing root) error = %v", err)
 		}
 		absent("drafts reconcile")
+		dryRun, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 48 * time.Hour})
+		if err != nil || !dryRun.DryRun || dryRun.Stable == nil || !*dryRun.Stable || len(dryRun.Candidates) != 0 || len(dryRun.Removed) != 0 {
+			t.Fatalf("PruneDraftsContext(missing root, dry run) = %+v, %v", dryRun, err)
+		}
+		absent("drafts prune dry run")
 		if _, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
 			To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Created", Body: "Body",
 		}}); err != nil {

@@ -513,7 +513,7 @@ func runMessagesGet(ctx context.Context, service *mail.Service, args []string, s
 		return writeProjectedSuccess(stdout, "messages.get", data, output)
 	}
 	if output.exportPath != "" {
-		writeFormat(stdout, "%s\t%d\t%s\n", exported.Path, exported.Size, exported.SHA256)
+		writeFormat(stdout, "%s\t%d\t%s\n", oneLine(exported.Path), exported.Size, exported.SHA256)
 		return 0
 	}
 	message.Content = mail.ShortenLinks(message.Content, output.links)
@@ -674,7 +674,7 @@ func runMessagesRaw(ctx context.Context, service *mail.Service, args []string, s
 			data := responseData{ContentExport: &exported}
 			return writeProjectedSuccess(stdout, "messages.raw", data, output)
 		}
-		writeFormat(stdout, "%s\t%d\t%s\n", exported.Path, exported.Size, exported.SHA256)
+		writeFormat(stdout, "%s\t%d\t%s\n", oneLine(exported.Path), exported.Size, exported.SHA256)
 		return 0
 	}
 	if *jsonOutput {

@@ -115,6 +115,9 @@ func (s *Service) GetSendReceipt(ref string) (SendReceipt, error) {
 		return SendReceipt{}, err
 	}
 	if !present {
+		if _, err := draftPath(root, ref); err != nil {
+			return SendReceipt{}, err
+		}
 		return SendReceipt{}, &OperationError{Code: "not_found", Message: "send receipt not found"}
 	}
 	receipt, err := readActiveSendReceipt(root, ref)
@@ -139,7 +142,11 @@ func (s *Service) PrepareDraftHandoffContext(ctx context.Context, ref string) (D
 	if err := draftContextError(ctx, "handoff"); err != nil {
 		return Draft{}, err
 	}
-	draft, err := s.GetDraftContext(ctx, ref)
+	root, err := s.readableDraftRoot(ref)
+	if err != nil {
+		return Draft{}, err
+	}
+	draft, err := readDraftFileForInspection(ctx, root, ref, s.contentObserver)
 	if err != nil {
 		return Draft{}, classifyDraftContextError(ctx, err, "handoff")
 	}

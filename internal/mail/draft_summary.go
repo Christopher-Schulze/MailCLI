@@ -96,11 +96,11 @@ func readDraftSummaryRecord[T storedDraftDocument | storedSendAttempt | storedDr
 	return record, nil
 }
 
-func readFullDraftRecord(file *os.File, size int64) ([]byte, error) {
+func readFullDraftRecord(ctx context.Context, file *os.File, size int64) ([]byte, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	payload, err := io.ReadAll(io.LimitReader(file, min(size, maximumDraftStateBytes)+1))
+	payload, err := io.ReadAll(io.LimitReader(contextReader{ctx: ctx, reader: file}, min(size, maximumDraftStateBytes)+1))
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +134,7 @@ func readDraftSummaryProjection(ctx context.Context, name string, state *draftSt
 		// Valid drafts may carry more metadata than the summary budget (for
 		// example very large display names); only these records pay for the
 		// full read, still bounded by the draft state limit.
-		projection, err = readFullDraftRecord(file, opened.Size())
+		projection, err = readFullDraftRecord(ctx, file, opened.Size())
 	}
 	if err != nil {
 		return nil, err

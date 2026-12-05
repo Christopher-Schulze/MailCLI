@@ -497,6 +497,10 @@ func (s *Store) copyExternalAttachmentWithEvidence(
 	selected externalAttachment,
 	outputPath string,
 ) (evidence mail.AttachmentEvidence, resultErr error) {
+	// An attachment over the remaining budget fails before it is hashed.
+	if limit, bounded := mail.AttachmentWriteLimit(ctx); bounded && selected.Size > limit {
+		return mail.AttachmentEvidence{}, mail.ErrAttachmentWriteLimit
+	}
 	expectedDigest, err := s.hashStoreFile(ctx, selected)
 	if err != nil {
 		return mail.AttachmentEvidence{}, err

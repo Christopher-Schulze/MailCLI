@@ -11,6 +11,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// invocationInputChunkBytes sizes the first stdin buffer and each growth step.
+const invocationInputChunkBytes = 32 * 1024
+
 // An invocation exclusively reads its borrowed stdin, without closing it or
 // changing descriptor flags. Explicit paths must resolve to regular files.
 func readInvocationInput(ctx context.Context, path string, limit int64) (payload []byte, resultErr error) {
@@ -53,7 +56,13 @@ func readInvocationFile(ctx context.Context, file *os.File, stdin bool, limit in
 			return nil, errors.Join(err, statErr)
 		}
 	}
-	payload := make([]byte, 0, min(max(sizeHint, 0), limit)+1)
+	// Stdin has no size hint; its first read gets a full chunk, so small
+	// input arrives in one read.
+	start := min(max(sizeHint, 0), limit) + 1
+	if stdin {
+		start = min(limit+1, invocationInputChunkBytes)
+	}
+	payload := make([]byte, 0, start)
 	for int64(len(payload)) <= limit {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -64,7 +73,7 @@ func readInvocationFile(ctx context.Context, file *os.File, stdin bool, limit in
 			}
 		}
 		if len(payload) == cap(payload) {
-			payload = slices.Grow(payload, 32*1024)
+			payload = slices.Grow(payload, invocationInputChunkBytes)
 		}
 		room := payload[len(payload):cap(payload)]
 		chunk := room[:min(int64(len(room)), limit+1-int64(len(payload)))]

@@ -222,8 +222,10 @@ func composeMessageSpoolContext(
 	// A draft-storage spool is hashed as it is written, so the recovery
 	// spool needs no second read.
 	destination := io.Writer(file)
+	var hashed *spoolDigestWriter
 	if digest != nil {
-		destination = io.MultiWriter(file, digest)
+		hashed = &spoolDigestWriter{digest: digest}
+		destination = io.MultiWriter(file, hashed)
 	}
 	writer := bufio.NewWriterSize(destination, bufferBytes)
 	write := func(value string) error {
@@ -335,6 +337,7 @@ func composeMessageSpoolContext(
 		cleanup()
 		return nil, &ComposerError{Message: "flush message spool", Err: err}
 	}
+	composeSpoolFlushedHook(file)
 	stat, err := file.Stat()
 	if err != nil {
 		cleanup()
@@ -343,6 +346,11 @@ func composeMessageSpoolContext(
 	if !stat.Mode().IsRegular() || !os.SameFile(identity, stat) {
 		cleanup()
 		return nil, &ComposerError{Message: "stat message spool", Err: errors.New("message spool identity changed while composing")}
+	}
+	// The digest stands for the spool only if it hashed every byte the file holds.
+	if hashed != nil && hashed.written != stat.Size() {
+		cleanup()
+		return nil, &ComposerError{Message: "stat message spool", Err: errors.New("message spool size differs from the hashed bytes")}
 	}
 	message := &ComposedMessage{
 		path: path, size: stat.Size(), messageID: messageID, attachmentMIME: attachmentMIME,
@@ -546,6 +554,22 @@ func streamAttachmentBase64Context(
 	}
 	return nil
 }
+
+// spoolDigestWriter hashes the spool bytes and counts them.
+type spoolDigestWriter struct {
+	digest  hash.Hash
+	written int64
+}
+
+func (w *spoolDigestWriter) Write(p []byte) (int, error) {
+	n, err := w.digest.Write(p)
+	w.written += int64(n)
+	return n, err
+}
+
+// composeSpoolFlushedHook runs after the spool is flushed and before it is
+// checked; tests replace it to change the spool behind the composer.
+var composeSpoolFlushedHook = func(*os.File) {}
 
 type contextReader struct {
 	ctx    context.Context

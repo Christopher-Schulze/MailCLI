@@ -160,3 +160,34 @@ func TestDraftPreviewExportRejectsExistingPathAndPrintsHumanLine(t *testing.T) {
 		t.Fatalf("human output=%q", &stdout)
 	}
 }
+
+// Human send receipts and export lines carry server- and user-controlled
+// values; none of their control characters reaches the terminal.
+func TestHumanReceiptAndExportOutputIsSanitized(t *testing.T) {
+	hostile := "\x1b]0;owned\x07\x1b[2J\r\nInjected: yes "
+	var stdout bytes.Buffer
+	writeSendReceiptResponse(&stdout, "drafts.receipt", mail.SendReceipt{
+		DraftRef: "draft_receipt", AttemptID: "attempt", Outcome: mail.SendOutcome("sent"),
+		DraftRevision: "rev" + hostile, MessageID: "<id@example.com>" + hostile,
+		ServerResponse: "250 OK" + hostile, SentMailbox: "Sent" + hostile,
+	}, false)
+	output := stdout.String()
+	if strings.ContainsAny(output, "\x1b\x07\r ") || strings.Count(output, "\n") != 12 || strings.Contains(output, "\nInjected") {
+		t.Fatalf("receipt output = %q", output)
+	}
+	service, ref := createPreviewExportDraft(t, "plain", "Body")
+	directory := filepath.Join(t.TempDir(), "export\x1b[31m\x07dir")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "inspect.out")
+	stdout.Reset()
+	var stderr bytes.Buffer
+	if code := Run(context.Background(), service, []string{"drafts", "inspect", "--ref", ref, "--view", "full", "--export", path}, &stdout, &stderr); code != 0 {
+		t.Fatalf("inspect export code=%d stdout=%q stderr=%s", code, &stdout, &stderr)
+	}
+	if output := stdout.String(); strings.ContainsAny(output, "\x1b\x07") || strings.Count(output, "\n") != 1 ||
+		!strings.HasPrefix(output, filepath.Join(filepath.Dir(directory), "export [31m dir", "inspect.out")+"\t") {
+		t.Fatalf("export output = %q", output)
+	}
+}

@@ -1,12 +1,20 @@
 package mail
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+
+	"mailcli/internal/privatefile"
 )
 
 // writeDependencyDrafts stores count minimal draft records, each naming one
@@ -50,5 +58,79 @@ func TestReadDraftSourceDependenciesPagesEveryDraft(t *testing.T) {
 	missing, err := ReadDraftSourceDependencies(t.Context(), filepath.Join(t.TempDir(), "absent"))
 	if err != nil || len(missing.SourceRefs) != 0 {
 		t.Fatalf("missing draft storage = %+v, %v", missing, err)
+	}
+}
+
+// changeDraftsOnFirstRead adds a file to directory once the scan opens its
+// first draft record, so the change lands inside the scan. The returned
+// function waits for that change.
+func changeDraftsOnFirstRead(t *testing.T, directory string) func() {
+	t.Helper()
+	watch, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unix.InotifyAddWatch(watch, directory, unix.IN_OPEN); err != nil {
+		_ = unix.Close(watch)
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer func() { _ = unix.Close(watch) }()
+		buffer := make([]byte, 64<<10)
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := unix.Poll([]unix.PollFd{{Fd: int32(watch), Events: unix.POLLIN}}, 100); err != nil && !errors.Is(err, unix.EINTR) {
+				done <- err
+				return
+			}
+			count, err := unix.Read(watch, buffer)
+			if errors.Is(err, unix.EAGAIN) {
+				continue
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+			for offset := 0; offset+unix.SizeofInotifyEvent <= count; {
+				event := (*unix.InotifyEvent)(unsafe.Pointer(&buffer[offset]))
+				name := string(bytes.TrimRight(buffer[offset+unix.SizeofInotifyEvent:offset+unix.SizeofInotifyEvent+int(event.Len)], "\x00"))
+				if strings.HasPrefix(name, "draft_") {
+					done <- os.WriteFile(filepath.Join(directory, "concurrent-change"), nil, 0o600)
+					return
+				}
+				offset += unix.SizeofInotifyEvent + int(event.Len)
+			}
+		}
+		done <- errors.New("the scan opened no draft record")
+	}()
+	return func() {
+		t.Helper()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A directory change during the scan is an incomplete scan, not an
+// unreadable store; the single pass reads every draft of a stable directory.
+func TestReadDraftSourceDependenciesReportsConcurrentChange(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "drafts")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeDependencyDrafts(t, directory, 3000)
+	waitForChange := changeDraftsOnFirstRead(t, directory)
+	_, err := ReadDraftSourceDependencies(t.Context(), directory)
+	waitForChange()
+	if !errors.Is(err, privatefile.ErrChanged) || errors.Is(err, ErrDraftDependenciesUnreadable) {
+		t.Fatalf("scan across a directory change = %v, want privatefile.ErrChanged", err)
+	}
+	if err := os.Remove(filepath.Join(directory, "concurrent-change")); err != nil {
+		t.Fatal(err)
+	}
+	dependencies, err := ReadDraftSourceDependencies(t.Context(), directory)
+	if err != nil || len(dependencies.SourceRefs) != 3000 || len(dependencies.AttachmentSums) != 3000 {
+		t.Fatalf("stable scan = %d sources, %d digests, %v", len(dependencies.SourceRefs), len(dependencies.AttachmentSums), err)
 	}
 }

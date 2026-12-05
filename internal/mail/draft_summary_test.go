@@ -198,7 +198,7 @@ func BenchmarkDraftSummaryBodies(b *testing.B) {
 						var summary DraftSummary
 						switch mode {
 						case "full-record-baseline":
-							loaded, readErr := loadDraftDocument(root, draft.Ref)
+							loaded, readErr := loadDraftDocument(context.Background(), root, draft.Ref)
 							if readErr == nil {
 								readErr = attachDraftAttempts(root, draft.Ref, &loaded)
 							}

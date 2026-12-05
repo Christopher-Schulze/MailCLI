@@ -142,6 +142,28 @@ func TestInvocationInputDelayedPipePreservesContent(t *testing.T) {
 	}
 }
 
+// Small stdin input fits the first buffer: one allocation of one chunk (or
+// limit+1 below it) and no one-byte first read.
+func TestInvocationInputSmallStdinUsesOneChunk(t *testing.T) {
+	for _, test := range []struct {
+		limit   int64
+		wantCap int
+	}{{1 << 20, invocationInputChunkBytes}, {64, 65}} {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := writer.WriteString("small input")
+		if err := errors.Join(writeErr, writer.Close()); err != nil {
+			t.Fatal(err)
+		}
+		payload, err := readInvocationFile(t.Context(), reader, true, test.limit, 0)
+		if closeErr := reader.Close(); err != nil || closeErr != nil || string(payload) != "small input" || cap(payload) != test.wantCap {
+			t.Fatalf("limit %d: payload=%q cap=%d, want cap %d: %v %v", test.limit, payload, cap(payload), test.wantCap, err, closeErr)
+		}
+	}
+}
+
 func TestInvocationInputRegularFilesAndUnsafePaths(t *testing.T) {
 	root := t.TempDir()
 	regular := filepath.Join(root, "regular")
