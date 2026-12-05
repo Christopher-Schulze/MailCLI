@@ -259,7 +259,8 @@ function bridgeFailure(error) {
     return {
         ok: false,
         recovery_required: Boolean(error.recoveryRequired),
-        dispatched: bridgeDispatched,
+        // A denied Apple Event never reached Mail, even inside dispatchEffect.
+        dispatched: bridgeDispatched && !automationDenied,
         error: {code: errorCode, message: errorMessage}
     };
 }

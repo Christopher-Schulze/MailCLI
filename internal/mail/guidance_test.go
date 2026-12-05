@@ -116,6 +116,56 @@ func TestGuidanceForProtocolFailuresBeforeTerminators(t *testing.T) {
 	}
 }
 
+func TestSentMirrorFailureGuidanceNeverRepeatsSMTP(t *testing.T) {
+	rejected := &transport.TransportError{
+		Code: transport.CodeIMAPCommandRejected, Message: "APPEND rejected",
+		IMAPRejection: &transport.IMAPCommandRejection{Command: "APPEND", Status: "NO", Text: "rejected"},
+	}
+	tests := []struct {
+		name        string
+		command     string
+		err         error
+		instruction string
+	}{
+		{name: "send AUTHENTICATE unavailable", command: "drafts.send",
+			err:         mirrorPendingError(&transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "AUTHENTICATE unavailable"}),
+			instruction: "Wait for the IMAP service to recover, then run drafts.reconcile; never repeat SMTP."},
+		{name: "send protocol unsupported", command: "drafts.send",
+			err:         mirrorPendingError(&transport.TransportError{Code: transport.CodeIMAPProtocolUnsupported, Message: "no UIDPLUS"}),
+			instruction: "Use an IMAP server or profile that supports the required Sent mirror capabilities, then run drafts.reconcile; never repeat SMTP."},
+		{name: "send tagged rejection", command: "drafts.send", err: mirrorPendingError(rejected),
+			instruction: "Inspect error.imap_rejection, correct the server-side cause, then run drafts.reconcile; never repeat SMTP."},
+		{name: "reconcile AUTHENTICATE unavailable", command: "drafts.reconcile",
+			err:         &transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "AUTHENTICATE unavailable"},
+			instruction: "Wait for the IMAP service to recover, then run drafts.reconcile; never repeat SMTP."},
+		{name: "reconcile protocol unsupported", command: "drafts.reconcile",
+			err:         mirrorPendingError(&transport.TransportError{Code: transport.CodeIMAPProtocolUnsupported, Message: "no UIDPLUS"}),
+			instruction: "Use an IMAP server or profile that supports the required Sent mirror capabilities, then run drafts.reconcile; never repeat SMTP."},
+		{name: "reconcile tagged rejection", command: "drafts.reconcile", err: mirrorPendingError(rejected),
+			instruction: "Inspect error.imap_rejection, correct the server-side cause, then run drafts.reconcile; never repeat SMTP."},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := GuidanceForError(test.command, test.err)
+			if got.Phase != OperationPhaseMirror || got.EffectCertainty != EffectPartial ||
+				got.Retryability != RetryObserveRequired || got.ReplayAllowed ||
+				got.Recovery.Action != RecoveryReconcile || got.Recovery.Instruction != test.instruction {
+				t.Fatalf("GuidanceForError(%q) = %+v", test.command, got)
+			}
+			var cause *transport.TransportError
+			if !errors.As(test.err, &cause) {
+				t.Fatalf("transport cause of %v is not inspectable", test.err)
+			}
+		})
+	}
+	// Before SMTP no message was accepted, so drafts.send keeps its
+	// pre-submission guidance for the same transport code.
+	before := GuidanceForError("drafts.send", &transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "AUTHENTICATE unavailable"})
+	if before.Phase == OperationPhaseMirror || before.Recovery.Action == RecoveryReconcile {
+		t.Fatalf("pre-submission drafts.send guidance = %+v", before)
+	}
+}
+
 func TestAttachmentSaveGuidanceRequiresClassifiedTransientCause(t *testing.T) {
 	type guidanceCase struct {
 		name         string

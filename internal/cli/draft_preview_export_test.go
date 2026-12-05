@@ -108,6 +108,38 @@ func TestDraftPreviewOverBudgetRecoveryKeepsView(t *testing.T) {
 	}
 }
 
+func TestDraftPreviewExportOverBudgetReportsCompletedExport(t *testing.T) {
+	service, ref := createPreviewExportDraft(t, "plain", "Exported body")
+	path := filepath.Join(t.TempDir(), "preview.out")
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), service, []string{
+		"drafts", "preview", "--ref", ref, "--preview-format", "plain", "--export", path, "--max-bytes", "64", "--json",
+	}, &stdout, &stderr)
+	var response struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			ContentExport *mail.ContentExport `json:"content_export"`
+		} `json:"data"`
+		Error *struct {
+			Code     string                  `json:"code"`
+			Message  string                  `json:"message"`
+			Guidance *mail.OperationGuidance `json:"guidance"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 1 || response.OK || response.Error == nil {
+		t.Fatalf("code=%d stdout=%s stderr=%s decode=%v", code, &stdout, &stderr, err)
+	}
+	if exported, err := os.ReadFile(path); err != nil || string(exported) != "Exported body" {
+		t.Fatalf("exported=%q error=%v", exported, err)
+	}
+	guidance := response.Error.Guidance
+	if response.Error.Code != "output_too_large" || response.Data.ContentExport == nil || response.Data.ContentExport.Path != path ||
+		guidance == nil || guidance.EffectCertainty != mail.EffectComplete || guidance.ReplayAllowed ||
+		strings.Contains(response.Error.Message, "--export /absolute/new/path") {
+		t.Fatalf("completed export lost its outcome: %s", &stdout)
+	}
+}
+
 func TestDraftPreviewExportRejectsExistingPathAndPrintsHumanLine(t *testing.T) {
 	service, ref := createPreviewExportDraft(t, "plain", "Body")
 	existing := filepath.Join(t.TempDir(), "existing")

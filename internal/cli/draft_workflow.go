@@ -239,6 +239,12 @@ func writeBoundedDraftPreview(stdout io.Writer, stderr io.Writer, preview draftP
 	payload := buffer.Bytes()
 	if int64(len(payload)) > maxBytes {
 		limitErr := newOutputTooLargeError(int64(len(payload)), maxBytes, outputSizeExact, "draft preview")
+		if preview.export != nil {
+			// The export already completed; report its evidence instead of a
+			// route that repeats it.
+			limitErr.recoveryRoute = "the export is complete; verify data.content_export instead of repeating --export"
+			return failCommandWithData("drafts.preview", true, responseData{ContentExport: preview.export}, limitErr, stdout, stderr)
+		}
 		limitErr.recoveryRoute = fmt.Sprintf(
 			"the complete preview was not returned; export the selected view with 'mailcli drafts preview --ref %s --preview-format %s --export /absolute/new/path --json'",
 			preview.Ref, preview.View,

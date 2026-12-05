@@ -255,6 +255,13 @@ func pendingDraftEvidence(data responseData) *nextAction {
 			Why: "Sent copy confirmed. Reconcile would finalize the claim and draft as sent and never resubmit SMTP.",
 		}
 	}
+	if result := data.SendResult; result != nil && result.DraftRef != "" && result.DraftRetained && !result.Reconciled &&
+		(result.Outcome == mail.SendOutcomeSent || result.Outcome == mail.SendOutcomeObserved) {
+		return &nextAction{
+			Do: "ask_user", Command: "drafts.reconcile", Args: []string{"--ref", result.DraftRef, "--json"},
+			Why: "The send is recorded as complete, but its claim and draft are retained. Reconcile would finalize them as sent and never resubmit SMTP.",
+		}
+	}
 	if result := data.SendResult; result != nil && result.Outcome != mail.SendOutcomeSent && result.Outcome != mail.SendOutcomeObserved {
 		return pendingDraftAction(result.DraftRef, result.AttemptID != "")
 	}

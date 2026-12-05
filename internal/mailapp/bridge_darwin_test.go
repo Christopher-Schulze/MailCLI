@@ -161,6 +161,41 @@ function run(_) {
 	}
 }
 
+func TestBridgeReportsAutomationDenialInsideDispatchAsNotDispatched(t *testing.T) {
+	testScript := bridgeScript + `
+function run(_) {
+    bridgeCancellationPath = "/nonexistent/mailcli-cancel-marker";
+    const mail = {
+        checkForNewMail: () => {
+            const error = new Error("Not authorized to send Apple events to Mail. (-1743)");
+            error.number = -1743;
+            throw error;
+        }
+    };
+    bridgeDispatched = false;
+    try {
+        dispatch(mail, {operation: "mail.sync"});
+        return JSON.stringify({ok: true});
+    } catch (error) {
+        return JSON.stringify(bridgeFailure(error));
+    }
+}`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	output, _, err := (osaScriptRunner{}).Run(ctx, testScript, `{}`)
+	if err != nil {
+		t.Fatalf("osaScriptRunner.Run() error = %v", err)
+	}
+	var response bridgeResponse
+	if err := json.Unmarshal(output, &response); err != nil {
+		t.Fatalf("decode %q: %v", output, err)
+	}
+	if response.OK || response.Dispatched || response.RecoveryRequired ||
+		response.Error == nil || response.Error.Code != "mail_automation_denied" {
+		t.Fatalf("automation denial inside dispatch = %+v; want mail_automation_denied without dispatch", response)
+	}
+}
+
 func TestBridgeRejectsNonMailProcessIdentity(t *testing.T) {
 	testScript := bridgeScript + `
 function run(_) {

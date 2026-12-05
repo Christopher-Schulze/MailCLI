@@ -257,6 +257,38 @@ func TestLinuxMirrorRestoreNeverResubmitsHistoricalDrafts(t *testing.T) {
 	if count != 2 || appends != 1 {
 		t.Fatalf("restored drafts dispatched effects: SMTP DATA=%d APPEND=%d", count, appends)
 	}
+	// The emitted next must be executable: with the exact Sent copy proven,
+	// it retires the historical claim behind a current-epoch receipt.
+	next := observedEnvelope.Next
+	cliArgs := strings.Split(next.Command, ".")
+	for _, arg := range next.Args {
+		if arg != "--json" {
+			cliArgs = append(cliArgs, arg)
+		}
+	}
+	finalized := start(0, nil, cliArgs...).Data.SendResult
+	if finalized == nil || !finalized.Reconciled || finalized.DraftRetained || finalized.Receipt == nil ||
+		finalized.AttemptID != accepted.AttemptID {
+		t.Fatalf("executing the emitted next did not finalize the proven historical claim: %+v", finalized)
+	}
+	for _, suffix := range []string{".json", ".send-spool", ".send-claim"} {
+		if _, err := os.Lstat(filepath.Join(restored, "data", "mailcli", "drafts", pending.Ref+suffix)); !os.IsNotExist(err) {
+			t.Fatalf("finalized historical claim kept %s: %v", suffix, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(restored, "data", "mailcli", "drafts", pending.Ref+".send-receipt")); err != nil {
+		t.Fatalf("finalized historical claim has no receipt: %v", err)
+	}
+	count, _ = smtp.snapshot()
+	imap.mu.Lock()
+	appends = imap.sending.appends
+	imap.mu.Unlock()
+	if count != 2 || appends != 1 {
+		t.Fatalf("finalizing a historical claim dispatched effects: SMTP DATA=%d APPEND=%d", count, appends)
+	}
+	if replay := start(0, nil, "drafts", "reconcile", pending.Ref).Data.SendResult; replay == nil || replay.Receipt == nil {
+		t.Fatalf("the current-epoch receipt is not terminal evidence: %+v", replay)
+	}
 	fresh := createLinuxReviewedFixtureDraft(t, start, input)
 	if result := start(0, nil, send(fresh)...).Data.SendResult; result == nil || !result.SubmissionAccepted || !result.SentCopyObserved {
 		t.Fatal("a genuinely new reviewed draft could not send after resumed access")

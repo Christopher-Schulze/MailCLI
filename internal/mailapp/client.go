@@ -438,7 +438,7 @@ func (c *Client) invokeWithState(
 	}
 	response, started, completed, invokeErr := c.invokeUnlockedWithState(ctx, request)
 	uncertain := response.RecoveryRequired ||
-		mutation && response.Dispatched && !response.OK ||
+		mutation && response.Dispatched && !response.OK && !isAutomationDenial(invokeErr) ||
 		started && !completed && mutation &&
 			!isAutomationDenial(invokeErr)
 	releaseErr := release.Release(uncertain)
@@ -459,6 +459,10 @@ func operationCanLeaveUncertainMailState(operation string) bool {
 func isAutomationDenial(err error) bool {
 	if err == nil {
 		return false
+	}
+	var bridgeFailure *OperationError
+	if errors.As(err, &bridgeFailure) && bridgeFailure.Code == "mail_automation_denied" {
+		return true
 	}
 	detail := strings.ToLower(err.Error())
 	return strings.Contains(detail, "-1743") ||

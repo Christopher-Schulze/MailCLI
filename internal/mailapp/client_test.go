@@ -326,6 +326,24 @@ func TestClientDoesNotMarkCompletedSyncUncertain(t *testing.T) {
 	}
 }
 
+func TestClientDoesNotMarkAutomationDenialUncertain(t *testing.T) {
+	lease := &accessLeaseRecorder{}
+	client := &Client{
+		runner: &runnerStub{response: `{"ok":false,"dispatched":true,"recovery_required":false,` +
+			`"error":{"code":"mail_automation_denied","message":"Automation access to Mail is denied"}}`},
+		gate: accessGateStub{lease: lease},
+	}
+
+	err := client.Sync(context.Background(), "")
+	var failure *OperationError
+	if !errors.As(err, &failure) || failure.Code != "mail_automation_denied" {
+		t.Fatalf("Sync() error = %v, want mail_automation_denied", err)
+	}
+	if lease.uncertain {
+		t.Fatal("an automation denial inside the dispatch marked Mail state uncertain")
+	}
+}
+
 func TestClientLatchesBridgeRequestedRecovery(t *testing.T) {
 	lease := &accessLeaseRecorder{}
 	client := &Client{

@@ -120,6 +120,23 @@ func TestHandoffWithDispatchCancelsAfterObserverBeforeNativeCall(t *testing.T) {
 	}
 }
 
+func TestHandoffWithDispatchEmptyNativeResponse(t *testing.T) {
+	original := invokeNativeCompose
+	t.Cleanup(func() { invokeNativeCompose = original })
+	invokeNativeCompose = func(string, <-chan struct{}) (string, error) { return "", nil }
+
+	result, err := exerciseNativeHandoff(context.Background(), Request{}, func() error { return nil })
+	var composeErr *Error
+	if result.State != StateOutcomeUnknown || !errors.As(err, &composeErr) || composeErr.Code != "handoff_outcome_unknown" {
+		t.Fatalf("empty response after the dispatch mark = %+v, %v; want handoff_outcome_unknown", result, err)
+	}
+
+	result, err = exerciseNativeHandoff(context.Background(), Request{}, nil)
+	if result.State == StateOutcomeUnknown || err == nil || errors.As(err, &composeErr) {
+		t.Fatalf("empty response without an observer = %+v, %v; want the untyped empty-result error", result, err)
+	}
+}
+
 func TestHandoffWithDispatchPreservesNativePreDispatchFailure(t *testing.T) {
 	original := invokeNativeCompose
 	t.Cleanup(func() { invokeNativeCompose = original })

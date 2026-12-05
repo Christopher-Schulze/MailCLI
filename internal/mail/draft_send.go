@@ -497,7 +497,7 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 		return SendResult{}, err
 	}
 	if epoch != "" && draft.restoreEpoch != epoch {
-		return SendResult{}, statepaths.ErrRestoreDraft
+		return s.reconcileRestoredSend(ctx, lease, root, ref, draft, epoch)
 	}
 	if draft.SendAttempt == nil {
 		if receipt, receiptErr := readActiveSendReceipt(root, ref, storage); receiptErr != nil {
@@ -593,84 +593,131 @@ func (s *Service) reconcileUnknownViaImap(
 	attempt SendAttempt,
 	observeOnly bool,
 ) (SendResult, error) {
+	sentCopy, err := s.observeExactSentCopy(ctx, draft, attempt)
+	if err != nil {
+		return resultForReconcile(ref, attempt), err
+	}
+	if observeOnly {
+		result := resultForReconcile(ref, attempt)
+		result.SentStoreObserved, result.SentCopyObserved = true, true
+		return result, nil
+	}
+	return finalizeObservedSentCopy(lease, root, ref, draft.restoreEpoch, attempt, sentCopy)
+}
+
+// reconcileRestoredSend finishes a historical draft's open send claim only
+// when IMAP proves the exact Sent copy. It never submits SMTP or appends to
+// Sent; any other outcome keeps the restore quarantine and changes no file.
+func (s *Service) reconcileRestoredSend(
+	ctx context.Context,
+	lease *draftLease,
+	root string,
+	ref string,
+	draft Draft,
+	epoch string,
+) (SendResult, error) {
+	if draft.SendAttempt == nil || draft.SendAttempt.MessageID == "" {
+		return SendResult{}, statepaths.ErrRestoreDraft
+	}
+	attempt := *draft.SendAttempt
+	sentCopy, err := s.observeExactSentCopy(ctx, draft, attempt)
+	if err != nil {
+		return SendResult{}, errors.Join(statepaths.ErrRestoreDraft, err)
+	}
+	// The receipt belongs to the active recovery epoch, so the current store
+	// keeps it as terminal evidence.
+	return finalizeObservedSentCopy(lease, root, ref, epoch, attempt, sentCopy)
+}
+
+// observedSentCopy locates the verified Sent copy of a claimed submission.
+type observedSentCopy struct {
+	mailbox     string
+	uidValidity uint32
+	uid         uint32
+}
+
+// observeExactSentCopy proves over IMAP that the Sent mailbox holds exactly one
+// message with the claim's Message-ID and exact content. It changes no state.
+func (s *Service) observeExactSentCopy(ctx context.Context, draft Draft, attempt SendAttempt) (observedSentCopy, error) {
 	if attempt.EnvelopeFingerprint != envelopeFingerprintForAttempt(draft, attempt) {
-		return resultForReconcile(ref, attempt), &OperationError{
+		return observedSentCopy{}, &OperationError{
 			Code:    "send_fingerprint_mismatch",
 			Message: "the draft no longer matches the claimed send envelope; reconciliation is blocked and retries remain forbidden",
 		}
 	}
 	if strings.TrimSpace(attempt.MIMEFingerprint) == "" {
-		return resultForReconcile(ref, attempt), &OperationError{
+		return observedSentCopy{}, &OperationError{
 			Code:    "send_identity_unverifiable",
 			Message: "the retained send claim has no versioned MIME fingerprint; reconciliation cannot prove the exact content",
 		}
 	}
 	if err := s.send.available(); err != nil {
-		return resultForReconcile(ref, attempt), err
+		return observedSentCopy{}, err
 	}
 	imap := s.send.ImapClient()
 	if imap == nil {
-		return resultForReconcile(ref, attempt), &OperationError{
+		return observedSentCopy{}, &OperationError{
 			Code:    "send_transport_unavailable",
 			Message: "direct send transport has no IMAP operator; reconciliation over the Sent mailbox is unavailable",
 		}
 	}
 	route, err := s.resolveRecoveryRoute(ctx, draft, attempt)
 	if err != nil {
-		return resultForReconcile(ref, attempt), err
+		return observedSentCopy{}, err
 	}
 	cfg := route.Sent
 	sentBox, resolveErr := resolveAttemptSentMailbox(ctx, imap, cfg)
 	if resolveErr != nil {
 		if transport.IsSentMailboxNotFound(resolveErr) {
-			return resultForReconcile(ref, attempt), unverifiableSendError(attempt, draft, "no Sent mailbox found on the IMAP server")
+			return observedSentCopy{}, unverifiableSendError(attempt, draft, "no Sent mailbox found on the IMAP server")
 		}
-		return resultForReconcile(ref, attempt), resolveErr
+		return observedSentCopy{}, resolveErr
 	}
 	uid, uidValidity, matchCount, err := imap.SearchUID(ctx, cfg, sentBox, attempt.MessageID)
 	if err != nil && !transport.IsMessageNotFound(err) {
-		return resultForReconcile(ref, attempt), err
+		return observedSentCopy{}, err
 	}
 	if cfg.SentMailbox != "" && uid != 0 && uidValidity != cfg.SentUIDValidity {
-		return resultForReconcile(ref, attempt), unverifiableSendError(attempt, draft, "the Sent mailbox generation changed during observation")
+		return observedSentCopy{}, unverifiableSendError(attempt, draft, "the Sent mailbox generation changed during observation")
 	}
 	if matchCount > 1 {
-		return resultForReconcile(ref, attempt), unverifiableSendError(attempt, draft,
+		return observedSentCopy{}, unverifiableSendError(attempt, draft,
 			fmt.Sprintf("the Sent mailbox contains %d messages with the claimed Message-ID", matchCount))
 	}
-	if uid != 0 && matchCount == 1 {
-		source, size, fetchErr := fetchSentMessageSource(ctx, imap, cfg, sentBox, uid, uidValidity)
-		if fetchErr != nil {
-			return resultForReconcile(ref, attempt), fetchErr
-		}
-		if identityErr := verifyFetchedSentIdentity(ctx, source, size, draft, attempt); identityErr != nil {
-			return resultForReconcile(ref, attempt), identityErr
-		}
-		if observeOnly {
-			result := resultForReconcile(ref, attempt)
-			result.SentStoreObserved, result.SentCopyObserved = true, true
-			return result, nil
-		}
-		attempt.InvocationStarted = true
-		attempt.AcceptedByMail = true
-		attempt.SentStoreObserved = true
-		attempt.Outcome = SendOutcomeSent
-		attempt.Transport = &TransportEvidence{
-			MessageID: attempt.MessageID, MirrorMailbox: sentBox,
-			MirrorUIDValidity: uidValidity, MirrorUID: uid,
-		}
-		attempt.UpdatedAt = time.Now().UTC()
-		result := resultForReconcile(ref, attempt)
-		result.Reconciled = true
-		if err := replaceSendAttempt(root, ref, attempt, lease.storage); err != nil {
-			return result, &OperationError{
-				Code:    "send_reconcile_state_failed",
-				Message: fmt.Sprintf("the Sent copy was located over IMAP, but the reconciled state could not be recorded: %v", err),
-			}
-		}
-		return finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, true)
+	if uid == 0 || matchCount != 1 {
+		return observedSentCopy{}, unverifiableSendError(attempt, draft, "the Sent mailbox contains no message with the claimed Message-ID")
 	}
-	return resultForReconcile(ref, attempt), unverifiableSendError(attempt, draft, "the Sent mailbox contains no message with the claimed Message-ID")
+	source, size, fetchErr := fetchSentMessageSource(ctx, imap, cfg, sentBox, uid, uidValidity)
+	if fetchErr != nil {
+		return observedSentCopy{}, fetchErr
+	}
+	if identityErr := verifyFetchedSentIdentity(ctx, source, size, draft, attempt); identityErr != nil {
+		return observedSentCopy{}, identityErr
+	}
+	return observedSentCopy{mailbox: sentBox, uidValidity: uidValidity, uid: uid}, nil
+}
+
+// finalizeObservedSentCopy records the verified Sent copy and retires the
+// claim, draft and spool behind a receipt in the given restore epoch.
+func finalizeObservedSentCopy(lease *draftLease, root, ref, epoch string, attempt SendAttempt, sentCopy observedSentCopy) (SendResult, error) {
+	attempt.InvocationStarted = true
+	attempt.AcceptedByMail = true
+	attempt.SentStoreObserved = true
+	attempt.Outcome = SendOutcomeSent
+	attempt.Transport = &TransportEvidence{
+		MessageID: attempt.MessageID, MirrorMailbox: sentCopy.mailbox,
+		MirrorUIDValidity: sentCopy.uidValidity, MirrorUID: sentCopy.uid,
+	}
+	attempt.UpdatedAt = time.Now().UTC()
+	result := resultForReconcile(ref, attempt)
+	result.Reconciled = true
+	if err := replaceSendAttempt(root, ref, attempt, lease.storage); err != nil {
+		return result, &OperationError{
+			Code:    "send_reconcile_state_failed",
+			Message: fmt.Sprintf("the Sent copy was located over IMAP, but the reconciled state could not be recorded: %v", err),
+		}
+	}
+	return finishObservedSend(lease, root, ref, epoch, attempt, true)
 }
 
 // unverifiableSendError turns an unreconcilable unknown claim into an

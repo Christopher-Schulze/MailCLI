@@ -179,6 +179,21 @@ func GuidanceForError(command string, err error) OperationGuidance {
 			return guidanceForTerminalRead()
 		}
 	}
+	var mirrorFailure *sentMirrorFailure
+	if command == "drafts.reconcile" || command == "drafts.send" && errors.As(err, &mirrorFailure) {
+		// AUTHENTICATE and capability failures carry no tagged rejection;
+		// SMTP has already accepted the message.
+		switch code {
+		case transport.CodeIMAPAuthUnavailable:
+			guidance := guidanceForMirrorUnknown()
+			guidance.Recovery.Instruction = "Wait for the IMAP service to recover, then run drafts.reconcile; never repeat SMTP."
+			return guidance
+		case transport.CodeIMAPProtocolUnsupported:
+			guidance := guidanceForMirrorUnknown()
+			guidance.Recovery.Instruction = "Use an IMAP server or profile that supports the required Sent mirror capabilities, then run drafts.reconcile; never repeat SMTP."
+			return guidance
+		}
+	}
 	if isMailboxMutationCommand(command) && transport.IsAmbiguousMailbox(err) {
 		return OperationGuidance{
 			Phase: OperationPhaseValidation, EffectCertainty: EffectNone,

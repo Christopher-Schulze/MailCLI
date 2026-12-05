@@ -166,6 +166,11 @@ func handoffWithDispatch(ctx context.Context, request Request, observer Dispatch
 		}
 		return Result{}, invokeErr
 	}
+	if observer != nil {
+		// The dispatch mark is durable, so an empty answer cannot prove that
+		// Mail.app did not open the compose.
+		return Result{State: StateOutcomeUnknown}, outcomeUnknownError()
+	}
 	return Result{}, fmt.Errorf("compose handoff returned an empty result")
 }
 

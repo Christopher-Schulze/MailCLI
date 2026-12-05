@@ -158,7 +158,7 @@ func WriteExclusiveContent(ctx context.Context, path string, write func(io.Write
 		published = false
 		return ContentExport{}, errors.Join(exportChangedError("published content export is not the verified file"), err)
 	}
-	if err := root.Remove(temporaryName); err != nil {
+	if err := root.Remove(temporaryName); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return ContentExport{}, fmt.Errorf("remove content export temporary file: %w", err)
 	}
 	directory, err := root.Open(".")
@@ -168,9 +168,9 @@ func WriteExclusiveContent(ctx context.Context, path string, write func(io.Write
 	if err := errors.Join(directory.Sync(), directory.Close()); err != nil {
 		return ContentExport{}, fmt.Errorf("sync content export directory: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return ContentExport{}, err
-	}
+	// The final name is already linked; a cancellation from here on must not
+	// remove the published file. The last cancellation check is the one before
+	// linkWithoutReplace.
 	if err := verifyExportParent(root, parentPath, parentIdentity); err != nil {
 		return ContentExport{}, err
 	}

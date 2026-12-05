@@ -121,6 +121,50 @@ func TestContentExportCancellationRemovesOnlyOwnedFile(t *testing.T) {
 	}
 }
 
+func TestContentExportKeepsThePublishedFileAfterTheLink(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		afterLink func(root *os.Root, temporaryName string, cancel context.CancelFunc) error
+	}{
+		{name: "cancellation after the link", afterLink: func(_ *os.Root, _ string, cancel context.CancelFunc) error {
+			cancel()
+			return nil
+		}},
+		{name: "temporary name already gone", afterLink: func(root *os.Root, temporaryName string, _ context.CancelFunc) error {
+			return root.Remove(temporaryName)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			previous := linkWithoutReplace
+			t.Cleanup(func() { linkWithoutReplace = previous })
+			linkWithoutReplace = func(root *os.Root, oldName, newName string) error {
+				if err := previous(root, oldName, newName); err != nil {
+					return err
+				}
+				return test.afterLink(root, oldName, cancel)
+			}
+			path := filepath.Join(t.TempDir(), "published.txt")
+			payload := []byte("published body\n")
+			result, err := WriteExclusiveContent(ctx, path, func(writer io.Writer) error {
+				_, err := writer.Write(payload)
+				return err
+			})
+			if err != nil || result.Path != path || result.Size != int64(len(payload)) {
+				t.Fatalf("WriteExclusiveContent() = %+v, %v; want the published export", result, err)
+			}
+			if actual, err := os.ReadFile(path); err != nil || !bytes.Equal(actual, payload) {
+				t.Fatalf("published file = %q, %v", actual, err)
+			}
+			entries, err := os.ReadDir(filepath.Dir(path))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("export directory entries = %v, %v; want only the published file", entries, err)
+			}
+		})
+	}
+}
+
 func TestContentExportChangedParentPreservesUnknownEffect(t *testing.T) {
 	base := t.TempDir()
 	parent, moved := filepath.Join(base, "parent"), filepath.Join(base, "moved")

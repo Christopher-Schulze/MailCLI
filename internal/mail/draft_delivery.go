@@ -47,8 +47,16 @@ func mirrorPendingError(err error) error {
 	if code == "" {
 		code = "send_mirror_pending"
 	}
-	return &OperationError{Code: code, Message: message + ": " + err.Error()}
+	return &OperationError{Code: code, Message: message + ": " + err.Error(), Err: &sentMirrorFailure{err: err}}
 }
+
+// sentMirrorFailure marks a Sent mirror failure after SMTP accepted the
+// message and keeps its cause inspectable.
+type sentMirrorFailure struct{ err error }
+
+func (f *sentMirrorFailure) Error() string { return f.err.Error() }
+
+func (f *sentMirrorFailure) Unwrap() error { return f.err }
 
 func newMessageID(sender string) (string, error) {
 	var value [12]byte
