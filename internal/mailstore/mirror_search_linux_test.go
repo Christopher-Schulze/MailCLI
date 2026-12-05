@@ -138,6 +138,65 @@ func testLinuxMirrorSpaceProgress(t *testing.T, interrupt bool) {
 	}
 }
 
+// Link-only jobs carry no document bytes: after a parsed document they join
+// its group instead of flushing it early, even when their originals exceed
+// the group byte budget.
+func TestLinuxMirrorIndexLinkOnlyJobsDoNotFlushTheGroup(t *testing.T) {
+	store, _, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 7)
+	large := searchCorpus()[2]
+	large.content = strings.Replace(large.content, "c2VjcmV0YmluYXJ5", strings.Repeat("QUJD", 512<<10), 1)
+	for i := range 4 {
+		large.subject = fmt.Sprintf("linked-%d", i)
+		commitMirrorSearchFixture(t, store, box, uint32(i+1), large, true)
+	}
+	transactions := 0
+	statfs := func(_ int, fs *unix.Statfs_t) error {
+		transactions++
+		fs.Bsize = 4096
+		fs.Bavail = 1 << 30
+		return nil
+	}
+	ctx := t.Context()
+	for pending := true; pending; {
+		var err error
+		if _, pending, err = store.indexMirrorSearchBatchWithSpace(ctx, profile, 0, statfs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The indexed documents stay current; only the memberships need linking.
+	if _, err := store.database.ExecContext(ctx, `UPDATE mirror_memberships SET index_generation = 0`); err != nil {
+		t.Fatal(err)
+	}
+	for i, message := range searchCorpus()[:2] {
+		commitMirrorSearchFixture(t, store, box, uint32(10+i), message, true)
+	}
+	jobs, err := store.pendingMirrorSearchDocuments(ctx, profile.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked, parsedSeen, linkAfterParsed := 0, false, false
+	for _, job := range jobs {
+		if !job.linkOnly {
+			parsedSeen = true
+			continue
+		}
+		linked++
+		linkAfterParsed = linkAfterParsed || parsedSeen
+		if job.octets <= mirrorIndexGroupBytes {
+			t.Fatalf("link-only original of %d bytes does not exceed the group byte budget", job.octets)
+		}
+	}
+	if len(jobs) != 6 || linked != 4 || !linkAfterParsed {
+		t.Fatalf("fixture jobs = %d with %d link-only (one after a parsed document: %t); want 6 with 4", len(jobs), linked, linkAfterParsed)
+	}
+	transactions = 0
+	n, pending, err := store.indexMirrorSearchBatchWithSpace(ctx, profile, 0, statfs)
+	if n != 6 || pending || err != nil || transactions != 1 {
+		t.Fatalf("link-only jobs after parsed documents: %d %v %v transactions=%d; want 6 in one transaction", n, pending, err, transactions)
+	}
+}
+
 func TestLinuxMirrorIndexGroupRollback(t *testing.T) {
 	store, _, profile := seedLinuxReadStore(t)
 	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 7)

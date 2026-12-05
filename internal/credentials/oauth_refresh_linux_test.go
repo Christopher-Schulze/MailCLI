@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,6 +57,52 @@ func TestVaultOAuthDeferralRetainsTheSameReadyGrant(t *testing.T) {
 	if err != nil || record.Revision != 3 || record.Value.OAuth.RefreshState != oauthRefreshReady ||
 		record.Value.OAuth.RefreshToken != fixtureOAuthInitialRefresh {
 		t.Fatalf("the pending marker did not settle back to the same grant: %v", err)
+	}
+}
+
+// readRecordingStore records the interactive argument of every credential read.
+type readRecordingStore struct {
+	Store
+	reads []bool
+}
+
+func (store *readRecordingStore) Read(ctx context.Context, slot Slot, interactive bool) (Record, error) {
+	store.reads = append(store.reads, interactive)
+	return store.Store.Read(ctx, slot, interactive)
+}
+
+// A non-interactive refresh reads the grant only under the slot lock; an
+// interactive refresh first unlocks with one interactive read.
+func TestOAuthRefreshReadsBeforeTheLockOnlyWhenInteractive(t *testing.T) {
+	reads := func(interactive bool) []bool {
+		paths := fixtureOAuthPaths(t.TempDir())
+		recipient, identity, err := GenerateServiceKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := RecipientKeys(identity, recipient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vault := NewVault(paths, keys)
+		profile, slot := fixtureBoundOAuthCredential(t, paths, vault, accounts.CredentialVault)
+		recording := &readRecordingStore{Store: vault}
+		_, err = refreshOAuth(t.Context(), paths, recording, profile, slot, interactive, matchesOAuthFixture,
+			func(context.Context, string) (*oauth2.Token, error) {
+				return nil, &mailoauth.Error{Code: mailoauth.CodeRefreshDeferred, Message: "fixture definitive throttle"}
+			})
+		var deferred *mailoauth.Error
+		if !errors.As(err, &deferred) || deferred.Code != mailoauth.CodeRefreshDeferred {
+			t.Fatalf("refresh(interactive=%t) = %v; want the fixture deferral", interactive, err)
+		}
+		return recording.reads
+	}
+	background, interactive := reads(false), reads(true)
+	if len(background) == 0 || slices.Contains(background, true) {
+		t.Fatalf("non-interactive refresh reads = %v; want only non-interactive reads", background)
+	}
+	if len(interactive) != len(background)+1 || !interactive[0] || !slices.Equal(interactive[1:], background) {
+		t.Fatalf("interactive refresh reads = %v; want one interactive unlock before the %v reads under the lock", interactive, background)
 	}
 }
 

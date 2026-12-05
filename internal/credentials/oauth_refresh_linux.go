@@ -145,10 +145,15 @@ func refreshOAuth(ctx context.Context, paths statepaths.Paths, backend Store, pr
 	if backend == nil {
 		return OAuthAccess{}, ErrServiceUnavailable
 	}
-	// Unlock before waiting on the refresh lock. Reread under ownership before
-	// exchanging, including if another process finished while this one waited.
-	if _, err := backend.Read(ctx, slot, interactive); err != nil {
-		return OAuthAccess{}, err
+	// An interactive refresh unlocks before waiting on the refresh lock, so a
+	// prompt never runs while the lock is held. A non-interactive read cannot
+	// prompt, so the read under ownership is its only one. Either way the
+	// grant is reread under ownership before exchanging, including if another
+	// process finished while this one waited.
+	if interactive {
+		if _, err := backend.Read(ctx, slot, true); err != nil {
+			return OAuthAccess{}, err
+		}
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

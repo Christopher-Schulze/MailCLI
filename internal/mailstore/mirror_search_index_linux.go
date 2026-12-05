@@ -217,11 +217,8 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 		return nil
 	}
 	for _, job := range jobs[:min(len(jobs), mirrorSearchBatch)] {
-		if retained > 0 && int64(retained)+min(job.octets, mirrorSearchTextLimit) > mirrorIndexGroupBytes {
-			if err := flush(); err != nil {
-				return completed, true, err
-			}
-		}
+		// A link-only job carries no document bytes, so it never triggers
+		// the byte-based flush.
 		if job.linkOnly {
 			group = append(group, preparedDocument{source: job})
 			if len(group) == mirrorIndexGroupCount {
@@ -230,6 +227,11 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 				}
 			}
 			continue
+		}
+		if retained > 0 && int64(retained)+min(job.octets, mirrorSearchTextLimit) > mirrorIndexGroupBytes {
+			if err := flush(); err != nil {
+				return completed, true, err
+			}
 		}
 		document, _, err := readMirrorSearchDocument(ctx, store, job, mirrorSearchReadLimit)
 		if err != nil {
