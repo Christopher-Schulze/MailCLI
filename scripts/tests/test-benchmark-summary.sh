@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MAILCLI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "${MAILCLI_ROOT}/scripts/benchmarks/summarize-performance-evidence.sh"
+# The summarizer comes from this test's own tree; the benchmarks and evidence
+# groups it checks come from the product under test.
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+MAILCLI_ROOT="${MAILCLI_ROOT:-${SCRIPT_ROOT}}"
+source "${SCRIPT_ROOT}/scripts/benchmarks/summarize-performance-evidence.sh"
 CAPTURED_OUTPUT="$(mktemp "${TMPDIR:-/tmp}/mailcli-benchmark-summary.XXXXXX")"
 MISSING_COUNTERS="$(mktemp "${TMPDIR:-/tmp}/mailcli-benchmark-summary-missing.XXXXXX")"
 trap 'rm -f -- "${CAPTURED_OUTPUT}" "${MISSING_COUNTERS}"' EXIT
@@ -73,7 +76,13 @@ if [[ "${NOTATION}" != *' ratio=0.1' ]]; then
 fi
 
 # Every benchmark function in the product belongs to exactly one listed group
-# of its own package, so --complete runs all of them.
+# of its own package, so --complete runs all of them. The declaration pattern
+# accepts any parameter name.
+BENCHMARK_DECLARATION='^func Benchmark[A-Za-z0-9_]*\([A-Za-z0-9_]+ \*testing\.B\)'
+printf 'func BenchmarkFixture(bench *testing.B) {\n' | grep -qE "${BENCHMARK_DECLARATION}" || {
+  printf 'Benchmark declaration pattern misses a parameter named bench\n' >&2
+  exit 1
+}
 GROUPS_LIST="$("${MAILCLI_ROOT}/scripts/benchmarks/run-performance-evidence.sh" --list)"
 BENCHMARK_COUNT=0
 while IFS=: read -r FILE _ DECLARATION; do
@@ -91,7 +100,7 @@ while IFS=: read -r FILE _ DECLARATION; do
     exit 1
   fi
   BENCHMARK_COUNT=$((BENCHMARK_COUNT + 1))
-done < <(cd "${MAILCLI_ROOT}" && grep -rnE --include='*_test.go' '^func Benchmark[A-Za-z0-9_]*\(b \*testing\.B\)' cmd internal | LC_ALL=C sort)
+done < <(cd "${MAILCLI_ROOT}" && grep -rnE --include='*_test.go' "${BENCHMARK_DECLARATION}" cmd internal | LC_ALL=C sort)
 [[ "${BENCHMARK_COUNT}" -gt 0 ]] || { printf 'No benchmark functions found\n' >&2; exit 1; }
 
 printf 'benchmark_summary=passed benchmark_groups_cover=%d\n' "${BENCHMARK_COUNT}"
