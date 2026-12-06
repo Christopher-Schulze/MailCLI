@@ -48,6 +48,7 @@ func TestTemporaryAuthenticationFailuresAllowReplay(t *testing.T) {
 		replay  bool
 	}{
 		{"drafts.send", &transport.TransportError{Code: transport.CodeSMTPAuthUnavailable, Message: "AUTH PLAIN rejected"}, true},
+		{"drafts.send", &transport.TransportError{Code: transport.CodeSMTPConnectFailed, Message: "SMTP connection failed"}, true},
 		{"messages.get", &transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "IMAP authentication is temporarily unavailable"}, true},
 		{"messages.list", &transport.TransportError{Code: transport.CodeIMAPAuthUnavailable, Message: "IMAP LOGIN was rejected with NO",
 			IMAPRejection: &transport.IMAPCommandRejection{Command: "LOGIN", Status: "NO", ResponseCode: &unavailable}}, true},
@@ -81,6 +82,7 @@ func TestTransientPreEffectCodesAllowReplay(t *testing.T) {
 		{"send.setup", "account_binding_busy"},
 		{"update", "update_busy"},
 		{"update", "update_download_failed"},
+		{"update", "update_rate_limited"},
 	} {
 		guidance := GuidanceForError(test.command, &OperationError{Code: test.code, Message: test.code})
 		if guidance.EffectCertainty != EffectNone || guidance.Retryability != RetrySafe || !guidance.ReplayAllowed || guidance.Recovery.Action != RecoveryRetry {

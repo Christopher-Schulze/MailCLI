@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"mailcli/internal/cli"
 	"mailcli/internal/mail"
@@ -25,12 +23,8 @@ func run() int {
 		return 2
 	}
 
-	ctx := context.Background()
-	if cli.RequiresSignalContext(args) {
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
-	}
+	ctx, stopSignals := commandSignalContext(context.Background(), args)
+	defer stopSignals()
 	ctx, closeCredentials := cli.WithLinuxCredentialScope(ctx)
 	service := mail.NewService(nil)
 	transport := &invocationTransport{closeResource: closeCredentials}

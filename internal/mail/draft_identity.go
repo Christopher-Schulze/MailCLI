@@ -750,7 +750,7 @@ func hashMessageIdentity(parts []string) string {
 }
 
 func decodeMessageHeader(value string) string {
-	decoded, err := (&mime.WordDecoder{}).DecodeHeader(value)
+	decoded, err := headerWordDecoder.DecodeHeader(value)
 	if err != nil {
 		return strings.TrimSpace(value)
 	}

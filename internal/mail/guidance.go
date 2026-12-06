@@ -218,6 +218,9 @@ func GuidanceForError(command string, err error) OperationGuidance {
 		}
 	}
 	if !effectfulCommand(command) && errors.Is(err, fs.ErrPermission) {
+		if runtime.GOOS == "linux" {
+			return guidanceForReadCorrection("Correct the file permissions before retrying this read.")
+		}
 		return guidanceForReadCorrection("Grant Full Disk Access to the calling app, or correct the file permissions before retrying this read.")
 	}
 	if command == "messages.get" && code == "not_found" {
@@ -332,8 +335,9 @@ func GuidanceForError(command string, err error) OperationGuidance {
 	case code == transport.CodeIMAPProtocolUnsupported:
 		// The connection stopped before any mailbox command.
 		return OperationGuidance{Phase: defaultPhase(command), EffectCertainty: EffectNone, Retryability: RetryTerminal, Recovery: RecoveryGuidance{Action: RecoveryInspect}}
-	case code == transport.CodeSMTPAuthUnavailable:
-		// AUTH precedes MAIL FROM, so a temporary AUTH failure sent nothing.
+	case code == transport.CodeSMTPAuthUnavailable || code == transport.CodeSMTPConnectFailed:
+		// AUTH precedes MAIL FROM, so a temporary AUTH failure sent nothing;
+		// a failed connection never reached any SMTP command.
 		return OperationGuidance{Phase: OperationPhaseSubmission, EffectCertainty: EffectNone, Retryability: RetrySafe, ReplayAllowed: true, Recovery: RecoveryGuidance{Action: RecoveryRetry}}
 	case code == "operation_canceled" || code == "draft_operation_canceled" || code == "draft_operation_timeout" || code == "operation_timeout" || transport.IsTransientTransportFailure(err):
 		if effectfulCommand(command) {
@@ -547,7 +551,7 @@ func guidanceForReadSourceError(code string) (string, bool) {
 		return "Read this message from Mail.app's local store, or choose a server-backed mailbox before retrying IMAP hydration.", true
 	case "store_bound_reference_required":
 		return "Resolve a current store-bound message reference from this Mail store, then retry the read.", true
-	case "mailbox_uidvalidity_changed":
+	case transport.CodeMailboxUIDValidityChanged:
 		return "Resolve a fresh message reference after Mail.app synchronizes the changed mailbox identity, then retry the read.", true
 	case "stale_reference", transport.CodeIMAPMailboxNotFound, transport.CodeIMAPMessageNotFound,
 		transport.CodeIMAPAmbiguousMailbox:
@@ -827,7 +831,7 @@ func MailboxEffectRecovery(account, operationID string) RecoveryGuidance {
 }
 
 func guidanceForSMTPRejection(err error) OperationGuidance {
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "transient final rejection") {
+	if reply, ok := errors.AsType[*transport.SMTPReplyError](err); ok && reply.TransientFinal() {
 		return OperationGuidance{Phase: OperationPhaseSubmission, EffectCertainty: EffectNone, Retryability: RetrySafe, ReplayAllowed: true, Recovery: RecoveryGuidance{Action: RecoveryRetry}}
 	}
 	return OperationGuidance{Phase: OperationPhaseSubmission, EffectCertainty: EffectNone, Retryability: RetryUserInputRequired, Recovery: RecoveryGuidance{Action: RecoveryCorrect}}

@@ -115,7 +115,7 @@ func fetchReadError(ctx context.Context, err error, maxBytes int64) error {
 		return &transport.TransportError{
 			Code: transport.CodeIMAPRawSourceTooLarge,
 			Message: fmt.Sprintf(
-				"IMAP FETCH announced %d bytes exceeding the %d byte raw-source cap; read the message from the local Mail store instead",
+				"IMAP FETCH announced %d bytes exceeding the %d byte raw-source cap; read the message from the local mail store instead",
 				limitErr.size, maxBytes,
 			),
 			Err: err,

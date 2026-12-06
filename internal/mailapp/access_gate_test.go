@@ -96,6 +96,44 @@ func TestFileAccessGateBoundsItsOwnWait(t *testing.T) {
 	}
 }
 
+// Only the gate's own expired wait budget is mail_busy; a caller that cancels
+// or whose deadline expires while waiting keeps its own code.
+func TestAccessGateWaitSeparatesCallerEndFromBusyGate(t *testing.T) {
+	path := testAccessGatePath(t)
+	release, err := (&fileAccessGate{path: path}).Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("first Acquire() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := release.Release(false); err != nil {
+			t.Errorf("release() error = %v", err)
+		}
+	})
+	canceled, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	expiring, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer stop()
+	for _, test := range []struct {
+		name    string
+		ctx     context.Context
+		maxWait time.Duration
+		code    string
+	}{
+		{name: "gate budget", ctx: context.Background(), maxWait: 20 * time.Millisecond, code: "mail_busy"},
+		{name: "caller canceled", ctx: canceled, maxWait: time.Minute, code: "operation_canceled"},
+		{name: "caller deadline", ctx: expiring, maxWait: time.Minute, code: "operation_timeout"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &Client{runner: &runnerStub{}, gate: &fileAccessGate{path: path, maxWait: test.maxWait, pollInterval: time.Millisecond}}
+			_, err := client.acquireAccess(test.ctx)
+			var operation *OperationError
+			if !errors.As(err, &operation) || operation.Code != test.code {
+				t.Fatalf("acquireAccess() error = %v, want %s", err, test.code)
+			}
+		})
+	}
+}
+
 func TestFileAccessGateFailsClosedAfterTimedOutOperation(t *testing.T) {
 	path := testAccessGatePath(t)
 	pid := 42
@@ -239,7 +277,7 @@ func TestFileAccessGateRejectsCorruptRecoveryState(t *testing.T) {
 	if _, ok := errors.AsType[*invalidAccessGateStateError](err); !ok {
 		t.Fatalf("Acquire() error = %v, want invalidAccessGateStateError", err)
 	}
-	mapped := mapAccessGateError(err)
+	mapped := mapAccessGateError(context.Background(), err)
 	var operation *OperationError
 	if !errors.As(mapped, &operation) || operation.Code != "mail_access_gate_corrupt" {
 		t.Fatalf("mapAccessGateError() = %v", mapped)

@@ -4,6 +4,7 @@ package keychain
 
 /*
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
+#define __STDC_WANT_LIB_EXT1__ 1
 #include <stdlib.h>
 #include <string.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -13,9 +14,12 @@ static void keychainDictSet(CFMutableDictionaryRef dict, CFStringRef key, CFType
 	CFDictionarySetValue(dict, key, value);
 }
 
+// memset_s must not be removed as a dead store before free (C11 Annex K).
 static void wipeFree(void *ptr, size_t length) {
 	if (ptr != NULL) {
-		memset(ptr, 0, length);
+		if (length > 0) {
+			memset_s(ptr, length, 0, length);
+		}
 		free(ptr);
 	}
 }

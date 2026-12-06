@@ -69,6 +69,21 @@ func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {
 				definition.Meaning = "The target Linux account profile is disabled."
 			case "update_unsupported_platform":
 				definition.Meaning = "Self-update requires Linux amd64 or arm64."
+			case "imap_auth_failed":
+				definition.Meaning = "IMAP rejected the stored password or OAuth access."
+			case "smtp_auth_failed":
+				definition.Meaning = "SMTP rejected the stored password or OAuth access."
+			case "imap_credentials_missing":
+				definition.Meaning = "No IMAP password or OAuth authorization is stored; run accounts setup or accounts authorize."
+			case "smtp_credentials_missing":
+				definition.Meaning = "No SMTP password or OAuth authorization is stored; run accounts setup --smtp-only or accounts authorize."
+			case "mail_store_unavailable":
+				definition.Meaning = "The local mail store is unavailable."
+			case "confirmation_required":
+				commands = append(commands, "accounts.setup", "accounts.remove")
+			case "operation_canceled", "operation_timeout":
+				commands = append(commands, "accounts.setup", "accounts.authorize", "accounts.remove",
+					"vault.unlock", "vault.lock", "vault.generate-service-key", "restore.begin")
 			case "account_not_found", "account_binding_changed":
 				commands = append(commands, "accounts.setup", "accounts.authorize", "accounts.remove")
 				commands = append(commands, "vault.unlock", "vault.lock")
@@ -101,7 +116,7 @@ func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {
 					commands = append(commands, "sync", "doctor", "batch", "messages.new", "restore.begin")
 					commands = append(commands, linuxReadCommands...)
 				case "account_not_found", "draft_state_error", "imap_auth_failed", "smtp_auth_failed", "imap_auth_unavailable", "smtp_auth_unavailable",
-					"imap_protocol_unsupported", "imap_tls_failed", "smtp_tls_failed",
+					"imap_protocol_unsupported", "imap_tls_failed", "smtp_tls_failed", "smtp_connect_failed",
 					"imap_timeout", "smtp_timeout", "mailbox_observation_changed":
 					commands = append(commands, "doctor")
 				case "adopt_source_incomplete":

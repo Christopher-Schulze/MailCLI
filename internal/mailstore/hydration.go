@@ -141,7 +141,7 @@ func safeRemoteHydrationMessage(code string) string {
 		return "the message is no longer present in the resolved IMAP mailbox"
 	case transport.CodeIMAPMessageUIDUnknown, transport.CodeIMAPUIDValidityUnknown, transport.CodeIMAPMessageUIDMismatch:
 		return "IMAP could not verify the message identity"
-	case "mailbox_uidvalidity_changed":
+	case transport.CodeMailboxUIDValidityChanged:
 		return "the IMAP mailbox identity changed since the message reference was resolved"
 	case transport.CodeIMAPAmbiguousMessageID:
 		return "IMAP message identity is ambiguous"
@@ -176,7 +176,7 @@ func hydrationRemediation(state mail.HydrationState, code string) string {
 	case transport.CodeIMAPAmbiguousMailbox:
 		return "resolve duplicate IMAP mailbox names or special-use assignments, refresh the mailbox list, then retry `mailcli messages get --ref REF`"
 	case transport.CodeIMAPMessageNotFound, transport.CodeIMAPMessageUIDUnknown, transport.CodeIMAPUIDValidityUnknown,
-		transport.CodeIMAPMessageUIDMismatch, transport.CodeIMAPAmbiguousMessageID, "mailbox_uidvalidity_changed":
+		transport.CodeIMAPMessageUIDMismatch, transport.CodeIMAPAmbiguousMessageID, transport.CodeMailboxUIDValidityChanged:
 		return "refresh the local catalog and use a message reference with verified IMAP UID and UIDVALIDITY before retrying"
 	case transport.CodeIMAPInvalidValue:
 		return "refresh the local catalog and retry with a valid message reference and mailbox mapping"

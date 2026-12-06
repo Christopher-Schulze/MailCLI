@@ -117,7 +117,11 @@ func (c *Client) readRecentResponses(ctx context.Context, sess *session, tag str
 				return nil, recentFetchMalformed(sess, err)
 			}
 			if status != "OK" {
-				return nil, &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Message: "IMAP FETCH failed: " + status}
+				return nil, &transport.TransportError{
+					Code:    transport.CodeIMAPFetchFailed,
+					Message: "IMAP FETCH failed: " + status,
+					Err:     rejectedTaggedCompletion(line, tag, "FETCH", status),
+				}
 			}
 			for index, seen := range seenSequences {
 				if !seen {

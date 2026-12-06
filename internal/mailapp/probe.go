@@ -70,7 +70,7 @@ func probeAutomationWithRunner(ctx context.Context, gate accessGate, runner scri
 		var err error
 		lease, err = gate.Acquire(ctx)
 		if err != nil {
-			mapped := mapAccessGateError(err)
+			mapped := mapAccessGateError(ctx, err)
 			check := mail.Check{
 				Name: "mail-automation", Status: "fail", Detail: mapped.Error(),
 			}

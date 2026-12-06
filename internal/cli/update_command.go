@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -221,8 +222,18 @@ func defaultUpdateEnvironment() (updateEnvironment, error) {
 		return updateEnvironment{}, contextualUpdateFailure("update_install_failed", "resolve user home directory", err)
 	}
 	environment := updateEnvironment{
+		// Per-request contexts bound each phase; the transport bounds the
+		// connection setup and the wait for response headers.
 		client: &http.Client{
-			Timeout:       2 * time.Minute,
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				ForceAttemptHTTP2:     true,
+				TLSHandshakeTimeout:   15 * time.Second,
+				ResponseHeaderTimeout: 30 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+				ExpectContinueTimeout: time.Second,
+			},
 			CheckRedirect: secureUpdateRedirect,
 		},
 		metadataURL: latestReleaseURL, currentVersion: version,
@@ -488,11 +499,11 @@ func downloadAndVerifyUpdateManifest(
 	signatureURL string,
 	reporter *updateReporter,
 ) ([]byte, []byte, error) {
-	checksums, err := downloadUpdateResource(ctx, environment.client, checksumURL, maximumChecksumFile)
+	checksums, err := downloadUpdateResource(ctx, environment.client, checksumURL, maximumChecksumFile, assetFetchLimits)
 	if err != nil {
 		return nil, nil, contextualUpdateFailure("update_download_failed", "download release checksums", err)
 	}
-	signature, err := downloadUpdateResource(ctx, environment.client, signatureURL, maximumSignatureFile)
+	signature, err := downloadUpdateResource(ctx, environment.client, signatureURL, maximumSignatureFile, assetFetchLimits)
 	if err != nil {
 		return nil, nil, contextualUpdateFailure("update_download_failed", "download release signature", err)
 	}
@@ -516,7 +527,7 @@ func downloadAndVerifyUpdateArchive(
 	var archive []byte
 	if err := reporter.step("Downloading mailcli "+latestVersion, func() error {
 		var downloadErr error
-		archive, downloadErr = downloadUpdateResource(ctx, environment.client, archiveURL, maximumReleaseArchive)
+		archive, downloadErr = downloadUpdateResource(ctx, environment.client, archiveURL, maximumReleaseArchive, assetFetchLimits)
 		return downloadErr
 	}); err != nil {
 		return nil, contextualUpdateFailure("update_download_failed", "download release archive", err)

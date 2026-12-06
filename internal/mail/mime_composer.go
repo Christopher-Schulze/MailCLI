@@ -735,7 +735,7 @@ func writeHeader(buffer *bytes.Buffer, name, value string) error {
 		for _, part := range parts {
 			word := strings.Trim(part, " \t")
 			if strings.HasPrefix(word, "=?") && strings.HasSuffix(word, "?=") {
-				if _, err := (&mime.WordDecoder{}).Decode(word); err == nil {
+				if _, err := headerWordDecoder.Decode(word); err == nil {
 					preferred, maximum = composerEncodedHeaderLength, composerEncodedHeaderLength
 					break
 				}

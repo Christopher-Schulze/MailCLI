@@ -35,7 +35,7 @@ func TestIMAPCredentialCatalogAndRepairGuidance(t *testing.T) {
 				t.Fatal("IMAP command accepts SMTP-only credential error lookup")
 			}
 			for _, test := range []struct{ code, why string }{
-				{"imap_credentials_missing", "send setup"},
+				{"imap_credentials_missing", nativeCredentialRepair()},
 				{keychain.CodeLoadFailed, "Keychain access"},
 				{keychain.CodeUnsupported, "build with Keychain support"},
 			} {
@@ -53,10 +53,19 @@ func TestIMAPCredentialCatalogAndRepairGuidance(t *testing.T) {
 	}
 }
 
+// nativeCredentialRepair is the command a missing credential's repair names
+// on the platform under test.
+func nativeCredentialRepair() string {
+	if nativePlatformContract().isLinux() {
+		return "accounts setup"
+	}
+	return "send setup"
+}
+
 func TestSendCredentialCatalogAndRepairGuidance(t *testing.T) {
 	for _, command := range []string{"drafts.send", "drafts.reconcile"} {
 		for _, test := range []struct{ code, why string }{
-			{"smtp_credentials_missing", "send setup"},
+			{"smtp_credentials_missing", nativeCredentialRepair()},
 			{keychain.CodeLoadFailed, "Keychain access"},
 			{keychain.CodeUnsupported, "build with Keychain support"},
 		} {

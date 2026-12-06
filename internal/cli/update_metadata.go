@@ -9,7 +9,79 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// updateFetchLimits bounds one release request. A positive total caps the
+// whole request; a positive stall caps the time without body progress once
+// the response started, so a slow but progressing download is never cut off.
+type updateFetchLimits struct {
+	total time.Duration
+	stall time.Duration
+}
+
+var (
+	metadataFetchLimits = updateFetchLimits{total: 20 * time.Second}
+	assetFetchLimits    = updateFetchLimits{stall: 30 * time.Second}
+)
+
+const (
+	defaultRateLimitWait = time.Minute
+	maximumRateLimitWait = 15 * time.Minute
+)
+
+var errUpdateDownloadStalled = errors.New("release download made no progress")
+
+// updateRateLimit is the release host's request to wait before retrying.
+type updateRateLimit struct {
+	wait time.Duration
+}
+
+func (l *updateRateLimit) Error() string {
+	return fmt.Sprintf("release host rate limit; retry after %d seconds", l.RetryAfterSeconds())
+}
+
+func (l *updateRateLimit) RetryAfterSeconds() int {
+	return int(l.wait / time.Second)
+}
+
+// releaseRateLimit reports a 429, or a 403 that carries GitHub's rate-limit
+// evidence, with the advertised wait capped to maximumRateLimitWait. A 403
+// without that evidence is an ordinary failure.
+func releaseRateLimit(response *http.Response, now time.Time) (*updateRateLimit, bool) {
+	retryAfter := strings.TrimSpace(response.Header.Get("Retry-After"))
+	switch {
+	case response.StatusCode == http.StatusTooManyRequests:
+	case response.StatusCode == http.StatusForbidden &&
+		(retryAfter != "" || strings.TrimSpace(response.Header.Get("X-RateLimit-Remaining")) == "0"):
+	default:
+		return nil, false
+	}
+	wait := defaultRateLimitWait
+	if seconds, err := strconv.ParseInt(retryAfter, 10, 64); err == nil {
+		wait = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(retryAfter); err == nil {
+		wait = at.Sub(now)
+	} else if reset, err := strconv.ParseInt(strings.TrimSpace(response.Header.Get("X-RateLimit-Reset")), 10, 64); err == nil {
+		wait = time.Unix(reset, 0).Sub(now)
+	}
+	return &updateRateLimit{wait: min(max(wait.Round(time.Second), time.Second), maximumRateLimitWait)}, true
+}
+
+// progressReader rearms the stall timer whenever the body delivers bytes.
+type progressReader struct {
+	reader io.Reader
+	timer  *time.Timer
+	stall  time.Duration
+}
+
+func (r *progressReader) Read(buffer []byte) (int, error) {
+	count, err := r.reader.Read(buffer)
+	if count > 0 {
+		r.timer.Reset(r.stall)
+	}
+	return count, err
+}
 
 func updateArchiveRoot(environment updateEnvironment, releaseVersion string) string {
 	return fmt.Sprintf("mailcli_%s_%s_%s", releaseVersion, environment.operatingSystem, environment.architecture)
@@ -20,7 +92,7 @@ func fetchLatestRelease(ctx context.Context, environment updateEnvironment) (upd
 		return updateRelease{}, nil, contextualUpdateFailure("update_check_failed", "invalid release metadata URL", err)
 	}
 	payload, err := downloadUpdateResource(
-		ctx, environment.client, environment.metadataURL, maximumReleaseMetadata,
+		ctx, environment.client, environment.metadataURL, maximumReleaseMetadata, metadataFetchLimits,
 	)
 	if err != nil {
 		return updateRelease{}, nil, contextualUpdateFailure("update_check_failed", "check latest GitHub release", err)
@@ -119,7 +191,15 @@ func downloadUpdateResource(
 	client *http.Client,
 	resourceURL string,
 	maximumBytes int64,
+	limits updateFetchLimits,
 ) ([]byte, error) {
+	if limits.total > 0 {
+		var cancelTotal context.CancelFunc
+		ctx, cancelTotal = context.WithTimeout(ctx, limits.total)
+		defer cancelTotal()
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, resourceURL, nil)
 	if err != nil {
 		return nil, sanitizeUpdateRequestError(err)
@@ -130,6 +210,10 @@ func downloadUpdateResource(
 	if err != nil {
 		return nil, sanitizeUpdateRequestError(err)
 	}
+	if limit, limited := releaseRateLimit(response, time.Now()); limited {
+		closeErr := response.Body.Close()
+		return nil, errors.Join(&updateError{code: "update_rate_limited", message: limit.Error(), cause: limit}, closeErr)
+	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		closeErr := response.Body.Close()
 		return nil, errors.Join(fmt.Errorf("HTTP %s", response.Status), closeErr)
@@ -138,8 +222,20 @@ func downloadUpdateResource(
 		closeErr := response.Body.Close()
 		return nil, errors.Join(updateFailure("update_package_invalid", "response exceeds %d bytes", maximumBytes), closeErr)
 	}
-	payload, readErr := io.ReadAll(io.LimitReader(response.Body, maximumBytes+1))
+	var body io.Reader = response.Body
+	if limits.stall > 0 {
+		timer := time.AfterFunc(limits.stall, func() { cancel(errUpdateDownloadStalled) })
+		defer timer.Stop()
+		body = &progressReader{reader: response.Body, timer: timer, stall: limits.stall}
+	}
+	payload, readErr := io.ReadAll(io.LimitReader(body, maximumBytes+1))
 	closeErr := response.Body.Close()
+	if readErr != nil && errors.Is(context.Cause(ctx), errUpdateDownloadStalled) {
+		return nil, &updateError{
+			message: fmt.Sprintf("%s for %d seconds", errUpdateDownloadStalled, int(limits.stall/time.Second)),
+			cause:   errors.Join(errUpdateDownloadStalled, readErr),
+		}
+	}
 	if readErr != nil || closeErr != nil {
 		return nil, sanitizeUpdateRequestError(errors.Join(readErr, closeErr))
 	}

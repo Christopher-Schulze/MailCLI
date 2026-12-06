@@ -982,6 +982,30 @@ func TestSendDraftRejectedSubmissionClearsClaimAndAllowsRetry(t *testing.T) {
 	}
 }
 
+func TestSendDraftSMTPConnectFailureClearsClaimAndAllowsRetry(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "drafts")
+	submitter, mirror := sendTransportStubs()
+	submitter.err = &transport.TransportError{Code: transport.CodeSMTPConnectFailed, Message: "SMTP connection failed before any SMTP command"}
+	service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
+	draft := createTransportDraft(t, service)
+
+	result, err := service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision})
+	if errorCode(err) != transport.CodeSMTPConnectFailed || result.AttemptID != "" || submitter.calls != 1 {
+		t.Fatalf("SendDraft() = %+v, error = %v, submits = %d", result, err, submitter.calls)
+	}
+	guidance := GuidanceForError("drafts.send", err)
+	if guidance.EffectCertainty != EffectNone || guidance.Retryability != RetrySafe || !guidance.ReplayAllowed {
+		t.Fatalf("connect failure guidance = %+v, want no effect and a safe replay", guidance)
+	}
+	assertNoSendClaim(t, root, draft.Ref)
+
+	submitter.err = nil
+	retry, err := service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision})
+	if err != nil || retry.Outcome != SendOutcomeSent || submitter.calls != 2 {
+		t.Fatalf("retry SendDraft() = %+v, error = %v, submits = %d", retry, err, submitter.calls)
+	}
+}
+
 func TestSendDraftIncompleteSMTPDataClearsClaimAndAllowsRetry(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	submitter, mirror := sendTransportStubs()

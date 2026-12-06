@@ -103,6 +103,48 @@ func TestLinuxExplicitZeroExpectedRevisionIsRejectedAtEntry(t *testing.T) {
 	}
 }
 
+func TestLinuxAccountConfirmationIsAskedOfTheUser(t *testing.T) {
+	account, err := mailref.EncodeAccount("fixture-account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		args       []string
+		exit       int
+		code       string
+		mirrorOnly bool
+	}{
+		{args: []string{"accounts", "remove", "--account", account, "--expected-revision", "1"}, exit: 1, code: "confirmation_required"},
+		{args: []string{"accounts", "setup", "--account", account, "--resume-restored"}, exit: 1, code: "confirmation_required", mirrorOnly: true},
+		{args: []string{"accounts", "remove", "--expected-revision", "1"}, exit: 2, code: "invalid_argument"},
+		{args: []string{"accounts", "remove", "--account", account, "--unlock-fd", "2"}, exit: 2, code: "invalid_argument"},
+		{args: []string{"accounts", "setup", "--resume-restored"}, exit: 2, code: "invalid_argument", mirrorOnly: true},
+		{args: []string{"accounts", "setup", "--account", account, "--confirm"}, exit: 2, code: "invalid_argument", mirrorOnly: true},
+	} {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			if test.mirrorOnly && !linuxMirrorAvailable {
+				t.Skip("restore resumption exists only in the mirror build")
+			}
+			root := t.TempDir()
+			result := runLinuxFixtureProcess(t, "TestLinuxAccountCLIProcess", root, "/dev/null", nil, nil, test.exit, 6*time.Second, nil,
+				append(test.args, "--json")...)
+			if result.OK || result.Error == nil || result.Error.Code != test.code {
+				t.Fatalf("error = %+v, want %s", result.Error, test.code)
+			}
+			wantDo := "fix_input"
+			if test.code == "confirmation_required" {
+				wantDo = "ask_user"
+			}
+			if result.Next == nil || result.Next.Do != wantDo {
+				t.Fatalf("next = %+v, want do %s", result.Next, wantDo)
+			}
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+				t.Fatalf("the command touched the application roots before asking: %v", err)
+			}
+		})
+	}
+}
+
 func TestLinuxCredentialFlagsRequireAnInheritedSourceBeforeMailAccess(t *testing.T) {
 	account, err := mailref.EncodeAccount("fixture-account")
 	if err != nil {

@@ -184,20 +184,33 @@ func (c *Client) resolveImapTargetWithOptions(
 		}
 	}
 
-	// Build base summary
-	mailboxRef, _ := mailref.EncodeMailbox(resolved.Reference.AccountID, resolved.Reference.MailboxPath)
-	if s, err := mapMessageSummary(resolved.Record, mailboxRef, resolved.Reference.AccountID, resolved.Reference.MailboxPath, c.store.storeUUID); err == nil {
-		s.MessageID = target.messageID
-		refUID, refValidity := target.uid, target.uidvalidity
-		if !slices.Equal(resolved.PhysicalLocation.VisiblePath, resolved.Reference.MailboxPath) ||
-			resolved.Record.RemoteID != int64(target.uid) {
-			refUID, refValidity = 0, 0
-		}
-		s.Ref = updateSummaryIdentity(s.Ref, target.messageID, refUID, refValidity)
-		target.summary = s
+	target.summary, err = resolvedTargetSummary(resolved, target, c.store.storeUUID)
+	if err != nil {
+		return target, err
 	}
-
 	return target, nil
+}
+
+// resolvedTargetSummary builds the base summary of a resolved IMAP target.
+// Its ref carries the server identity only when the reference names the
+// physical mailbox and the local UID is the resolved one.
+func resolvedTargetSummary(resolved resolvedMessage, target imapTarget, storeUUID string) (mail.MessageSummary, error) {
+	mailboxRef, err := mailref.EncodeMailbox(resolved.Reference.AccountID, resolved.Reference.MailboxPath)
+	if err != nil {
+		return mail.MessageSummary{}, fmt.Errorf("resolve IMAP target mailbox reference: %w", err)
+	}
+	summary, err := mapMessageSummary(resolved.Record, mailboxRef, resolved.Reference.AccountID, resolved.Reference.MailboxPath, storeUUID)
+	if err != nil {
+		return mail.MessageSummary{}, fmt.Errorf("resolve IMAP target message summary: %w", err)
+	}
+	summary.MessageID = target.messageID
+	refUID, refValidity := target.uid, target.uidvalidity
+	if !slices.Equal(resolved.PhysicalLocation.VisiblePath, resolved.Reference.MailboxPath) ||
+		resolved.Record.RemoteID != int64(target.uid) {
+		refUID, refValidity = 0, 0
+	}
+	summary.Ref = updateSummaryIdentity(summary.Ref, target.messageID, refUID, refValidity)
+	return summary, nil
 }
 
 func (c *Client) readLocalMessageID(ctx context.Context, messageRef string) (string, error) {

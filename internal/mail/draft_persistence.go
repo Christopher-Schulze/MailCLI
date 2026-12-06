@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"mailcli/internal/mailref"
 )
@@ -125,10 +126,11 @@ func wrapDraftStateError(root, ref string, err error) error {
 		return err
 	}
 	if errors.Is(err, os.ErrPermission) {
-		return &OperationError{
-			Code: "draft_state_error", Message: "cannot read draft state; correct file permissions or grant Full Disk Access before retrying",
-			DraftRef: ref, Err: err,
+		message := "cannot read draft state; correct file permissions or grant Full Disk Access before retrying"
+		if runtime.GOOS == "linux" {
+			message = "cannot read draft state; correct file permissions before retrying"
 		}
+		return &OperationError{Code: "draft_state_error", Message: message, DraftRef: ref, Err: err}
 	}
 	return &OperationError{
 		Code: "draft_state_error",

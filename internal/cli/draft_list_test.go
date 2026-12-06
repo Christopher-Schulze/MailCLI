@@ -70,6 +70,28 @@ func TestDraftListCLIContinuationAndErrors(t *testing.T) {
 	}
 }
 
+func TestDraftJSONOutputKeepsHTMLCharactersLiteral(t *testing.T) {
+	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
+	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "<b>&</b>", Body: "<p><b>&</b></p>", BodyFormat: mail.DraftBodyHTML,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"drafts", "list", "--json"},
+		{"drafts", "preview", "--ref", draft.Ref, "--json"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := Run(context.Background(), service, args, &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: code=%d, stdout=%s, stderr=%s", args, code, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stdout.String(), `"subject":"<b>&</b>"`) || strings.Contains(stdout.String(), `\`+`u00`) {
+			t.Fatalf("%v escaped HTML characters: %s", args, stdout.String())
+		}
+	}
+}
+
 func TestDraftListCLIRejectsInvalidAndCanceledRequests(t *testing.T) {
 	for _, test := range []struct {
 		name   string

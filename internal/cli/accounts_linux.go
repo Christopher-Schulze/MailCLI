@@ -119,9 +119,12 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		}
 	}
 	if resume || confirmed {
-		if !resume || !confirmed || *accountRef == "" || *input != "" || *backend != "auto" || options.vault != nil || *rekey || *recoverVault || retire.set ||
+		if !resume || *accountRef == "" || *input != "" || *backend != "auto" || options.vault != nil || *rekey || *recoverVault || retire.set ||
 			secretInput.shared != -1 || secretInput.imap != -1 || secretInput.smtp != -1 || secretInput.previousUnlock != -1 {
 			return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "--resume-restored requires --confirm and --account; configure replacement credentials separately"}, stdout, stderr)
+		}
+		if !confirmed {
+			return failCommand(command, *jsonOutput, confirmationRequired("resuming a restored profile"), stdout, stderr)
 		}
 		if err := secretInput.capture(ctx); err != nil {
 			return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
@@ -293,8 +296,11 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 	if explicitZeroRevision(flags) {
 		return failCommand(command, *jsonOutput, explicitZeroRevisionError(), stdout, stderr)
 	}
-	if *ref == "" || !*confirm || (*unlock != -1 && *unlock < 3) {
+	if *ref == "" || (*unlock != -1 && *unlock < 3) {
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "account removal requires --account and --confirm and a valid unlock descriptor when supplied"}, stdout, stderr)
+	}
+	if !*confirm {
+		return failCommand(command, *jsonOutput, confirmationRequired("account removal"), stdout, stderr)
 	}
 	if err := captureLinuxCredentialInputs(ctx, *unlock); err != nil {
 		return failCommand(command, *jsonOutput, linuxAccountFailure(err), stdout, stderr)
@@ -472,7 +478,11 @@ func linuxAccountFailure(cause error) error {
 	case errorCode(cause) == transport.CodeUnsupportedProvider:
 		result.code, result.message = transport.CodeUnsupportedProvider, "configure verified manual endpoints with accounts setup for this email domain"
 	case errors.Is(cause, context.Canceled), errors.Is(cause, context.DeadlineExceeded):
-		result.code, result.message = "operation_failed", "account operation was interrupted"
+		result.code = mail.ContextErrorCode(cause)
+		result.message = "account operation was canceled"
+		if result.code == "operation_timeout" {
+			result.message = "account operation exceeded its deadline"
+		}
 	case strings.HasPrefix(errorCode(cause), "invalid_"):
 		result.code, result.message = "invalid_argument", "invalid account configuration"
 	}

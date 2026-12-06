@@ -638,7 +638,7 @@ func threadSourceFromStagedRawFile(file *os.File) (ThreadSource, error) {
 			case "windows-1252", "cp1252":
 				return charmap.Windows1252.NewDecoder().Reader(input), nil
 			default:
-				return nil, fmt.Errorf("unsupported charset %q", charset)
+				return headerWordDecoder.CharsetReader(charset, input)
 			}
 		},
 	}
@@ -841,7 +841,7 @@ func formatForwardQuoteFrom(source ThreadSource, message Message) string {
 		if parsed, err := stdmail.ParseAddress(source.From); err == nil {
 			return formatForwardQuoteRecipient(Recipient{Name: parsed.Name, Address: MailboxAddrSpec(parsed.Address)})
 		}
-		if decoded, err := (&mime.WordDecoder{}).DecodeHeader(source.From); err == nil {
+		if decoded, err := headerWordDecoder.DecodeHeader(source.From); err == nil {
 			if value := sanitizeQuoteHeaderValue(decoded); value != "" {
 				return value
 			}

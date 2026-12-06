@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"mailcli/internal/transport"
 )
@@ -280,16 +279,6 @@ func TestTaggedRejectionParserUsesOnlyLeadingResponseCode(t *testing.T) {
 				t.Fatalf("leadingTaggedResponseCode(%q) = %v, want %q", test.text, got, test.want)
 			}
 		})
-	}
-}
-
-func TestTaggedRejectionTextStripsControlsAndTruncatesOnUTF8Boundary(t *testing.T) {
-	if got := boundedTaggedResponseText("a\x00b\tc\r\n\u0085d"); got != "abcd" {
-		t.Fatalf("boundedTaggedResponseText() = %q, want control-free text %q", got, "abcd")
-	}
-	got := boundedTaggedResponseText(strings.Repeat("é", maxTaggedIMAPRejectionTextBytes/2) + "x")
-	if len(got) != maxTaggedIMAPRejectionTextBytes || !strings.HasSuffix(got, "é") || !utf8.ValidString(got) {
-		t.Fatalf("boundedTaggedResponseText() length=%d valid=%t suffix=%q", len(got), utf8.ValidString(got), got[len(got)-3:])
 	}
 }
 

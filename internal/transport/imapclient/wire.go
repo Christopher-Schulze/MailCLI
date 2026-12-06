@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"mailcli/internal/transport"
 )
@@ -354,8 +353,6 @@ func parseTaggedCompletionStatus(line, tag string) (string, error) {
 	}
 }
 
-const maxTaggedIMAPRejectionTextBytes = 512
-
 func rejectedTaggedCompletion(line, tag, command, status string) *transport.TransportError {
 	return taggedCommandRejection(command, status, taggedCompletionText(line, tag))
 }
@@ -376,7 +373,7 @@ func taggedCommandRejection(command, status, responseText string) *transport.Tra
 	responseCode := leadingTaggedResponseCode(responseText)
 	evidence := &transport.IMAPCommandRejection{
 		Command: command, Status: status, ResponseCode: responseCode,
-		Text: boundedTaggedResponseText(responseText),
+		Text: transport.BoundedServerText(responseText),
 	}
 	code := transport.CodeIMAPCommandRejected
 	if command == "LOGIN" && status == "NO" {
@@ -443,21 +440,6 @@ func leadingTaggedResponseCode(responseText string) *string {
 	}
 	code := strings.ToUpper(codeAtom)
 	return &code
-}
-
-func boundedTaggedResponseText(responseText string) string {
-	var bounded strings.Builder
-	bounded.Grow(min(len(responseText), maxTaggedIMAPRejectionTextBytes))
-	for _, r := range responseText {
-		if unicode.IsControl(r) {
-			continue
-		}
-		if bounded.Len()+utf8.RuneLen(r) > maxTaggedIMAPRejectionTextBytes {
-			break
-		}
-		bounded.WriteRune(r)
-	}
-	return bounded.String()
 }
 
 func malformedTaggedCommandResponse(sess *session, command string, err error) *transport.TransportError {

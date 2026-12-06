@@ -1,5 +1,7 @@
 package cli
 
+import "mailcli/internal/transport"
+
 // errorCodeDefinition is the single published definition of one error or
 // failure code: its meaning and the commands whose paths can emit it. The
 // guidance fields in the catalog are derived from the runtime classifier.
@@ -194,7 +196,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"mailbox_cache_malformed", "A mailbox cache file is malformed (reported as degraded_reason mailbox_cache_unreadable).", []string{"accounts.list", "mailboxes.list"}},
 	{"mailbox_catalog_incomplete", "The mailbox catalog could not be read completely.", errorScopeStoreRead},
 	{"mailbox_info_malformed", "A mailbox Info.plist is malformed.", errorScopeStoreRead},
-	{"mailbox_uidvalidity_changed", "The mailbox UIDVALIDITY changed; resolve a fresh ref.", errorScopeIMAP},
+	{transport.CodeMailboxUIDValidityChanged, "The mailbox UIDVALIDITY changed; resolve a fresh ref.", errorScopeIMAP},
 	{"mailbox_uidvalidity_unknown", "The mailbox UIDVALIDITY is unknown.", errorScopeIMAP},
 	{"message_already_trashed", "The message is already in Trash.", []string{"messages.delete", "batch"}},
 	{"message_source_missing", "The message source is not downloaded locally.", errorScopeDetail},
@@ -254,6 +256,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"signature_not_found", "No configured signature matches the requested account and sender.", []string{"signatures.remove", "drafts.update"}},
 	{"smtp_auth_failed", "SMTP rejected the stored app-specific password.", []string{"drafts.send"}},
 	{"smtp_auth_unavailable", "SMTP authentication failed temporarily (4xx, such as 454); nothing was sent, retry later.", []string{"drafts.send"}},
+	{"smtp_connect_failed", "The connection to the SMTP server failed before any SMTP command; nothing was sent.", []string{"drafts.send"}},
 	{"smtp_credentials_missing", "No app-specific password is stored; run send setup.", errorScopeSend},
 	{"smtp_data_incomplete", "SMTP DATA stopped before the terminator; no acceptance occurred.", []string{"drafts.send"}},
 	{"smtp_rejected", "The SMTP server rejected the message with a final 4xx/5xx reply.", []string{"drafts.send"}},
@@ -286,6 +289,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"update_lock_failed", "The update lock could not be set up.", errorScopeUpdate},
 	{"update_package_invalid", "The release package or binary failed verification.", errorScopeUpdate},
 	{"update_package_missing", "The latest release lacks a required asset.", errorScopeUpdate},
+	{"update_rate_limited", "The release host rate-limited the request; retry after next.wait_seconds.", errorScopeUpdate},
 	{"update_redirect_invalid", "A release redirect is malformed.", errorScopeUpdate},
 	{"update_redirect_limit", "A release download exceeded the redirect limit.", errorScopeUpdate},
 	{"update_signature_invalid", "The SHA256SUMS signature is invalid.", errorScopeUpdate},

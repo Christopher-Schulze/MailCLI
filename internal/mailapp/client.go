@@ -477,10 +477,19 @@ func (c *Client) acquireAccess(ctx context.Context) (accessLease, error) {
 	if err == nil {
 		return release, nil
 	}
-	return nil, mapAccessGateError(err)
+	return nil, mapAccessGateError(ctx, err)
 }
 
-func mapAccessGateError(err error) error {
+// mapAccessGateError reports an ended wait as mail_busy only while the caller's
+// context is live: then the gate's own wait budget expired. A canceled caller
+// or an expired caller deadline keeps its own code.
+func mapAccessGateError(ctx context.Context, err error) error {
+	if callerErr := ctx.Err(); callerErr != nil {
+		return &OperationError{
+			Code:    mail.ContextErrorCode(callerErr),
+			Message: "the caller ended the request before Mail.app access was granted; this request did not start",
+		}
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return &OperationError{
 			Code:    "mail_busy",

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -318,11 +317,11 @@ func validateBatchRequest(request BatchRequest) (int, error) {
 			}); err != nil {
 				return 0, fmt.Errorf("validate batch attachment %q: %w", item.ID, err)
 			}
-			path := filepath.Clean(item.OutputPath)
-			if prior, exists := destinations[strings.ToLower(path)]; exists {
+			path := batchPathKey(item.OutputPath)
+			if prior, exists := destinations[path]; exists {
 				return 0, validationError(fmt.Sprintf("batch attachment items %q and %q use the same output path", prior, item.ID))
 			}
-			destinations[strings.ToLower(path)] = item.ID
+			destinations[path] = item.ID
 		case BatchOperationMark:
 			if item.AttachmentID != "" || item.OutputPath != "" || item.Mailbox != "" || item.View != nil || item.Fields != nil || item.Links != nil ||
 				(item.Read == nil && item.Flagged == nil && item.Junk == nil) {

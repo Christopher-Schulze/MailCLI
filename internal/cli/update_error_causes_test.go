@@ -130,7 +130,7 @@ func TestUpdateDownloadLimitsAreTerminal(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			_, err := downloadUpdateResource(context.Background(), server.Client(), server.URL, 16)
+			_, err := downloadUpdateResource(context.Background(), server.Client(), server.URL, 16, assetFetchLimits)
 			guidance := mail.GuidanceForError("update", err)
 			if errorCode(err) != "update_package_invalid" || guidance.Retryability != mail.RetryTerminal || guidance.ReplayAllowed {
 				t.Fatalf("oversize request error=%v, guidance=%+v", err, guidance)

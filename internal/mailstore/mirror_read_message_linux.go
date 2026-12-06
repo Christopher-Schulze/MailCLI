@@ -630,7 +630,7 @@ func mirrorReadSourceError(err error) error {
 
 func isMirrorStaleRead(err error) bool {
 	var coded interface{ ErrorCode() string }
-	return errors.As(err, &coded) && (coded.ErrorCode() == "stale_reference" || coded.ErrorCode() == "mailbox_uidvalidity_changed")
+	return errors.As(err, &coded) && (coded.ErrorCode() == "stale_reference" || coded.ErrorCode() == transport.CodeMailboxUIDValidityChanged)
 }
 
 func (gateway *LinuxReadGateway) GetRawSource(ctx context.Context, ref string) (string, error) {

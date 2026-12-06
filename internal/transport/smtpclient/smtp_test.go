@@ -14,11 +14,62 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"mailcli/internal/transport"
 )
 
 const testMessage = "From: a@b.c\r\nTo: d@e.f\r\nMessage-ID: <m1@a.b>\r\nSubject: t\r\n\r\nline1\r\n.hidden\r\n\r\n"
+
+func TestSubmitToAClosedPortReportsConnectFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := transport.SubmitConfig{Host: "127.0.0.1", Port: port, Username: "user", Password: "s3cret-app-pw"}
+	_, err = New().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	if transport.ErrorCode(err) != transport.CodeSMTPConnectFailed || transport.IsSubmissionOutcomeUnknown(err) {
+		t.Fatalf("Submit to a closed port = %v, want %s", err, transport.CodeSMTPConnectFailed)
+	}
+	if _, ok := errors.AsType[*net.OpError](err); !ok {
+		t.Fatalf("connect failure lost its cause: %v", err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := New().Submit(canceled, cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage)); transport.ErrorCode(err) != transport.CodeSMTPTimeout {
+		t.Fatalf("Submit with a canceled caller = %v, want %s", err, transport.CodeSMTPTimeout)
+	}
+}
+
+func TestSubmitFinalRejectionBoundsServerText(t *testing.T) {
+	// Five 2 KiB lines keep each line inside the reader buffer while the reply
+	// carries 10 KiB of text.
+	line := strings.Repeat("zu groß\x07\tÜber ✓ ", 200)[:2<<10]
+	reply := strings.Repeat("554-"+line+"\r\n", 4) + "554 " + line
+	srv := newFakeSMTPServer(t, func(s *fakeSMTPServer) { s.finalReply = reply })
+	cfg := transport.SubmitConfig{Host: srv.host(), Port: srv.port(), Username: "user", Password: "s3cret-app-pw"}
+	_, err := srv.client().Submit(context.Background(), cfg, "a@b.c", []string{"d@e.f"}, []byte(testMessage))
+	failure, ok := errors.AsType[*transport.TransportError](err)
+	if !ok || failure.Code != transport.CodeSMTPRejected {
+		t.Fatalf("error = %v, want %s", err, transport.CodeSMTPRejected)
+	}
+	serverText, found := strings.CutPrefix(failure.Message, "final reply rejected: 554 ")
+	serverText, _, cut := strings.Cut(serverText, "; permanent final rejection")
+	if !found || !cut {
+		t.Fatalf("message %q lost its code or guidance", failure.Message)
+	}
+	if len(serverText) > transport.MaxServerTextBytes || !utf8.ValidString(serverText) || strings.ContainsFunc(serverText, unicode.IsControl) {
+		t.Fatalf("server text is %d bytes, valid UTF-8 %t", len(serverText), utf8.ValidString(serverText))
+	}
+	if len(err.Error()) > len(failure.Message)+64 {
+		t.Fatalf("the error repeats unbounded server text: %d bytes", len(err.Error()))
+	}
+}
 
 func TestSubmitSuccess(t *testing.T) {
 	srv := newFakeSMTPServer(t)
@@ -79,7 +130,7 @@ func TestSubmitFinalReplyRejectsTransientAndPermanent(t *testing.T) {
 	}{
 		{name: "transient", reply: "451 4.3.0 Greylisted", wantStatus: "4.3.0 Greylisted", guidance: "transient final rejection"},
 		{name: "permanent", reply: "550 5.7.1 Policy rejection", wantStatus: "5.7.1 Policy rejection", guidance: "permanent final rejection"},
-		{name: "multiline transient", reply: "451-4.3.0 Greylisted\r\n451 4.3.0 Try later", wantStatus: "4.3.0 Greylisted\n4.3.0 Try later", guidance: "transient final rejection"},
+		{name: "multiline transient", reply: "451-4.3.0 Greylisted\r\n451 4.3.0 Try later", wantStatus: "4.3.0 Greylisted 4.3.0 Try later", guidance: "transient final rejection"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,6 +202,10 @@ func TestSubmitFinalReplyAcceptsBareReplyCode(t *testing.T) {
 			var responseErr *textproto.Error
 			if !errors.As(err, &responseErr) || responseErr.Code != tc.code || !strings.Contains(err.Error(), tc.guidance) {
 				t.Fatalf("error = %v, want code %d with %q", err, tc.code, tc.guidance)
+			}
+			rejection, ok := errors.AsType[*transport.SMTPReplyError](err)
+			if !ok || rejection.ReplyCode != tc.code || !rejection.Final || rejection.TransientFinal() != (tc.code < 500) {
+				t.Fatalf("typed final rejection = %+v, present=%t, want reply %d", rejection, ok, tc.code)
 			}
 		})
 	}

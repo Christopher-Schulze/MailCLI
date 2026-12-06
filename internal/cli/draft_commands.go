@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -246,13 +245,13 @@ type draftListEntry struct {
 // unknown kind, timestamps and age never appear as zero values.
 func (entry draftListEntry) MarshalJSON() ([]byte, error) {
 	if entry.StateError != "" {
-		return json.Marshal(struct {
+		return marshalCLIJSON(struct {
 			Ref        string `json:"ref"`
 			StateError string `json:"state_error"`
 		}{Ref: entry.Ref, StateError: entry.StateError})
 	}
 	type healthyEntry draftListEntry
-	return json.Marshal(healthyEntry(entry))
+	return marshalCLIJSON(healthyEntry(entry))
 }
 
 func runDraftList(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {

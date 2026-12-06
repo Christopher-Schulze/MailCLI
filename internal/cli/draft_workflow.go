@@ -41,9 +41,9 @@ type draftPreview struct {
 func (preview draftPreview) MarshalJSON() ([]byte, error) {
 	type fields draftPreview
 	if preview.export == nil {
-		return json.Marshal(fields(preview))
+		return marshalCLIJSON(fields(preview))
 	}
-	return json.Marshal(struct {
+	return marshalCLIJSON(struct {
 		fields
 		Body *string `json:"body,omitempty"`
 	}{fields: fields(preview)})

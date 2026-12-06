@@ -85,6 +85,18 @@ func TestListRecentMessagesOfAnEmptyMailboxSendsNoFetch(t *testing.T) {
 	}
 }
 
+func TestListRecentMessagesKeepsTaggedFetchRejectionEvidence(t *testing.T) {
+	_, _, err := listRecentFromFake(t, 3, "<tag> NO [UNAVAILABLE] try later\r\n", 2)
+	if transport.ErrorCode(err) != transport.CodeIMAPFetchFailed {
+		t.Fatalf("error = %v, want %s", err, transport.CodeIMAPFetchFailed)
+	}
+	rejection, ok := transport.TaggedIMAPRejection(err)
+	if !ok || rejection.Command != "FETCH" || rejection.Status != "NO" || rejection.ResponseCode == nil ||
+		*rejection.ResponseCode != "UNAVAILABLE" || rejection.Text != "[UNAVAILABLE] try later" {
+		t.Fatalf("rejection evidence = %+v, present=%t", rejection, ok)
+	}
+}
+
 func TestListRecentMessagesRejectsBadCountsAndMalformedResponses(t *testing.T) {
 	if _, _, err := listRecentFromFake(t, 3, "", 0); transport.ErrorCode(err) != transport.CodeIMAPInvalidValue {
 		t.Fatalf("count 0 error = %v", err)

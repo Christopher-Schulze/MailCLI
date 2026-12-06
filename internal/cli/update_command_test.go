@@ -388,7 +388,7 @@ func TestDownloadUpdateResourceRejectsDeclaredOversize(t *testing.T) {
 	}))
 	defer server.Close()
 	_, err := downloadUpdateResource(
-		context.Background(), server.Client(), server.URL, maximumChecksumFile,
+		context.Background(), server.Client(), server.URL, maximumChecksumFile, assetFetchLimits,
 	)
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("downloadUpdateResource() error = %v", err)
@@ -485,7 +485,7 @@ func TestUpdateRedirectRejectsUntrustedHost(t *testing.T) {
 		return secureUpdateRedirectWithPolicy(request, via, policy)
 	}
 	_, err := downloadUpdateResource(
-		context.Background(), client, server.URL, maximumChecksumFile,
+		context.Background(), client, server.URL, maximumChecksumFile, assetFetchLimits,
 	)
 	if updateErrorCodeForTest(err) != "update_host_untrusted" {
 		t.Fatalf("downloadUpdateResource() error = %v", err)
@@ -520,7 +520,7 @@ func TestUpdateRedirectLoopIsBounded(t *testing.T) {
 		return secureUpdateRedirectWithPolicy(request, via, policy)
 	}
 	_, err := downloadUpdateResource(
-		context.Background(), client, server.URL+"/a", maximumChecksumFile,
+		context.Background(), client, server.URL+"/a", maximumChecksumFile, assetFetchLimits,
 	)
 	if updateErrorCodeForTest(err) != "update_redirect_limit" {
 		t.Fatalf("downloadUpdateResource() error = %v", err)

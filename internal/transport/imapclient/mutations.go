@@ -85,7 +85,7 @@ func checkUIDValidity(expected, observed uint32) error {
 	}
 	if expected != 0 && observed != 0 && expected != observed {
 		return &transport.TransportError{
-			Code: "mailbox_uidvalidity_changed",
+			Code: transport.CodeMailboxUIDValidityChanged,
 			Message: fmt.Sprintf(
 				"mailbox was rebuilt between resolution and mutation (UIDVALIDITY %d -> %d); message moved or mailbox rebuilt; rerun the command",
 				expected, observed,
@@ -130,7 +130,7 @@ func (c *Client) doCommandResponse(ctx context.Context, sess *session, cmd strin
 	}
 	return status, text, &transport.TransportError{
 		Code:    transport.CodeIMAPMutationFailed,
-		Message: "IMAP command failed: " + status + " " + text,
+		Message: "IMAP command failed: " + status + " " + transport.BoundedServerText(text),
 	}
 }
 
@@ -787,7 +787,7 @@ func (c *Client) DeleteMessage(ctx context.Context, cfg transport.ImapConfig, sr
 	if err != nil {
 		return transport.MutationEvidence{}, err
 	}
-	if strings.EqualFold(srcMailbox, trashBox) {
+	if sameMailboxName(srcMailbox, trashBox) {
 		return transport.MutationEvidence{}, &transport.TransportError{
 			Code:    transport.CodeMessageAlreadyTrashed,
 			Message: "message is already in the Trash mailbox",

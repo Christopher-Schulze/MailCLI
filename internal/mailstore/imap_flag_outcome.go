@@ -7,7 +7,7 @@ import (
 // Only a definitive pre-mutation rebuild permits a retry. An outer uncertain
 // outcome retains precedence over any nested UIDVALIDITY diagnostic.
 func isUIDValidityChangedError(err error) bool {
-	return transport.ErrorCode(err) == "mailbox_uidvalidity_changed"
+	return transport.ErrorCode(err) == transport.CodeMailboxUIDValidityChanged
 }
 
 // shouldRetryFlagMutation reports whether a UIDVALIDITY change on a mutation

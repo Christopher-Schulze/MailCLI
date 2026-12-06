@@ -23,12 +23,6 @@ import (
 	"mailcli/internal/transport/smtpclient"
 )
 
-// init pins the main goroutine to the initial OS thread, which AppKit
-// requires; commands that do not need it release the thread early.
-func init() {
-	runtime.LockOSThread()
-}
-
 func main() {
 	os.Exit(run())
 }
@@ -59,11 +53,7 @@ func runWithConfigFactory(
 	if !cli.RequiresMainThread(args) {
 		runtime.UnlockOSThread()
 	}
-	ctx := context.Background()
-	stopSignals := func() {}
-	if cli.RequiresSignalContext(args) {
-		ctx, stopSignals = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	}
+	ctx, stopSignals := commandSignalContext(context.Background(), args)
 	code := 0
 	if !cli.RequiresMailService(args) {
 		transport := newTransport()
@@ -95,6 +85,18 @@ func runWithConfigFactory(
 	}
 	stopSignals()
 	return code
+}
+
+// commandSignalContext cancels the returned context on the first SIGINT or
+// SIGTERM for commands that honor cancellation. The default handlers are then
+// restored, so a second signal terminates a process whose path does not stop.
+func commandSignalContext(parent context.Context, args []string) (context.Context, context.CancelFunc) {
+	if !cli.RequiresSignalContext(args) {
+		return parent, func() {}
+	}
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
 }
 
 func runInvocation(

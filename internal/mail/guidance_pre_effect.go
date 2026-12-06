@@ -43,6 +43,7 @@ var preEffectInspectionCodes = map[string]bool{
 var preEffectRetryCodes = map[string]bool{
 	"account_binding_busy": true, "prune_state_changed": true,
 	"update_busy": true, "update_check_failed": true, "update_download_failed": true,
+	"update_rate_limited": true,
 }
 
 // preEffectTerminalCodes are deterministic refusals before any effect: an

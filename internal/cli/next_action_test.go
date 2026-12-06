@@ -154,6 +154,17 @@ func TestConfirmationRequiredAsksTheUser(t *testing.T) {
 	}
 }
 
+func TestSMTPConnectFailureRetriesTheSend(t *testing.T) {
+	err := &transport.TransportError{Code: transport.CodeSMTPConnectFailed, Message: "SMTP connection failed before any SMTP command"}
+	failure := newErrorData("drafts.send", responseData{}, err)
+	if failure.Code != transport.CodeSMTPConnectFailed {
+		t.Fatalf("code = %q", failure.Code)
+	}
+	if next := failureNextAction(failure, nil); next.Do != "retry" {
+		t.Fatalf("next = %+v, want retry", next)
+	}
+}
+
 func TestErrorCodeNamesContextFailures(t *testing.T) {
 	for _, test := range []struct {
 		err  error

@@ -178,6 +178,7 @@ type errorData struct {
 	outputSize            *outputSizeEvidence             `json:"-"`
 	environmentRepair     bool                            `json:"-"`
 	callerCanceled        bool                            `json:"-"`
+	retryAfterSeconds     int                             `json:"-"`
 }
 
 type unknownSubcommandData struct {
@@ -266,12 +267,17 @@ func (platform platformContract) newErrorData(command string, data responseData,
 	if operation, ok := errors.AsType[*mail.OperationError](err); ok {
 		unclaimedSpool = operation.UnclaimedSpool
 	}
+	retryAfterSeconds := 0
+	if limit, ok := errors.AsType[*updateRateLimit](err); ok {
+		retryAfterSeconds = limit.RetryAfterSeconds()
+	}
 	imapRejection, _ := transport.TaggedIMAPRejection(err)
 	return &errorData{
 		Code: code, Message: publicFailureMessage(err), Guidance: &guidance, IMAPRejection: imapRejection,
 		RequiredBytes: requiredBytes, DraftRevisionConflict: conflict, DraftEditor: editorEvidence,
 		Limit: limit, ObservedAtLeast: observedAtLeast, UnclaimedSpool: unclaimedSpool,
 		outputSize: outputSize, environmentRepair: errors.Is(err, fs.ErrPermission) || transport.IsConfigurationFailure(err), callerCanceled: errors.Is(err, context.Canceled),
+		retryAfterSeconds: retryAfterSeconds,
 	}
 }
 

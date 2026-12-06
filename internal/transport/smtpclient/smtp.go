@@ -356,8 +356,8 @@ func classifyFinalReplyError(ctx context.Context, err error) error {
 		}
 		return &transport.TransportError{
 			Code:    transport.CodeSMTPRejected,
-			Message: fmt.Sprintf("final reply rejected: %03d %s; %s", responseErr.Code, responseErr.Msg, guidance),
-			Err:     err,
+			Message: fmt.Sprintf("final reply rejected: %03d %s; %s", responseErr.Code, transport.BoundedServerLines(responseErr.Msg), guidance),
+			Err:     &transport.SMTPReplyError{ReplyCode: responseErr.Code, Final: true, Err: err},
 		}
 	}
 	return submissionUnknownError(ctx, "final reply", sessionError(ctx, "final reply", err))
@@ -379,7 +379,11 @@ func sessionError(ctx context.Context, stage string, err error) error {
 		}
 	}
 	if tpErr, ok := errors.AsType[*textproto.Error](err); ok {
-		return &transport.TransportError{Code: transport.CodeSMTPRejected, Message: fmt.Sprintf("%s rejected: %d %s", stage, tpErr.Code, tpErr.Msg), Err: err}
+		return &transport.TransportError{
+			Code:    transport.CodeSMTPRejected,
+			Message: fmt.Sprintf("%s rejected: %d %s", stage, tpErr.Code, transport.BoundedServerLines(tpErr.Msg)),
+			Err:     &transport.SMTPReplyError{ReplyCode: tpErr.Code, Err: err},
+		}
 	}
 	return fmt.Errorf("smtp %s: %w", stage, err)
 }
@@ -417,7 +421,11 @@ func dialError(ctx context.Context, addr string, err error) error {
 	if ctx.Err() != nil {
 		return timeoutError(ctx, "dial "+addr)
 	}
-	return fmt.Errorf("smtp dial %s: %w", addr, err)
+	return &transport.TransportError{
+		Code:    transport.CodeSMTPConnectFailed,
+		Message: "SMTP connection to " + addr + " failed before any SMTP command; nothing was submitted",
+		Err:     err,
+	}
 }
 
 // messageID extracts the Message-ID header of a composed message ("" if absent).
