@@ -442,12 +442,20 @@ func readBoundedPartContext(
 			buf.Write(first[:n])
 		}
 	}
-	if !complete {
+	body := buf.Bytes()
+	switch {
+	case complete:
+	case buf.Cap() > 0:
 		if _, err := io.Copy(&buf, limited); err != nil {
 			return buf.Bytes(), false, err
 		}
+		body = buf.Bytes()
+	default:
+		var err error
+		if body, err = readChunked(limited); err != nil {
+			return body, false, err
+		}
 	}
-	body := buf.Bytes()
 	truncated := int64(len(body)) > maximum
 	if truncated {
 		body = body[:maximum]
@@ -460,6 +468,53 @@ func readBoundedPartContext(
 		return body, truncated, drainErr
 	}
 	return body, truncated, nil
+}
+
+const (
+	mimeTextFirstChunkBytes   = 2 * 1024
+	mimeTextMaximumChunkBytes = 1 << 20
+)
+
+// readChunked reads a part of unknown size into doubling chunks and joins them
+// once. A growing buffer copies its content on every growth step; this costs
+// about twice the part size in total. On a read error it returns the bytes
+// read so far with the error.
+func readChunked(reader io.Reader) ([]byte, error) {
+	var chunks [][]byte
+	total, size := 0, mimeTextFirstChunkBytes
+	for {
+		chunk := make([]byte, size)
+		filled := 0
+		var err error
+		for filled < len(chunk) && err == nil {
+			var read int
+			read, err = reader.Read(chunk[filled:])
+			filled += read
+		}
+		if filled > 0 {
+			chunks = append(chunks, chunk[:filled])
+			total += filled
+		}
+		if err != nil {
+			joined := joinChunks(chunks, total)
+			if errors.Is(err, io.EOF) {
+				return joined, nil
+			}
+			return joined, err
+		}
+		size = min(size*2, mimeTextMaximumChunkBytes)
+	}
+}
+
+func joinChunks(chunks [][]byte, total int) []byte {
+	if len(chunks) == 1 {
+		return chunks[0]
+	}
+	joined := make([]byte, 0, total)
+	for _, chunk := range chunks {
+		joined = append(joined, chunk...)
+	}
+	return joined
 }
 
 func mimePartMetadataBytes(partID, name, mediaType string, withHash bool) int64 {

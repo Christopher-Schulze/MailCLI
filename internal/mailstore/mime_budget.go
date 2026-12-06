@@ -17,6 +17,8 @@ const (
 	maximumInt64             = int64(1<<63 - 1)
 	mimeHeaderReaderBuffer   = 8 * 1024
 	mimeHeaderInitialBytes   = 4 * 1024
+	mimeHeaderLargeBytes     = 64 * 1024
+	mimeHeaderGrowthFactor   = 16
 	mimePartMetadataOverhead = int64(96)
 )
 
@@ -216,13 +218,6 @@ func closeMIMEReaderOnCancel(ctx context.Context, reader io.Reader) func() {
 	if !ok {
 		return func() {}
 	}
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = closer.Close()
-		case <-done:
-		}
-	}()
-	return func() { close(done) }
+	stop := context.AfterFunc(ctx, func() { _ = closer.Close() })
+	return func() { stop() }
 }

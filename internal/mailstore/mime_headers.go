@@ -8,6 +8,7 @@ import (
 	stdmail "net/mail"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/emersion/go-message"
 	messageMail "github.com/emersion/go-message/mail"
@@ -111,28 +112,23 @@ func readRawHeaders(reader io.Reader) (string, error) {
 }
 
 func readRawHeaderBlock(buffered *bufio.Reader) (string, error) {
-	var output strings.Builder
-	output.Grow(mimeHeaderInitialBytes)
+	output := make([]byte, 0, mimeHeaderInitialBytes)
 	lineLength := 0
 	var first byte
-	for output.Len() <= maximumHeaderBytes {
+	for len(output) <= maximumHeaderBytes {
 		fragment, err := buffered.ReadSlice('\n')
-		if len(fragment) > maximumHeaderBytes-output.Len() {
+		if len(fragment) > maximumHeaderBytes-len(output) {
 			return "", operationError("invalid_message_source", "RFC message headers exceed the safety limit")
 		}
 		if lineLength == 0 && len(fragment) > 0 {
 			first = fragment[0]
 		}
 		lineLength += len(fragment)
-		// Grow explicitly so long physical lines do not cause repeated
-		// small append growth. Copy the borrowed fragment before any refill.
-		if lineLength >= mimeHeaderReaderBuffer {
-			output.Grow(len(fragment))
-		}
-		output.Write(fragment)
+		// Copy the borrowed fragment before any refill.
+		output = appendHeaderFragment(output, fragment)
 		if lineLength == 1 && first == '\n' ||
 			lineLength == 2 && first == '\r' && len(fragment) > 0 && fragment[len(fragment)-1] == '\n' {
-			return output.String(), nil
+			return ownedHeaderString(output), nil
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
@@ -146,6 +142,40 @@ func readRawHeaderBlock(buffered *bufio.Reader) (string, error) {
 		lineLength = 0
 	}
 	return "", operationError("invalid_message_source", "RFC message headers exceed the safety limit")
+}
+
+// appendHeaderFragment doubles the header buffer up to mimeHeaderLargeBytes,
+// the size of ordinary header blocks, and grows it by mimeHeaderGrowthFactor
+// beyond, up to the header limit. A maximum header block then costs a few
+// allocations totalling little more than its size instead of a chain of
+// doubling copies. The caller has already checked that the fragment fits the
+// limit.
+func appendHeaderFragment(output []byte, fragment []byte) []byte {
+	if needed := len(output) + len(fragment); needed > cap(output) {
+		factor := 2
+		if cap(output) >= mimeHeaderLargeBytes {
+			factor = mimeHeaderGrowthFactor
+		}
+		capacity := min(max(cap(output)*factor, needed), maximumHeaderBytes)
+		grown := make([]byte, len(output), capacity)
+		copy(grown, output)
+		output = grown
+	}
+	return append(output, fragment...)
+}
+
+// ownedHeaderString returns the header block as a string without copying it
+// again: the buffer is private to readRawHeaderBlock and never written after
+// this call. A buffer that grew far past its content is copied to its exact
+// size so a retained header does not pin the spare capacity.
+func ownedHeaderString(output []byte) string {
+	if len(output) == 0 {
+		return ""
+	}
+	if cap(output) > mimeHeaderInitialBytes && cap(output) > 2*len(output) {
+		return string(output)
+	}
+	return unsafe.String(unsafe.SliceData(output), len(output))
 }
 
 func documentRecipients(document *mimeDocument, header *messageMail.Header, key string) []mail.Recipient {
