@@ -353,6 +353,50 @@ func containsLike(value string) string {
 	return "%" + escapeLike(value) + "%"
 }
 
+// asciiFoldSource returns the non-ASCII code point foldSearchText turns into
+// the ASCII character, or 0 when none does. TestASCIIFoldSourcesAreExhaustive
+// proves the list against every Unicode code point.
+func asciiFoldSource(character byte) rune {
+	switch character {
+	case 'i':
+		return 'İ' // LATIN CAPITAL LETTER I WITH DOT ABOVE, lowercased
+	case 'k':
+		return 'K' // KELVIN SIGN, NFC and lowercased
+	case ';':
+		return ';' // GREEK QUESTION MARK, NFC
+	case '`':
+		return '`' // GREEK VARIA, NFC
+	}
+	return 0
+}
+
+// asciiPrefilterLike returns a LIKE pattern for the unfolded column that
+// every value whose fold contains the folded term also matches, or false when
+// the folded term is not ASCII. Characters with a non-ASCII fold source
+// become the single-character wildcard.
+func asciiPrefilterLike(term string) (string, bool) {
+	folded := foldSearchText(term)
+	var builder strings.Builder
+	builder.Grow(len(folded) + 4)
+	builder.WriteByte('%')
+	for index := range len(folded) {
+		character := folded[index]
+		switch {
+		case character >= utf8.RuneSelf:
+			return "", false
+		case asciiFoldSource(character) != 0:
+			builder.WriteByte('_')
+		case character == '\\' || character == '%' || character == '_':
+			builder.WriteByte('\\')
+			builder.WriteByte(character)
+		default:
+			builder.WriteByte(character)
+		}
+	}
+	builder.WriteByte('%')
+	return builder.String(), true
+}
+
 func escapeLike(value string) string {
 	var builder strings.Builder
 	builder.Grow(len(value) + strings.Count(value, "\\") + strings.Count(value, "%") + strings.Count(value, "_"))

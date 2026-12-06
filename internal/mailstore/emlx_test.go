@@ -190,11 +190,36 @@ func FuzzValidateXMLPlist(f *testing.F) {
 	f.Add(string(validPlistTrailer()))
 	f.Add(`<wrapper><plist><dict/></plist></wrapper>`)
 	f.Add(`<plist><dict>`)
+	f.Add(`<plist><dict><key>a</key>` + strings.Repeat("<array>", 64) + strings.Repeat("</array>", 64) + `</dict></plist>`)
 	f.Fuzz(func(t *testing.T, source string) {
 		if err := validateXMLPlist(strings.NewReader(source)); err != nil && errorCodeForTest(err) != "invalid_emlx" {
 			t.Fatalf("validateXMLPlist() error = %v, want invalid_emlx", err)
 		}
 	})
+}
+
+func TestValidateXMLPlistBoundsNesting(t *testing.T) {
+	t.Parallel()
+	nested := func(levels int) string {
+		return `<?xml version="1.0"?><plist version="1.0"><dict><key>a</key>` +
+			strings.Repeat("<array>", levels) + strings.Repeat("</array>", levels) + `</dict></plist>`
+	}
+	// The root dict is depth 1, so the limit admits one dict plus 15 arrays.
+	if err := validateXMLPlist(strings.NewReader(nested(maximumEMLXPlistDepth - 1))); err != nil {
+		t.Fatalf("validateXMLPlist() at the depth limit error = %v", err)
+	}
+	err := validateXMLPlist(strings.NewReader(nested(maximumEMLXPlistDepth)))
+	if errorCodeForTest(err) != "invalid_emlx" || !strings.Contains(err.Error(), "nest deeper") {
+		t.Fatalf("validateXMLPlist() above the depth limit error = %v, want invalid_emlx naming the nesting", err)
+	}
+	mailTrailer := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>date-received</key><integer>1700000000</integer>
+<key>flags</key><integer>8590195841</integer><key>remote-id</key><string>4711</string>
+<key>to</key><array><string>a@example.com</string></array></dict></plist>`
+	if err := validateXMLPlist(strings.NewReader(mailTrailer)); err != nil {
+		t.Fatalf("validateXMLPlist() on a Mail-shaped trailer error = %v", err)
+	}
 }
 
 func writeTestEMLX(t *testing.T, source []byte, trailer []byte) string {

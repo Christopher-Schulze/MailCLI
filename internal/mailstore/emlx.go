@@ -21,6 +21,10 @@ const (
 	emlxPrefixBytes       = 11
 	maximumRFCSourceBytes = int64(128 * 1024 * 1024)
 	maximumPlistBytes     = int64(16 * 1024 * 1024)
+	// maximumEMLXPlistDepth bounds element nesting below the trailer's root
+	// dict (the dict itself is depth 1). Mail's trailers nest at most a few
+	// levels: a flat dict of flags, dates and short arrays.
+	maximumEMLXPlistDepth = 16
 )
 
 type resolvedMessage struct {
@@ -534,6 +538,9 @@ func consumeEMLXDict(decoder *xml.Decoder) error {
 				return fmt.Errorf("nested plist element")
 			}
 			depth++
+			if depth > maximumEMLXPlistDepth {
+				return fmt.Errorf("plist objects nest deeper than %d levels", maximumEMLXPlistDepth)
+			}
 		case xml.EndElement:
 			depth--
 			if depth == 0 && value.Name.Local != "dict" {

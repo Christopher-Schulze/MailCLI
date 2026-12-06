@@ -332,29 +332,48 @@ func appendMetadataFilters(where *[]string, arguments *[]any, prepared mail.Prep
 	// a non-empty pattern; the plan's dangling probe reports that
 	// undecidable evidence in coverage instead.
 	if query.Sender != "" {
-		*where = append(*where,
-			"("+searchFoldSQL("COALESCE(sender.address, '')")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\' OR "+
-				searchFoldSQL("COALESCE(sender.comment, '')")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\')",
-		)
-		value := containsLike(query.Sender)
-		*arguments = append(*arguments, value, value)
+		address, addressArguments := foldedContainsSQL("COALESCE(sender.address, '')", query.Sender)
+		comment, commentArguments := foldedContainsSQL("COALESCE(sender.comment, '')", query.Sender)
+		*where = append(*where, "("+address+" OR "+comment+")")
+		*arguments = append(append(*arguments, addressArguments...), commentArguments...)
 	}
 	if query.Recipient != "" {
+		address, addressArguments := foldedContainsSQL("recipient_address.address", query.Recipient)
+		comment, commentArguments := foldedContainsSQL("recipient_address.comment", query.Recipient)
 		*where = append(*where, `EXISTS (
 			SELECT 1 FROM recipients recipient
 			JOIN addresses recipient_address ON recipient_address.ROWID = recipient.address
 			WHERE recipient.message = m.ROWID
-			AND (`+searchFoldSQL("recipient_address.address")+` LIKE `+searchFoldSQL("?")+` ESCAPE '\' OR `+
-			searchFoldSQL("recipient_address.comment")+` LIKE `+searchFoldSQL("?")+` ESCAPE '\')
+			AND (`+address+` OR `+comment+`)
 		)`)
-		value := containsLike(query.Recipient)
-		*arguments = append(*arguments, value, value)
+		*arguments = append(append(*arguments, addressArguments...), commentArguments...)
 	}
 	if query.Subject != "" {
-		*where = append(*where, searchFoldSQL("COALESCE(subject.subject, '')")+" LIKE "+searchFoldSQL("?")+" ESCAPE '\\'")
-		*arguments = append(*arguments, containsLike(query.Subject))
+		subject, subjectArguments := foldedContainsSQL("COALESCE(subject.subject, '')", query.Subject)
+		*where = append(*where, subject)
+		*arguments = append(*arguments, subjectArguments...)
 	}
 	appendScalarFilters(where, arguments, prepared)
+}
+
+// foldedContainsSQL returns the condition that column contains term under
+// the search fold, with its arguments. The Go fold stays the exact filter.
+// When the folded term is ASCII, a plain LIKE on the unfolded column runs
+// first and rejects most rows without calling into Go. It can only admit
+// extra rows, never drop one: SQLite LIKE folds ASCII case, and an ASCII
+// character of folded text comes from the same ASCII character in any case
+// or from one of the non-ASCII code points of asciiFoldSource, whose
+// targets match the single-character wildcard instead. A NULL column makes
+// the prefilter NULL, so SQLite still evaluates the exact condition and its
+// result is unchanged.
+func foldedContainsSQL(column string, term string) (string, []any) {
+	exact := searchFoldSQL(column) + " LIKE " + searchFoldSQL("?") + ` ESCAPE '\'`
+	exactPattern := containsLike(term)
+	prefilter, ok := asciiPrefilterLike(term)
+	if !ok {
+		return exact, []any{exactPattern}
+	}
+	return "(" + column + ` LIKE ? ESCAPE '\' AND ` + exact + ")", []any{prefilter, exactPattern}
 }
 
 func searchFoldSQL(value string) string {

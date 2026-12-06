@@ -400,6 +400,9 @@ func BenchmarkSearchFixture603(b *testing.B) {
 	}{
 		{name: "metadata_subject", query: mail.Query{Subject: "Status", Limit: 25}, want: 25},
 		{name: "metadata_subject_exact_count", query: mail.Query{Subject: "Status", Limit: 25, MaxMessages: 1000, ExactCount: true}, want: 25},
+		// A subject no message holds evaluates the filter on every row.
+		{name: "metadata_no_match", query: mail.Query{Subject: "Absent", Limit: 25}, want: 0},
+		{name: "metadata_sender_no_match", query: mail.Query{Sender: "absent", Limit: 25}, want: 0},
 		{name: "body_default", query: mail.Query{Text: "needle", Limit: 25, MaxMessages: 1000}, want: 25},
 		{name: "body_exact_count", query: mail.Query{Text: "needle", Limit: 25, MaxMessages: 1000, ExactCount: true}, want: 25},
 		// A term no message holds scans every candidate source.

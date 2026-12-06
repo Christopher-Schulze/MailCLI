@@ -613,7 +613,7 @@ Supported non-Darwin builds validate every component and report root replacement
 
 Mailbox catalogs are parsed in-process from bounded, descriptor-opened XML property lists and serve identity matching only while message membership stays live in SQL.
 The per-client mailbox catalog cache is bounded to five minutes, clones returned values, and is invalidated on close or configuration changes; malformed or oversized cache files keep typed diagnostics.
-EMLX frames require a bounded XML plist trailer with one `plist` root, one `dict`, strict nesting and no trailing content; root version `1.0` is checked when present.
+EMLX frames require a bounded XML plist trailer with one `plist` root, one `dict`, strict nesting at most 16 levels deep and no trailing content; root version `1.0` is checked when present.
 Mail's binary or XML account-ordering preference is read in process through CoreFoundation, bounded to 16 MiB, 4,096 entries and 16 KiB per account URL; non-string entries are skipped and an unreadable entry is refused; the whole store open runs under a deadline of 15 seconds.
 The Envelope Index schema check reads the columns of every required table and the key columns of their indexes in one statement each through the table-valued pragma functions, plus one properties query.
 Directory enumeration is never authoritative because Mail can keep stale or partial files: store rows select candidates, safe mailbox mapping resolves sources, and every result reports whether its local content is complete.
@@ -759,6 +759,7 @@ Partial or missing sources are excluded as unknown and make coverage incomplete.
 Results use deterministic received-date and row-ID ordering.
 
 Matching uses NFC normalization followed by Unicode simple lowercasing for queries, MIME text, attachment names, snippets and metadata SQL candidates; SQLite applies the same policy through the registered `mailcli_search_fold` function, and full case-fold expansions are excluded.
+When a metadata term folds to ASCII, a plain SQLite `LIKE` on the unfolded column first rejects rows that cannot match, with the characters `i`, `k`, `;` and the backtick widened to a single-character wildcard because exactly U+0130, U+212A, U+037E and U+1FEF fold to them; the registered fold stays the exact filter, so results are identical.
 Date filters compare received timestamps in whole Unix seconds: `--after` is inclusive and `--before` exclusive.
 Omitted bounds are unbounded; `1970-01-01T00:00:00Z` is a real boundary and negative timestamps work.
 RFC 3339 offsets select that instant; `YYYY-MM-DD` selects local midnight.
