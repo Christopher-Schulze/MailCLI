@@ -29,6 +29,45 @@ func TestSkillDocumentationSelfContained(t *testing.T) {
 	}
 }
 
+// skillContractText is the text the macOS skill must keep verbatim across its
+// entrypoint and references.
+var skillContractText = []string{
+	"## Error contract",
+	"drafts inspect --ref REF --json",
+	"mailcli sync --check",
+	"without `--check`",
+	"never ask the user to paste account passwords",
+	"mailcli send setup",
+	"compose_automation_unsupported",
+	"data.page.coverage.complete",
+	"Never cache `doctor --live`",
+}
+
+func TestSkillKeepsContractText(t *testing.T) {
+	root := filepath.Join("..", "..", "skills", "mailcli")
+	references, err := filepath.Glob(filepath.Join(root, "references", "*.md"))
+	if err != nil || len(references) == 0 {
+		t.Fatalf("the macOS skill references are missing: %v", err)
+	}
+	documents := make([]string, 0, len(references)+1)
+	for _, path := range append([]string{filepath.Join(root, "SKILL.md")}, references...) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		documents = append(documents, string(data))
+	}
+	for _, required := range skillContractText {
+		found := false
+		for _, document := range documents {
+			found = found || strings.Contains(document, required)
+		}
+		if !found {
+			t.Errorf("the macOS skill lost required contract text %q", required)
+		}
+	}
+}
+
 const (
 	skillEntrypointBudgetBytes = 6500
 	skillPackageBudgetBytes    = 36400

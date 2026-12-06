@@ -110,24 +110,6 @@ validate_product_contract() {
       exit 1
     fi
   done
-  REQUIRED_SKILL_STRINGS=(
-    '## Error contract'
-    'drafts inspect --ref REF --json'
-    'mailcli sync --check'
-    'without `--check`'
-    'never ask the user to paste account passwords'
-    'mailcli send setup'
-    'compose_automation_unsupported'
-    'data.page.coverage.complete'
-    'Never cache `doctor --live`'
-  )
-  for REQUIRED_STRING in "${REQUIRED_SKILL_STRINGS[@]}"; do
-    if ! grep -Fq "${REQUIRED_STRING}" "${MAILCLI_ROOT}/skills/mailcli/SKILL.md" \
-      "${MAILCLI_ROOT}/skills/mailcli/references/"*.md; then
-      printf 'Agent skill is missing required contract text: %s\n' "${REQUIRED_STRING}" >&2
-      exit 1
-    fi
-  done
 }
 
 run_go_checks() {
