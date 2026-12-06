@@ -526,11 +526,13 @@ func (s *fileAccountBindingStore) LoadAccountBindings() (AccountBindingFile, err
 		return AccountBindingFile{}, err
 	}
 	storage := &draftStorage{rootName: filepath.Dir(path)}
-	document, _, err := loadAccountBindingsFromStorage(storage, filepath.Base(path))
+	// AccountBindingStore.LoadAccountBindings has no context parameter yet
+	// (TASK 1100); the read is one bounded regular file.
+	document, _, err := loadAccountBindingsFromStorage(context.Background(), storage, filepath.Base(path))
 	return document, err
 }
 
-func loadAccountBindingsFromStorage(storage *draftStorage, name string) (AccountBindingFile, os.FileInfo, error) {
+func loadAccountBindingsFromStorage(ctx context.Context, storage *draftStorage, name string) (AccountBindingFile, os.FileInfo, error) {
 	info, err := storage.lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return AccountBindingFile{Version: AccountBindingVersion, Bindings: []AccountBinding{}}, nil, nil
@@ -541,7 +543,7 @@ func loadAccountBindingsFromStorage(storage *draftStorage, name string) (Account
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > maximumAccountBindingBytes {
 		return AccountBindingFile{}, nil, &AccountBindingError{Code: "account_binding_invalid", Message: "account-binding file must be a bounded regular file"}
 	}
-	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumAccountBindingBytes, storage)
+	payload, err := readBoundedRegularFile(ctx, name, info, maximumAccountBindingBytes, storage)
 	if err != nil {
 		return AccountBindingFile{}, nil, &AccountBindingError{Code: "account_binding_unavailable", Message: "read account-binding file", Err: err}
 	}
@@ -764,7 +766,7 @@ func updateAccountBindingsLocked(
 	if err := sweepAccountBindingTemporaries(ctx, lease.storage, name, lease.lock.directory); err != nil {
 		return err
 	}
-	document, identity, err := loadAccountBindingsFromStorage(lease.storage, name)
+	document, identity, err := loadAccountBindingsFromStorage(ctx, lease.storage, name)
 	if err != nil {
 		return err
 	}
@@ -943,7 +945,7 @@ func writeAccountBindings(
 		return &AccountBindingError{Code: "account_binding_unavailable", Message: "create account-binding temporary name", Err: err}
 	}
 	temporary := accountBindingTemporaryPrefix(name) + hex.EncodeToString(random[:]) + ".tmp"
-	temporaryInfo, err := writePrivateDraftFile(storage, temporary, payload)
+	temporaryInfo, err := writePrivateTemporaryFile(storage, temporary, payload)
 	if err != nil {
 		return &AccountBindingError{Code: "account_binding_unavailable", Message: "write account-binding file", Err: err}
 	}
@@ -971,7 +973,7 @@ func writeAccountBindings(
 			publicationStatus: AccountBindingPublicationUnknown,
 		}
 	}
-	if err := storage.apply(draftStorageSync, "", "", 0); err != nil {
+	if err := syncDraftStorageDirectory(storage); err != nil {
 		return &AccountBindingError{
 			Code: "account_binding_unavailable", Message: "sync account-binding directory", Err: err,
 			publicationStatus: AccountBindingPublicationUnknown,

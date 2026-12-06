@@ -136,7 +136,7 @@ func TestEnvelopeFingerprintPolicyIsStoredAndLegacyStillVerifies(t *testing.T) {
 	if err != nil || !strings.Contains(string(payload), `"envelope_policy":"envelope-v2"`) {
 		t.Fatalf("stored claim = %s, error = %v", payload, err)
 	}
-	stored, err := readSendAttempt(root, draft.Ref)
+	stored, err := readSendAttempt(context.Background(), root, draft.Ref)
 	if err != nil || stored == nil || stored.envelopePolicy != envelopeFingerprintVersionV2 ||
 		envelopeFingerprintForAttempt(draft, *stored) != stored.EnvelopeFingerprint {
 		t.Fatalf("read claim = %+v, error = %v", stored, err)
@@ -149,7 +149,7 @@ func TestEnvelopeFingerprintPolicyIsStoredAndLegacyStillVerifies(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, draft.Ref+".send-claim"), []byte(unknown), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readSendAttempt(root, draft.Ref); err == nil {
+	if _, err := readSendAttempt(context.Background(), root, draft.Ref); err == nil {
 		t.Fatal("a claim with an unknown envelope policy was accepted")
 	}
 }

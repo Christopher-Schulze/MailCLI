@@ -79,7 +79,7 @@ func encodeHandoffAttempt(ref string, attempt HandoffAttempt) ([]byte, error) {
 	return append(payload, '\n'), nil
 }
 
-func readHandoffAttempt(ref string, state *draftStorage) (*HandoffAttempt, error) {
+func readHandoffAttempt(ctx context.Context, ref string, state *draftStorage) (*HandoffAttempt, error) {
 	name := ref + handoffClaimSuffix
 	info, err := state.lstat(name)
 	if os.IsNotExist(err) {
@@ -91,7 +91,7 @@ func readHandoffAttempt(ref string, state *draftStorage) (*HandoffAttempt, error
 	if !info.Mode().IsRegular() || info.Size() > maximumDraftStateBytes {
 		return nil, errors.New("handoff claim is not a bounded regular file")
 	}
-	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumDraftStateBytes, state)
+	payload, err := readBoundedRegularFile(ctx, name, info, maximumDraftStateBytes, state)
 	if err != nil {
 		return nil, fmt.Errorf("read handoff claim: %w", err)
 	}
@@ -149,7 +149,9 @@ func validHandoffAttempt(stored storedHandoffAttempt, ref string) bool {
 	return true
 }
 
-func replaceHandoffAttempt(ref string, attempt HandoffAttempt, state *draftStorage) error {
+// replaceHandoffAttempt records a claim update, which must persist even after
+// the caller is canceled, so it runs under draftCleanupContext.
+func replaceHandoffAttempt(ctx context.Context, ref string, attempt HandoffAttempt, state *draftStorage) error {
 	if !validHandoffAttempt(storedHandoffAttempt{Version: 1, DraftRef: ref, Attempt: attempt}, ref) {
 		return errors.New("handoff claim is invalid")
 	}
@@ -158,7 +160,9 @@ func replaceHandoffAttempt(ref string, attempt HandoffAttempt, state *draftStora
 	if err != nil {
 		return err
 	}
-	return replacePrivateDraftFile(context.Background(), state, name, payload, "write handoff claim update", "publish handoff claim update")
+	writeContext, cancel := draftCleanupContext(ctx)
+	defer cancel()
+	return replacePrivateDraftFile(writeContext, state, name, payload, "write handoff claim update", "publish handoff claim update")
 }
 
 func removeHandoffAttempt(ref string, state *draftStorage) error {
@@ -218,7 +222,7 @@ func cleanupTerminalHandoffAttempt(ctx context.Context, ref string, attempt *Han
 				return err
 			}
 		}
-		return handoffCleanupClaimCheck(ref, *attempt, identity, state)
+		return handoffCleanupClaimCheck(ctx, ref, *attempt, identity, state)
 	}
 	if err := removeHandoffSnapshotAttempt(ref, *attempt, attempt.Snapshots, false, state, check); err != nil {
 		return &OperationError{Code: "handoff_attachment_cleanup_failed", Message: fmt.Sprintf("handoff outcome is %s, but snapshot cleanup remains: %v", attempt.Outcome, err), Err: err}
@@ -231,7 +235,7 @@ func cleanupTerminalHandoffAttempt(ctx context.Context, ref string, attempt *Han
 		next := *attempt
 		next.Snapshots, next.SnapshotsRetained = nil, false
 		next.UpdatedAt = time.Now().UTC()
-		err := replaceHandoffAttempt(ref, next, state)
+		err := replaceHandoffAttempt(ctx, ref, next, state)
 		*attempt = next
 		if err != nil {
 			return &OperationError{Code: "handoff_claim_cleanup_failed", Message: fmt.Sprintf("handoff snapshots were removed, but cleanup state publication failed: %v", err), Err: err}
@@ -335,7 +339,7 @@ func (s *Service) BeginDraftHandoffContext(ctx context.Context, ref string) (ses
 	if err := draftContextError(ctx, "handoff"); err != nil {
 		return nil, err
 	}
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +400,7 @@ func (s *Service) BeginDraftHandoffContext(ctx context.Context, ref string) (ses
 	if err != nil {
 		return nil, err
 	}
-	if _, err := writePrivateDraftFile(storage, name, payload); err != nil {
+	if _, err := createPrivateDraftFile(storage, name, payload); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return nil, handoffRetryBlockedError(attempt.ID)
 		}
@@ -432,7 +436,7 @@ func (s *Service) BeginDraftHandoffContext(ctx context.Context, ref string) (ses
 	attempt.Snapshots = snapshots
 	attempt.SnapshotsRetained = len(snapshots) > 0
 	attempt.UpdatedAt = time.Now().UTC()
-	if err := replaceHandoffAttempt(ref, attempt, storage); err != nil {
+	if err := replaceHandoffAttempt(ctx, ref, attempt, storage); err != nil {
 		cleanupErr := recoverPreparedHandoffStaging(stagingCtx, ref, attemptID, draft.Attachments, storage)
 		return nil, errors.Join(err, cleanupErr)
 	}
@@ -491,7 +495,7 @@ func (s *DraftHandoffSession) MarkDispatched(ctx context.Context) error {
 	next.DispatchStarted = true
 	next.Outcome = HandoffOutcomeDispatched
 	next.UpdatedAt = time.Now().UTC()
-	if err := replaceHandoffAttempt(s.ref, next, s.lease.storage); err != nil {
+	if err := replaceHandoffAttempt(ctx, s.ref, next, s.lease.storage); err != nil {
 		return err
 	}
 	s.attempt = next
@@ -510,9 +514,13 @@ func (s *DraftHandoffSession) Finish(outcome HandoffOutcome) (resultErr error) {
 	}
 	s.attempt.Outcome = outcome
 	s.attempt.UpdatedAt = time.Now().UTC()
-	resultErr = replaceHandoffAttempt(s.ref, s.attempt, s.lease.storage)
+	// The session API has no caller context (TASK 1099); the terminal record
+	// and cleanup still run under the named cleanup budget.
+	cleanupContext, cancel := draftCleanupContext(context.Background())
+	defer cancel()
+	resultErr = replaceHandoffAttempt(cleanupContext, s.ref, s.attempt, s.lease.storage)
 	if resultErr == nil && outcome != HandoffOutcomeUnknown {
-		resultErr = cleanupTerminalHandoffAttempt(context.Background(), s.ref, &s.attempt, s.lease.storage, nil)
+		resultErr = cleanupTerminalHandoffAttempt(cleanupContext, s.ref, &s.attempt, s.lease.storage, nil)
 	}
 	s.closed = true
 	return errors.Join(resultErr, s.lease.release())
@@ -527,9 +535,13 @@ func (s *DraftHandoffSession) CancelBeforeDispatch() error {
 	}
 	s.attempt.Outcome = HandoffOutcomeCanceled
 	s.attempt.UpdatedAt = time.Now().UTC()
-	cleanupErr := replaceHandoffAttempt(s.ref, s.attempt, s.lease.storage)
+	// The session API has no caller context (TASK 1099); the terminal record
+	// and cleanup still run under the named cleanup budget.
+	cleanupContext, cancel := draftCleanupContext(context.Background())
+	defer cancel()
+	cleanupErr := replaceHandoffAttempt(cleanupContext, s.ref, s.attempt, s.lease.storage)
 	if cleanupErr == nil {
-		cleanupErr = cleanupTerminalHandoffAttempt(context.Background(), s.ref, &s.attempt, s.lease.storage, nil)
+		cleanupErr = cleanupTerminalHandoffAttempt(cleanupContext, s.ref, &s.attempt, s.lease.storage, nil)
 	}
 	s.closed = true
 	return errors.Join(cleanupErr, s.lease.release())
@@ -565,7 +577,7 @@ func (s *Service) ReconcileDraftHandoffContext(
 	if resolution != HandoffResolutionOpened && resolution != HandoffResolutionFailed {
 		return result, validationError("handoff outcome must be opened or failed")
 	}
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return result, err
 	}
@@ -576,7 +588,7 @@ func (s *Service) ReconcileDraftHandoffContext(
 		return result, classifyDraftContextError(ctx, err, "handoff reconcile")
 	}
 	storage := lease.storage
-	attempt, err := readHandoffAttempt(ref, storage)
+	attempt, err := readHandoffAttempt(ctx, ref, storage)
 	switch {
 	case err != nil:
 		resultErr = err
@@ -591,7 +603,7 @@ func (s *Service) ReconcileDraftHandoffContext(
 	default:
 		if !handoffCleanupPending(*attempt) {
 			attempt.Outcome, attempt.UpdatedAt = mapHandoffResolution(resolution), time.Now().UTC()
-			resultErr = replaceHandoffAttempt(ref, *attempt, storage)
+			resultErr = replaceHandoffAttempt(ctx, ref, *attempt, storage)
 		}
 		if resultErr == nil {
 			resultErr = cleanupTerminalHandoffAttempt(ctx, ref, attempt, storage, nil)

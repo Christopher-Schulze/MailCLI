@@ -157,7 +157,7 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 		return Draft{}, validationError("draft attachments exceed 512 MiB total")
 	}
 
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -432,7 +432,7 @@ func (s *Service) createForwardAsAttachmentDraft(ctx context.Context, request Cr
 		return Draft{}, validationError("draft attachments exceed 512 MiB total")
 	}
 
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return Draft{}, err
 	}

@@ -143,7 +143,7 @@ func TestRecoverySpoolCancellationPreservesOwnership(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("retained bytes changed: %v", err)
 	}
-	if err := removeAcceptedMessageSpool(ref, &attempt, state); err != nil {
+	if err := removeAcceptedMessageSpool(context.Background(), ref, &attempt, state); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {

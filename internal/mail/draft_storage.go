@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // draftStorage is the filesystem boundary for one draft operation. An empty
@@ -17,6 +18,36 @@ type draftStorage struct {
 	rootName  string
 	root      *os.Root
 	directory *os.File
+	// syncs counts file and directory flushes when set; tests use it to
+	// prove the flush count of a write path.
+	syncs *draftStorageSyncCounts
+}
+
+// draftCleanupBudget bounds draft state writes and cleanup that must finish
+// after the caller is canceled, such as terminal claim cleanup under a held
+// lease. It bounds waiting between steps and never skips a sync.
+const draftCleanupBudget = 30 * time.Second
+
+// draftCleanupContext keeps the caller's values, detaches its cancellation and
+// applies draftCleanupBudget.
+func draftCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), draftCleanupBudget)
+}
+
+type draftStorageSyncCounts struct {
+	files       int
+	directories int
+}
+
+// syncDraftStorageDirectory persists the directory entries of storage.
+func syncDraftStorageDirectory(storage *draftStorage) error {
+	if storage.syncs != nil {
+		storage.syncs.directories++
+	}
+	if storage.root == nil {
+		return syncDirectory(storage.rootName)
+	}
+	return storage.apply(draftStorageSync, "", "", 0)
 }
 
 func (s *draftStorage) absolute(name string) string { return filepath.Join(s.rootName, name) }
@@ -85,7 +116,7 @@ func removeDraftStorageFile(storage *draftStorage, name string, expected os.File
 		return fmt.Errorf("remove draft file: %w", removeErr)
 	}
 	if object != "" {
-		return storage.apply(draftStorageSync, "", "", 0)
+		return syncDraftStorageDirectory(storage)
 	}
 	return nil
 }
@@ -113,7 +144,7 @@ func replacePrivateDraftFile(
 		return err
 	}
 	temporary := filepath.Base(temporaryPath)
-	temporaryIdentity, err := writePrivateDraftFile(storage, temporary, payload)
+	temporaryIdentity, err := writePrivateTemporaryFile(storage, temporary, payload)
 	if err != nil {
 		return fmt.Errorf("%s: %w", writeMessage, err)
 	}
@@ -129,13 +160,27 @@ func replacePrivateDraftFile(
 	if publishErr != nil {
 		return fmt.Errorf("%s: %w", publishMessage, errors.Join(publishErr, removeDraftStorageFile(storage, temporary, temporaryIdentity, "")))
 	}
-	if storage.root == nil {
-		return syncDirectory(storage.rootName)
-	}
-	return storage.apply(draftStorageSync, "", "", 0)
+	return syncDraftStorageDirectory(storage)
 }
 
-func writePrivateDraftFile(storage *draftStorage, name string, payload []byte) (os.FileInfo, error) {
+// createPrivateDraftFile creates a final private file and persists both its
+// content and its directory entry.
+func createPrivateDraftFile(storage *draftStorage, name string, payload []byte) (os.FileInfo, error) {
+	identity, err := writePrivateTemporaryFile(storage, name, payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := syncDraftStorageDirectory(storage); err != nil {
+		return nil, errors.Join(err, removeDraftStorageFile(storage, name, identity, ""))
+	}
+	return identity, nil
+}
+
+// writePrivateTemporaryFile creates a private file and flushes its content
+// but not its directory entry: its caller renames it and then syncs the
+// directory once, which persists the final name. A crash before that sync
+// leaves at most an orphan temporary file and the old target.
+func writePrivateTemporaryFile(storage *draftStorage, name string, payload []byte) (os.FileInfo, error) {
 	file, identity, err := storage.openFile(name, nil, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("create private draft file: %w", err)
@@ -147,7 +192,7 @@ func writePrivateDraftFile(storage *draftStorage, name string, payload []byte) (
 		operationErr = fmt.Errorf("write private draft file: %w", writeErr)
 	} else if written != len(payload) {
 		operationErr = fmt.Errorf("write private draft file: %w", io.ErrShortWrite)
-	} else if syncErr := file.Sync(); syncErr != nil {
+	} else if syncErr := syncPrivateDraftFile(storage, file); syncErr != nil {
 		operationErr = fmt.Errorf("sync private draft file: %w", syncErr)
 	}
 	if operationErr == nil {
@@ -157,15 +202,15 @@ func writePrivateDraftFile(storage *draftStorage, name string, payload []byte) (
 	} else {
 		operationErr = errors.Join(operationErr, file.Close())
 	}
-	if operationErr == nil {
-		if storage.root == nil {
-			operationErr = syncDirectory(storage.rootName)
-		} else {
-			operationErr = storage.apply(draftStorageSync, "", "", 0)
-		}
-	}
 	if operationErr != nil {
 		return nil, errors.Join(operationErr, removeDraftStorageFile(storage, name, identity, ""))
 	}
 	return identity, nil
+}
+
+func syncPrivateDraftFile(storage *draftStorage, file *os.File) error {
+	if storage.syncs != nil {
+		storage.syncs.files++
+	}
+	return file.Sync()
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,7 +23,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		return SendResult{}, validationError("expected revision is required; inspect the draft and supply its revision")
 	}
 	ref := request.Ref
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -47,7 +49,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "not_found" {
-			receipt, receiptErr := readActiveSendReceipt(root, ref, storage)
+			receipt, receiptErr := readActiveSendReceipt(ctx, root, ref, storage)
 			if receiptErr == nil && receipt != nil {
 				if epoch != "" && receipt.restoreEpoch != epoch {
 					return SendResult{}, statepaths.ErrRestoreDraft
@@ -56,7 +58,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 					return SendResult{}, err
 				}
 				result := resultForReceipt(*receipt)
-				if cleanupErr := errors.Join(removeDraftClaims(root, ref, storage), lease.removeLock()); cleanupErr != nil {
+				if cleanupErr := errors.Join(removeDraftClaims(ctx, root, ref, storage), lease.removeLock()); cleanupErr != nil {
 					return result, &OperationError{
 						Code:    "send_cleanup_failed",
 						Message: fmt.Sprintf("terminal send evidence was found, but stale local claims could not be removed: %v", cleanupErr),
@@ -104,9 +106,9 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		if err := requireDraftRevision(ref, request.ExpectedRevision, draft.SendAttempt.DraftRevision); err != nil {
 			return SendResult{}, err
 		}
-		return replaySendAttempt(lease, root, ref, draft.restoreEpoch, *draft.SendAttempt)
+		return replaySendAttempt(ctx, lease, root, ref, draft.restoreEpoch, *draft.SendAttempt)
 	}
-	if receipt, receiptErr := readActiveSendReceipt(root, ref, storage); receiptErr != nil {
+	if receipt, receiptErr := readActiveSendReceipt(ctx, root, ref, storage); receiptErr != nil {
 		var operation *OperationError
 		if !errors.As(receiptErr, &operation) || operation.Code != "not_found" {
 			return SendResult{}, receiptErr
@@ -119,7 +121,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 			return SendResult{}, err
 		}
 		result := resultForReceipt(*receipt)
-		if cleanupErr := discardDraftFiles(lease, root, ref); cleanupErr != nil {
+		if cleanupErr := discardDraftFiles(ctx, lease, root, ref); cleanupErr != nil {
 			return result, &OperationError{
 				Code:    "send_cleanup_failed",
 				Message: fmt.Sprintf("terminal send evidence was found, but the duplicate local draft could not be removed: %v", cleanupErr),
@@ -172,7 +174,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	if err != nil {
 		return SendResult{}, err
 	}
-	if err := recoverUnclaimedAcceptedMessageSpool(root, ref, storage); err != nil {
+	if err := recoverUnclaimedAcceptedMessageSpool(ctx, root, ref, storage); err != nil {
 		return SendResult{}, err
 	}
 	recoverySpool, err := persistAcceptedMessageSpool(ctx, root, ref, message, storage)
@@ -188,7 +190,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	}
 	if route.profile != nil {
 		if err := route.profile.Verify(ctx); err != nil {
-			return SendResult{}, errors.Join(err, recoverUnclaimedAcceptedMessageSpool(root, ref, storage))
+			return SendResult{}, errors.Join(err, recoverUnclaimedAcceptedMessageSpool(ctx, root, ref, storage))
 		}
 	}
 	attempt, err := beginSendAttempt(sendAttemptOptions{
@@ -206,7 +208,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		RecoveryIdentity:    route.recovery,
 	})
 	if err != nil {
-		cleanupErr := recoverUnclaimedAcceptedMessageSpool(root, ref, storage)
+		cleanupErr := recoverUnclaimedAcceptedMessageSpool(ctx, root, ref, storage)
 		return SendResult{}, errors.Join(err, cleanupErr)
 	}
 	submitEvidence, submissionAccepted, submissionErr := submitComposedMessage(
@@ -225,7 +227,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 			attempt.Outcome = SendOutcomeUnknown
 			attempt.UpdatedAt = time.Now().UTC()
 			result = resultForAttempt(ref, attempt, true)
-			if stateErr := replaceSendAttempt(root, ref, attempt, storage); stateErr != nil {
+			if stateErr := replaceSendAttempt(ctx, root, ref, attempt, storage); stateErr != nil {
 				return result, &OperationError{
 					Code:    "send_state_unknown",
 					Message: fmt.Sprintf("SMTP submission outcome is unknown and its local state could not be retained safely: %v", stateErr),
@@ -235,7 +237,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		}
 		// The server never accepted the message, so the claim can be
 		// released and a later send may retry the submission.
-		if cleanupErr := removeSendAttempt(root, ref, storage); cleanupErr != nil {
+		if cleanupErr := removeSendAttempt(ctx, root, ref, storage); cleanupErr != nil {
 			result = resultForAttempt(ref, attempt, true)
 			return result, &OperationError{
 				Code:    "send_state_cleanup_failed",
@@ -254,7 +256,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	attempt.Outcome = SendOutcomeMirrorPending
 	if route.profile != nil {
 		attempt.UpdatedAt = time.Now().UTC()
-		if err := replaceSendAttempt(root, ref, attempt, storage); err != nil {
+		if err := replaceSendAttempt(ctx, root, ref, attempt, storage); err != nil {
 			return resultForAttempt(ref, attempt, true), joinSubmissionError(submissionErr, &OperationError{
 				Code: "send_state_unknown", Message: "SMTP acceptance could not be recorded safely", Err: err,
 			})
@@ -262,7 +264,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		result, err := s.completeSentMirror(ctx, lease, root, ref, draft, attempt, *route.profile, false)
 		return result, joinSubmissionError(submissionErr, err)
 	}
-	if err := persistMirrorAttemptBeforeDispatch(root, ref, &attempt, storage); err != nil {
+	if err := persistMirrorAttemptBeforeDispatch(ctx, root, ref, &attempt, storage); err != nil {
 		return resultForAttempt(ref, attempt, true), joinSubmissionError(submissionErr, &OperationError{
 			Code:    "send_state_unknown",
 			Message: fmt.Sprintf("SMTP submission was accepted, but the Sent-copy state could not be armed safely: %v", err),
@@ -279,7 +281,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	if err != nil {
 		attempt.Transport.MirrorOutcomeUnknown = mirrorOutcomeUnknown(err)
 		attempt.UpdatedAt = time.Now().UTC()
-		if stateErr := replaceSendAttempt(root, ref, attempt, storage); stateErr != nil {
+		if stateErr := replaceSendAttempt(ctx, root, ref, attempt, storage); stateErr != nil {
 			result = resultForAttempt(ref, attempt, true)
 			return result, joinSubmissionError(submissionErr, &OperationError{
 				Code:    "send_state_unknown",
@@ -300,13 +302,13 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	attempt.Outcome = SendOutcomeSent
 	attempt.UpdatedAt = time.Now().UTC()
 	result = resultForAttempt(ref, attempt, true)
-	if err := replaceSendAttempt(root, ref, attempt, storage); err != nil {
+	if err := replaceSendAttempt(ctx, root, ref, attempt, storage); err != nil {
 		return result, joinSubmissionError(submissionErr, &OperationError{
 			Code:    "send_outcome_unknown",
 			Message: fmt.Sprintf("the message was sent and mirrored, but its local send state could not be recorded safely: %v", err),
 		})
 	}
-	result, finishErr := finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, false)
+	result, finishErr := finishObservedSend(ctx, lease, root, ref, draft.restoreEpoch, attempt, false)
 	return result, joinSubmissionError(submissionErr, finishErr)
 }
 
@@ -353,13 +355,13 @@ func (s *Service) adoptObservedSentMessage(
 	attempt.Outcome = SendOutcomeSent
 	attempt.UpdatedAt = time.Now().UTC()
 	result = resultForReconcile(ref, attempt)
-	if stateErr := replaceSendAttempt(root, ref, attempt, lease.storage); stateErr != nil {
+	if stateErr := replaceSendAttempt(ctx, root, ref, attempt, lease.storage); stateErr != nil {
 		return result, &OperationError{
 			Code:    "send_reconcile_state_failed",
 			Message: fmt.Sprintf("the existing Sent message was verified, but the reconciled state could not be recorded: %v", stateErr),
 		}
 	}
-	return finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, reconciled)
+	return finishObservedSend(ctx, lease, root, ref, draft.restoreEpoch, attempt, reconciled)
 }
 
 func fetchSentMessageSource(ctx context.Context, imap transport.ImapOperator, cfg transport.ImapConfig, mailbox string, uid uint32, validity uint32) (io.ReadCloser, int64, error) {
@@ -405,15 +407,59 @@ func (s *Service) ObserveDraftSend(ctx context.Context, ref string) (SendResult,
 	return s.reconcileDraft(ctx, ref, true)
 }
 
+// draftHasLeasedState reports whether ref has a draft document or a send claim,
+// the state a lease protects. A pure lookup without either needs no lease, so
+// it creates no lock file; a draft created afterwards is ordered after it.
+func draftHasLeasedState(root string, ref string) (bool, error) {
+	if _, err := draftPath(root, ref); err != nil {
+		return false, err
+	}
+	for _, name := range []string{ref + ".json", ref + ".send-claim"} {
+		_, err := os.Lstat(filepath.Join(root, name))
+		if err == nil {
+			return true, nil
+		}
+		if !os.IsNotExist(err) {
+			return false, fmt.Errorf("inspect draft state: %w", err)
+		}
+	}
+	return false, nil
+}
+
+// observeUnleasedSendReceipt answers an observation for a ref without a draft
+// or claim from its retained receipt, read without a lease like
+// GetSendReceipt.
+func observeUnleasedSendReceipt(ctx context.Context, root string, ref string) (SendResult, error) {
+	receipt, err := readSendReceipt(ctx, root, ref)
+	if err != nil {
+		return SendResult{}, classifyDraftContextError(ctx, err, "reconcile")
+	}
+	if receipt == nil {
+		return SendResult{}, &OperationError{Code: "not_found", Message: "draft not found"}
+	}
+	result := resultForReceipt(*receipt)
+	result.Reconciled = true
+	return result, nil
+}
+
 func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bool) (result SendResult, resultErr error) {
 	if err := draftContextError(ctx, "reconcile"); err != nil {
 		return SendResult{}, err
 	}
 	// Without a draft directory there is neither a draft nor a receipt to
 	// reconcile; the directory is not created for this.
-	root, err := s.readableDraftRoot(ref)
+	root, err := s.readableDraftRoot(ctx, ref)
 	if err != nil {
 		return SendResult{}, err
+	}
+	if observeOnly {
+		leased, err := draftHasLeasedState(root, ref)
+		if err != nil {
+			return SendResult{}, err
+		}
+		if !leased {
+			return observeUnleasedSendReceipt(ctx, root, ref)
+		}
 	}
 	lockContext, cancelLock := draftLockContext(ctx)
 	defer cancelLock()
@@ -444,7 +490,7 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 				return SendResult{}, err
 			}
 		}
-		receipt, receiptErr := readSendReceipt(root, ref, storage)
+		receipt, receiptErr := readSendReceipt(ctx, root, ref, storage)
 		if receiptErr != nil {
 			return SendResult{}, receiptErr
 		}
@@ -454,7 +500,9 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 			return result, nil
 		}
 		if err != nil {
-			return SendResult{}, err
+			// The draft disappeared between the state check and the lease;
+			// the lock this lease created is removed through the lease.
+			return SendResult{}, errors.Join(err, lease.removeLock())
 		}
 		if draft.SendAttempt == nil {
 			return SendResult{}, &OperationError{Code: "send_reconcile_unavailable", Message: "draft has no send attempt to observe"}
@@ -468,14 +516,14 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "not_found" {
-			receipt, receiptErr := readActiveSendReceipt(root, ref, storage)
+			receipt, receiptErr := readActiveSendReceipt(ctx, root, ref, storage)
 			if receiptErr == nil && receipt != nil {
 				if epoch != "" && receipt.restoreEpoch != epoch {
 					return SendResult{}, statepaths.ErrRestoreDraft
 				}
 				result := resultForReceipt(*receipt)
 				result.Reconciled = true
-				if cleanupErr := errors.Join(removeDraftClaims(root, ref, storage), lease.removeLock()); cleanupErr != nil {
+				if cleanupErr := errors.Join(removeDraftClaims(ctx, root, ref, storage), lease.removeLock()); cleanupErr != nil {
 					return result, &OperationError{
 						Code:    "send_cleanup_failed",
 						Message: fmt.Sprintf("terminal send evidence was found, but stale local claims could not be removed: %v", cleanupErr),
@@ -499,7 +547,7 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 		return s.reconcileRestoredSend(ctx, lease, root, ref, draft, epoch)
 	}
 	if draft.SendAttempt == nil {
-		if receipt, receiptErr := readActiveSendReceipt(root, ref, storage); receiptErr != nil {
+		if receipt, receiptErr := readActiveSendReceipt(ctx, root, ref, storage); receiptErr != nil {
 			return SendResult{}, receiptErr
 		} else if receipt != nil {
 			if epoch != "" && receipt.restoreEpoch != epoch {
@@ -507,7 +555,7 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 			}
 			result := resultForReceipt(*receipt)
 			result.Reconciled = true
-			if cleanupErr := discardDraftFiles(lease, root, ref); cleanupErr != nil {
+			if cleanupErr := discardDraftFiles(ctx, lease, root, ref); cleanupErr != nil {
 				return result, &OperationError{
 					Code:    "send_cleanup_failed",
 					Message: fmt.Sprintf("terminal send evidence was found, but the duplicate local draft could not be removed: %v", cleanupErr),
@@ -520,7 +568,7 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 	}
 	attempt := *draft.SendAttempt
 	if attempt.Outcome == SendOutcomeObserved || attempt.Outcome == SendOutcomeSent {
-		result, err := replaySendAttempt(lease, root, ref, draft.restoreEpoch, attempt)
+		result, err := replaySendAttempt(ctx, lease, root, ref, draft.restoreEpoch, attempt)
 		result.Reconciled = true
 		return result, err
 	}
@@ -557,13 +605,13 @@ func (s *Service) reconcileDraft(ctx context.Context, ref string, observeOnly bo
 		attempt.Outcome = SendOutcomeObserved
 		attempt.UpdatedAt = time.Now().UTC()
 		result := resultForReconcile(ref, attempt)
-		if err := replaceSendAttempt(root, ref, attempt, lease.storage); err != nil {
+		if err := replaceSendAttempt(ctx, root, ref, attempt, lease.storage); err != nil {
 			return result, &OperationError{
 				Code:    "send_reconcile_state_failed",
 				Message: fmt.Sprintf("the Sent copy was observed, but the reconciled state could not be recorded: %v", err),
 			}
 		}
-		return finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, true)
+		return finishObservedSend(ctx, lease, root, ref, draft.restoreEpoch, attempt, true)
 	}
 	result = resultForReconcile(ref, attempt)
 	if attempt.Outcome == SendOutcomeAccepted {
@@ -601,7 +649,7 @@ func (s *Service) reconcileUnknownViaImap(
 		result.SentStoreObserved, result.SentCopyObserved = true, true
 		return result, nil
 	}
-	return finalizeObservedSentCopy(lease, root, ref, draft.restoreEpoch, attempt, sentCopy)
+	return finalizeObservedSentCopy(ctx, lease, root, ref, draft.restoreEpoch, attempt, sentCopy)
 }
 
 // reconcileRestoredSend finishes a historical draft's open send claim only
@@ -625,7 +673,7 @@ func (s *Service) reconcileRestoredSend(
 	}
 	// The receipt belongs to the active recovery epoch, so the current store
 	// keeps it as terminal evidence.
-	return finalizeObservedSentCopy(lease, root, ref, epoch, attempt, sentCopy)
+	return finalizeObservedSentCopy(ctx, lease, root, ref, epoch, attempt, sentCopy)
 }
 
 // observedSentCopy locates the verified Sent copy of a claimed submission.
@@ -698,7 +746,7 @@ func (s *Service) observeExactSentCopy(ctx context.Context, draft Draft, attempt
 
 // finalizeObservedSentCopy records the verified Sent copy and retires the
 // claim, draft and spool behind a receipt in the given restore epoch.
-func finalizeObservedSentCopy(lease *draftLease, root, ref, epoch string, attempt SendAttempt, sentCopy observedSentCopy) (SendResult, error) {
+func finalizeObservedSentCopy(ctx context.Context, lease *draftLease, root, ref, epoch string, attempt SendAttempt, sentCopy observedSentCopy) (SendResult, error) {
 	attempt.InvocationStarted = true
 	attempt.AcceptedByMail = true
 	attempt.SentStoreObserved = true
@@ -710,13 +758,13 @@ func finalizeObservedSentCopy(lease *draftLease, root, ref, epoch string, attemp
 	attempt.UpdatedAt = time.Now().UTC()
 	result := resultForReconcile(ref, attempt)
 	result.Reconciled = true
-	if err := replaceSendAttempt(root, ref, attempt, lease.storage); err != nil {
+	if err := replaceSendAttempt(ctx, root, ref, attempt, lease.storage); err != nil {
 		return result, &OperationError{
 			Code:    "send_reconcile_state_failed",
 			Message: fmt.Sprintf("the Sent copy was located over IMAP, but the reconciled state could not be recorded: %v", err),
 		}
 	}
-	return finishObservedSend(lease, root, ref, epoch, attempt, true)
+	return finishObservedSend(ctx, lease, root, ref, epoch, attempt, true)
 }
 
 // unverifiableSendError turns an unreconcilable unknown claim into an
@@ -868,7 +916,7 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 	if err != nil {
 		return result, err
 	}
-	if err := persistMirrorAttemptBeforeDispatch(root, ref, &attempt, lease.storage); err != nil {
+	if err := persistMirrorAttemptBeforeDispatch(ctx, root, ref, &attempt, lease.storage); err != nil {
 		return resultForReconcile(ref, attempt), &OperationError{
 			Code:    "send_reconcile_state_failed",
 			Message: fmt.Sprintf("the Sent mirror attempt could not be armed safely: %v", err),
@@ -885,7 +933,7 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 		attempt.Transport.MirrorOutcomeUnknown = mirrorOutcomeUnknown(err)
 		attempt.UpdatedAt = time.Now().UTC()
 		result = resultForReconcile(ref, attempt)
-		if stateErr := replaceSendAttempt(root, ref, attempt, lease.storage); stateErr != nil {
+		if stateErr := replaceSendAttempt(ctx, root, ref, attempt, lease.storage); stateErr != nil {
 			return result, &OperationError{
 				Code:    "send_reconcile_state_failed",
 				Message: fmt.Sprintf("Sent mirroring failed, but its outcome could not be recorded safely: %v", stateErr),
@@ -938,13 +986,13 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 	attempt.Outcome = SendOutcomeSent
 	attempt.UpdatedAt = time.Now().UTC()
 	result = resultForReconcile(ref, attempt)
-	if err := replaceSendAttempt(root, ref, attempt, lease.storage); err != nil {
+	if err := replaceSendAttempt(ctx, root, ref, attempt, lease.storage); err != nil {
 		return result, &OperationError{
 			Code:    "send_reconcile_state_failed",
 			Message: fmt.Sprintf("the Sent copy was mirrored, but the reconciled state could not be recorded: %v", err),
 		}
 	}
-	return finishObservedSend(lease, root, ref, draft.restoreEpoch, attempt, reconciled)
+	return finishObservedSend(ctx, lease, root, ref, draft.restoreEpoch, attempt, reconciled)
 }
 
 func resolveAttemptSentMailbox(ctx context.Context, imap transport.ImapOperator, config transport.ImapConfig) (string, error) {
@@ -958,7 +1006,7 @@ func resolveAttemptSentMailbox(ctx context.Context, imap transport.ImapOperator,
 	return transport.ResolveSentMailbox(mailboxes)
 }
 
-func persistMirrorAttemptBeforeDispatch(root string, ref string, attempt *SendAttempt, storage *draftStorage) error {
+func persistMirrorAttemptBeforeDispatch(ctx context.Context, root string, ref string, attempt *SendAttempt, storage *draftStorage) error {
 	if attempt == nil || attempt.Transport == nil {
 		return errors.New("send attempt has no transport evidence")
 	}
@@ -970,7 +1018,7 @@ func persistMirrorAttemptBeforeDispatch(root string, ref string, attempt *SendAt
 	attempt.Transport.MirrorAttempted = true
 	attempt.Transport.MirrorOutcomeUnknown = true
 	attempt.UpdatedAt = time.Now().UTC()
-	return replaceSendAttempt(root, ref, *attempt, storage)
+	return replaceSendAttempt(ctx, root, ref, *attempt, storage)
 }
 
 func mirrorOutcomeUnknown(err error) bool {

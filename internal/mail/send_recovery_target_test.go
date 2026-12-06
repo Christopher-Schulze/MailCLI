@@ -117,12 +117,12 @@ func TestSendRecoveryLegacyTargetRemainsUnverifiable(t *testing.T) {
 	for _, outcome := range []SendOutcome{SendOutcomeUnknown, SendOutcomeMirrorPending} {
 		t.Run(string(outcome), func(t *testing.T) {
 			service, draft, _, credentials, submitter, mirror := pendingRecoveryDraft(t, outcome)
-			attempt, err := readSendAttempt(service.draftRoot, draft.Ref)
+			attempt, err := readSendAttempt(context.Background(), service.draftRoot, draft.Ref)
 			if err != nil || attempt == nil {
 				t.Fatalf("read attempt = %+v, error = %v", attempt, err)
 			}
 			attempt.RecoveryIdentity = nil
-			if err := replaceSendAttempt(service.draftRoot, draft.Ref, *attempt); err != nil {
+			if err := replaceSendAttempt(context.Background(), service.draftRoot, draft.Ref, *attempt); err != nil {
 				t.Fatal(err)
 			}
 			claimPath := filepath.Join(service.draftRoot, draft.Ref+".send-claim")
@@ -154,15 +154,15 @@ func TestSendRecoveryRejectsMalformedStoredIdentity(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, draft, _, _, _, _ := pendingRecoveryDraft(t, SendOutcomeMirrorPending)
-			attempt, err := readSendAttempt(service.draftRoot, draft.Ref)
+			attempt, err := readSendAttempt(context.Background(), service.draftRoot, draft.Ref)
 			if err != nil || attempt == nil || attempt.RecoveryIdentity == nil {
 				t.Fatalf("read attempt = %+v, error = %v", attempt, err)
 			}
 			test.change(attempt.RecoveryIdentity)
-			if err := replaceSendAttempt(service.draftRoot, draft.Ref, *attempt); err != nil {
+			if err := replaceSendAttempt(context.Background(), service.draftRoot, draft.Ref, *attempt); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := readSendAttempt(service.draftRoot, draft.Ref); err == nil {
+			if _, err := readSendAttempt(context.Background(), service.draftRoot, draft.Ref); err == nil {
 				t.Fatal("malformed recovery identity was accepted")
 			}
 		})
@@ -183,7 +183,7 @@ func pendingRecoveryDraft(t *testing.T, outcome SendOutcome) (*Service, Draft, A
 	service := NewServiceWithTransport(nil, filepath.Join(root, "drafts"), SendTransport{Submitter: submitter, Mirror: mirror, Credentials: credentials, AccountBindings: store})
 	draft := createTransportDraft(t, service)
 	submitter.submitHook = func(context.Context) {
-		attempt, err := readSendAttempt(service.draftRoot, draft.Ref)
+		attempt, err := readSendAttempt(context.Background(), service.draftRoot, draft.Ref)
 		want := SendRecoveryIdentity{AccountID: "ACCOUNT-A", Host: "imap.mail.me.com", Port: 993, Username: "sender@icloud.com"}
 		if err != nil || attempt == nil || attempt.RecoveryIdentity == nil || *attempt.RecoveryIdentity != want {
 			t.Fatalf("original recovery target was not durable before SMTP: %+v, error = %v", attempt, err)
@@ -198,12 +198,12 @@ func pendingRecoveryDraft(t *testing.T, outcome SendOutcome) (*Service, Draft, A
 		t.Fatalf("initial send = %+v, error = %v", result, err)
 	}
 	if outcome == SendOutcomeUnknown {
-		attempt, err := readSendAttempt(service.draftRoot, draft.Ref)
+		attempt, err := readSendAttempt(context.Background(), service.draftRoot, draft.Ref)
 		if err != nil || attempt == nil {
 			t.Fatalf("read attempt = %+v, error = %v", attempt, err)
 		}
 		attempt.Outcome, attempt.AcceptedByMail, attempt.Transport = SendOutcomeUnknown, false, nil
-		if err := replaceSendAttempt(service.draftRoot, draft.Ref, *attempt); err != nil {
+		if err := replaceSendAttempt(context.Background(), service.draftRoot, draft.Ref, *attempt); err != nil {
 			t.Fatal(err)
 		}
 	}

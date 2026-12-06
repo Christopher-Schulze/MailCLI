@@ -113,7 +113,7 @@ func TestDraftSummaryMatchesFullRecordAndRetainsClaimValidation(t *testing.T) {
 	body := strings.Repeat("confidential", 100000)
 	attempt.Materialized = &SendMaterialization{From: "sender@example.com",
 		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "secret subject", Body: &body}
-	if err := replaceDraftSaveAttempt(root, draft.Ref, attempt); err != nil {
+	if err := replaceDraftSaveAttempt(context.Background(), root, draft.Ref, attempt); err != nil {
 		t.Fatal(err)
 	}
 	summary, err = readDraftSummary(context.Background(), draft.Ref, &draftStorage{rootName: root})
@@ -200,7 +200,7 @@ func BenchmarkDraftSummaryBodies(b *testing.B) {
 						case "full-record-baseline":
 							loaded, readErr := loadDraftDocument(context.Background(), root, draft.Ref)
 							if readErr == nil {
-								readErr = attachDraftAttempts(root, draft.Ref, &loaded)
+								readErr = attachDraftAttempts(context.Background(), root, draft.Ref, &loaded)
 							}
 							if readErr != nil {
 								b.Fatal(readErr)

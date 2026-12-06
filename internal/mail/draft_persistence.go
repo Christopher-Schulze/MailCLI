@@ -114,7 +114,7 @@ func readDraftFileChecked(ctx context.Context, root string, ref string, observer
 	if err := refreshDraftRevision(&draft); err != nil {
 		return Draft{}, wrapDraftStateError(root, ref, err)
 	}
-	if err := attachDraftAttempts(root, ref, &draft, storage...); err != nil {
+	if err := attachDraftAttempts(ctx, root, ref, &draft, storage...); err != nil {
 		return Draft{}, wrapDraftStateError(root, ref, err)
 	}
 	return draft, nil
@@ -191,22 +191,22 @@ func loadDraftDocument(ctx context.Context, root string, ref string, storage ...
 
 // attachDraftAttempts loads the send/save attempt sidecars onto a decoded
 // draft, enforcing the same claim-conflict rule on every read path.
-func attachDraftAttempts(root string, ref string, draft *Draft, storage ...*draftStorage) error {
+func attachDraftAttempts(ctx context.Context, root string, ref string, draft *Draft, storage ...*draftStorage) error {
 	state := draftStorageFor(root, storage...)
 	draft.SendAttempt = nil
-	attempt, err := readSendAttempt(root, ref, state)
+	attempt, err := readSendAttempt(ctx, root, ref, state)
 	if err != nil {
 		return err
 	}
 	draft.SendAttempt = attempt
 	draft.SaveAttempt = nil
-	saveAttempt, err := readDraftSaveAttempt(root, ref, state)
+	saveAttempt, err := readDraftSaveAttempt(ctx, root, ref, state)
 	if err != nil {
 		return err
 	}
 	draft.SaveAttempt = saveAttempt
 	draft.HandoffAttempt = nil
-	handoffAttempt, err := readHandoffAttempt(ref, state)
+	handoffAttempt, err := readHandoffAttempt(ctx, ref, state)
 	if err != nil {
 		return err
 	}

@@ -202,10 +202,10 @@ func (s *Service) PruneDraftsContext(ctx context.Context, request PruneDraftsReq
 	var root string
 	var err error
 	if request.Confirm {
-		root, err = s.resolveDraftRoot()
+		root, err = s.resolveDraftRoot(ctx)
 	} else {
 		var present bool
-		root, present, err = s.resolveExistingDraftRoot()
+		root, present, err = s.resolveExistingDraftRoot(ctx)
 		if err == nil && !present {
 			stable := true
 			return PruneDraftsResult{DryRun: true, Stable: &stable}, nil
@@ -495,7 +495,7 @@ func classifyDraftPruneEntry(
 	case strings.HasSuffix(entry.name, ".json"):
 		return classifyDraftPruneJSON(ctx, cutoff, state, inventory, entry)
 	case strings.HasSuffix(entry.name, ".send-receipt"):
-		return classifyDraftPruneReceipt(root, now, state, inventory, entry)
+		return classifyDraftPruneReceipt(ctx, root, now, state, inventory, entry)
 	case strings.HasSuffix(entry.name, ".lock"):
 		return classifyDraftPruneLock(inventory, entry)
 	default:
@@ -576,6 +576,7 @@ func classifyDraftPruneJSON(
 }
 
 func classifyDraftPruneReceipt(
+	ctx context.Context,
 	root string,
 	now time.Time,
 	state *draftStorage,
@@ -590,12 +591,12 @@ func classifyDraftPruneReceipt(
 	if err := inventory.retainRef(entry, ref); err != nil {
 		return err
 	}
-	receipt, err := readSendReceipt(root, ref, state)
+	receipt, err := readSendReceipt(ctx, root, ref, state)
 	if err != nil || receipt == nil || now.Before(receipt.ExpiresAt) ||
 		inventory.restoreEpoch != "" && receipt.restoreEpoch != inventory.restoreEpoch {
 		return nil
 	}
-	attempt, err := readSendAttempt(root, ref, state)
+	attempt, err := readSendAttempt(ctx, root, ref, state)
 	if err != nil || attempt != nil && !terminalSendOutcome(attempt.Outcome) {
 		return nil
 	}
@@ -832,7 +833,7 @@ func pruneExpiredSendReceiptOnce(ctx context.Context, root string, ref string, n
 		resultErr = err
 		goto release
 	}
-	receipt, err = readSendReceipt(root, ref, lease.storage)
+	receipt, err = readSendReceipt(ctx, root, ref, lease.storage)
 	if err != nil || receipt == nil || now.Before(receipt.ExpiresAt) {
 		resultErr = err
 		goto release
@@ -847,7 +848,7 @@ func pruneExpiredSendReceiptOnce(ctx context.Context, root string, ref string, n
 			goto release
 		}
 	}
-	attempt, err = readSendAttempt(root, ref, lease.storage)
+	attempt, err = readSendAttempt(ctx, root, ref, lease.storage)
 	if err != nil {
 		resultErr = err
 		goto release
@@ -859,7 +860,7 @@ func pruneExpiredSendReceiptOnce(ctx context.Context, root string, ref string, n
 	if _, err = lease.storage.lstat(draftName); err == nil || !os.IsNotExist(err) {
 		goto release
 	}
-	if err = removeDraftClaims(root, ref, lease.storage); err != nil {
+	if err = removeDraftClaims(ctx, root, ref, lease.storage); err != nil {
 		resultErr = err
 		goto release
 	}
@@ -967,7 +968,7 @@ func pruneDraftOnce(ctx context.Context, root string, ref string, cutoff time.Ti
 		resultErr = err
 		goto release
 	}
-	err = discardDraftFiles(lease, root, ref)
+	err = discardDraftFiles(ctx, lease, root, ref)
 	if err != nil {
 		if errors.As(err, &operation) && operation.Code == "not_found" {
 			goto release

@@ -786,7 +786,7 @@ func TestSendDraftReplaysImmutableReceiptWithoutTransport(t *testing.T) {
 	if !sendReceiptsEqual(*first.Receipt, *second.Receipt) || second.Receipt.UIDValidity != 77 || second.Receipt.UID != 42 {
 		t.Fatalf("receipt changed across replay: first = %+v, second = %+v", first.Receipt, second.Receipt)
 	}
-	inspected, err := service.GetSendReceipt(draft.Ref)
+	inspected, err := service.GetSendReceipt(context.Background(), draft.Ref)
 	if err != nil || !sendReceiptsEqual(inspected, *first.Receipt) {
 		t.Fatalf("GetSendReceipt() = %+v, error = %v", inspected, err)
 	}
@@ -814,10 +814,10 @@ func TestSendDraftRecoversReceiptPersistedBeforeDraftCleanup(t *testing.T) {
 		MirrorMailbox: "Sent", MirrorUIDValidity: 77, MirrorUID: 42,
 	}
 	attempt.UpdatedAt = time.Now().UTC()
-	if err := replaceSendAttempt(root, draft.Ref, attempt); err != nil {
+	if err := replaceSendAttempt(context.Background(), root, draft.Ref, attempt); err != nil {
 		t.Fatalf("replaceSendAttempt() error = %v", err)
 	}
-	written, err := ensureSendReceipt(root, draft.Ref, attempt, "")
+	written, err := ensureSendReceipt(context.Background(), root, draft.Ref, attempt, "")
 	if err != nil {
 		t.Fatalf("ensureSendReceipt() error = %v", err)
 	}
@@ -873,10 +873,10 @@ func TestExpiredSendReceiptIsBlockedAndPruned(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, draft.Ref+".json")); err != nil {
 		t.Fatalf("Remove(draft) error = %v", err)
 	}
-	if err := persistSendReceipt(root, draft.Ref, receipt); err != nil {
+	if err := persistSendReceipt(context.Background(), root, draft.Ref, receipt); err != nil {
 		t.Fatalf("persistSendReceipt() error = %v", err)
 	}
-	if _, err := service.GetSendReceipt(draft.Ref); errorCode(err) != "not_found" {
+	if _, err := service.GetSendReceipt(context.Background(), draft.Ref); errorCode(err) != "not_found" {
 		t.Fatalf("GetSendReceipt() error = %v, want not_found", err)
 	}
 	if _, err := service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision}); errorCode(err) != "send_receipt_expired" {
@@ -1562,7 +1562,7 @@ func TestReconcileDraftObservesGatewaySentStoreWithoutSendingAgain(t *testing.T)
 	attempt.InvocationStarted = true
 	attempt.AcceptedByMail = true
 	attempt.Outcome = SendOutcomeAccepted
-	if err := replaceSendAttempt(root, draft.Ref, attempt); err != nil {
+	if err := replaceSendAttempt(context.Background(), root, draft.Ref, attempt); err != nil {
 		t.Fatalf("replaceSendAttempt() error = %v", err)
 	}
 
@@ -1589,7 +1589,7 @@ func TestOrphanedSendClaimReplaysWithoutSubmitting(t *testing.T) {
 		t.Fatalf("beginSendAttempt() error = %v", err)
 	}
 	attempt.DraftRevision = draft.Revision
-	if err := replaceSendAttempt(root, draft.Ref, attempt); err != nil {
+	if err := replaceSendAttempt(context.Background(), root, draft.Ref, attempt); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1666,7 +1666,7 @@ func TestSendDraftPreservesClaimedRecoverySpool(t *testing.T) {
 		!claimInfoBefore.Mode().IsRegular() || claimInfoBefore.Mode().Perm() != 0o600 {
 		t.Fatalf("claimed spool/claim modes = %v/%v, want regular mode-0640 spool and mode-0600 claim", spoolInfoBefore.Mode(), claimInfoBefore.Mode())
 	}
-	if err := recoverUnclaimedAcceptedMessageSpool(root, draft.Ref, lease.storage); errorCode(err) != "send_retry_blocked" ||
+	if err := recoverUnclaimedAcceptedMessageSpool(context.Background(), root, draft.Ref, lease.storage); errorCode(err) != "send_retry_blocked" ||
 		submitter.calls != 0 || mirror.calls != 0 {
 		t.Fatalf("recoverUnclaimedAcceptedMessageSpool() error = %v, submitter/mirror = %d/%d; want send_retry_blocked without transport", err, submitter.calls, mirror.calls)
 	}
@@ -1701,7 +1701,7 @@ func TestSendDraftPreservesClaimedRecoverySpool(t *testing.T) {
 	if err != nil || !bytes.Equal(spoolBefore, after) {
 		t.Fatalf("claimed spool changed during blocked retry: read error = %v", err)
 	}
-	claim, err := readSendAttempt(root, draft.Ref)
+	claim, err := readSendAttempt(context.Background(), root, draft.Ref)
 	if err != nil || claim == nil || claim.RecoverySpool == nil ||
 		claim.RecoverySpool.Size != spool.Size || claim.RecoverySpool.SHA256 != spool.SHA256 {
 		t.Fatalf("send claim lost its recovery spool evidence: claim = %+v, error = %v", claim, err)
@@ -1740,7 +1740,7 @@ func TestSendDraftPreservesAmbiguousSpoolAndPruneSkipsIt(t *testing.T) {
 		observation.Mode != fmt.Sprintf("%04o", linkInfo.Mode().Perm()) {
 		t.Fatalf("unclaimed spool observation = %+v", observation)
 	}
-	if attempt, readErr := readSendAttempt(root, draft.Ref); readErr != nil || attempt != nil {
+	if attempt, readErr := readSendAttempt(context.Background(), root, draft.Ref); readErr != nil || attempt != nil {
 		t.Fatalf("send claim after pre-submit refusal = %+v, error = %v", attempt, readErr)
 	}
 	linkTarget, err := os.Readlink(spoolPath)
@@ -1872,7 +1872,7 @@ func TestReconcileUnknownClaimFindsSentMessage(t *testing.T) {
 	if _, err := service.GetDraft(draft.Ref); errorCode(err) != "not_found" {
 		t.Fatalf("reconciled draft error = %v, want not_found", err)
 	}
-	receipt, err := service.GetSendReceipt(draft.Ref)
+	receipt, err := service.GetSendReceipt(context.Background(), draft.Ref)
 	if err != nil || receipt.MessageID != "<claim@example.com>" || receipt.SentMailbox != "Sent Messages" {
 		t.Fatalf("receipt after reconcile = %+v, error = %v", receipt, err)
 	}
@@ -2057,7 +2057,7 @@ type claimReadingSubmitter struct {
 func (s *claimReadingSubmitter) Submit(
 	_ context.Context, _ transport.SubmitConfig, _ string, _ []string, _ []byte,
 ) (transport.SubmitEvidence, error) {
-	claim, err := readSendAttempt(s.root, s.spec.ref)
+	claim, err := readSendAttempt(context.Background(), s.root, s.spec.ref)
 	if err != nil {
 		s.t.Fatalf("read claim during submit: %v", err)
 	}

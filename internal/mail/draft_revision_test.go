@@ -200,7 +200,7 @@ func TestStaleDraftSendPreservesExistingClaimsAndReceipts(t *testing.T) {
 					Outcome: SendOutcomeSent, InvocationStarted: true, AcceptedByMail: true, SentStoreObserved: true,
 					Transport: &TransportEvidence{MessageID: result.Receipt.MessageID, ServerResponse: result.Receipt.ServerResponse},
 				}
-				if err := replaceSendAttempt(root, draft.Ref, attempt); err != nil {
+				if err := replaceSendAttempt(context.Background(), root, draft.Ref, attempt); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -232,10 +232,10 @@ func TestLegacyReceiptDoesNotPretendRevisionProtection(t *testing.T) {
 	now := time.Now().UTC()
 	attempt := SendAttempt{ID: "send_legacy", StartedAt: now, UpdatedAt: now, Outcome: SendOutcomeObserved,
 		InvocationStarted: true, SentStoreObserved: true, ObservedMessageRef: "observed"}
-	if err := replaceSendAttempt(root, draft.Ref, attempt); err != nil {
+	if err := replaceSendAttempt(context.Background(), root, draft.Ref, attempt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ensureSendReceipt(root, draft.Ref, attempt, ""); err != nil {
+	if _, err := ensureSendReceipt(context.Background(), root, draft.Ref, attempt, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(root, draft.Ref+".json")); err != nil {
@@ -428,9 +428,9 @@ func TestReviewedSendChecksEvidenceRevisionBeforeReplay(t *testing.T) {
 			suffix := ".send-claim"
 			if test.receipt {
 				suffix = ".send-receipt"
-				_, err = ensureSendReceipt(root, draft.Ref, attempt, "")
+				_, err = ensureSendReceipt(context.Background(), root, draft.Ref, attempt, "")
 			} else {
-				err = replaceSendAttempt(root, draft.Ref, attempt)
+				err = replaceSendAttempt(context.Background(), root, draft.Ref, attempt)
 			}
 			if err != nil {
 				t.Fatal(err)

@@ -73,7 +73,7 @@ func (s *Service) AdoptStoreDraft(ctx context.Context, ref string) (result Draft
 	if knownAttachmentBytes > MaximumDraftAttachmentBytes {
 		return Draft{}, validationError("draft attachments exceed 512 MiB total")
 	}
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return Draft{}, err
 	}

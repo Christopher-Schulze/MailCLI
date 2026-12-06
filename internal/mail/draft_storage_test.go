@@ -387,7 +387,7 @@ func TestDraftLeasePinsReadsWritesClaimsAndCleanupAfterRootReplacement(t *testin
 		t.Fatalf("replacement send claim error = %v, want absent", err)
 	}
 
-	if err := discardDraftFiles(lease, root, draft.Ref); err != nil {
+	if err := discardDraftFiles(context.Background(), lease, root, draft.Ref); err != nil {
 		t.Fatalf("discardDraftFiles() error = %v", err)
 	}
 	if _, err := os.Stat(movedDraft); !errors.Is(err, os.ErrNotExist) {

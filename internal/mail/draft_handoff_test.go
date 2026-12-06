@@ -523,7 +523,7 @@ func TestPreparedHandoffCleanupResumesAfterOwnedDeletion(t *testing.T) {
 			paths := session.Preparation().AttachmentPaths
 			attempt := &session.attempt
 			attempt.Snapshots, attempt.SnapshotsRetained = nil, false
-			if err := replaceHandoffAttempt(draft.Ref, *attempt, session.lease.storage); err != nil {
+			if err := replaceHandoffAttempt(context.Background(), draft.Ref, *attempt, session.lease.storage); err != nil {
 				t.Fatal(err)
 			}
 			checkpoints := map[string]string{
@@ -680,7 +680,7 @@ func TestHandoffCleanupPreservesTerminalEvidenceOnIOFailure(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			attempt, err := readHandoffAttempt(draft.Ref, lease.storage)
+			attempt, err := readHandoffAttempt(context.Background(), draft.Ref, lease.storage)
 			if err != nil || attempt == nil {
 				t.Fatalf("terminal attempt=%+v error=%v", attempt, err)
 			}
@@ -704,7 +704,7 @@ func TestHandoffCleanupPreservesTerminalEvidenceOnIOFailure(t *testing.T) {
 				ctx.action = func() { lease.storage.directory = closed }
 			} else {
 				ctx.ready = func() bool {
-					current, err := readHandoffAttempt(draft.Ref, lease.storage)
+					current, err := readHandoffAttempt(context.Background(), draft.Ref, lease.storage)
 					return err == nil && current != nil && !current.SnapshotsRetained
 				}
 				ctx.action = func() {

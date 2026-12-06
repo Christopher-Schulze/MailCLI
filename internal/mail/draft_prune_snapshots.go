@@ -102,7 +102,7 @@ func removeOrphanHandoffSnapshotTree(ctx context.Context, ref string, storage *d
 	if !claimIdentity.Mode().IsRegular() {
 		return draftLockUnsafeError("orphan handoff claim is not a regular file")
 	}
-	attempt, err := readHandoffAttempt(ref, storage)
+	attempt, err := readHandoffAttempt(ctx, ref, storage)
 	if err != nil {
 		return fmt.Errorf("read orphan handoff claim: %w", err)
 	}
@@ -122,7 +122,7 @@ func removeOrphanHandoffSnapshotTree(ctx context.Context, ref string, storage *d
 		if err := checkDraft(); err != nil {
 			return err
 		}
-		return handoffCleanupClaimCheck(ref, *attempt, claimIdentity, storage)
+		return handoffCleanupClaimCheck(ctx, ref, *attempt, claimIdentity, storage)
 	}
 	parentName := ref + handoffSnapshotSuffix
 	parentIdentity, parentErr := storage.lstat(parentName)
@@ -157,7 +157,7 @@ func removeOrphanHandoffSnapshotTree(ctx context.Context, ref string, storage *d
 		return err
 	}
 	attempt.Outcome, attempt.UpdatedAt = HandoffOutcomeCanceled, time.Now().UTC()
-	if err := replaceHandoffAttempt(ref, *attempt, storage); err != nil {
+	if err := replaceHandoffAttempt(ctx, ref, *attempt, storage); err != nil {
 		return err
 	}
 	return cleanupTerminalHandoffAttempt(ctx, ref, attempt, storage, checkDraft)
@@ -189,13 +189,13 @@ func sameHandoffAttempt(left, right HandoffAttempt) bool {
 		left.SnapshotsRetained == right.SnapshotsRetained && sameHandoffSnapshots(left.Snapshots, right.Snapshots)
 }
 
-func handoffCleanupClaimCheck(ref string, expected HandoffAttempt, identity os.FileInfo, storage *draftStorage) error {
+func handoffCleanupClaimCheck(ctx context.Context, ref string, expected HandoffAttempt, identity os.FileInfo, storage *draftStorage) error {
 	name := ref + handoffClaimSuffix
 	current, err := storage.lstat(name)
 	if err != nil || !current.Mode().IsRegular() || !os.SameFile(identity, current) {
 		return draftLockChangedError("handoff cleanup claim changed before snapshot cleanup")
 	}
-	attempt, err := readHandoffAttempt(ref, storage)
+	attempt, err := readHandoffAttempt(ctx, ref, storage)
 	if err != nil {
 		return fmt.Errorf("recheck handoff cleanup claim: %w", err)
 	}
@@ -209,8 +209,8 @@ func handoffCleanupClaimCheck(ref string, expected HandoffAttempt, identity os.F
 	return nil
 }
 
-func removePreparedHandoffAttempt(ref string, attempt HandoffAttempt, identity os.FileInfo, storage *draftStorage) error {
-	if err := handoffCleanupClaimCheck(ref, attempt, identity, storage); err != nil {
+func removePreparedHandoffAttempt(ctx context.Context, ref string, attempt HandoffAttempt, identity os.FileInfo, storage *draftStorage) error {
+	if err := handoffCleanupClaimCheck(ctx, ref, attempt, identity, storage); err != nil {
 		return err
 	}
 	return removeDraftStorageFile(storage, ref+handoffClaimSuffix, identity, "handoff claim")
@@ -228,7 +228,7 @@ func recoverPreparedHandoffStaging(ctx context.Context, ref string, attemptID st
 	if !claimIdentity.Mode().IsRegular() {
 		return draftLockUnsafeError("prepared handoff claim is not a regular file")
 	}
-	attempt, err := readHandoffAttempt(ref, storage)
+	attempt, err := readHandoffAttempt(ctx, ref, storage)
 	if err != nil {
 		return fmt.Errorf("read prepared handoff claim: %w", err)
 	}
@@ -241,7 +241,7 @@ func recoverPreparedHandoffStaging(ctx context.Context, ref string, attemptID st
 	}
 	if len(attempt.Snapshots) > 0 {
 		attempt.Outcome, attempt.UpdatedAt = HandoffOutcomeCanceled, time.Now().UTC()
-		if err := replaceHandoffAttempt(ref, *attempt, storage); err != nil {
+		if err := replaceHandoffAttempt(ctx, ref, *attempt, storage); err != nil {
 			return err
 		}
 		return cleanupTerminalHandoffAttempt(ctx, ref, attempt, storage, nil)
@@ -250,7 +250,7 @@ func recoverPreparedHandoffStaging(ctx context.Context, ref string, attemptID st
 		if err := draftContextError(ctx, "handoff"); err != nil {
 			return err
 		}
-		return handoffCleanupClaimCheck(ref, *attempt, claimIdentity, storage)
+		return handoffCleanupClaimCheck(ctx, ref, *attempt, claimIdentity, storage)
 	}
 	allowPartial := len(attempt.Snapshots) == 0
 	if err := removeHandoffSnapshotAttempt(ref, *attempt, expected, allowPartial, storage, check); err != nil {
@@ -259,7 +259,7 @@ func recoverPreparedHandoffStaging(ctx context.Context, ref string, attemptID st
 	if err := check(); err != nil {
 		return err
 	}
-	return removePreparedHandoffAttempt(ref, *attempt, claimIdentity, storage)
+	return removePreparedHandoffAttempt(ctx, ref, *attempt, claimIdentity, storage)
 }
 
 func handoffSnapshotsFromAttachments(attachments []DraftAttachment) []HandoffSnapshot {

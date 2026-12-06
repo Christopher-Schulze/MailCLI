@@ -36,13 +36,13 @@ func (s *Service) draftRootPath() (string, error) {
 // resolveExistingDraftRoot resolves the draft directory for read-only
 // operations without creating or re-permissioning it; present is false when
 // it does not exist yet.
-func (s *Service) resolveExistingDraftRoot() (root string, present bool, err error) {
+func (s *Service) resolveExistingDraftRoot(ctx context.Context) (root string, present bool, err error) {
 	root, err = s.draftRootPath()
 	if err != nil {
 		return "", false, err
 	}
 	if runtime.GOOS == "linux" && s.draftRoot == "" {
-		directory, err := privatefile.OpenDirectory(context.Background(), root, false)
+		directory, err := privatefile.OpenDirectory(ctx, root, false)
 		if errors.Is(err, os.ErrNotExist) {
 			return root, false, nil
 		}
@@ -66,13 +66,13 @@ func (s *Service) resolveExistingDraftRoot() (root string, present bool, err err
 
 // resolveDraftRoot resolves the draft directory for write operations and
 // creates it with mode 0700 when missing.
-func (s *Service) resolveDraftRoot() (string, error) {
+func (s *Service) resolveDraftRoot(ctx context.Context) (string, error) {
 	root, err := s.draftRootPath()
 	if err != nil {
 		return "", err
 	}
 	if runtime.GOOS == "linux" && s.draftRoot == "" {
-		directory, err := privatefile.OpenDirectory(context.Background(), root, true)
+		directory, err := privatefile.OpenDirectory(ctx, root, true)
 		if err != nil {
 			return "", fmt.Errorf("open private draft directory: %w", err)
 		}
@@ -234,6 +234,7 @@ func resultForAttempt(ref string, attempt SendAttempt, draftRetained bool) SendR
 }
 
 func finishObservedSend(
+	ctx context.Context,
 	lease *draftLease,
 	root string,
 	ref string,
@@ -243,7 +244,7 @@ func finishObservedSend(
 ) (SendResult, error) {
 	result := resultForAttempt(ref, attempt, true)
 	result.Reconciled = reconciled
-	receipt, err := ensureSendReceipt(root, ref, attempt, epoch, lease.storage)
+	receipt, err := ensureSendReceipt(ctx, root, ref, attempt, epoch, lease.storage)
 	if err != nil {
 		return result, &OperationError{
 			Code:    "send_receipt_persist_failed",
@@ -251,7 +252,7 @@ func finishObservedSend(
 		}
 	}
 	result.Receipt = receipt
-	if err := discardDraftFiles(lease, root, ref); err != nil {
+	if err := discardDraftFiles(ctx, lease, root, ref); err != nil {
 		return result, &OperationError{
 			Code:    "send_cleanup_failed",
 			Message: fmt.Sprintf("terminal send evidence was retained, but local draft cleanup failed: %v", err),
@@ -261,20 +262,20 @@ func finishObservedSend(
 	return result, nil
 }
 
-func removeDraftClaims(root string, ref string, storage *draftStorage) error {
+func removeDraftClaims(ctx context.Context, root string, ref string, storage *draftStorage) error {
 	return errors.Join(
-		removeSendAttempt(root, ref, storage),
+		removeSendAttempt(ctx, root, ref, storage),
 		removeDraftStorageFile(storage, ref+".save-claim", nil, "draft-save claim"),
 		removeHandoffAttempt(ref, storage),
 	)
 }
 
-func replaySendAttempt(lease *draftLease, root string, ref string, epoch string, attempt SendAttempt) (SendResult, error) {
+func replaySendAttempt(ctx context.Context, lease *draftLease, root string, ref string, epoch string, attempt SendAttempt) (SendResult, error) {
 	result := resultForAttempt(ref, attempt, true)
 	result.Replayed = true
 	switch attempt.Outcome {
 	case SendOutcomeObserved, SendOutcomeSent:
-		receipt, err := ensureSendReceipt(root, ref, attempt, epoch, lease.storage)
+		receipt, err := ensureSendReceipt(ctx, root, ref, attempt, epoch, lease.storage)
 		if err != nil {
 			return result, &OperationError{
 				Code:    "send_receipt_unavailable",
@@ -282,7 +283,7 @@ func replaySendAttempt(lease *draftLease, root string, ref string, epoch string,
 			}
 		}
 		result.Receipt = receipt
-		if err := discardDraftFiles(lease, root, ref); err != nil {
+		if err := discardDraftFiles(ctx, lease, root, ref); err != nil {
 			return result, &OperationError{
 				Code: "send_cleanup_failed",
 				Message: fmt.Sprintf(
@@ -317,9 +318,12 @@ func replaySendAttempt(lease *draftLease, root string, ref string, epoch string,
 	}
 }
 
-func discardDraftFiles(lease *draftLease, root string, ref string) error {
+// discardDraftFiles completes once started, under draftCleanupContext.
+func discardDraftFiles(ctx context.Context, lease *draftLease, root string, ref string) error {
+	ctx, cancel := draftCleanupContext(ctx)
+	defer cancel()
 	state := lease.storage
-	if attempt, err := readHandoffAttempt(ref, state); err != nil {
+	if attempt, err := readHandoffAttempt(ctx, ref, state); err != nil {
 		return err
 	} else if attempt != nil {
 		return handoffRetryBlockedError(attempt.ID)
@@ -346,7 +350,7 @@ func discardDraftFiles(lease *draftLease, root string, ref string) error {
 		return fmt.Errorf("persist draft removal: %w", err)
 	}
 	return errors.Join(
-		removeDraftClaims(root, ref, state),
+		removeDraftClaims(ctx, root, ref, state),
 		removeDraftAttachmentDir(state, ref),
 		lease.removeLock(),
 	)

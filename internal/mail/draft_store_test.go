@@ -513,7 +513,7 @@ func TestListDraftsRedactsLegacySaveAttemptMaterializedBody(t *testing.T) {
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "legacy save subject", Body: &body,
 	}
-	if err := replaceDraftSaveAttempt(root, draft.Ref, attempt); err != nil {
+	if err := replaceDraftSaveAttempt(context.Background(), root, draft.Ref, attempt); err != nil {
 		t.Fatalf("replaceDraftSaveAttempt() error = %v", err)
 	}
 
@@ -549,7 +549,7 @@ func writeLegacyDraftSaveAttempt(
 		ID: "save_legacy", StartedAt: now, UpdatedAt: now,
 		ObservationBaseline: cloneSendObservationBaseline(baseline),
 	}
-	if err := replaceDraftSaveAttempt(root, ref, attempt); err != nil {
+	if err := replaceDraftSaveAttempt(context.Background(), root, ref, attempt); err != nil {
 		t.Fatalf("replaceDraftSaveAttempt() error = %v", err)
 	}
 	return attempt
@@ -567,7 +567,7 @@ func TestDraftSaveClaimRejectsNilBaselineBeforePersistence(t *testing.T) {
 	attempt := DraftSaveAttempt{
 		ID: "save_nil_baseline", StartedAt: time.Unix(1, 0).UTC(), UpdatedAt: time.Unix(1, 0).UTC(),
 	}
-	if err := replaceDraftSaveAttempt(root, draft.Ref, attempt); err == nil {
+	if err := replaceDraftSaveAttempt(context.Background(), root, draft.Ref, attempt); err == nil {
 		t.Fatal("replaceDraftSaveAttempt() error = nil, want nil-baseline rejection")
 	}
 	path, err := saveClaimPath(root, draft.Ref)
@@ -604,7 +604,7 @@ func TestDraftSaveClaimReadRejectsNilBaseline(t *testing.T) {
 	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		t.Fatalf("write save claim: %v", err)
 	}
-	if _, err := readDraftSaveAttempt(root, draft.Ref); err == nil {
+	if _, err := readDraftSaveAttempt(context.Background(), root, draft.Ref); err == nil {
 		t.Fatal("readDraftSaveAttempt() error = nil, want nil-baseline rejection")
 	}
 }

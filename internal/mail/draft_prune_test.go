@@ -524,7 +524,7 @@ func createPruneReportDrafts(t *testing.T) (*Service, []string) {
 	completed := time.Now().UTC().Add(-SendReceiptRetention - time.Hour)
 	receipt := SendReceipt{DraftRef: refs[7], AttemptID: "send_expired", StartedAt: completed.Add(-time.Minute),
 		CompletedAt: completed, ExpiresAt: completed.Add(SendReceiptRetention), Outcome: SendOutcomeSent, Accepted: true}
-	if err := persistSendReceipt(service.draftRoot, refs[7], receipt); err != nil {
+	if err := persistSendReceipt(context.Background(), service.draftRoot, refs[7], receipt); err != nil {
 		t.Fatal(err)
 	}
 	return service, refs

@@ -44,7 +44,7 @@ func (s *Service) saveDraft(ctx context.Context, ref string, reconcileOnly bool)
 	if err := draftContextError(ctx, "save"); err != nil {
 		return SavedDraft{}, err
 	}
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return SavedDraft{}, err
 	}
@@ -120,7 +120,7 @@ func (s *Service) saveDraftLegacy(
 		}
 	}
 	result := SavedDraft{LocalDraftRef: ref, Message: message}
-	if err := discardDraftFiles(lease, root, ref); err != nil {
+	if err := discardDraftFiles(ctx, lease, root, ref); err != nil {
 		return result, fmt.Errorf("native Mail.app draft saved but local draft cleanup failed: %w", err)
 	}
 	if saveErr != nil {
@@ -159,16 +159,17 @@ func reconcileNativeDraftSave(
 		attempt.Materialized = cloneSendMaterialization(evidence.Materialized)
 	}
 	attempt.UpdatedAt = time.Now().UTC()
-	if err := replaceDraftSaveAttempt(root, ref, attempt, lease.storage); err != nil {
+	if err := replaceDraftSaveAttempt(ctx, root, ref, attempt, lease.storage); err != nil {
 		return SavedDraft{}, &OperationError{
 			Code:    "draft_save_reconcile_state_failed",
 			Message: fmt.Sprintf("native draft was observed, but its reconciled state could not be recorded: %v", err),
 		}
 	}
-	return finishObservedDraftSave(lease, root, ref, evidence.ObservedMessage, nil)
+	return finishObservedDraftSave(ctx, lease, root, ref, evidence.ObservedMessage, nil)
 }
 
 func finishObservedDraftSave(
+	ctx context.Context,
 	lease *draftLease,
 	root string,
 	ref string,
@@ -176,7 +177,7 @@ func finishObservedDraftSave(
 	postflightErr error,
 ) (SavedDraft, error) {
 	result := SavedDraft{LocalDraftRef: ref, Message: message}
-	if err := discardDraftFiles(lease, root, ref); err != nil {
+	if err := discardDraftFiles(ctx, lease, root, ref); err != nil {
 		return result, fmt.Errorf("native Mail.app draft saved but local draft cleanup failed: %w", err)
 	}
 	if postflightErr != nil {

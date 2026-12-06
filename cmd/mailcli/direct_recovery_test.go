@@ -174,7 +174,7 @@ func TestRunWithFactoriesDirectRecoverySkipsMailStore(t *testing.T) {
 	if _, err := service.GetDraft(draft.Ref); err == nil {
 		t.Fatal("reconciled draft still exists")
 	}
-	if _, err := service.GetSendReceipt(draft.Ref); err != nil {
+	if _, err := service.GetSendReceipt(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("GetSendReceipt() error = %v", err)
 	}
 }

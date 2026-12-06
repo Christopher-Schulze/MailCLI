@@ -1027,7 +1027,7 @@ func TestCreateForwardAsAttachmentByteExactRoundTripAndControlledSend(t *testing
 	submitter := &stubSubmitter{
 		evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
 		submitHook: func(context.Context) {
-			claim, err := readSendAttempt(draftRoot, draftRefForHook)
+			claim, err := readSendAttempt(context.Background(), draftRoot, draftRefForHook)
 			if err == nil && claim != nil {
 				observedPendingClaim = claim
 			}

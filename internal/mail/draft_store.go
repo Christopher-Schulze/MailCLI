@@ -35,7 +35,7 @@ func (s *Service) CreateDraftContext(ctx context.Context, request CreateDraftReq
 	if err := draftContextError(ctx, "create"); err != nil {
 		return Draft{}, err
 	}
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -58,8 +58,8 @@ func (s *Service) GetDraft(ref string) (Draft, error) {
 
 // readableDraftRoot resolves the root for single-draft reads; a missing
 // directory means the draft does not exist and is never created here.
-func (s *Service) readableDraftRoot(ref string) (string, error) {
-	root, present, err := s.resolveExistingDraftRoot()
+func (s *Service) readableDraftRoot(ctx context.Context, ref string) (string, error) {
+	root, present, err := s.resolveExistingDraftRoot(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -74,7 +74,7 @@ func (s *Service) readableDraftRoot(ref string) (string, error) {
 
 // GetDraftContext reads a draft for display; ctx bounds the content check.
 func (s *Service) GetDraftContext(ctx context.Context, ref string) (Draft, error) {
-	root, err := s.readableDraftRoot(ref)
+	root, err := s.readableDraftRoot(ctx, ref)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -88,7 +88,7 @@ func (s *Service) GetDraftContext(ctx context.Context, ref string) (Draft, error
 // GetDraftForEdit verifies that the current revision may leave the draft store
 // for an editor. UpdateDraftContext still checks revision and epoch at save.
 func (s *Service) GetDraftForEdit(ctx context.Context, ref string) (Draft, error) {
-	root, err := s.readableDraftRoot(ref)
+	root, err := s.readableDraftRoot(ctx, ref)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -109,8 +109,8 @@ func (s *Service) GetDraftForEdit(ctx context.Context, ref string) (Draft, error
 // GetSendReceipt returns the compact terminal proof for a consumed draft.
 // Expired receipts are treated as absent; unresolved send claims are never
 // represented by this method.
-func (s *Service) GetSendReceipt(ref string) (SendReceipt, error) {
-	root, present, err := s.resolveExistingDraftRoot()
+func (s *Service) GetSendReceipt(ctx context.Context, ref string) (SendReceipt, error) {
+	root, present, err := s.resolveExistingDraftRoot(ctx)
 	if err != nil {
 		return SendReceipt{}, err
 	}
@@ -120,7 +120,7 @@ func (s *Service) GetSendReceipt(ref string) (SendReceipt, error) {
 		}
 		return SendReceipt{}, &OperationError{Code: "not_found", Message: "send receipt not found"}
 	}
-	receipt, err := readActiveSendReceipt(root, ref)
+	receipt, err := readActiveSendReceipt(ctx, root, ref)
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "send_receipt_expired" {
@@ -142,7 +142,7 @@ func (s *Service) PrepareDraftHandoffContext(ctx context.Context, ref string) (D
 	if err := draftContextError(ctx, "handoff"); err != nil {
 		return Draft{}, err
 	}
-	root, err := s.readableDraftRoot(ref)
+	root, err := s.readableDraftRoot(ctx, ref)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -255,7 +255,7 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 	// operation budget scales with the input sizes instead of a flat limit.
 	ctx, cancel := context.WithTimeout(ctx, draftOperationBudget(draftAttachmentPathBytes(request.Input.Attachments)))
 	defer cancel()
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -338,7 +338,7 @@ func (s *Service) DiscardDraftContext(ctx context.Context, ref string) error {
 	if err := draftContextError(ctx, "discard"); err != nil {
 		return err
 	}
-	root, err := s.resolveDraftRoot()
+	root, err := s.resolveDraftRoot(ctx)
 	if err != nil {
 		return err
 	}
@@ -364,7 +364,7 @@ func (s *Service) DiscardDraftContext(ctx context.Context, ref string) error {
 			return errors.Join(statepaths.ErrRestoreDraft, lease.release())
 		}
 	}
-	return errors.Join(discardDraftFiles(lease, root, ref), lease.release())
+	return errors.Join(discardDraftFiles(ctx, lease, root, ref), lease.release())
 }
 
 func isDraftOwnedAttachmentPath(root, ref, path string) bool {

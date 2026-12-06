@@ -420,10 +420,10 @@ func TestReadOnlyDraftOperationsDoNotCreateTheDraftDirectory(t *testing.T) {
 		if _, err := service.GetDraftForEdit(context.Background(), ref); errorCode(err) != "not_found" {
 			t.Fatalf("GetDraftForEdit(missing root) error = %v", err)
 		}
-		if _, err := service.GetSendReceipt(ref); errorCode(err) != "not_found" {
+		if _, err := service.GetSendReceipt(context.Background(), ref); errorCode(err) != "not_found" {
 			t.Fatalf("GetSendReceipt(missing root) error = %v", err)
 		}
-		if _, err := service.GetSendReceipt("../receipt"); errorCode(err) != "invalid_argument" {
+		if _, err := service.GetSendReceipt(context.Background(), "../receipt"); errorCode(err) != "invalid_argument" {
 			t.Fatalf("GetSendReceipt(missing root, malformed ref) error = %v", err)
 		}
 		if _, err := service.ReconcileDraft(context.Background(), ref); errorCode(err) != "not_found" {

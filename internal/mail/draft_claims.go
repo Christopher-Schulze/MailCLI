@@ -109,7 +109,7 @@ func beginSendAttempt(options sendAttemptOptions) (SendAttempt, error) {
 	if err != nil {
 		return SendAttempt{}, err
 	}
-	if _, err := writePrivateDraftFile(state, name, payload); err != nil {
+	if _, err := createPrivateDraftFile(state, name, payload); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return SendAttempt{}, &OperationError{
 				Code:    "send_retry_blocked",
@@ -169,7 +169,7 @@ func encodeSendAttempt(ref string, attempt SendAttempt) ([]byte, error) {
 	return append(payload, '\n'), nil
 }
 
-func readSendAttempt(root string, ref string, storage ...*draftStorage) (*SendAttempt, error) {
+func readSendAttempt(ctx context.Context, root string, ref string, storage ...*draftStorage) (*SendAttempt, error) {
 	state := draftStorageFor(root, storage...)
 	name := ref + ".send-claim"
 	info, err := state.lstat(name)
@@ -182,7 +182,7 @@ func readSendAttempt(root string, ref string, storage ...*draftStorage) (*SendAt
 	if !info.Mode().IsRegular() || info.Size() > maximumDraftStateBytes {
 		return nil, errors.New("send claim is not a bounded regular file")
 	}
-	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumDraftStateBytes, state)
+	payload, err := readBoundedRegularFile(ctx, name, info, maximumDraftStateBytes, state)
 	if err != nil {
 		return nil, fmt.Errorf("read send claim: %w", err)
 	}
@@ -293,23 +293,30 @@ func validObservationBaseline(value *SendObservationBaseline) bool {
 	return true
 }
 
-func replaceSendAttempt(root string, ref string, attempt SendAttempt, storage ...*draftStorage) error {
+// replaceSendAttempt records a claim update, which must persist even after the
+// caller is canceled, so it runs under draftCleanupContext.
+func replaceSendAttempt(ctx context.Context, root string, ref string, attempt SendAttempt, storage ...*draftStorage) error {
 	state := draftStorageFor(root, storage...)
 	name := ref + ".send-claim"
 	payload, err := encodeSendAttempt(ref, attempt)
 	if err != nil {
 		return err
 	}
-	return replacePrivateDraftFile(context.Background(), state, name, payload, "write send claim update", "publish send claim update")
+	writeContext, cancel := draftCleanupContext(ctx)
+	defer cancel()
+	return replacePrivateDraftFile(writeContext, state, name, payload, "write send claim update", "publish send claim update")
 }
 
-func removeSendAttempt(root string, ref string, state *draftStorage) error {
-	attempt, err := readSendAttempt(root, ref, state)
+// removeSendAttempt is terminal cleanup and runs under draftCleanupContext.
+func removeSendAttempt(ctx context.Context, root string, ref string, state *draftStorage) error {
+	ctx, cancel := draftCleanupContext(ctx)
+	defer cancel()
+	attempt, err := readSendAttempt(ctx, root, ref, state)
 	if err != nil {
 		return err
 	}
 	if attempt != nil {
-		if err := removeAcceptedMessageSpool(ref, attempt, state); err != nil {
+		if err := removeAcceptedMessageSpool(ctx, ref, attempt, state); err != nil {
 			return err
 		}
 	}
@@ -391,7 +398,7 @@ func encodeSendReceipt(receipt SendReceipt) ([]byte, error) {
 	return payload, nil
 }
 
-func readSendReceipt(root string, ref string, storage ...*draftStorage) (*SendReceipt, error) {
+func readSendReceipt(ctx context.Context, root string, ref string, storage ...*draftStorage) (*SendReceipt, error) {
 	if _, err := draftPath(root, ref); err != nil {
 		return nil, err
 	}
@@ -407,7 +414,7 @@ func readSendReceipt(root string, ref string, storage ...*draftStorage) (*SendRe
 	if !info.Mode().IsRegular() || info.Size() > maximumSendReceiptBytes {
 		return nil, &OperationError{Code: "send_receipt_invalid", Message: "send receipt is not a bounded regular file"}
 	}
-	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumSendReceiptBytes, state)
+	payload, err := readBoundedRegularFile(ctx, name, info, maximumSendReceiptBytes, state)
 	if err != nil {
 		return nil, fmt.Errorf("read send receipt: %w", err)
 	}
@@ -430,8 +437,8 @@ func readSendReceipt(root string, ref string, storage ...*draftStorage) (*SendRe
 	return &receipt, nil
 }
 
-func readActiveSendReceipt(root string, ref string, storage ...*draftStorage) (*SendReceipt, error) {
-	receipt, err := readSendReceipt(root, ref, storage...)
+func readActiveSendReceipt(ctx context.Context, root string, ref string, storage ...*draftStorage) (*SendReceipt, error) {
+	receipt, err := readSendReceipt(ctx, root, ref, storage...)
 	if err != nil || receipt == nil {
 		return receipt, err
 	}
@@ -477,13 +484,17 @@ func sendReceiptsEqual(left SendReceipt, right SendReceipt) bool {
 		left.SentAppended == right.SentAppended
 }
 
-func persistSendReceipt(root string, ref string, receipt SendReceipt, storage ...*draftStorage) error {
+// persistSendReceipt records terminal send evidence, which must persist even
+// after the caller is canceled, so it runs under draftCleanupContext.
+func persistSendReceipt(ctx context.Context, root string, ref string, receipt SendReceipt, storage ...*draftStorage) error {
+	ctx, cancel := draftCleanupContext(ctx)
+	defer cancel()
 	state := draftStorageFor(root, storage...)
 	receipt = normalizeSendReceipt(receipt)
 	if !validSendReceipt(storedSendReceipt{Version: 1, DraftRef: ref, Receipt: receipt, RestoreEpoch: receipt.restoreEpoch}, ref) {
 		return &OperationError{Code: "send_receipt_invalid", Message: "terminal send receipt is invalid"}
 	}
-	existing, err := readSendReceipt(root, ref, state)
+	existing, err := readSendReceipt(ctx, root, ref, state)
 	if err != nil {
 		return err
 	}
@@ -498,11 +509,11 @@ func persistSendReceipt(root string, ref string, receipt SendReceipt, storage ..
 		return err
 	}
 	name := ref + ".send-receipt"
-	if _, err := writePrivateDraftFile(state, name, payload); err != nil {
+	if _, err := createPrivateDraftFile(state, name, payload); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("persist send receipt: %w", err)
 		}
-		existing, readErr := readSendReceipt(root, ref, state)
+		existing, readErr := readSendReceipt(ctx, root, ref, state)
 		if readErr != nil {
 			return readErr
 		}
@@ -513,14 +524,18 @@ func persistSendReceipt(root string, ref string, receipt SendReceipt, storage ..
 	return nil
 }
 
-func ensureSendReceipt(root string, ref string, attempt SendAttempt, epoch string, storage ...*draftStorage) (*SendReceipt, error) {
+// ensureSendReceipt reads or records terminal send evidence under
+// draftCleanupContext, like persistSendReceipt.
+func ensureSendReceipt(ctx context.Context, root string, ref string, attempt SendAttempt, epoch string, storage ...*draftStorage) (*SendReceipt, error) {
+	ctx, cancel := draftCleanupContext(ctx)
+	defer cancel()
 	state := draftStorageFor(root, storage...)
 	derived := receiptFromAttempt(ref, attempt)
 	derived.restoreEpoch = epoch
 	if !time.Now().UTC().Before(derived.ExpiresAt) {
 		return nil, &OperationError{Code: "send_receipt_expired", Message: "the terminal send evidence is older than the receipt retention window"}
 	}
-	receipt, err := readSendReceipt(root, ref, state)
+	receipt, err := readSendReceipt(ctx, root, ref, state)
 	if err != nil {
 		return nil, err
 	}
@@ -537,7 +552,7 @@ func ensureSendReceipt(root string, ref string, attempt SendAttempt, epoch strin
 		}
 		return receipt, nil
 	}
-	if err := persistSendReceipt(root, ref, derived, state); err != nil {
+	if err := persistSendReceipt(ctx, root, ref, derived, state); err != nil {
 		return nil, err
 	}
 	return &derived, nil
@@ -563,7 +578,7 @@ func encodeDraftSaveAttempt(ref string, attempt DraftSaveAttempt) ([]byte, error
 	return payload, nil
 }
 
-func readDraftSaveAttempt(root string, ref string, storage ...*draftStorage) (*DraftSaveAttempt, error) {
+func readDraftSaveAttempt(ctx context.Context, root string, ref string, storage ...*draftStorage) (*DraftSaveAttempt, error) {
 	state := draftStorageFor(root, storage...)
 	name := ref + ".save-claim"
 	info, err := state.lstat(name)
@@ -576,7 +591,7 @@ func readDraftSaveAttempt(root string, ref string, storage ...*draftStorage) (*D
 	if !info.Mode().IsRegular() || info.Size() > maximumDraftStateBytes {
 		return nil, errors.New("draft-save claim is not a bounded regular file")
 	}
-	payload, err := readBoundedRegularFile(context.Background(), name, info, maximumDraftStateBytes, state)
+	payload, err := readBoundedRegularFile(ctx, name, info, maximumDraftStateBytes, state)
 	if err != nil {
 		return nil, fmt.Errorf("read draft-save claim: %w", err)
 	}
@@ -622,7 +637,9 @@ func validateDraftSaveAttempt(ref string, attempt DraftSaveAttempt) error {
 	return nil
 }
 
-func replaceDraftSaveAttempt(root string, ref string, attempt DraftSaveAttempt, storage ...*draftStorage) error {
+// replaceDraftSaveAttempt records a claim update, which must persist even
+// after the caller is canceled, so it runs under draftCleanupContext.
+func replaceDraftSaveAttempt(ctx context.Context, root string, ref string, attempt DraftSaveAttempt, storage ...*draftStorage) error {
 	state := draftStorageFor(root, storage...)
 	name := ref + ".save-claim"
 	if err := validateDraftSaveAttempt(ref, attempt); err != nil {
@@ -632,5 +649,7 @@ func replaceDraftSaveAttempt(root string, ref string, attempt DraftSaveAttempt, 
 	if err != nil {
 		return err
 	}
-	return replacePrivateDraftFile(context.Background(), state, name, payload, "write draft-save claim update", "publish draft-save claim update")
+	writeContext, cancel := draftCleanupContext(ctx)
+	defer cancel()
+	return replacePrivateDraftFile(writeContext, state, name, payload, "write draft-save claim update", "publish draft-save claim update")
 }

@@ -58,7 +58,7 @@ func TestReconcileSavedDraftNeverStartsNewSave(t *testing.T) {
 			}
 			if test.conflict {
 				now := time.Now().UTC()
-				if err := replaceSendAttempt(root, draft.Ref, SendAttempt{ID: "send_conflict", StartedAt: now, UpdatedAt: now, Outcome: SendOutcomeUnknown}); err != nil {
+				if err := replaceSendAttempt(context.Background(), root, draft.Ref, SendAttempt{ID: "send_conflict", StartedAt: now, UpdatedAt: now, Outcome: SendOutcomeUnknown}); err != nil {
 					t.Fatal(err)
 				}
 			}

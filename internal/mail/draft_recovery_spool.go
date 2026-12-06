@@ -126,7 +126,10 @@ func linkAcceptedMessageSpool(ctx context.Context, name string, message *Compose
 // recoverUnclaimedAcceptedMessageSpool removes only the canonical private
 // spool for a ref when no send claim exists and the pinned file stays
 // unchanged while it is verified. A claimed or ambiguous spool is retained.
-func recoverUnclaimedAcceptedMessageSpool(root string, ref string, state *draftStorage) error {
+// It is cleanup and runs under draftCleanupContext.
+func recoverUnclaimedAcceptedMessageSpool(ctx context.Context, root string, ref string, state *draftStorage) error {
+	ctx, cancel := draftCleanupContext(ctx)
+	defer cancel()
 	if _, err := acceptedMessageSpoolPath(root, ref); err != nil {
 		return err
 	}
@@ -138,7 +141,7 @@ func recoverUnclaimedAcceptedMessageSpool(root string, ref string, state *draftS
 	if err != nil {
 		return unclaimedAcceptedMessageSpoolChanged(ref, fmt.Errorf("inspect spool: %w", err), nil)
 	}
-	if attempt, err := readSendAttempt(root, ref, state); err != nil {
+	if attempt, err := readSendAttempt(ctx, root, ref, state); err != nil {
 		return unclaimedAcceptedMessageSpoolChanged(ref, fmt.Errorf("inspect send claim: %w", err), nil)
 	} else if attempt != nil {
 		return &OperationError{
@@ -181,7 +184,7 @@ func recoverUnclaimedAcceptedMessageSpool(root string, ref string, state *draftS
 		!currentInfo.ModTime().Equal(identity.ModTime()) {
 		return unclaimedAcceptedMessageSpoolChanged(ref, errors.Join(errors.New("spool path identity changed"), err), nil)
 	}
-	if attempt, err := readSendAttempt(root, ref, state); err != nil {
+	if attempt, err := readSendAttempt(ctx, root, ref, state); err != nil {
 		return unclaimedAcceptedMessageSpoolChanged(ref, fmt.Errorf("recheck send claim: %w", err), nil)
 	} else if attempt != nil {
 		return &OperationError{
@@ -310,12 +313,15 @@ func openAcceptedMessageSpool(ctx context.Context, ref string, attempt SendAttem
 	}, nil
 }
 
-func removeAcceptedMessageSpool(ref string, attempt *SendAttempt, state *draftStorage) error {
+func removeAcceptedMessageSpool(ctx context.Context, ref string, attempt *SendAttempt, state *draftStorage) error {
 	if attempt == nil || attempt.RecoverySpool == nil {
 		return nil
 	}
-	// Terminal cleanup completes under the owning lease even after caller cancellation.
-	message, err := openAcceptedMessageSpool(context.Background(), ref, *attempt, state)
+	// Terminal cleanup completes under the owning lease even after caller
+	// cancellation, within the named cleanup budget.
+	ctx, cancel := draftCleanupContext(ctx)
+	defer cancel()
+	message, err := openAcceptedMessageSpool(ctx, ref, *attempt, state)
 	if err != nil {
 		var operation *OperationError
 		if errors.As(err, &operation) && operation.Code == "send_recovery_spool_missing" {

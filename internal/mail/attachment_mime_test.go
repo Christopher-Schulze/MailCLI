@@ -323,7 +323,7 @@ func TestMIMEV2ClaimReconciliationAfterAttachmentRemovalAndMutationRejection(t *
 		t.Fatal("expected captured raw MIME submission")
 	}
 
-	claim, err := readSendAttempt(root, draft.Ref)
+	claim, err := readSendAttempt(context.Background(), root, draft.Ref)
 	if err != nil || claim == nil {
 		t.Fatalf("readSendAttempt: claim=%+v err=%v", claim, err)
 	}
@@ -698,7 +698,7 @@ func TestReadSendAttemptStrictMIMEPolicyValidationAndPublicJSON(t *testing.T) {
 		if err := os.WriteFile(claimPath, append(payload, '\n'), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readSendAttempt(root, draft.Ref); err == nil {
+		if _, err := readSendAttempt(context.Background(), root, draft.Ref); err == nil {
 			t.Errorf("%s: readSendAttempt() succeeded, want rejection", tc.name)
 		}
 		if _, err := readDraftSummary(context.Background(), draft.Ref, draftStorageFor(root)); err == nil {

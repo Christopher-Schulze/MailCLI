@@ -477,7 +477,7 @@ func runDraftInspect(ctx context.Context, service *mail.Service, args []string, 
 	if err != nil {
 		var operation interface{ ErrorCode() string }
 		if errors.As(err, &operation) && operation.ErrorCode() == "not_found" {
-			receipt, receiptErr := service.GetSendReceipt(*ref)
+			receipt, receiptErr := service.GetSendReceipt(ctx, *ref)
 			if receiptErr == nil {
 				if output.exportPath != "" {
 					return failProjectedEmpty("drafts.inspect", *jsonOutput, output,

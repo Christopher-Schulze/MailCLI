@@ -53,7 +53,7 @@ func (s *Service) ListDrafts(ctx context.Context, request ListDraftsRequest) (re
 	if err != nil {
 		return DraftPage{}, err
 	}
-	root, present, err := s.resolveExistingDraftRoot()
+	root, present, err := s.resolveExistingDraftRoot(ctx)
 	if err != nil {
 		return DraftPage{}, err
 	}
