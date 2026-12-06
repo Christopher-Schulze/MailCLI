@@ -22,6 +22,9 @@ coverage*.out
 # Local analysis output
 /graphify-out/
 
+# Local agent tool state
+/.opencode/
+
 # Private delivery history
 /docs/tasks.md
 /docs/tasks/
