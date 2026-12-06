@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -651,37 +650,26 @@ func loadActiveAccountURLs(ctx context.Context, config Config) ([]string, error)
 	if len(config.ActiveAccountURLs) > 0 {
 		return append([]string(nil), config.ActiveAccountURLs...), nil
 	}
-	command := exec.CommandContext(
-		ctx, "/usr/bin/plutil", "-extract", "AccountOrdering", "xml1", "-o", "-",
-		config.PreferencesPath,
-	)
-	output, err := command.Output()
+	raw, err := readAccountOrdering(ctx, config.PreferencesPath)
 	if err != nil {
-		return nil, operationError(
-			"mail_store_preferences_unavailable",
-			fmt.Sprintf("cannot read Mail account ordering from %s: %v", config.PreferencesPath, err),
-		)
+		return nil, err
 	}
-	urls, err := parseAccountOrderingXML(output)
+	urls, err := normalizeAccountOrdering(raw)
 	if err != nil {
 		return nil, operationError("mail_store_preferences_invalid", err.Error())
 	}
 	return urls, nil
 }
 
-func parseAccountOrderingXML(source []byte) ([]string, error) {
-	var document struct {
-		Values []string `xml:"array>string"`
-	}
-	if err := xml.Unmarshal(source, &document); err != nil {
-		return nil, fmt.Errorf("parse Mail AccountOrdering property: %w", err)
-	}
-	if len(document.Values) == 0 {
+// normalizeAccountOrdering trims the AccountOrdering URLs, refuses an empty
+// list or entry and drops repeated URLs.
+func normalizeAccountOrdering(raw []string) ([]string, error) {
+	if len(raw) == 0 {
 		return nil, fmt.Errorf("mail AccountOrdering property is empty")
 	}
-	values := make([]string, 0, len(document.Values))
-	seen := make(map[string]struct{}, len(document.Values))
-	for _, value := range document.Values {
+	values := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, value := range raw {
 		value = strings.TrimSpace(value)
 		if value == "" {
 			return nil, fmt.Errorf("mail AccountOrdering contains an empty URL")

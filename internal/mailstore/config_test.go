@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -160,23 +162,86 @@ func TestDiscoverVersionRootRejectsSymlinkedIndex(t *testing.T) {
 	}
 }
 
-func TestParseAccountOrderingXML(t *testing.T) {
+func TestNormalizeAccountOrdering(t *testing.T) {
 	t.Parallel()
-	source := []byte(`<?xml version="1.0"?><plist><array>
-		<string>imap://951FB9AB-537B-4E97-8DCC-B241B71AD9DD/</string>
-		<string>local://74D628F1-FF28-4691-AF4F-3679DFB2A397/</string>
-	</array></plist>`)
-	got, err := parseAccountOrderingXML(source)
-	if err != nil {
-		t.Fatalf("parseAccountOrderingXML() error = %v", err)
-	}
-	if len(got) != 2 || got[0] != "imap://951FB9AB-537B-4E97-8DCC-B241B71AD9DD/" {
-		t.Fatalf("parseAccountOrderingXML() = %#v", got)
+	for _, test := range []struct {
+		name string
+		raw  []string
+		want []string
+		err  string
+	}{
+		{"trimmed and deduplicated", []string{" imap://one/ ", "local://two/", "imap://one/"}, []string{"imap://one/", "local://two/"}, ""},
+		{"empty list", nil, nil, "property is empty"},
+		{"empty entry", []string{"imap://one/", "  "}, nil, "empty URL"},
+	} {
+		got, err := normalizeAccountOrdering(test.raw)
+		if !slices.Equal(got, test.want) || (err == nil) != (test.err == "") || err != nil && !strings.Contains(err.Error(), test.err) {
+			t.Fatalf("%s: normalizeAccountOrdering() = %#v, %v; want %#v, %q", test.name, got, err, test.want, test.err)
+		}
 	}
 }
 
-func TestLoadActiveAccountURLsInvokesPlutilReadOnly(t *testing.T) {
+// requireMailPreferencesReader skips where Mail preferences are not read.
+func requireMailPreferencesReader(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("Mail preferences are read only on macOS")
+	}
+}
+
+func TestLoadActiveAccountURLsReadsBinaryAndTypedPreferences(t *testing.T) {
+	requireMailPreferencesReader(t)
 	requirePlutil(t)
+	binary := writePreferencesFixture(t, accountOrderingPreferencesPlist)
+	// plutil only builds the binary fixture; the code under test reads it in process.
+	if output, err := exec.Command("/usr/bin/plutil", "-convert", "binary1", binary).CombinedOutput(); err != nil {
+		t.Fatalf("convert fixture to binary plist: %v: %s", err, output)
+	}
+	got, err := loadActiveAccountURLs(context.Background(), Config{PreferencesPath: binary})
+	if want := []string{"imap://account-one/", "local://account-two/"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("binary preferences: loadActiveAccountURLs() = %#v, %v; want %#v", got, err, want)
+	}
+	mixed := writePreferencesFixture(t, `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>AccountOrdering</key><array>
+<integer>7</integer><string>imap://account-one/</string><dict/></array></dict></plist>`)
+	got, err = loadActiveAccountURLs(context.Background(), Config{PreferencesPath: mixed})
+	if err != nil || !slices.Equal(got, []string{"imap://account-one/"}) {
+		t.Fatalf("mixed array: loadActiveAccountURLs() = %#v, %v; want the string entry only", got, err)
+	}
+	for _, test := range []struct{ name, source, code string }{
+		{"string value", `<plist version="1.0"><dict><key>AccountOrdering</key><string>imap://one/</string></dict></plist>`, "mail_store_preferences_invalid"},
+		{"empty array", `<plist version="1.0"><dict><key>AccountOrdering</key><array/></dict></plist>`, "mail_store_preferences_invalid"},
+		{"array root", `<plist version="1.0"><array><string>imap://one/</string></array></plist>`, "mail_store_preferences_unavailable"},
+		{"not a property list", "not a plist", "mail_store_preferences_unavailable"},
+	} {
+		path := writePreferencesFixture(t, test.source)
+		if got, err := loadActiveAccountURLs(context.Background(), Config{PreferencesPath: path}); got != nil || errorCodeForTest(err) != test.code {
+			t.Fatalf("%s: loadActiveAccountURLs() = %#v, %v; want %s", test.name, got, err, test.code)
+		}
+	}
+}
+
+func BenchmarkLoadActiveAccountURLsBinary(b *testing.B) {
+	if runtime.GOOS != "darwin" {
+		b.Skip("Mail preferences are read only on macOS")
+	}
+	path := filepath.Join(b.TempDir(), "com.apple.mail.plist")
+	if err := os.WriteFile(path, []byte(accountOrderingPreferencesPlist), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	if output, err := exec.Command("/usr/bin/plutil", "-convert", "binary1", path).CombinedOutput(); err != nil {
+		b.Fatalf("convert fixture to binary plist: %v: %s", err, output)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if urls, err := loadActiveAccountURLs(context.Background(), Config{PreferencesPath: path}); err != nil || len(urls) != 2 {
+			b.Fatalf("loadActiveAccountURLs() = %#v, %v", urls, err)
+		}
+	}
+}
+
+func TestLoadActiveAccountURLsReadsPreferencesReadOnly(t *testing.T) {
+	requireMailPreferencesReader(t)
 	path := writePreferencesFixture(t, accountOrderingPreferencesPlist)
 	got, err := loadActiveAccountURLs(context.Background(), Config{PreferencesPath: path})
 	if err != nil {
@@ -191,12 +256,12 @@ func TestLoadActiveAccountURLsInvokesPlutilReadOnly(t *testing.T) {
 		t.Fatalf("ReadFile() error = %v", err)
 	}
 	if string(unchanged) != accountOrderingPreferencesPlist {
-		t.Fatal("plutil invocation changed the temporary preferences fixture")
+		t.Fatal("reading the account ordering changed the temporary preferences fixture")
 	}
 }
 
 func TestLoadActiveAccountURLsClassifiesMissingPlistKey(t *testing.T) {
-	requirePlutil(t)
+	requireMailPreferencesReader(t)
 	path := writePreferencesFixture(t, unrelatedPreferencesPlist)
 	got, err := loadActiveAccountURLs(context.Background(), Config{PreferencesPath: path})
 	if got != nil || errorCodeForTest(err) != "mail_store_preferences_unavailable" {
@@ -208,7 +273,7 @@ func TestLoadActiveAccountURLsClassifiesMissingPlistKey(t *testing.T) {
 }
 
 func TestLoadActiveAccountURLsClassifiesContextCancellation(t *testing.T) {
-	requirePlutil(t)
+	requireMailPreferencesReader(t)
 	path := writePreferencesFixture(t, accountOrderingPreferencesPlist)
 	operationContext, cancelOperation := context.WithCancel(context.Background())
 	cancelOperation()

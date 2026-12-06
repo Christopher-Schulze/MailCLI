@@ -42,11 +42,12 @@ func validateSchema(
 	requiredColumns := requiredColumnCapabilities()
 	requiredIndexes := requiredIndexCapabilities()
 	tables := sortedKeys(requiredColumns)
+	allColumns, err := schemaColumns(ctx, connection, tables)
+	if err != nil {
+		return schemaCapability{}, err
+	}
 	for _, table := range tables {
-		columns, err := tableColumns(ctx, connection, table)
-		if err != nil {
-			return schemaCapability{}, err
-		}
+		columns := allColumns[table]
 		for name, expectedType := range requiredColumns[table] {
 			actualType, exists := columns[name]
 			if !exists || (expectedType != "" && actualType != expectedType) {
@@ -58,11 +59,13 @@ func validateSchema(
 			facts = append(facts, table+"."+name+":"+actualType)
 		}
 	}
-	for _, table := range sortedIndexKeys(requiredIndexes) {
-		indexes, err := tableIndexes(ctx, connection, table)
-		if err != nil {
-			return schemaCapability{}, err
-		}
+	indexTables := sortedIndexKeys(requiredIndexes)
+	allIndexes, err := schemaIndexes(ctx, connection, indexTables)
+	if err != nil {
+		return schemaCapability{}, err
+	}
+	for _, table := range indexTables {
+		indexes := allIndexes[table]
 		for _, required := range requiredIndexes[table] {
 			if !hasIndexPrefix(indexes, required) {
 				return schemaCapability{}, operationError(
@@ -197,98 +200,89 @@ func requiredIndexCapabilities() map[string][][]string {
 	}
 }
 
-func tableColumns(
+// schemaColumns reads the columns of every table in one statement through the
+// table-valued pragma_table_xinfo; a missing table contributes no rows.
+func schemaColumns(
 	ctx context.Context,
 	connection *sql.Conn,
-	table string,
-) (result map[string]string, resultErr error) {
-	rows, err := connection.QueryContext(ctx, "PRAGMA table_xinfo("+quoteIdentifier(table)+")")
+	tables []string,
+) (result map[string]map[string]string, resultErr error) {
+	var query strings.Builder
+	for index, table := range tables {
+		if index > 0 {
+			query.WriteString(" UNION ALL ")
+		}
+		literal := quoteLiteral(table)
+		query.WriteString("SELECT " + literal + ", name, type FROM pragma_table_xinfo(" + literal + ")")
+	}
+	rows, err := connection.QueryContext(ctx, query.String())
 	if err != nil {
-		return nil, fmt.Errorf("read Envelope Index %s columns: %w", table, err)
+		return nil, fmt.Errorf("read Envelope Index columns: %w", err)
 	}
 	defer joinCloseError(&resultErr, rows, "Envelope Index column rows")
-	columns := make(map[string]string)
+	columns := make(map[string]map[string]string, len(tables))
 	for rows.Next() {
-		var identifier int
-		var name string
-		var columnType string
-		var notNull int
-		var defaultValue sql.NullString
-		var primaryKey int
-		var hidden int
-		if err := rows.Scan(
-			&identifier, &name, &columnType, &notNull, &defaultValue, &primaryKey, &hidden,
-		); err != nil {
-			return nil, fmt.Errorf("scan Envelope Index %s column: %w", table, err)
+		var table, name, columnType string
+		if err := rows.Scan(&table, &name, &columnType); err != nil {
+			return nil, fmt.Errorf("scan Envelope Index column: %w", err)
 		}
-		columns[name] = strings.ToUpper(columnType)
+		if columns[table] == nil {
+			columns[table] = make(map[string]string)
+		}
+		columns[table][name] = strings.ToUpper(columnType)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate Envelope Index %s columns: %w", table, err)
+		return nil, fmt.Errorf("iterate Envelope Index columns: %w", err)
 	}
 	return columns, nil
 }
 
-func tableIndexes(ctx context.Context, connection *sql.Conn, table string) ([][]string, error) {
-	rows, err := connection.QueryContext(ctx, "PRAGMA index_list("+quoteIdentifier(table)+")")
-	if err != nil {
-		return nil, fmt.Errorf("read Envelope Index %s indexes: %w", table, err)
+// schemaIndexes reads the key columns of every non-partial index of the tables
+// in one statement, joining pragma_index_list with pragma_index_info.
+func schemaIndexes(
+	ctx context.Context,
+	connection *sql.Conn,
+	tables []string,
+) (result map[string][][]string, resultErr error) {
+	var lists strings.Builder
+	for index, table := range tables {
+		if index > 0 {
+			lists.WriteString(" UNION ALL ")
+		}
+		literal := quoteLiteral(table)
+		lists.WriteString("SELECT " + literal + " AS table_name, name FROM pragma_index_list(" + literal + ") WHERE partial = 0")
 	}
-	var names []string
+	rows, err := connection.QueryContext(ctx, "SELECT list.table_name, list.name, info.name FROM ("+
+		lists.String()+") AS list, pragma_index_info(list.name) AS info ORDER BY list.table_name, list.name, info.seqno")
+	if err != nil {
+		return nil, fmt.Errorf("read Envelope Index indexes: %w", err)
+	}
+	defer joinCloseError(&resultErr, rows, "Envelope Index index rows")
+	indexes := make(map[string][][]string, len(tables))
+	var currentTable, currentIndex string
 	for rows.Next() {
-		var sequence int
-		var name string
-		var unique int
-		var origin string
-		var partial int
-		if err := rows.Scan(&sequence, &name, &unique, &origin, &partial); err != nil {
-			resultErr := fmt.Errorf("scan Envelope Index %s index: %w", table, err)
-			joinCloseError(&resultErr, rows, "Envelope Index index rows")
-			return nil, resultErr
+		var table, name string
+		var column sql.NullString
+		if err := rows.Scan(&table, &name, &column); err != nil {
+			return nil, fmt.Errorf("scan Envelope Index index: %w", err)
 		}
-		if partial == 0 {
-			names = append(names, name)
+		if table != currentTable || name != currentIndex {
+			indexes[table] = append(indexes[table], nil)
+			currentTable, currentIndex = table, name
 		}
+		// SQLite reports NULL for expression/rowid keys. Keep their
+		// positions so they cannot become named-column capabilities.
+		last := len(indexes[table]) - 1
+		indexes[table][last] = append(indexes[table][last], column.String)
 	}
 	if err := rows.Err(); err != nil {
-		resultErr := fmt.Errorf("iterate Envelope Index %s indexes: %w", table, err)
-		joinCloseError(&resultErr, rows, "Envelope Index index rows")
-		return nil, resultErr
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close Envelope Index %s index list: %w", table, err)
-	}
-	var indexes [][]string
-	for _, name := range names {
-		indexRows, err := connection.QueryContext(ctx, "PRAGMA index_info("+quoteIdentifier(name)+")")
-		if err != nil {
-			return nil, fmt.Errorf("read Envelope Index index %s: %w", name, err)
-		}
-		var columns []string
-		for indexRows.Next() {
-			var sequence int
-			var identifier int
-			var column sql.NullString
-			if err := indexRows.Scan(&sequence, &identifier, &column); err != nil {
-				resultErr := fmt.Errorf("scan Envelope Index index %s: %w", name, err)
-				joinCloseError(&resultErr, indexRows, "Envelope Index index detail rows")
-				return nil, resultErr
-			}
-			// SQLite reports NULL for expression/rowid keys. Keep their
-			// positions so they cannot become named-column capabilities.
-			columns = append(columns, column.String)
-		}
-		if err := indexRows.Err(); err != nil {
-			resultErr := fmt.Errorf("iterate Envelope Index index %s: %w", name, err)
-			joinCloseError(&resultErr, indexRows, "Envelope Index index detail rows")
-			return nil, resultErr
-		}
-		if err := indexRows.Close(); err != nil {
-			return nil, fmt.Errorf("close Envelope Index index %s: %w", name, err)
-		}
-		indexes = append(indexes, columns)
+		return nil, fmt.Errorf("iterate Envelope Index indexes: %w", err)
 	}
 	return indexes, nil
+}
+
+func quoteLiteral(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 func readSchemaProperties(
@@ -350,10 +344,6 @@ func hasIndexPrefix(indexes [][]string, required []string) bool {
 		}
 	}
 	return false
-}
-
-func quoteIdentifier(value string) string {
-	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
 func sortedKeys(values map[string]map[string]string) []string {

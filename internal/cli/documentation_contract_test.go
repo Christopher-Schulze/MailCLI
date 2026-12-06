@@ -804,9 +804,9 @@ var documentedBounds = []documentedBound{
 			boundCheck("docs/documentation.md", `bounded to (\w+) minutes`, 60),
 			boundCheck("docs/documentation.md", `expire after (\w+) minutes`, 60),
 		}},
-	{name: "plutil child bound", expected: 15, unit: "seconds",
+	{name: "store open deadline", expected: 15, unit: "seconds",
 		checks: []documentedBoundCheck{
-			boundCheck("docs/documentation.md", `child process to (\d+) seconds`, 1),
+			boundCheck("docs/documentation.md", `store open runs under a deadline of (\d+) seconds`, 1),
 		}},
 	{name: "handoff dispatch deadline", expected: 10, unit: "seconds",
 		checks: []documentedBoundCheck{

@@ -614,7 +614,8 @@ Supported non-Darwin builds validate every component and report root replacement
 Mailbox catalogs are parsed in-process from bounded, descriptor-opened XML property lists and serve identity matching only while message membership stays live in SQL.
 The per-client mailbox catalog cache is bounded to five minutes, clones returned values, and is invalidated on close or configuration changes; malformed or oversized cache files keep typed diagnostics.
 EMLX frames require a bounded XML plist trailer with one `plist` root, one `dict`, strict nesting and no trailing content; root version `1.0` is checked when present.
-Only Mail's binary account-ordering preference needs one `plutil` extraction, and the store-opening context bounds that child process to 15 seconds.
+Mail's binary or XML account-ordering preference is read in process through CoreFoundation, bounded to 16 MiB, 4,096 entries and 16 KiB per account URL; non-string entries are skipped and an unreadable entry is refused; the whole store open runs under a deadline of 15 seconds.
+The Envelope Index schema check reads the columns of every required table and the key columns of their indexes in one statement each through the table-valued pragma functions, plus one properties query.
 Directory enumeration is never authoritative because Mail can keep stale or partial files: store rows select candidates, safe mailbox mapping resolves sources, and every result reports whether its local content is complete.
 Spotlight is not required.
 
@@ -629,7 +630,7 @@ The degraded state grants no write access, no mutation relaxation and no trust i
 In [issue #2, puster reports a real-host test of MailCLI 1.5.7](https://github.com/Christopher-Schulze/MailCLI/issues/2#issuecomment-6811600561) on macOS 27.2.1 (26B131), arm64, with Mail 16.0 build `3901.200.71.1.16`. Store checks, account/mailbox/message discovery, read-status filtering, subject search, bounded subject-and-body search and complete plain-message reads passed, with returned data compared locally against Mail.app. The reported searches reached terminal pages with `coverage.complete:true` and `sources_complete:true`.
 The successful `attachments list` returned an empty list for a message without attachments; it does not validate nonempty attachment metadata. `attachments save` was not run: all five bounded attachment candidates required server content and returned `imap_credentials_missing`. Nonempty attachment metadata and exported bytes therefore remain unvalidated on that host. These are reporter-supplied results for the stated read paths, not complete compatibility certification; the profile remains `unverified`.
 
-Capability discovery, `version`, `update`, help, unknown commands and subcommands, local draft create/list/inspect/preview/edit/update/discard/prune, sending, credential setup with `--account` or `--remove`, direct transport-claim reconciliation and visible handoff bypass Mail-store configuration, SQLite, `plutil` and Mail.app initialization.
+Capability discovery, `version`, `update`, help, unknown commands and subcommands, local draft create/list/inspect/preview/edit/update/discard/prune, sending, credential setup with `--account` or `--remove`, direct transport-claim reconciliation and visible handoff bypass Mail-store configuration, SQLite, the preference read and Mail.app initialization.
 Reply and forward creation read the source header block from the Mail store and write only local draft files; `drafts open` and `drafts adopt` use the local store with targeted IMAP hydration and no Mail Automation; legacy baseline reconciliation uses the Mail store while direct claims do not.
 
 ### References and cursors

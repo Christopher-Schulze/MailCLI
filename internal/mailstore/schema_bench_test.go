@@ -41,7 +41,7 @@ func BenchmarkValidateSchema(b *testing.B) {
 // countValidateSchemaStatements runs one schema check through a connector
 // that hides the driver's direct query path, so database/sql prepares every
 // statement and each preparation is counted.
-func countValidateSchemaStatements(b *testing.B, path string) int64 {
+func countValidateSchemaStatements(b testing.TB, path string) int64 {
 	b.Helper()
 	var statements atomic.Int64
 	uri := &url.URL{Scheme: "file", Path: path, RawQuery: url.Values{"mode": {"ro"}}.Encode()}
