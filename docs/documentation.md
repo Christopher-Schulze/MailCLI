@@ -679,6 +679,7 @@ Raw headers are bounded to 1 MiB.
 Received HTML has a 16 MiB source limit, a 262,144-token lexical preflight for dense input, and a post-parse limit of 262,144 nodes and 512 levels.
 These are not an exact process-memory cap.
 A failed conversion returns no truncated HTML text and adds `mime:html:<stage>` (`source`, `tokens`, `parse`, `tree` or `render`) to `missing_parts`; other valid parts, including a later plain alternative, remain available.
+An HTML part is converted only when its text is used: a `multipart/alternative` with a nonempty plain alternative returns that plain text and never converts its HTML alternatives, so their conversion cannot mark the message incomplete.
 Incoming `text/html` uses the same semantic conversion as drafts and keeps image `alt` text.
 
 Embedded `message/rfc822` and `message/global` bodies appear in the attachment list even without a filename or disposition; the MIME type and opaque part ID identify them, and `multipart/digest` children without Content-Type use `message/rfc822` ([RFC 2046 section 5.1.5](https://www.rfc-editor.org/rfc/rfc2046#section-5.1.5), [RFC 6532 section 3.7](https://www.rfc-editor.org/rfc/rfc6532#section-3.7)).

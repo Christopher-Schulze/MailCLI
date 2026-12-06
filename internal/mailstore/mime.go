@@ -47,8 +47,10 @@ type mimeDocument struct {
 	bodyIncomplete      bool
 	hasBodyPart         bool
 	structureIncomplete bool
-	ctx                 context.Context
-	budget              *mimeParseBudget
+	// htmlConversions counts HTML parts rendered to text in this parse.
+	htmlConversions int
+	ctx             context.Context
+	budget          *mimeParseBudget
 }
 
 type mimeTextRepresentation struct {
@@ -56,6 +58,9 @@ type mimeTextRepresentation struct {
 	Rank       int
 	DraftHTML  string
 	DraftPlain *string
+	// deferredHTML holds a cleanly read HTML part whose conversion to Text
+	// waits until the text is needed; see resolveDeferredHTML.
+	deferredHTML []byte
 }
 
 const (
@@ -163,6 +168,9 @@ func parseMIMEDocumentWithLimitsAndRetention(
 	representation, walkErr := parseMIMEEntity(
 		entity, nil, readErr, partial, hashAttachments, &document,
 	)
+	if walkErr == nil {
+		walkErr = document.resolveDeferredHTML(&representation)
+	}
 	document.Content = representation.Text
 	document.DraftHTML = representation.DraftHTML
 	document.DraftPlain = representation.DraftPlain

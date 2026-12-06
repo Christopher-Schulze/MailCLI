@@ -197,22 +197,15 @@ func parseMIMEEntity(
 		if document.retainDraftHTML && !truncated && err == nil && partErr == nil && utf8.Valid(body) {
 			draftHTML = string(body)
 		}
-		maximumOutput := int64(len(body)) + document.budget.remainingTextBytes()
-		var conversionErr error
-		text, conversionErr = mail.HTMLToPlainTextContext(document.ctx, body, int(maximumOutput))
-		if conversionErr != nil {
-			if contextErr := document.contextErr(); contextErr != nil {
-				return mimeTextRepresentation{}, contextErr
-			}
-			document.bodyIncomplete = true
-			stage := "parse"
-			if htmlErr, ok := errors.AsType[*mail.HTMLConversionError](conversionErr); ok {
-				stage = htmlErr.Stage
-			}
-			markMissingPart(document, "mime:html:"+stage)
+		// A cleanly read HTML part is converted only when its text is used:
+		// the parent multipart resolves it, and a multipart/alternative skips
+		// it when a plain-text alternative is selected.
+		if document.retainBodyText && err == nil && mimeBudgetError(document, nil) == nil && document.contextErr() == nil {
+			return mimeTextRepresentation{Rank: mimeTextHTML, DraftHTML: draftHTML, deferredHTML: body}, nil
 		}
-		if extra := len(text) - len(body); extra > 0 && !document.budget.consumeText(int64(extra)) {
-			return mimeTextRepresentation{}, document.budget.error()
+		var conversionErr error
+		if text, conversionErr = document.convertHTMLPart(body); conversionErr != nil {
+			return mimeTextRepresentation{}, conversionErr
 		}
 		rank = mimeTextHTML
 	} else {
@@ -267,31 +260,31 @@ func parseMIMEMultipart(
 	var children []mimeTextRepresentation
 	for index := 0; ; index++ {
 		if contextErr := document.contextErr(); contextErr != nil {
-			return combineMIMEText(mediaType, children), contextErr
+			return document.combineChildren(mediaType, children, contextErr)
 		}
 		if budgetErr := document.budget.error(); budgetErr != nil {
-			return combineMIMEText(mediaType, children), budgetErr
+			return document.combineChildren(mediaType, children, budgetErr)
 		}
 		child, err := reader.NextPart()
 		if contextErr := document.contextErr(); contextErr != nil {
-			return combineMIMEText(mediaType, children), contextErr
+			return document.combineChildren(mediaType, children, contextErr)
 		}
 		if budgetErr := document.budget.error(); budgetErr != nil {
-			return combineMIMEText(mediaType, children), budgetErr
+			return document.combineChildren(mediaType, children, budgetErr)
 		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if child == nil {
-			return combineMIMEText(mediaType, children), err
+			return document.combineChildren(mediaType, children, err)
 		}
 		if err != nil && !mimeDecodingWarning(err) {
-			return combineMIMEText(mediaType, children), err
+			return document.combineChildren(mediaType, children, err)
 		}
 		childDepth := int64(len(path)) + 1
 		if budgetErr := document.budget.checkDepth(childDepth); budgetErr != nil {
 			markMIMEBudgetExceeded(document, budgetErr)
-			return combineMIMEText(mediaType, children), budgetErr
+			return document.combineChildren(mediaType, children, budgetErr)
 		}
 		childPath := make([]int, len(path)+1)
 		copy(childPath, path)
@@ -302,9 +295,14 @@ func parseMIMEMultipart(
 		representation, childErr := parseMIMEEntity(
 			child, childPath, err, partial, hashAttachments, document,
 		)
+		// Outside an alternative every text part is used: convert now, in
+		// part order, so budget accounting matches an eager conversion.
+		if mediaType != "multipart/alternative" && childErr == nil {
+			childErr = document.resolveDeferredHTML(&representation)
+		}
 		children = append(children, representation)
 		if childErr != nil {
-			return combineMIMEText(mediaType, children), childErr
+			return document.combineChildren(mediaType, children, childErr)
 		}
 	}
 	if document.retainDraftHTML && mediaType != "multipart/alternative" {
@@ -322,7 +320,7 @@ func parseMIMEMultipart(
 			markMissingPart(document, "ambiguous-draft-alternatives")
 		}
 	}
-	return combineMIMEText(mediaType, children), nil
+	return document.combineChildren(mediaType, children, nil)
 }
 
 func combineMIMEText(mediaType string, children []mimeTextRepresentation) mimeTextRepresentation {
@@ -382,6 +380,88 @@ func combineMIMEText(mediaType string, children []mimeTextRepresentation) mimeTe
 		text = builder.String()
 	}
 	return mimeTextRepresentation{Text: text, Rank: rank, DraftHTML: draftHTML, DraftPlain: draftPlain}
+}
+
+// convertHTMLPart renders an HTML part as text. A conversion failure marks the
+// body incomplete and keeps the text produced so far; a context or text budget
+// error is returned.
+func (document *mimeDocument) convertHTMLPart(body []byte) (string, error) {
+	document.htmlConversions++
+	maximumOutput := int64(len(body)) + document.budget.remainingTextBytes()
+	text, conversionErr := mail.HTMLToPlainTextContext(document.ctx, body, int(maximumOutput))
+	if conversionErr != nil {
+		if contextErr := document.contextErr(); contextErr != nil {
+			return "", contextErr
+		}
+		document.bodyIncomplete = true
+		stage := "parse"
+		if htmlErr, ok := errors.AsType[*mail.HTMLConversionError](conversionErr); ok {
+			stage = htmlErr.Stage
+		}
+		markMissingPart(document, "mime:html:"+stage)
+	}
+	if extra := len(text) - len(body); extra > 0 && !document.budget.consumeText(int64(extra)) {
+		return "", document.budget.error()
+	}
+	return text, nil
+}
+
+// resolveDeferredHTML converts a deferred HTML part with the same results an
+// eager conversion in parseMIMEEntity produces.
+func (document *mimeDocument) resolveDeferredHTML(representation *mimeTextRepresentation) error {
+	if representation.deferredHTML == nil {
+		return nil
+	}
+	body := representation.deferredHTML
+	representation.deferredHTML = nil
+	text, err := document.convertHTMLPart(body)
+	if err != nil {
+		*representation = mimeTextRepresentation{}
+		return err
+	}
+	if text == "" && representation.DraftHTML == "" && representation.DraftPlain == nil {
+		*representation = mimeTextRepresentation{}
+		return nil
+	}
+	representation.Text = text
+	if budgetErr := mimeBudgetError(document, nil); budgetErr != nil {
+		markMIMEBudgetExceeded(document, budgetErr)
+		*representation = mimeTextRepresentation{Text: text, Rank: representation.Rank}
+		return budgetErr
+	}
+	if contextErr := document.contextErr(); contextErr != nil {
+		*representation = mimeTextRepresentation{Text: text, Rank: representation.Rank}
+		return contextErr
+	}
+	return nil
+}
+
+// combineChildren resolves the deferred HTML children a multipart needs and
+// combines them. A multipart/alternative with a nonempty plain-text child
+// selects that child, so its deferred HTML alternatives are never converted.
+func (document *mimeDocument) combineChildren(
+	mediaType string, children []mimeTextRepresentation, err error,
+) (mimeTextRepresentation, error) {
+	if mediaType != "multipart/alternative" || !hasSelectedPlainText(children) {
+		for index := range children {
+			if resolveErr := document.resolveDeferredHTML(&children[index]); resolveErr != nil && err == nil {
+				err = resolveErr
+			}
+		}
+	}
+	return combineMIMEText(mediaType, children), err
+}
+
+// hasSelectedPlainText reports whether combineMIMEText selects a plain-text
+// child: plain text has the highest rank, so any nonempty plain child wins
+// over every HTML alternative.
+func hasSelectedPlainText(children []mimeTextRepresentation) bool {
+	for _, child := range children {
+		if child.deferredHTML == nil && child.Text != "" && child.Rank >= mimeTextPlain {
+			return true
+		}
+	}
+	return false
 }
 
 func consumeMIMEAttachmentContext(ctx context.Context, reader io.Reader, withHash bool) (int64, string, error) {

@@ -17,6 +17,14 @@ func TestMIMEHTMLFailurePreservesOtherParts(t *testing.T) {
 			}
 			source := "Content-Type: multipart/" + subtype + "; boundary=boundary\r\n\r\n" + parts + "--boundary--\r\n"
 			document, err := parseMIMEDocumentWithContext(context.Background(), strings.NewReader(source), false, false, false)
+			if subtype == "alternative" {
+				// The plain alternative is selected, so the HTML alternative
+				// is never converted and its failure cannot affect the body.
+				if err != nil || !document.Complete || document.Content != "Readable plain body" || len(document.MissingParts) != 0 || document.htmlConversions != 0 {
+					t.Fatalf("subtype=%s htmlFirst=%v content=%q complete=%v missing=%v conversions=%d error=%v", subtype, htmlFirst, document.Content, document.Complete, document.MissingParts, document.htmlConversions, err)
+				}
+				continue
+			}
 			if err != nil || document.Complete || document.Content != "Readable plain body" || len(document.MissingParts) != 1 || document.MissingParts[0] != "mime:html:tokens" {
 				t.Fatalf("subtype=%s htmlFirst=%v content=%q complete=%v missing=%v error=%v", subtype, htmlFirst, document.Content, document.Complete, document.MissingParts, err)
 			}
