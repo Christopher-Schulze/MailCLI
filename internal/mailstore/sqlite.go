@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -52,20 +53,30 @@ func openReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 	query.Set("_busy_timeout", "1000")
 	query.Set("_txlock", "deferred")
 	uri.RawQuery = query.Encode()
+	verifier, err := newReadConnectionVerifier(absolutePath, pinned)
+	if err != nil {
+		return nil, errors.Join(err, pinned.root.Close())
+	}
 	database := sql.OpenDB(&sqliteConnector{
 		driver: &sqlite3.SQLiteDriver{
+			// Every pooled connection is configured and verified here, so a
+			// connection opened later for a search worker holds the same
+			// read-only, WAL and file-identity guarantees as the first.
 			ConnectHook: func(connection *sqlite3.SQLiteConn) error {
 				if err := connection.RegisterFunc(mailboxAccountRootSQLName, mailboxAccountRoot, true); err != nil {
 					return err
 				}
-				return connection.RegisterFunc(searchFoldSQLName, foldSearchText, true)
+				if err := connection.RegisterFunc(searchFoldSQLName, foldSearchText, true); err != nil {
+					return err
+				}
+				return verifier.verify(connection)
 			},
 		},
 		dsn: uri.String(),
 	})
-	database.SetMaxOpenConns(1)
-	database.SetMaxIdleConns(1)
-	if err := configureReadConnection(ctx, database, absolutePath, pinned); err != nil {
+	database.SetMaxOpenConns(envelopeIndexConnections)
+	database.SetMaxIdleConns(envelopeIndexConnections)
+	if err := openFirstReadConnection(ctx, database); err != nil {
 		resultErr := err
 		joinCloseError(&resultErr, database, "Envelope Index database")
 		joinCloseError(&resultErr, pinned.root, "Envelope Index parent directory")
@@ -119,38 +130,60 @@ func pinSQLitePath(path string) (sqlitePathIdentity, error) {
 	return sqlitePathIdentity{root: root, parentIdentity: parentIdentity, identity: identity}, nil
 }
 
-func configureReadConnection(
-	ctx context.Context,
-	database *sql.DB,
-	expectedPath string,
-	pinned sqlitePathIdentity,
-) (resultErr error) {
+// readConnectionVerifier configures one Envelope Index connection and proves
+// it is query-only, in WAL mode and bound to the pinned database file.
+type readConnectionVerifier struct {
+	expectedPath          string
+	canonicalExpectedPath string
+	pinned                sqlitePathIdentity
+}
+
+func newReadConnectionVerifier(expectedPath string, pinned sqlitePathIdentity) (readConnectionVerifier, error) {
 	canonicalExpectedPath, err := filepath.EvalSymlinks(expectedPath)
 	if err != nil {
-		return fmt.Errorf("resolve Envelope Index identity: %w", err)
+		return readConnectionVerifier{}, fmt.Errorf("resolve Envelope Index identity: %w", err)
 	}
-	connection, err := database.Conn(ctx)
-	if err != nil {
-		return operationError("mail_store_unavailable", fmt.Sprintf("open Envelope Index read-only: %v", err))
+	return readConnectionVerifier{
+		expectedPath: expectedPath, canonicalExpectedPath: canonicalExpectedPath, pinned: pinned,
+	}, nil
+}
+
+// readConnection is the part of a raw driver connection the verifier uses.
+// It is asserted at run time because the driver's cgo-free build declares
+// SQLiteConn without statement methods.
+type readConnection interface {
+	driver.ExecerContext
+	driver.QueryerContext
+}
+
+// verify takes the connect hook's *sqlite3.SQLiteConn as any for the same
+// reason as readConnection.
+func (v readConnectionVerifier) verify(rawConnection any) error {
+	connection, ok := rawConnection.(readConnection)
+	if !ok {
+		return fmt.Errorf("configure read-only Envelope Index: driver connection %T cannot run statements", rawConnection)
 	}
-	defer joinCloseError(&resultErr, connection, "Envelope Index connection")
 	for _, statement := range []string{
 		"PRAGMA trusted_schema=OFF", "PRAGMA temp_store=MEMORY",
 	} {
-		if _, err := connection.ExecContext(ctx, statement); err != nil {
+		if _, err := connection.ExecContext(context.Background(), statement, nil); err != nil {
 			return fmt.Errorf("configure read-only Envelope Index: %w", err)
 		}
 	}
-	var queryOnly int
-	if err := connection.QueryRowContext(ctx, "PRAGMA query_only").Scan(&queryOnly); err != nil {
+	queryOnly, err := readConnectionRows(connection, "PRAGMA query_only")
+	if err != nil {
 		return fmt.Errorf("read Envelope Index query_only state: %w", err)
 	}
-	if queryOnly != 1 {
+	if len(queryOnly) != 1 || len(queryOnly[0]) != 1 || queryOnly[0][0] != int64(1) {
 		return operationError("mail_store_not_read_only", "Envelope Index connection is not query-only")
 	}
-	var journalMode string
-	if err := connection.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
+	journal, err := readConnectionRows(connection, "PRAGMA journal_mode")
+	if err != nil {
 		return fmt.Errorf("read Envelope Index journal mode: %w", err)
+	}
+	journalMode := ""
+	if len(journal) == 1 && len(journal[0]) == 1 {
+		journalMode, _ = journal[0][0].(string)
 	}
 	if journalMode != "wal" {
 		return operationError(
@@ -158,17 +191,18 @@ func configureReadConnection(
 			fmt.Sprintf("Envelope Index journal mode is %q, want WAL", journalMode),
 		)
 	}
-	rows, err := connection.QueryContext(ctx, "PRAGMA database_list")
+	databases, err := readConnectionRows(connection, "PRAGMA database_list")
 	if err != nil {
 		return fmt.Errorf("read Envelope Index database list: %w", err)
 	}
-	defer joinCloseError(&resultErr, rows, "Envelope Index database list rows")
-	for rows.Next() {
-		var sequence int
-		var name string
-		var actualPath string
-		if err := rows.Scan(&sequence, &name, &actualPath); err != nil {
-			return fmt.Errorf("scan Envelope Index database list: %w", err)
+	for _, row := range databases {
+		if len(row) < 3 {
+			return fmt.Errorf("scan Envelope Index database list: %d columns, want 3", len(row))
+		}
+		name, nameOK := row[1].(string)
+		actualPath, pathOK := row[2].(string)
+		if !nameOK || !pathOK {
+			return fmt.Errorf("scan Envelope Index database list: unexpected column types %T, %T", row[1], row[2])
 		}
 		if name != "main" {
 			continue
@@ -177,17 +211,58 @@ func configureReadConnection(
 		if err != nil {
 			return fmt.Errorf("resolve opened Envelope Index identity: %w", err)
 		}
-		if filepath.Clean(canonicalActualPath) != filepath.Clean(canonicalExpectedPath) {
+		if filepath.Clean(canonicalActualPath) != filepath.Clean(v.canonicalExpectedPath) {
 			return operationError(
 				"mail_store_path_mismatch",
-				fmt.Sprintf("SQLite opened %q, expected Envelope Index %q", actualPath, expectedPath),
+				fmt.Sprintf("SQLite opened %q, expected Envelope Index %q", actualPath, v.expectedPath),
 			)
 		}
-		if err := verifySQLiteIdentity(expectedPath, actualPath, pinned); err != nil {
+		if err := verifySQLiteIdentity(v.expectedPath, actualPath, v.pinned); err != nil {
 			return err
 		}
 	}
-	return rows.Err()
+	return nil
+}
+
+// readConnectionRows reads every row of a small pragma result on a raw
+// driver connection; the connect hook has no caller context.
+func readConnectionRows(connection readConnection, query string) (result [][]driver.Value, resultErr error) {
+	rows, err := connection.QueryContext(context.Background(), query, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer joinCloseError(&resultErr, rows, "Envelope Index pragma rows")
+	columns := len(rows.Columns())
+	for {
+		row := make([]driver.Value, columns)
+		if err := rows.Next(row); err != nil {
+			if errors.Is(err, io.EOF) {
+				return result, nil
+			}
+			return nil, err
+		}
+		result = append(result, row)
+	}
+}
+
+// openFirstReadConnection opens one pooled connection so the connect hook
+// verifies the database before the store is used, keeping a typed refusal
+// from the hook and classifying any other failure as unavailable.
+func openFirstReadConnection(ctx context.Context, database *sql.DB) error {
+	connection, err := database.Conn(ctx)
+	if err != nil {
+		if _, ok := errors.AsType[interface {
+			ErrorCode() string
+			error
+		}](err); ok {
+			return err
+		}
+		return operationError("mail_store_unavailable", fmt.Sprintf("open Envelope Index read-only: %v", err))
+	}
+	if err := connection.Close(); err != nil {
+		return fmt.Errorf("close Envelope Index connection: %w", err)
+	}
+	return nil
 }
 
 func verifySQLiteIdentity(expectedPath string, actualPath string, expected sqlitePathIdentity) error {

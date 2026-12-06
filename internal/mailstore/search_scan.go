@@ -71,7 +71,7 @@ func (s *Store) scanSearchRecordsChunked(
 	terms := normalizedSearchTerms(prepared.Query.Text)
 	results := make([]mail.SearchMessage, 0, prepared.Query.Limit+1)
 	var reservedBytes int64
-	batchSize := min(searchBatchSize, max(searchWorkerCount, prepared.Query.Limit+1))
+	batchSize := min(searchBatchSize, max(minimumSearchBatchSize, prepared.Query.Limit+1))
 	// Small result pages often fill in the first few rows. If the prefix
 	// runs out, switch to the normal chunk size to amortize SQLite work.
 	const minimumFirstChunkSize = 32
@@ -145,7 +145,7 @@ chunkLoop:
 			if len(results) == matchesBefore {
 				batchSize = min(searchBatchSize, batchSize*2)
 			} else {
-				batchSize = min(searchBatchSize, max(searchWorkerCount, prepared.Query.Limit-len(results)))
+				batchSize = min(searchBatchSize, max(minimumSearchBatchSize, prepared.Query.Limit-len(results)))
 			}
 			if budgetLimited {
 				break chunkLoop
@@ -296,116 +296,145 @@ func (s *Store) scanSearchBatch(
 	maximumBytes int64,
 	reservedBytes *int64,
 ) ([]candidateScan, bool, error) {
-	results := make([]candidateScan, len(items))
+	batch := &searchBatch{
+		items: items, terms: terms, hasAttachment: hasAttachment,
+		maximumBytes: maximumBytes, reservedBytes: reservedBytes,
+		results: make([]candidateScan, len(items)),
+		turns:   make([]chan struct{}, len(items)+1),
+	}
+	for index := range batch.turns {
+		batch.turns[index] = make(chan struct{})
+	}
+	close(batch.turns[0])
 	group, groupContext := errgroup.WithContext(ctx)
-	jobs := make(chan searchJob)
-	for worker := 0; worker < min(searchWorkerCount, len(items)); worker++ {
+	indexes := make(chan int)
+	group.Go(func() error {
+		defer close(indexes)
+		for index := range items {
+			select {
+			case indexes <- index:
+			case <-groupContext.Done():
+				return groupContext.Err()
+			}
+		}
+		return nil
+	})
+	for range min(searchWorkerCount, len(items)) {
 		group.Go(func() error {
-			return scanSearchJobs(groupContext, jobs, terms, hasAttachment, results)
+			for index := range indexes {
+				if err := s.processSearchCandidate(groupContext, batch, index); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 	}
-	budgetLimited := false
-	group.Go(func() error {
-		defer close(jobs)
-		var err error
-		budgetLimited, err = s.dispatchSearchJobs(
-			groupContext, items, terms, hasAttachment, maximumBytes, reservedBytes, results, jobs,
-		)
-		return err
-	})
 	if err := group.Wait(); err != nil {
 		return nil, false, err
 	}
-	return results, budgetLimited, nil
+	return batch.results, batch.budgetLimited, nil
 }
 
-// dispatchSearchJobs feeds the scan workers. It first pre-classifies
-// attachment-only queries: a positive catalog count decides the candidate
-// without opening the source, while catalog-zero candidates dispatch as
-// normal because the catalog can lag.
-// scanSearchJobs hands every received source to scanCandidate, which owns and
-// closes it and checks cancellation itself; a pre-check here would leak the
-// open source of the job just received.
-func scanSearchJobs(
-	ctx context.Context,
-	jobs <-chan searchJob,
-	terms []string,
-	hasAttachment *bool,
-	results []candidateScan,
-) error {
-	for job := range jobs {
-		scan, err := scanCandidate(ctx, job.item, terms, hasAttachment, job.source)
-		if err != nil {
+// searchBatch is the shared state of one scanned batch. Workers prepare and
+// scan candidates concurrently, but each candidate decides its byte
+// reservation only after turns[index] is closed and closes turns[index+1]
+// afterwards, so reservedBytes, stopped and budgetLimited change strictly in
+// candidate order exactly as a serial dispatcher would change them.
+type searchBatch struct {
+	items         []messageRecord
+	terms         []string
+	hasAttachment *bool
+	maximumBytes  int64
+	reservedBytes *int64
+	results       []candidateScan
+	turns         []chan struct{}
+	// stopped is set by the first byte-limited candidate; later candidates
+	// are left unprocessed as a serial dispatcher would never reach them.
+	stopped       bool
+	budgetLimited bool
+}
+
+// processSearchCandidate resolves, opens and validates the candidate before
+// its turn, decides its byte reservation in candidate order, then scans it
+// after passing the turn on. Attachment-only queries decidable from the
+// catalog skip the source entirely: count > 0 proves a match for
+// --attachment true and disproves it for --attachment false (max(catalog,
+// parts) is monotone in catalog). Catalog-zero candidates are scanned because
+// the catalog can lag behind a newly downloaded attachment. A failed
+// candidate returns without passing its turn on, so no later candidate can
+// report an error or a result in its place; the canceled group context
+// releases the waiting workers.
+func (s *Store) processSearchCandidate(ctx context.Context, batch *searchBatch, index int) error {
+	item := batch.items[index]
+	waitTurn := func() error {
+		select {
+		case <-batch.turns[index]:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	passTurn := func() { close(batch.turns[index+1]) }
+	if len(batch.terms) == 0 && batch.hasAttachment != nil && item.AttachmentCount > 0 {
+		if err := waitTurn(); err != nil {
 			return err
 		}
-		results[job.index] = scan
+		if !batch.stopped {
+			batch.results[index] = candidateScan{
+				match: *batch.hasAttachment, attachments: item.AttachmentCount, processed: true,
+				contentWhole: true, catalogProven: true,
+			}
+		}
+		passTurn()
+		return nil
 	}
-	return nil
-}
-
-func (s *Store) dispatchSearchJobs(
-	ctx context.Context,
-	items []messageRecord,
-	terms []string,
-	hasAttachment *bool,
-	maximumBytes int64,
-	reservedBytes *int64,
-	results []candidateScan,
-	jobs chan<- searchJob,
-) (bool, error) {
-	for index, item := range items {
-		// Attachment-only queries decidable from the catalog skip the source
-		// entirely: count > 0 proves a match for --attachment true and
-		// disproves it for --attachment false (max(catalog, parts) is
-		// monotone in catalog). No open, no scan, no byte budget.
-		// Catalog-zero candidates fall through to the scan because the
-		// catalog can lag behind a newly downloaded attachment.
-		if len(terms) == 0 && hasAttachment != nil {
-			if *hasAttachment && item.AttachmentCount > 0 {
-				results[index] = candidateScan{
-					match: true, attachments: item.AttachmentCount, processed: true,
-					contentWhole: true, catalogProven: true,
-				}
-				continue
-			}
-			if !*hasAttachment && item.AttachmentCount > 0 {
-				results[index] = candidateScan{
-					match: false, attachments: item.AttachmentCount, processed: true,
-					contentWhole: true, catalogProven: true,
-				}
-				continue
-			}
+	source, unavailable, openErr := s.openSearchCandidate(ctx, item)
+	if err := waitTurn(); err != nil {
+		if source != nil {
+			joinCloseError(&err, source, "cancelled search source")
 		}
-		source, unavailable, err := s.openSearchCandidate(ctx, item)
-		if err != nil {
-			return false, err
-		}
-		if source == nil {
-			unavailable.processed = true
-			unavailable.attachments = item.AttachmentCount
-			unavailable.match = len(terms) == 0 && hasAttachment != nil &&
-				*hasAttachment && item.AttachmentCount > 0
-			results[index] = unavailable
-			continue
-		}
-		if source.length < 0 || *reservedBytes > maximumBytes-source.length {
+		return err
+	}
+	if batch.stopped {
+		if source != nil {
 			if err := source.Close(); err != nil {
-				return false, fmt.Errorf("close byte-limited search source: %w", err)
+				return fmt.Errorf("close search source after the byte limit: %w", err)
 			}
-			results[index] = candidateScan{budgetLimited: true, requiredBytes: source.length}
-			return true, nil
 		}
-		select {
-		case jobs <- searchJob{index: index, item: item, source: source}:
-			// Only count reserved bytes after the job was successfully sent.
-			*reservedBytes += source.length
-		case <-ctx.Done():
-			resultErr := ctx.Err()
-			joinCloseError(&resultErr, source, "cancelled search source")
-			return false, resultErr
-		}
+		passTurn()
+		return nil
 	}
-	return false, nil
+	if openErr != nil {
+		return openErr
+	}
+	if source == nil {
+		unavailable.processed = true
+		unavailable.attachments = item.AttachmentCount
+		unavailable.match = len(batch.terms) == 0 && batch.hasAttachment != nil &&
+			*batch.hasAttachment && item.AttachmentCount > 0
+		batch.results[index] = unavailable
+		passTurn()
+		return nil
+	}
+	if source.length < 0 || *batch.reservedBytes > batch.maximumBytes-source.length {
+		if err := source.Close(); err != nil {
+			return fmt.Errorf("close byte-limited search source: %w", err)
+		}
+		batch.results[index] = candidateScan{budgetLimited: true, requiredBytes: source.length}
+		batch.stopped = true
+		batch.budgetLimited = true
+		passTurn()
+		return nil
+	}
+	*batch.reservedBytes += source.length
+	passTurn()
+	// scanCandidate owns and closes the source and checks cancellation.
+	scan, err := scanCandidate(ctx, item, batch.terms, batch.hasAttachment, source)
+	if err != nil {
+		return err
+	}
+	batch.results[index] = scan
+	return nil
 }
 
 func (s *Store) openSearchCandidate(ctx context.Context, item messageRecord) (*emlxSource, candidateScan, error) {

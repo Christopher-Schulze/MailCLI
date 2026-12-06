@@ -212,8 +212,8 @@ func validPlistTrailer() []byte {
 	return []byte(`<?xml version="1.0"?><plist version="1.0"><dict/></plist>`)
 }
 
-// A worker that receives a job after cancellation still closes its source.
-func TestSearchWorkerClosesSourceReceivedAfterCancellation(t *testing.T) {
+// A scan that starts after cancellation still closes the source it owns.
+func TestSearchScanClosesSourceReceivedAfterCancellation(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "1.emlx")
 	if err := os.WriteFile(path, []byte("10\nSubject: x\n\n"), 0o600); err != nil {
@@ -225,11 +225,9 @@ func TestSearchWorkerClosesSourceReceivedAfterCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	jobs := make(chan searchJob, 1)
-	jobs <- searchJob{source: &emlxSource{file: file, length: 10, path: path}}
-	close(jobs)
-	if err := scanSearchJobs(ctx, jobs, []string{"x"}, nil, make([]candidateScan, 1)); !errors.Is(err, context.Canceled) {
-		t.Fatalf("worker error = %v, want context.Canceled", err)
+	source := &emlxSource{file: file, length: 10, path: path}
+	if _, err := scanCandidate(ctx, messageRecord{}, []string{"x"}, nil, source); !errors.Is(err, context.Canceled) {
+		t.Fatalf("scan error = %v, want context.Canceled", err)
 	}
 	if err := file.Close(); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("source left open after canceled hand-over: second close = %v", err)

@@ -396,11 +396,14 @@ func BenchmarkSearchFixture603(b *testing.B) {
 	benchmarks := []struct {
 		name  string
 		query mail.Query
+		want  int
 	}{
-		{name: "metadata_subject", query: mail.Query{Subject: "Status", Limit: 25}},
-		{name: "metadata_subject_exact_count", query: mail.Query{Subject: "Status", Limit: 25, MaxMessages: 1000, ExactCount: true}},
-		{name: "body_default", query: mail.Query{Text: "needle", Limit: 25, MaxMessages: 1000}},
-		{name: "body_exact_count", query: mail.Query{Text: "needle", Limit: 25, MaxMessages: 1000, ExactCount: true}},
+		{name: "metadata_subject", query: mail.Query{Subject: "Status", Limit: 25}, want: 25},
+		{name: "metadata_subject_exact_count", query: mail.Query{Subject: "Status", Limit: 25, MaxMessages: 1000, ExactCount: true}, want: 25},
+		{name: "body_default", query: mail.Query{Text: "needle", Limit: 25, MaxMessages: 1000}, want: 25},
+		{name: "body_exact_count", query: mail.Query{Text: "needle", Limit: 25, MaxMessages: 1000, ExactCount: true}, want: 25},
+		// A term no message holds scans every candidate source.
+		{name: "body_no_match", query: mail.Query{Text: "absentterm", Limit: 25, MaxMessages: 1000}, want: 0},
 	}
 	for _, benchmark := range benchmarks {
 		b.Run(benchmark.name, func(b *testing.B) {
@@ -419,8 +422,8 @@ func BenchmarkSearchFixture603(b *testing.B) {
 				if err != nil {
 					b.Fatalf("search fixture: %v", err)
 				}
-				if len(page.Messages) != 25 {
-					b.Fatalf("search fixture returned %d messages, want 25", len(page.Messages))
+				if len(page.Messages) != benchmark.want {
+					b.Fatalf("search fixture returned %d messages, want %d", len(page.Messages), benchmark.want)
 				}
 			}
 		})
@@ -1211,11 +1214,14 @@ func (connection *mutationResolutionCountingConn) QueryContext(
 	return rows, nil
 }
 
-func mutationResolutionSQLiteDriver(counters *mutationResolutionQueryCounters) driver.Driver {
+func mutationResolutionSQLiteDriver(counters *mutationResolutionQueryCounters, verifier readConnectionVerifier) driver.Driver {
 	return &mutationResolutionCountingDriver{
 		delegate: &sqlite3.SQLiteDriver{
 			ConnectHook: func(connection *sqlite3.SQLiteConn) error {
-				return connection.RegisterFunc("mailcli_mailbox_account_root", mutationResolutionMailboxRoot, true)
+				if err := connection.RegisterFunc("mailcli_mailbox_account_root", mutationResolutionMailboxRoot, true); err != nil {
+					return err
+				}
+				return verifier.verify(connection)
 			},
 		},
 		counters: counters,
@@ -1264,12 +1270,16 @@ func openCountedMutationResolutionDatabase(
 	if err != nil {
 		tb.Fatalf("pin generated SQLite fixture: %v", err)
 	}
+	verifier, err := newReadConnectionVerifier(absolutePath, pinned)
+	if err != nil {
+		tb.Fatalf("prepare counted SQLite fixture verifier: %v (root close: %v)", err, pinned.root.Close())
+	}
 	database := sql.OpenDB(&sqliteConnector{
-		driver: mutationResolutionSQLiteDriver(counters), dsn: mutationResolutionSQLiteURI(absolutePath),
+		driver: mutationResolutionSQLiteDriver(counters, verifier), dsn: mutationResolutionSQLiteURI(absolutePath),
 	})
 	database.SetMaxOpenConns(1)
 	database.SetMaxIdleConns(1)
-	if err := configureReadConnection(context.Background(), database, absolutePath, pinned); err != nil {
+	if err := openFirstReadConnection(context.Background(), database); err != nil {
 		databaseCloseErr := database.Close()
 		rootCloseErr := pinned.root.Close()
 		tb.Fatalf("configure counted read-only SQLite fixture: %v (database close: %v; root close: %v)",

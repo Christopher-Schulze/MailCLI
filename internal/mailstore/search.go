@@ -13,10 +13,20 @@ import (
 )
 
 const (
-	searchWorkerCount   = 2
-	searchBatchSize     = 64
-	maximumSnippetRunes = 240
-	searchFoldSQLName   = "mailcli_search_fold"
+	// searchWorkerCount workers each resolve, open, validate and scan one
+	// body-search candidate at a time. Measured on the 603-message fixture,
+	// a full scan stops improving above 4 workers.
+	searchWorkerCount = 4
+	// envelopeIndexConnections gives every search worker its own read
+	// connection plus one for the candidate stream and the caller.
+	envelopeIndexConnections = searchWorkerCount + 1
+	// minimumSearchBatchSize is the smallest batch scanned at once. Batches
+	// follow the result window, not the worker count, so a small page never
+	// opens candidates beyond the window it needs.
+	minimumSearchBatchSize = 2
+	searchBatchSize        = 64
+	maximumSnippetRunes    = 240
+	searchFoldSQLName      = "mailcli_search_fold"
 )
 
 type searchPlan struct {
@@ -81,12 +91,6 @@ type candidateScan struct {
 	processed     bool
 	budgetLimited bool
 	requiredBytes int64
-}
-
-type searchJob struct {
-	index  int
-	item   messageRecord
-	source *emlxSource
 }
 
 func (s *Store) SearchMessages(ctx context.Context, prepared mail.PreparedQuery) (mail.SearchPage, error) {

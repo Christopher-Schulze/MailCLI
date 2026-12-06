@@ -876,7 +876,7 @@ func monolithicBodySearch(ctx context.Context, store *Store, prepared mail.Prepa
 	results := make([]mail.SearchMessage, 0, prepared.Query.Limit+1)
 	resultItems := make([]messageRecord, 0, prepared.Query.Limit+1)
 	var reservedBytes int64
-	batchSize := min(searchBatchSize, max(searchWorkerCount, prepared.Query.Limit+1))
+	batchSize := min(searchBatchSize, max(minimumSearchBatchSize, prepared.Query.Limit+1))
 	for start := 0; start < len(items) && len(results) <= prepared.Query.Limit; {
 		matchesBefore := len(results)
 		end := min(start+batchSize, len(items))
@@ -911,7 +911,7 @@ func monolithicBodySearch(ctx context.Context, store *Store, prepared mail.Prepa
 		if len(results) == matchesBefore {
 			batchSize = min(searchBatchSize, batchSize*2)
 		} else {
-			batchSize = min(searchBatchSize, max(searchWorkerCount, remaining))
+			batchSize = min(searchBatchSize, max(minimumSearchBatchSize, remaining))
 		}
 		if budgetLimited {
 			break

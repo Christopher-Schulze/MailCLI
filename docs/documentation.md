@@ -766,7 +766,8 @@ With both bounds, after must be strictly earlier than before; NULL received date
 Keep the same date strings when continuing with a cursor. A cursor for a query with a `YYYY-MM-DD` bound also binds the instants that bound resolved to, so continuing under another local time zone fails with `invalid_cursor`; start over without `--cursor`. RFC 3339 bounds resolve identically in every time zone. Cursors issued before this binding stay valid without a `YYYY-MM-DD` bound and are rejected with `invalid_cursor` with one.
 
 `messages search --query TEXT` runs an on-demand, stateless MIME scan over the metadata candidates in scope and keeps no corpus after exit.
-Two bounded workers stream each `.emlx` source, decode text/plain or text/html, and skip decoding non-text bodies so attachment names stay searchable.
+Four bounded workers each resolve, open and validate a candidate's `.emlx` source on their own read-only Envelope Index connection, decode text/plain or text/html, and skip decoding non-text bodies so attachment names stay searchable.
+Byte-budget reservations follow candidate order, so results, cursors and coverage do not depend on worker scheduling; every pooled connection is configured and verified as query-only, WAL and bound to the pinned database file when it opens.
 The first scan window matches the requested page, doubles only after a window without a match, and never exceeds 64 candidates.
 A full result page stops loading candidates; the cursor stays anchored at the last classified candidate.
 Both search and filter accept these scan budgets; `--max-bytes` independently bounds JSON output.
