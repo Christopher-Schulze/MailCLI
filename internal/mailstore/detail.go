@@ -1,6 +1,7 @@
 package mailstore
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -16,11 +17,18 @@ func (s *Store) GetMessage(ctx context.Context, ref string) (result mail.Message
 		return mail.Message{}, err
 	}
 	defer joinCloseError(&resultErr, source, "message source")
-	headers, err := readRawHeaders(source.Reader())
+	// Read the header block once and hand it with the buffered rest of the
+	// source to the MIME parse, instead of reading the block a second time.
+	limited := &io.LimitedReader{R: s.measuredSourceReader(source), N: int64(maximumHeaderBytes) + 1}
+	buffered := bufio.NewReaderSize(limited, mimeHeaderReaderBuffer)
+	headers, err := readRawHeaderBlock(buffered)
 	if err != nil {
 		return mail.Message{}, err
 	}
-	document, err := parseMIMEDocumentWithContext(ctx, source.Reader(), source.partial, false, false)
+	limited.N = maximumInt64
+	document, err := parseMIMEDocumentWithContext(
+		ctx, io.MultiReader(strings.NewReader(headers), buffered), source.partial, false, false,
+	)
 	if err != nil {
 		return mail.Message{}, err
 	}

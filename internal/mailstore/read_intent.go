@@ -16,6 +16,7 @@ import (
 type readMetrics struct {
 	sourceBytes       atomic.Int64
 	retainedBodyBytes atomic.Int64
+	sourceOpens       atomic.Int64
 }
 
 type sourceByteReader struct {

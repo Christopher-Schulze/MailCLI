@@ -67,6 +67,9 @@ func (s *Store) openMessageSourceWith(ctx context.Context, ref, selectSQL string
 			return resolvedMessage{}, nil, resultErr
 		}
 		if stable {
+			if s.readMetrics != nil {
+				s.readMetrics.sourceOpens.Add(1)
+			}
 			return resolved, source, nil
 		}
 		if err := source.Close(); err != nil {

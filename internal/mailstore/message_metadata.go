@@ -84,7 +84,10 @@ func (c *Client) EnrichMessages(ctx context.Context, refs []string, request mail
 				if ctx.Err() != nil {
 					return nil
 				}
-				if request.Threading {
+				// A row with threading and an excerpt reads both from one
+				// source open; threading alone keeps its header-only read.
+				combined := request.Threading && request.Excerpt && !exhausted && c.store != nil
+				if request.Threading && !combined {
 					c.enrichThreading(ctx, ref, &summaries[index])
 				}
 				if !request.Excerpt {
@@ -92,6 +95,9 @@ func (c *Client) EnrichMessages(ctx context.Context, refs []string, request mail
 					return nil
 				}
 				if ctx.Err() != nil {
+					if combined {
+						c.enrichThreading(ctx, ref, &summaries[index])
+					}
 					return nil
 				}
 				if exhausted {
@@ -102,7 +108,14 @@ func (c *Client) EnrichMessages(ctx context.Context, refs []string, request mail
 					finished[index] = true
 					return nil
 				}
-				input, target, needsRemote := c.localExcerpt(ctx, ref)
+				var headers *rowHeaders
+				if combined {
+					headers = &rowHeaders{}
+				}
+				input, target, needsRemote := c.localExcerpt(ctx, ref, headers)
+				if combined {
+					c.applyThreading(ctx, ref, &summaries[index], *headers)
+				}
 				if needsRemote {
 					inputs[index] = input
 					needsRemoteRow[index] = true
@@ -177,10 +190,17 @@ func (c *Client) enrichThreading(ctx context.Context, ref string, summary *mail.
 	}
 	// No full-source fallback: production transports implement headers.
 	local, err := c.store.GetMessageWithIntent(ctx, ref, mail.MessageReadIntentHeaders)
+	c.applyThreading(ctx, ref, summary, rowHeaders{messageID: local.Summary.MessageID, raw: local.Headers, err: err})
+}
+
+// applyThreading applies a local header read to the row, falling back to the
+// IMAP header fetch where a targeted fallback is safe.
+func (c *Client) applyThreading(ctx context.Context, ref string, summary *mail.MessageSummary, local rowHeaders) {
+	err := local.err
 	switch {
 	case err == nil:
-		summary.MessageID = local.Summary.MessageID
-		mail.ApplyThreadingHeaders(summary, local.Headers)
+		summary.MessageID = local.messageID
+		mail.ApplyThreadingHeaders(summary, local.raw)
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		noteEnrichmentFailure(summary, ctx.Err())
 	case !safeTargetedFallback(err):
@@ -204,7 +224,9 @@ func (c *Client) enrichThreading(ctx context.Context, ref string, summary *mail.
 // localExcerpt reads the bounded local source. When local content is missing
 // and an excerpt fetcher exists, it also resolves the IMAP target; the
 // returned input is then the fallback if the remote fetch fails.
-func (c *Client) localExcerpt(ctx context.Context, ref string) (excerptInput, imapTarget, bool) {
+// With headers non-nil the same source open also reads the threading header
+// block into headers.
+func (c *Client) localExcerpt(ctx context.Context, ref string, headers *rowHeaders) (excerptInput, imapTarget, bool) {
 	if c.store == nil {
 		return excerptInput{source: mail.ExcerptSourceUnavailable, err: c.readUnavailableError()}, imapTarget{}, false
 	}
@@ -238,7 +260,14 @@ func (c *Client) localExcerpt(ctx context.Context, ref string) (excerptInput, im
 		cachedInput, hit = lookup()
 		return hit
 	}
-	data, complete, localPartial, skipped, err := c.store.readExcerptSourceUnless(ctx, ref, skipRead)
+	var data []byte
+	var complete, localPartial, skipped bool
+	var err error
+	if headers != nil {
+		data, complete, localPartial, skipped, err = c.store.readExcerptAndHeadersUnless(ctx, ref, skipRead, headers)
+	} else {
+		data, complete, localPartial, skipped, err = c.store.readExcerptSourceUnless(ctx, ref, skipRead)
+	}
 	if skipped {
 		return cachedInput, imapTarget{}, false
 	}
@@ -401,6 +430,58 @@ func (s *Store) readExcerptSourceUnless(
 		err = nil
 	}
 	return data[:read], !source.partial && source.length <= mail.MaximumExcerptSourceBytes, source.partial, false, err
+}
+
+// rowHeaders carries the threading header result of a combined row read; err
+// is what getMessageHeaders would have returned for the same source.
+type rowHeaders struct {
+	messageID string
+	raw       string
+	err       error
+}
+
+// readExcerptAndHeadersUnless serves a row that needs threading headers and an
+// excerpt with one source open. It reads the excerpt prefix exactly like
+// readExcerptSourceUnless and parses the header block from the same reader:
+// from the prefix when it holds the block, continuing into the source
+// otherwise. A declined excerpt read still yields the headers.
+func (s *Store) readExcerptAndHeadersUnless(
+	ctx context.Context, ref string, skip func(partial bool) bool, headers *rowHeaders,
+) (data []byte, complete bool, localPartial bool, skipped bool, resultErr error) {
+	resolved, source, err := s.openMessageSource(ctx, ref)
+	if err != nil {
+		headers.err = err
+		return nil, false, false, false, err
+	}
+	defer func() {
+		var closeErr error
+		joinCloseError(&closeErr, source, "message source")
+		if closeErr != nil {
+			headers.err = errors.Join(headers.err, closeErr)
+			resultErr = errors.Join(resultErr, closeErr)
+		}
+	}()
+	reader := mimeContextReader{ctx: ctx, reader: s.measuredSourceReader(source)}
+	headerSource := io.Reader(reader)
+	if skip != nil && skip(source.partial) {
+		skipped, localPartial = true, source.partial
+	} else {
+		data = make([]byte, min(max(source.length, 0), mail.MaximumExcerptSourceBytes))
+		read, readErr := io.ReadFull(reader, data)
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			readErr = nil
+		}
+		data = data[:read]
+		complete = !source.partial && source.length <= mail.MaximumExcerptSourceBytes
+		localPartial, resultErr = source.partial, readErr
+		headerSource = io.MultiReader(bytes.NewReader(data), reader)
+	}
+	parsed, err := sourceHeadersFromReader(headerSource)
+	if err == nil {
+		_, err = s.messageSummary(resolved)
+	}
+	headers.messageID, headers.raw, headers.err = parsed.MessageID, parsed.Raw, err
+	return data, complete, localPartial, skipped, resultErr
 }
 
 // Input, decoded text and part count are independently bounded. Parsing uses
