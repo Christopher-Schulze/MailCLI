@@ -27,21 +27,27 @@ func TestSchemaProfileCompatibilityPolicy(t *testing.T) {
 		minor     string
 		framework string
 		mutation  string
-		accepted  bool
+		failure   string // empty: accepted
 		verified  bool
 	}{
-		{"verified legacy", "4", "74003", "3826.700.81", "", true, true},
-		{"legacy writer update", "4", "74003", "9999.1", "", true, false},
-		{"reported compatible profile", "4", "90006", "3901.200.71.1.16", "", true, false},
-		{"unknown minor", "4", "99999", "3901.200.71.1.16", "", false, false},
-		{"unknown generation", "5", "90006", "3901.200.71.1.16", "", false, false},
-		{"unknown compatible writer", "4", "90006", "3901.200.71.1.17", "", false, false},
-		{"crossed legacy writer", "4", "90006", "3826.700.81", "", false, false},
-		{"missing compatible writer", "4", "90006", "", "", false, false},
-		{"missing column", "4", "90006", "3901.200.71.1.16", "ALTER TABLE server_messages DROP COLUMN forwarded", false, false},
-		{"missing index", "4", "90006", "3901.200.71.1.16", "DROP INDEX labels_mailbox", false, false},
-		{"invalid UUID", "4", "90006", "3901.200.71.1.16", "UPDATE properties SET value='invalid' WHERE key='UUID'", false, false},
-		{"duplicate property", "4", "90006", "3901.200.71.1.16", "INSERT INTO properties(key,value) VALUES('minor_version','90006')", false, false},
+		{"verified legacy", "4", "74003", "3826.700.81", "", "", true},
+		{"legacy writer update", "4", "74003", "9999.1", "", "", false},
+		{"reported compatible profile", "4", "90006", "3901.200.71.1.16", "", "", false},
+		{"unknown minor", "4", "99999", "3901.200.71.1.16", "", "", false},
+		{"unknown writer of a known minor", "4", "90006", "3901.200.71.1.17", "", "", false},
+		{"crossed legacy writer", "4", "90006", "3826.700.81", "", "", false},
+		{"unknown store version", "5", "90006", "3901.200.71.1.16", "", "store version", false},
+		{"missing writer", "4", "99999", "", "", "framework version", false},
+		{"malformed minor", "4", "9a006", "3901.200.71.1.16", "", "minor version", false},
+		{"overlong minor", "4", "12345678901", "3901.200.71.1.16", "", "minor version", false},
+		{"malformed writer", "4", "99999", "3901..71", "", "framework version", false},
+		{"lettered writer", "4", "99999", "3901.beta", "", "framework version", false},
+		{"missing column", "4", "99999", "3901.200.71.1.16", "ALTER TABLE server_messages DROP COLUMN forwarded", "server_messages.forwarded", false},
+		{"mistyped column", "4", "99999", "3901.200.71.1.16", "ALTER TABLE subjects RENAME COLUMN subject TO old_subject; ALTER TABLE subjects ADD COLUMN subject BLOB", "subjects.subject", false},
+		{"missing index", "4", "99999", "3901.200.71.1.16", "DROP INDEX labels_mailbox", "labels index", false},
+		{"missing server message index", "4", "99999", "3901.200.71.1.16", "DROP INDEX server_messages_message_index", "server_messages index on message", false},
+		{"invalid UUID", "4", "99999", "3901.200.71.1.16", "UPDATE properties SET value='invalid' WHERE key='UUID'", "store UUID", false},
+		{"duplicate property", "4", "99999", "3901.200.71.1.16", "INSERT INTO properties(key,value) VALUES('minor_version','90006')", "minor_version", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -71,9 +77,9 @@ func TestSchemaProfileCompatibilityPolicy(t *testing.T) {
 			}
 			closeTestResource(t, reader, "profile reader")
 			capability, err := validateSchema(ctx, reader)
-			if !test.accepted {
-				if nestedErrorCode(err) != "unsupported_mail_store_schema" {
-					t.Fatalf("accepted unsupported profile: capability=%+v error=%v", capability, err)
+			if test.failure != "" {
+				if nestedErrorCode(err) != "unsupported_mail_store_schema" || !strings.Contains(err.Error(), test.failure) {
+					t.Fatalf("want refusal naming %q: capability=%+v error=%v", test.failure, capability, err)
 				}
 				return
 			}
@@ -88,11 +94,22 @@ func TestSchemaProfileCompatibilityPolicy(t *testing.T) {
 }
 
 func TestCompatibleProfileAdapterReadsAndDisclosure(t *testing.T) {
+	for _, generation := range []struct{ minor, framework string }{
+		{"90006", "3901.200.71.1.16"},
+		{"99999", "4100.1"},
+	} {
+		t.Run(generation.minor, func(t *testing.T) {
+			checkUnverifiedProfileReads(t, generation.minor, generation.framework)
+		})
+	}
+}
+
+func checkUnverifiedProfileReads(t *testing.T, minor, framework string) {
 	ctx := context.Background()
 	fixture := createSearchFixtureData(t, 0, true)
 	writer := openTestWriter(t, filepath.Join(fixture.mailRoot, "V10", "MailData", envelopeIndexName))
 	for key, value := range map[string]string{
-		"minor_version": "90006", "last_write_framework_version": "3901.200.71.1.16",
+		"minor_version": minor, "last_write_framework_version": framework,
 	} {
 		if _, err := writer.ExecContext(ctx, "UPDATE properties SET value=? WHERE key=?", value, key); err != nil {
 			closeTestResourceNow(t, writer, "compatible fixture writer")
@@ -108,8 +125,20 @@ func TestCompatibleProfileAdapterReadsAndDisclosure(t *testing.T) {
 		t.Fatalf("compatible profile rejected: %v", client.storeErr)
 	}
 	profile, known := client.StoreProfile()
-	if !known || !profile.Unverified() || profile.FrameworkVersion != "3901.200.71.1.16" {
+	if !known || !profile.Unverified() || profile.Code != mail.StoreProfileUnverifiedCode ||
+		profile.MinorVersion != minor || profile.FrameworkVersion != framework ||
+		profile.SupportedMinorVersion != supportedMinorVersion || profile.SupportedFrameworkVersion != supportedFrameworkVersion {
 		t.Fatalf("compatibility presented as verified: %+v", profile)
+	}
+	detail := storeProfileDetail(profile)
+	if !strings.Contains(detail, "observed 4/"+minor+"/"+framework) || !strings.Contains(detail, "verified 4/74003/3826.700.81") ||
+		!strings.Contains(detail, "mailcli update") {
+		t.Fatalf("doctor detail = %q", detail)
+	}
+	var human, warning bytes.Buffer
+	if status := cli.Run(ctx, mail.NewService(client), []string{"messages", "list", "--limit", "1"}, &human, &warning); status != 0 ||
+		strings.Count(warning.String(), mail.StoreProfileUnverifiedCode) != 1 || !strings.Contains(warning.String(), minor+"/"+framework) {
+		t.Fatalf("human status=%d warning=%q", status, &warning)
 	}
 	page, err := client.ListMessages(ctx, mail.ListMessagesRequest{MailboxRef: fixture.inboxRef, Limit: 20})
 	if err != nil || len(page.Messages) != 3 {

@@ -199,8 +199,8 @@ func (c *Client) sendBindingCheck(ctx context.Context) mail.Check {
 }
 
 // StoreProfile reports whether the opened Envelope Index carries the exact
-// verified profile or an unverified writer build whose format generation and
-// required capabilities still verify.
+// verified profile or an unverified one whose required capabilities still
+// verify.
 func (c *Client) StoreProfile() (mail.StoreProfile, bool) {
 	if c == nil || c.store == nil {
 		return mail.StoreProfile{}, false
@@ -208,6 +208,8 @@ func (c *Client) StoreProfile() (mail.StoreProfile, bool) {
 	capability := c.store.capability
 	profile := mail.StoreProfile{
 		State:                     mail.StoreProfileVerified,
+		MinorVersion:              capability.MinorVersion,
+		SupportedMinorVersion:     supportedMinorVersion,
 		FrameworkVersion:          capability.FrameworkVersion,
 		SupportedFrameworkVersion: supportedFrameworkVersion,
 	}
@@ -221,8 +223,9 @@ func (c *Client) StoreProfile() (mail.StoreProfile, bool) {
 func storeProfileDetail(profile mail.StoreProfile) string {
 	if profile.Unverified() {
 		return fmt.Sprintf(
-			"profile unverified: framework %s differs from verified %s; schema capabilities verified",
-			profile.FrameworkVersion, profile.SupportedFrameworkVersion,
+			"profile unverified: observed %s/%s/%s differs from verified %s/%s/%s; schema capabilities verified; run mailcli update for a release that verifies it",
+			supportedStoreVersion, profile.MinorVersion, profile.FrameworkVersion,
+			supportedStoreVersion, profile.SupportedMinorVersion, profile.SupportedFrameworkVersion,
 		)
 	}
 	return "profile verified"

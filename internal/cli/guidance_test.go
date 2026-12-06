@@ -713,6 +713,7 @@ func createNotFoundRecoveryStore(t *testing.T, storeUUID, accountID string) mail
 		`CREATE INDEX labels_mailbox ON labels(mailbox_id)`,
 		`CREATE INDEX recipients_message ON recipients(message, position, type, address)`,
 		`CREATE INDEX attachments_message ON attachments(message, attachment_id)`,
+		`CREATE INDEX server_messages_message_index ON server_messages(message)`,
 		`INSERT INTO properties(key, value) VALUES ('version', '4')`,
 		`INSERT INTO properties(key, value) VALUES ('minor_version', '74003')`,
 		`INSERT INTO properties(key, value) VALUES ('last_write_framework_version', '3826.700.81')`,

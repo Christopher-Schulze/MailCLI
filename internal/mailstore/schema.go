@@ -11,11 +11,13 @@ import (
 )
 
 const (
-	supportedStoreVersion      = "4"
-	supportedMinorVersion      = "74003"
-	supportedFrameworkVersion  = "3826.700.81"
-	compatibleMinorVersion     = "90006"
-	compatibleFrameworkVersion = "3901.200.71.1.16"
+	supportedStoreVersion     = "4"
+	supportedMinorVersion     = "74003"
+	supportedFrameworkVersion = "3826.700.81"
+	// Reported profile strings come from the store file and are echoed into
+	// output, so they must stay short and well formed.
+	maximumMinorVersionLength     = 10
+	maximumFrameworkVersionLength = 32
 )
 
 type schemaCapability struct {
@@ -75,27 +77,15 @@ func validateSchema(
 	if err != nil {
 		return schemaCapability{}, err
 	}
-	// Keep generation pins and the UUID check after the capability checks.
-	// The reported compatible generation is admitted only with its exact writer
-	// stamp and remains unverified: matching columns do not prove unchanged
-	// semantics. Legacy writer-only updates retain their existing degraded path.
-	legacyGeneration := capability.MinorVersion == supportedMinorVersion
-	compatibleProfile := capability.MinorVersion == compatibleMinorVersion &&
-		capability.FrameworkVersion == compatibleFrameworkVersion
-	if capability.StoreVersion != supportedStoreVersion ||
-		(!legacyGeneration && !compatibleProfile) ||
-		!validUUID(capability.StoreUUID) {
-		return schemaCapability{}, operationError(
-			"unsupported_mail_store_schema",
-			fmt.Sprintf(
-				"Envelope Index profile %s/%s/%s is unsupported; supported profile is %s/%s/%s; compatible unverified profile is %s/%s/%s",
-				capability.StoreVersion, capability.MinorVersion, capability.FrameworkVersion,
-				supportedStoreVersion, supportedMinorVersion, supportedFrameworkVersion,
-				supportedStoreVersion, compatibleMinorVersion, compatibleFrameworkVersion,
-			),
-		)
+	// The profile checks run after the capability checks. Any minor version and
+	// writer stamp of store version 4 opens once every required column and index
+	// verifies; only the exact verified profile is verified, every other one is
+	// unverified: matching columns do not prove unchanged semantics.
+	if err := validateStoreProfile(capability); err != nil {
+		return schemaCapability{}, err
 	}
-	capability.ProfileVerified = legacyGeneration && capability.FrameworkVersion == supportedFrameworkVersion
+	capability.ProfileVerified = capability.MinorVersion == supportedMinorVersion &&
+		capability.FrameworkVersion == supportedFrameworkVersion
 	facts = append(facts,
 		"store_version:"+capability.StoreVersion,
 		"minor_version:"+capability.MinorVersion,
@@ -105,6 +95,50 @@ func validateSchema(
 	digest := sha256.Sum256([]byte(strings.Join(facts, "\n")))
 	capability.Fingerprint = hex.EncodeToString(digest[:])
 	return capability, nil
+}
+
+// validateStoreProfile refuses a store whose generation or identity MailCLI
+// cannot read, naming the failed check.
+func validateStoreProfile(capability schemaCapability) error {
+	refuse := func(format string, values ...any) error {
+		return operationError("unsupported_mail_store_schema", fmt.Sprintf(format, values...))
+	}
+	switch {
+	case capability.StoreVersion != supportedStoreVersion:
+		return refuse("Envelope Index store version %q is unsupported; MailCLI reads store version %s",
+			boundedProfileText(capability.StoreVersion), supportedStoreVersion)
+	case !wellFormedVersion(capability.MinorVersion, maximumMinorVersionLength, false):
+		return refuse("Envelope Index minor version %q is malformed", boundedProfileText(capability.MinorVersion))
+	case !wellFormedVersion(capability.FrameworkVersion, maximumFrameworkVersionLength, true):
+		return refuse("Envelope Index framework version %q is malformed", boundedProfileText(capability.FrameworkVersion))
+	case !validUUID(capability.StoreUUID):
+		return refuse("Envelope Index store UUID is invalid")
+	}
+	return nil
+}
+
+// wellFormedVersion accepts 1 to limit digits, with single dots between digit
+// groups when dotted is set.
+func wellFormedVersion(value string, limit int, dotted bool) bool {
+	if value == "" || len(value) > limit || value[0] == '.' || value[len(value)-1] == '.' || strings.Contains(value, "..") {
+		return false
+	}
+	for _, character := range []byte(value) {
+		digit := character >= '0' && character <= '9'
+		if !digit && (!dotted || character != '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// boundedProfileText keeps a refused store value short in the error message.
+func boundedProfileText(value string) string {
+	const limit = 40
+	if len(value) > limit {
+		return value[:limit] + "..."
+	}
+	return value
 }
 
 func requiredColumnCapabilities() map[string]map[string]string {
@@ -157,6 +191,9 @@ func requiredIndexCapabilities() map[string][][]string {
 		"labels":      {{"mailbox_id"}},
 		"recipients":  {{"message", "position", "type", "address"}},
 		"attachments": {{"message", "attachment_id"}},
+		// List, search, thread, source and send queries correlate on
+		// server_messages.message; without the index every row is a full scan.
+		"server_messages": {{"message"}},
 	}
 }
 

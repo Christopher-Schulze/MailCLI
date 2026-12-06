@@ -30,7 +30,7 @@ func TestUnavailableStoreReadRecovery(t *testing.T) {
 	}{
 		{
 			name:     "unsupported generation",
-			mutation: "UPDATE properties SET value='99999' WHERE key='minor_version'",
+			mutation: "UPDATE properties SET value='5' WHERE key='version'",
 			code:     "unsupported_mail_store_schema", retry: mail.RetryTerminal, next: "stop",
 		},
 		{

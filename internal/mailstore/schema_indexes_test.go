@@ -42,10 +42,9 @@ func TestSchemaIndexCompatibility(t *testing.T) {
 			{"partial plus full index", []string{
 				`CREATE INDEX filtered_labels ON labels(mailbox_id) WHERE message_id>0`,
 			}, ""},
-			{"unknown profile with optional expression", []string{
-				`CREATE INDEX optional_expression ON messages(lower(subject))`,
-				`UPDATE properties SET value='99999' WHERE key='minor_version'`,
-			}, "profile"},
+			{"server message index missing", []string{
+				`DROP INDEX server_messages_message_index`,
+			}, "server_messages index on message"},
 		} {
 			t.Run(profile.name+"/"+test.name, func(t *testing.T) {
 				ctx := context.Background()

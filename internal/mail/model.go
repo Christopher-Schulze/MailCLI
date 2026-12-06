@@ -956,15 +956,17 @@ const (
 )
 
 // StoreProfile reports whether the opened Envelope Index profile is the exact
-// verified profile or an unverified-but-capability-compatible writer build.
-// An unverified profile means last_write_framework_version differs from the
-// verified build while the format generation and every required schema
-// capability still verify; the warning code distinguishes that state in JSON
+// verified profile or an unverified-but-capability-compatible one. An
+// unverified profile means the minor version or last_write_framework_version
+// differs from the verified profile while every required schema capability
+// still verifies; the warning code distinguishes that state in JSON
 // responses. A missing field means no store profile is attached to the
 // invocation at all.
 type StoreProfile struct {
 	State                     string `json:"state"`
 	Code                      string `json:"code,omitempty"`
+	MinorVersion              string `json:"minor_version,omitempty"`
+	SupportedMinorVersion     string `json:"supported_minor_version,omitempty"`
 	FrameworkVersion          string `json:"framework_version,omitempty"`
 	SupportedFrameworkVersion string `json:"supported_framework_version,omitempty"`
 }

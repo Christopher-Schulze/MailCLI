@@ -250,6 +250,7 @@ CREATE INDEX messages_deleted_date_received ON messages(deleted, date_received);
 CREATE INDEX labels_mailbox ON labels(mailbox_id);
 CREATE INDEX recipients_message ON recipients(message, position, type, address);
 CREATE INDEX attachments_message ON attachments(message, attachment_id);
+CREATE INDEX server_messages_message_index ON server_messages(message);
 INSERT INTO properties(key,value) VALUES ('UUID','AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'),('version','4'),('minor_version','74003'),('last_write_framework_version','3826.700.81'),('WriteTransactionGeneration','1');
 INSERT INTO summaries VALUES (1,'terminal fixture');
 INSERT INTO messages(ROWID,message_id,global_message_id,sender,subject,summary,date_sent,date_received,mailbox,flags,read,flagged,deleted,size,conversation_id,type,display_date,flag_color) VALUES (101,1001,2001,1,1,1,300,300,1,0,0,0,0,500,1,0,300,0);

@@ -155,12 +155,13 @@ func TestValidateSchemaAcceptsCapabilitiesAndRejectsMissingColumn(t *testing.T) 
 func TestValidateSchemaRejectsUnknownSemanticProfile(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name  string
-		key   string
-		value string
+		name    string
+		key     string
+		value   string
+		failure string
 	}{
-		{name: "future version", key: "version", value: "5"},
-		{name: "future minor", key: "minor_version", value: "99999"},
+		{name: "future version", key: "version", value: "5", failure: "store version"},
+		{name: "malformed minor", key: "minor_version", value: "99x99", failure: "minor version"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -183,8 +184,8 @@ func TestValidateSchemaRejectsUnknownSemanticProfile(t *testing.T) {
 			}
 			closeTestResource(t, reader, "read-only database")
 			_, err = validateSchema(ctx, reader)
-			if err == nil || !strings.Contains(err.Error(), "profile") {
-				t.Fatalf("validateSchema() error = %v, want unsupported profile", err)
+			if err == nil || !strings.Contains(err.Error(), test.failure) {
+				t.Fatalf("validateSchema() error = %v, want a refusal naming %q", err, test.failure)
 			}
 		})
 	}
@@ -198,7 +199,7 @@ func TestValidateSchemaDegradesOnUnverifiedFrameworkOnly(t *testing.T) {
 		value string
 	}{
 		{name: "future framework", key: "last_write_framework_version", value: "9999.1"},
-		{name: "missing framework value", key: "last_write_framework_version", value: ""},
+		{name: "longer framework value", key: "last_write_framework_version", value: "4100.1.2.3"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -363,6 +364,7 @@ func createTestSchema(t testing.TB, database *sql.DB, omit string) {
 		`CREATE INDEX messages_deleted_date_received ON messages(deleted, date_received)`,
 		`CREATE INDEX labels_mailbox ON labels(mailbox_id)`,
 		`CREATE INDEX recipients_message ON recipients(message, position, type, address)`,
+		`CREATE INDEX server_messages_message_index ON server_messages(message)`,
 	}
 	if omit != "attachment_id" {
 		statements = append(statements, `CREATE INDEX attachments_message ON attachments(message, attachment_id)`)

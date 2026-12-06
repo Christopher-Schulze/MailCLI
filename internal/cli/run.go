@@ -553,8 +553,9 @@ func Run(
 		if !jsonOutput && profile.Unverified() {
 			writeFormat(
 				stderr,
-				"warning: %s: Mail store framework %s differs from verified %s; reads proceed on verified schema capabilities\n",
-				mail.StoreProfileUnverifiedCode, profile.FrameworkVersion, profile.SupportedFrameworkVersion,
+				"warning: %s: Mail store profile %s/%s differs from verified %s/%s; reads proceed on verified schema capabilities\n",
+				mail.StoreProfileUnverifiedCode, profile.MinorVersion, profile.FrameworkVersion,
+				profile.SupportedMinorVersion, profile.SupportedFrameworkVersion,
 			)
 		}
 	}

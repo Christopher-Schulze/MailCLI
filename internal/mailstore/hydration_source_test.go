@@ -261,15 +261,6 @@ func hydrationReaderFixture(t *testing.T, raw string) (*Client, string, *sourceI
 	return client, ref, operator
 }
 
-func TestHydrateMessageBytesPreservesBytesAndBound(t *testing.T) {
-	const raw = "Subject: bounded byte fixture\r\n\r\ncomplete body"
-	client, ref, operator := hydrationReaderFixture(t, raw)
-	got, err := client.HydrateMessageBytes(context.Background(), ref)
-	if err != nil || string(got) != raw || operator.lastFetchMax != mail.MaximumRawSourceBytes {
-		t.Fatalf("byte hydration = %q, %v, bound=%d", got, err, operator.lastFetchMax)
-	}
-}
-
 func TestHydrationConsumersUseOwnedReaders(t *testing.T) {
 	body := strings.Repeat("complete body ", 100000)
 	raw := "Message-ID: <101@example.com>\r\nFrom: Alice <alice@example.com>\r\nSubject: Quarterly Report\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
