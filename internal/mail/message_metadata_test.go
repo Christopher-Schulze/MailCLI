@@ -142,7 +142,7 @@ func TestThreadingFromCompletenessPreservesAvailableEvidence(t *testing.T) {
 
 func referenceExcerpt(text string, length int) string {
 	var kept strings.Builder
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		if line == "-- " {
 			break
 		}

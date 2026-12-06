@@ -1,6 +1,7 @@
 package mailstore
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -19,13 +20,7 @@ func normalizedSearchTerms(value string) []string {
 		if len(current) > 0 {
 			term := string(current)
 			current = current[:0]
-			duplicate := false
-			for _, existing := range terms {
-				if term == existing {
-					duplicate = true
-					break
-				}
-			}
+			duplicate := slices.Contains(terms, term)
 			if !duplicate {
 				terms = append(terms, term)
 			}
@@ -203,10 +198,7 @@ func snippetForFoldedSearchText(representations *searchTextRepresentations, fold
 	if foldedTerm != "" {
 		byteIndex := strings.Index(representations.folded, foldedTerm)
 		if byteIndex > 0 {
-			start = utf8.RuneCountInString(representations.folded[:byteIndex]) - maximumSnippetRunes/3
-			if start < 0 {
-				start = 0
-			}
+			start = max(utf8.RuneCountInString(representations.folded[:byteIndex])-maximumSnippetRunes/3, 0)
 		}
 	}
 	end := min(start+maximumSnippetRunes, foldedRuneCount)

@@ -240,7 +240,7 @@ func TestPublishedOutputContractsRealReadFixtures(t *testing.T) {
 	for _, field := range projectionFieldNames(projectionTargetMessage) {
 		validateCommandFixture(t, captureOutputFixture(t, service, "messages", "get", "--ref", ref, "--fields", field), manifest, outputs)
 	}
-	for mask := 0; mask < 4; mask++ {
+	for mask := range 4 {
 		args := []string{"messages", "search"}
 		if mask&1 != 0 {
 			args = append(args, "--with-threading")

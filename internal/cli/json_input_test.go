@@ -25,8 +25,7 @@ func TestInputJSONFieldSetsMatchModelsAndRejectEveryAmbiguousKey(t *testing.T) {
 		t.Run(test.model.Name(), func(t *testing.T) {
 			fields := inputJSONFields(test.shape)
 			count := 0
-			for index := 0; index < test.model.NumField(); index++ {
-				field := test.model.Field(index)
+			for field := range test.model.Fields() {
 				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 				if name == "-" {
 					continue

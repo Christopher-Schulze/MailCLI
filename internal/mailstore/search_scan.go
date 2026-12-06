@@ -431,11 +431,10 @@ func (s *Store) openSearchCandidate(ctx context.Context, item messageRecord) (*e
 }
 
 func isUnavailableSearchSourceError(err error) bool {
-	var coded interface {
-		error
+	if coded, ok := errors.AsType[interface {
 		ErrorCode() string
-	}
-	if errors.As(err, &coded) {
+		error
+	}](err); ok {
 		switch coded.ErrorCode() {
 		case "message_source_missing", "invalid_emlx":
 			return true

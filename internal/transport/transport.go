@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io"
 	stdmail "net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -344,12 +345,12 @@ type providerDefinition struct {
 
 var providerDefinitions = []providerDefinition{
 	{
-		ProviderSupport: ProviderSupport{Name: "Gmail", Domains: []string{"gmail.com", "googlemail.com"}},
-		smtpHost:        "smtp.gmail.com", smtpPort: 587, imapHost: "imap.gmail.com", imapPort: 993,
+		Name: "Gmail", Domains: []string{"gmail.com", "googlemail.com"},
+		smtpHost: "smtp.gmail.com", smtpPort: 587, imapHost: "imap.gmail.com", imapPort: 993,
 	},
 	{
-		ProviderSupport: ProviderSupport{Name: "iCloud", Domains: []string{"icloud.com", "me.com", "mac.com"}},
-		smtpHost:        "smtp.mail.me.com", smtpPort: 587, imapHost: "imap.mail.me.com", imapPort: 993,
+		Name: "iCloud", Domains: []string{"icloud.com", "me.com", "mac.com"},
+		smtpHost: "smtp.mail.me.com", smtpPort: 587, imapHost: "imap.mail.me.com", imapPort: 993,
 	},
 }
 
@@ -389,10 +390,8 @@ func ProviderHosts(email string) (smtpHost string, smtpPort int, imapHost string
 	}
 	domain := strings.ToLower(parsed.Address[at+1:])
 	for _, provider := range providerDefinitions {
-		for _, supportedDomain := range provider.Domains {
-			if domain == supportedDomain {
-				return provider.smtpHost, provider.smtpPort, provider.imapHost, provider.imapPort, nil
-			}
+		if slices.Contains(provider.Domains, domain) {
+			return provider.smtpHost, provider.smtpPort, provider.imapHost, provider.imapPort, nil
 		}
 	}
 	return "", 0, "", 0, &TransportError{

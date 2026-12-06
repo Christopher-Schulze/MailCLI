@@ -216,8 +216,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 		route.sender, envelopeRecipients, message,
 	)
 	if submissionErr != nil && !submissionAccepted {
-		var submissionCause *transport.SubmissionError
-		if errors.As(submissionErr, &submissionCause) {
+		if submissionCause, ok := errors.AsType[*transport.SubmissionError](submissionErr); ok {
 			attempt.InvocationStarted = true
 			attempt.Transport = &TransportEvidence{
 				MessageID:       attempt.MessageID,
@@ -793,8 +792,7 @@ func (s *Service) completeSentMirror(ctx context.Context, lease *draftLease, roo
 		result, err = s.settleSentMirror(ctx, lease, root, ref, draft, attempt, route.Sent, reconciled)
 		return err
 	})
-	var waiting *statepaths.AccountOwnerWaitError
-	if errors.As(err, &waiting) {
+	if waiting, ok := errors.AsType[*statepaths.AccountOwnerWaitError](err); ok {
 		// Account contention occurred after SMTP acceptance. Retain the
 		// durable attempt and make only Sent reconciliation replayable.
 		err = &OperationError{Code: "send_mirror_pending", DraftRef: ref,

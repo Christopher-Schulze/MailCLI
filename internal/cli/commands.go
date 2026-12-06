@@ -607,15 +607,13 @@ func publicFailureMessage(err error) string {
 			return detail
 		}
 	}
-	var update *updateError
-	if errors.As(err, &update) {
+	if update, ok := errors.AsType[*updateError](err); ok {
 		return update.Error()
 	}
 	if transport.IsTLSVerificationFailure(err) {
 		return "IMAP TLS certificate verification failed; correct certificate trust or the configured hostname before retrying"
 	}
-	var verification *tls.CertificateVerificationError
-	if errors.As(err, &verification) {
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return "operation failed with an IMAP TLS verification cause; inspect retained outcome evidence and correct TLS configuration before retrying"
 	}
 	return err.Error()
@@ -850,10 +848,8 @@ func referenceArgumentError(flags *flag.FlagSet, state referenceArgumentState) e
 	if state.missingFlagValue {
 		return &commandError{code: "invalid_argument", message: "--ref requires a value"}
 	}
-	for _, value := range state.flagValues {
-		if value == "" {
-			return &commandError{code: "invalid_argument", message: "--ref must not be empty"}
-		}
+	if slices.Contains(state.flagValues, "") {
+		return &commandError{code: "invalid_argument", message: "--ref must not be empty"}
 	}
 	if len(state.flagValues) > 1 {
 		for _, value := range state.flagValues[1:] {

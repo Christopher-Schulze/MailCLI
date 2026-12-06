@@ -260,8 +260,7 @@ func identityResolutionError(messageRef string, localErr, remoteErr error) error
 	if remoteErr == nil {
 		return localErr
 	}
-	var typed *transport.TransportError
-	if errors.As(remoteErr, &typed) {
+	if typed, ok := errors.AsType[*transport.TransportError](remoteErr); ok {
 		message := fmt.Sprintf("cannot resolve IMAP identity for %s: %s", messageRef, typed.Message)
 		if localErr != nil {
 			message += "; local source evidence: " + localErr.Error()

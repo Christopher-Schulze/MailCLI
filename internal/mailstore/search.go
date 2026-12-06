@@ -132,8 +132,7 @@ func (s *Store) SearchMessages(ctx context.Context, prepared mail.PreparedQuery)
 		page, err = s.searchBodies(ctx, prepared, plan)
 	}
 	if err != nil {
-		var budgetError *searchBudgetTooSmallError
-		if errors.As(err, &budgetError) {
+		if _, ok := errors.AsType[*searchBudgetTooSmallError](err); ok {
 			currentRevision, revisionErr := s.searchIndexRevision(ctx)
 			if revisionErr != nil {
 				return mail.SearchPage{}, revisionErr

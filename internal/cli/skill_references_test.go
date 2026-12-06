@@ -227,7 +227,7 @@ func checkSkillRouter(t *testing.T, root, platform string, ids []string) {
 	}
 	idPattern := regexp.MustCompile("`([a-z]+(?:[.-][a-z]+)*)`")
 	routed := make(map[string]int)
-	for _, line := range strings.Split(string(content)[start:end], "\n") {
+	for line := range strings.SplitSeq(string(content)[start:end], "\n") {
 		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| Intent ") ||
 			strings.HasPrefix(line, "| --- ") {
 			continue
@@ -296,7 +296,7 @@ func validateSkillReferences(root string) error {
 
 func readSkillDocument(root, path string) ([]byte, error) {
 	current := root
-	for _, component := range strings.Split(path, string(filepath.Separator)) {
+	for component := range strings.SplitSeq(path, string(filepath.Separator)) {
 		current = filepath.Join(current, component)
 		info, err := os.Lstat(current)
 		if err != nil {

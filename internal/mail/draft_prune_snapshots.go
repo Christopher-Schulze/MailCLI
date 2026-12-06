@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"syscall"
@@ -442,8 +443,8 @@ func removeHandoffSnapshotAttempt(
 	}
 	// Remove the suffix first so interrupted prepared cleanup remains a valid
 	// staging prefix, with at most its final index empty.
-	for position := len(indexes) - 1; position >= 0; position-- {
-		index := indexes[position]
+	for _, index := range slices.Backward(indexes) {
+
 		if index.fileInfo != nil {
 			if err := removeOrphanSnapshotFile(index.directory, index.fileName, index.fileInfo); err != nil {
 				return err

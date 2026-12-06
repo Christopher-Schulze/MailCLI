@@ -14,6 +14,7 @@ import (
 )
 
 func TestUpdatePackageRootBinding(t *testing.T) {
+	t.Parallel()
 	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 2*time.Minute)
 	binaryPath := filepath.Join(t.TempDir(), "mailcli")
 	command := exec.CommandContext(buildCtx, "go", "build", "-buildvcs=false", "-mod=readonly", "-o", binaryPath, "../../cmd/mailcli")
@@ -40,7 +41,7 @@ func TestUpdatePackageRootBinding(t *testing.T) {
 	archive := buildUpdateArchive(t, files)
 	checksums := checksumFile(root+".tar.gz", archive)
 	server := newUpdateTestServer(t, version, archive, checksums)
-	defer server.Close()
+	t.Cleanup(server.Close) // Parallel subtests run after this function returns.
 	for _, test := range []struct {
 		name          string
 		alternate     string
@@ -57,6 +58,7 @@ func TestUpdatePackageRootBinding(t *testing.T) {
 		{name: "retained recovery record", alternate: version, retainedError: "manifest"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			environment := updateTestEnvironment(t, server, "0.0.0")
 			createInstalledUpdateFixture(t, environment, "0.0.0", "old skill")
 			verified := 0
@@ -71,7 +73,10 @@ func TestUpdatePackageRootBinding(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			alternateBinary := "#!/bin/sh\nprintf invoked >> \"$MAILCLI_TEST_UNTRUSTED_EXECUTION\"\n" + testUpdateBinary(test.alternate)
+			// The sentinel path is part of the script, so any execution of the
+			// alternate binary is recorded whatever environment it receives.
+			sentinel := filepath.Join(t.TempDir(), "untrusted-executed")
+			alternateBinary := "#!/bin/sh\nprintf invoked >> '" + sentinel + "'\n" + testUpdateBinary(test.alternate)
 			for path, contents := range map[string]string{
 				"bin/mailcli": alternateBinary, "skills/mailcli/SKILL.md": "alternate skill\n", "skills/mailcli/agents/openai.yaml": "alternate agent\n",
 			} {
@@ -93,9 +98,12 @@ func TestUpdatePackageRootBinding(t *testing.T) {
 			case "root directory":
 				override = "/"
 			}
-			sentinel := filepath.Join(t.TempDir(), "untrusted-executed")
-			t.Setenv("MAILCLI_INSTALL_PACKAGE_ROOT", override)
-			t.Setenv("MAILCLI_TEST_UNTRUSTED_EXECUTION", sentinel)
+			// The installer sees an ambient package-root override, injected
+			// instead of set on the test process so subtests run in parallel.
+			ambient := append(os.Environ(), "MAILCLI_INSTALL_PACKAGE_ROOT="+override)
+			environment.installPackage = func(ctx context.Context, installerPath, binaryPath, homeDirectory string, lock *os.File) error {
+				return runReleaseInstallerFromEnvironment(ctx, ambient, installerPath, binaryPath, homeDirectory, lock)
+			}
 			retainedPath := ""
 			if test.retainedError != "" {
 				retainedPath = environment.executablePath + ".mailcli-backup"

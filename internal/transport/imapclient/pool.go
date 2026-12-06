@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -418,8 +419,8 @@ func (c *Client) borrowSession(
 		var stale []*pooledSession
 		c.mu.Lock()
 		generation := c.credentialGenerations[key]
-		for index := len(pool.sessions) - 1; index >= 0; index-- {
-			pooled := pool.sessions[index]
+		for index, pooled := range slices.Backward(pool.sessions) {
+
 			if pooled.inUse || !pooled.invalidated && pooled.credentialGeneration == generation {
 				continue
 			}
@@ -610,8 +611,8 @@ func (c *Client) invalidateCredentials(key sessionIdentity, retire bool) {
 	c.credentialGenerations[key] = nextCredentialGeneration(c.credentialGenerations[key])
 	if pool != nil {
 		pool.retired = retire
-		for index := len(pool.sessions) - 1; index >= 0; index-- {
-			pooled := pool.sessions[index]
+		for index, pooled := range slices.Backward(pool.sessions) {
+
 			pooled.invalidated = true
 			if pooled.inUse {
 				continue

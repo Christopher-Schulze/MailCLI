@@ -122,8 +122,7 @@ func TestFileAccessGateFailsClosedAfterTimedOutOperation(t *testing.T) {
 	if _, err := gate.Acquire(context.Background()); err == nil {
 		t.Fatal("Acquire() error = nil after uncertain operation")
 	} else {
-		var uncertain *uncertainMailStateError
-		if !errors.As(err, &uncertain) {
+		if _, ok := errors.AsType[*uncertainMailStateError](err); !ok {
 			t.Fatalf("Acquire() error = %v, want uncertain state", err)
 		}
 	}
@@ -205,8 +204,7 @@ func TestFileAccessGatePrearmedStateSurvivesCallerExit(t *testing.T) {
 		path: path, mailPID: func(context.Context) (int, error) { return 42, nil },
 	}
 	_, err = gate.Acquire(context.Background())
-	var uncertain *uncertainMailStateError
-	if !errors.As(err, &uncertain) {
+	if _, ok := errors.AsType[*uncertainMailStateError](err); !ok {
 		t.Fatalf("Acquire() after caller exit error = %v, want uncertain state", err)
 	}
 }
@@ -238,8 +236,7 @@ func TestFileAccessGateRejectsCorruptRecoveryState(t *testing.T) {
 	}
 	gate := &fileAccessGate{path: path, mailPID: func(context.Context) (int, error) { return 42, nil }}
 	_, err := gate.Acquire(context.Background())
-	var invalid *invalidAccessGateStateError
-	if !errors.As(err, &invalid) {
+	if _, ok := errors.AsType[*invalidAccessGateStateError](err); !ok {
 		t.Fatalf("Acquire() error = %v, want invalidAccessGateStateError", err)
 	}
 	mapped := mapAccessGateError(err)
@@ -299,8 +296,7 @@ func assertCorruptAccessGateOutcome(
 ) {
 	t.Helper()
 	if wantError == "corrupt" {
-		var invalid *invalidAccessGateStateError
-		if !errors.As(err, &invalid) {
+		if _, ok := errors.AsType[*invalidAccessGateStateError](err); !ok {
 			t.Fatalf("Acquire() error = %v, want corrupt-state error", err)
 		}
 		payload, readErr := os.ReadFile(path)
@@ -309,8 +305,7 @@ func assertCorruptAccessGateOutcome(
 		}
 		return
 	}
-	var stopped *mailNotRunningError
-	if !errors.As(err, &stopped) {
+	if _, ok := errors.AsType[*mailNotRunningError](err); !ok {
 		t.Fatalf("Acquire() error = %v, want Mail-not-running error", err)
 	}
 	payload, readErr := os.ReadFile(path)
@@ -592,8 +587,7 @@ func TestFileAccessGateDoesNotLaunchStoppedMail(t *testing.T) {
 		},
 	}
 	_, err := gate.Acquire(context.Background())
-	var notRunning *mailNotRunningError
-	if !errors.As(err, &notRunning) {
+	if _, ok := errors.AsType[*mailNotRunningError](err); !ok {
 		t.Fatalf("Acquire() error = %v, want mailNotRunningError", err)
 	}
 }
@@ -697,8 +691,7 @@ func TestFileAccessGateRepairWaiterHelper(t *testing.T) {
 		t.Fatalf("acquire probed gate descriptor: %v", err)
 	}
 	err = validateAccessGateState(ctx, files, func(context.Context) (int, error) { return 0, nil })
-	var stopped *mailNotRunningError
-	if !errors.As(err, &stopped) {
+	if _, ok := errors.AsType[*mailNotRunningError](err); !ok {
 		t.Fatalf("validateAccessGateState() error = %v, want stopped-Mail repair", err)
 	}
 	if err := files.release(); err != nil {

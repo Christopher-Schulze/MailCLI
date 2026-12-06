@@ -93,8 +93,7 @@ func TestSubmitFinalReplyRejectsTransientAndPermanent(t *testing.T) {
 			if got := transport.ErrorCode(err); got != transport.CodeSMTPRejected {
 				t.Fatalf("error code = %q, want %q: %v", got, transport.CodeSMTPRejected, err)
 			}
-			var unknown *transport.SubmissionError
-			if errors.As(err, &unknown) {
+			if _, ok := errors.AsType[*transport.SubmissionError](err); ok {
 				t.Fatalf("error = %v, complete negative reply must not be submission-unknown", err)
 			}
 			var responseErr *textproto.Error
@@ -185,8 +184,7 @@ func TestSubmitFinalReplyUncertaintyRetainsUnknownOutcome(t *testing.T) {
 			if got := transport.ErrorCode(err); got != transport.CodeSMTPSubmissionUnknown {
 				t.Fatalf("error code = %q, want %q: %v", got, transport.CodeSMTPSubmissionUnknown, err)
 			}
-			var unknown *transport.SubmissionError
-			if !errors.As(err, &unknown) {
+			if _, ok := errors.AsType[*transport.SubmissionError](err); !ok {
 				t.Fatalf("error = %v, want SubmissionError", err)
 			}
 			if strings.Contains(err.Error(), "transient final rejection") || strings.Contains(err.Error(), "permanent final rejection") {
@@ -401,7 +399,7 @@ func bigTestMessageLines(n int) []byte {
 	var b strings.Builder
 	b.WriteString("From: a@b.c\r\nTo: d@e.f\r\nMessage-ID: <big@a.b>\r\nSubject: big\r\n\r\n")
 	line := "payload " + strings.Repeat("x", 990) + "\r\n"
-	for i := 0; i < n; i++ {
+	for range n {
 		b.WriteString(line)
 	}
 	return []byte(b.String())
@@ -530,11 +528,10 @@ func TestStartTLSErrorPreservesNetworkCause(t *testing.T) {
 	timeoutOp := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
 	err := startTLSError(context.Background(), timeoutOp)
 	var typed *transport.TransportError
-	var networkErr *net.OpError
 	if !errors.As(err, &typed) || typed.Code != transport.CodeSMTPTimeout {
 		t.Fatalf("startTLSError = %v, want smtp_timeout", err)
 	}
-	if !errors.As(err, &networkErr) {
+	if _, ok := errors.AsType[*net.OpError](err); !ok {
 		t.Fatalf("startTLSError = %v, want wrapped network cause", err)
 	}
 }

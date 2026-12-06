@@ -389,11 +389,11 @@ func readData(r *bufio.Reader) ([]byte, error) {
 
 // extractAddress pulls the addr-spec out of "MAIL FROM:<a@b>" style commands.
 func extractAddress(cmd string) string {
-	i := strings.Index(cmd, ":")
-	if i < 0 {
+	_, after, ok := strings.Cut(cmd, ":")
+	if !ok {
 		return ""
 	}
-	addr := strings.TrimSpace(cmd[i+1:])
+	addr := strings.TrimSpace(after)
 	end := strings.LastIndexByte(addr, '>')
 	if !strings.HasPrefix(addr, "<") || end < 1 {
 		return ""

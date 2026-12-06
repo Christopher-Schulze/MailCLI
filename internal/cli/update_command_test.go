@@ -995,8 +995,7 @@ func TestReadInstalledBinaryVersionRequestsHumanOutput(t *testing.T) {
 }
 
 func updateErrorCodeForTest(err error) string {
-	var coded codedError
-	if errors.As(err, &coded) {
+	if coded, ok := errors.AsType[codedError](err); ok {
 		return coded.ErrorCode()
 	}
 	return ""

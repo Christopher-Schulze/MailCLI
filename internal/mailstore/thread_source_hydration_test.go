@@ -66,7 +66,7 @@ func TestThreadSourceHeaderHydration(t *testing.T) {
 				t.Fatal(err)
 			}
 			operator := &threadSourceHeaderFetcher{readIntentHeaderFetcher: &readIntentHeaderFetcher{
-				countingFetchOperator: &countingFetchOperator{stubImapOperator: stubImapOperator{uid: 202, boxes: []transport.MailboxInfo{{Name: "INBOX"}}}},
+				countingFetchOperator: &countingFetchOperator{uid: 202, boxes: []transport.MailboxInfo{{Name: "INBOX"}}},
 				headers:               []byte(message.Headers),
 			}, headerErr: test.headerErr}
 			client.send = mail.SendTransport{Imap: operator, Credentials: stubCredentials{"thread-headers@gmail.com": "secret"}}

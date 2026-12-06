@@ -143,15 +143,13 @@ func (c *Client) readLineWithLiteralCounted(sess *session) (string, [][]byte, in
 	line, literals, wireBytes, err := c.readLogicalLineWithLiteralReaderCounted(
 		sess, int64(maxListLiteralBytes), int64(maxListResponseBytes), maxListLiteralCount, nil, nil,
 	)
-	var limitErr *literalLimitError
-	if errors.As(err, &limitErr) {
+	if _, ok := errors.AsType[*literalLimitError](err); ok {
 		return "", nil, wireBytes, &malformedResponseError{err: fmt.Errorf(
 			"IMAP LIST literal response exceeds %d bytes or %d bytes per literal",
 			maxListResponseBytes, maxListLiteralBytes,
 		)}
 	}
-	var readErr *literalReadError
-	if errors.As(err, &readErr) {
+	if readErr, ok := errors.AsType[*literalReadError](err); ok {
 		return "", nil, wireBytes, &malformedResponseError{err: readErr}
 	}
 	return line, literals, wireBytes, err

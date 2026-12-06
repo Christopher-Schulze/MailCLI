@@ -95,7 +95,7 @@ func TestDraftOpenHeadersIgnoreMalformedUnselectedAttachment(t *testing.T) {
 		"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=broken.pdf\r\n" +
 		"Content-Transfer-Encoding: base64\r\n\r\nnot-base64!\r\n--b--\r\n")
 	writeFixtureEMLX(t, client.store, 102, "imap://"+testAccountID+"/INBOX", raw)
-	operator := &countingFetchOperator{stubImapOperator: stubImapOperator{fetchErr: &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Err: os.ErrNotExist}}}
+	operator := &countingFetchOperator{fetchErr: &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Err: os.ErrNotExist}}
 	client.send.Imap = operator
 	code, output, stderr := runReadIntentCLI(t, client, "drafts", "open", ref, "--json")
 	if code != 0 || stderr != "" || operator.fetchCalls != 0 || strings.Contains(output, `"hydration"`) {
@@ -119,7 +119,7 @@ func TestDraftOpenMissingSourceFetchesHeadersAndRejectsServerRefs(t *testing.T) 
 	}
 	ref := messageRefWithExpectedID(t, messageRefWithSubject(t, page.Messages, "Status Update"), "102@example.com")
 	operator := &readIntentHeaderFetcher{
-		countingFetchOperator: &countingFetchOperator{stubImapOperator: stubImapOperator{uid: 5001, boxes: []transport.MailboxInfo{{Name: "INBOX"}}}},
+		countingFetchOperator: &countingFetchOperator{uid: 5001, boxes: []transport.MailboxInfo{{Name: "INBOX"}}},
 		headers:               localIdentityHeader(t, client.store, 102),
 	}
 	client.send.Imap = operator

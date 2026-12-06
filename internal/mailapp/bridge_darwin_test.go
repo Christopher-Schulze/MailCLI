@@ -8,17 +8,49 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
 
+// startArmedDeadline is a context whose deadline is armed only after the child
+// process has started, so slow process creation under load cannot expire it
+// before Start and turn the started precondition false.
+type startArmedDeadline struct {
+	context.Context
+	done   chan struct{}
+	expire sync.Once
+}
+
+func newStartArmedDeadline() *startArmedDeadline {
+	return &startArmedDeadline{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *startArmedDeadline) Done() <-chan struct{} { return c.done }
+
+func (c *startArmedDeadline) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *startArmedDeadline) arm(after time.Duration) {
+	time.AfterFunc(after, func() { c.expire.Do(func() { close(c.done) }) })
+}
+
 func TestOSAScriptRunnerPreservesDeadlineAndReapsProcess(t *testing.T) {
 	processID := 0
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
+	ctx := newStartArmedDeadline()
 	_, started, err := (osaScriptRunner{
-		started: func(pid int) { processID = pid }, cancellationGrace: 20 * time.Millisecond,
+		started: func(pid int) {
+			processID = pid
+			ctx.arm(20 * time.Millisecond)
+		},
+		cancellationGrace: 20 * time.Millisecond,
 	}).Run(
 		ctx,
 		`function run(_) { delay(10); return "unreachable"; }`,

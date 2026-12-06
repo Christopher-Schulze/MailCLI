@@ -5,6 +5,7 @@ ROOT="${MAILCLI_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 source "${ROOT}/scripts/utils/check-go-toolchain.sh"
 source "${ROOT}/scripts/utils/manage-full-proof.sh"
 check_go_toolchain "${ROOT}"
+# -vet=off: golangci-lint runs govet for this package in the gate's lint step.
 go test -mod=readonly -vet=off -count=1 "${ROOT}/scripts/utils/select-gate-packages"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/mailcli-fast-gate-test.XXXXXX")"
 cleanup() {
@@ -62,7 +63,7 @@ STATUS=0
 [[ "${STATUS}" != 0 ]]
 grep -q 'changed leaf reached unchanged consumer' "${TEST_ROOT}/dependency.log"
 grep -qx 'selected_package=gatefixture/consumer' "${TEST_ROOT}/dependency.log"
-! grep -qx 'selected_package=gatefixture/unrelated' "${TEST_ROOT}/dependency.log"
+! grep -qx 'selected_package=gatefixture/unrelated' "${TEST_ROOT}/dependency.log" || exit 1
 
 printf 'package leaf\n\nimport "io"\n\nfunc Value() int { return 1 }\nfunc Close(c io.Closer) { c.Close() }\n' >"${REPOSITORY}/leaf/value.go"
 gofmt -w "${REPOSITORY}/leaf/value.go"
@@ -89,7 +90,7 @@ REVIEW_SECONDS=$((SECONDS - REVIEW_STARTED))
 grep -qx 'lint_reused=true' "${TEST_ROOT}/valid-gate.log"
 grep -qx 'gate_tier=fast' "${TEST_ROOT}/valid-gate.log"
 grep -qx 'full_gate=deferred' "${TEST_ROOT}/valid-gate.log"
-! grep -q 'vulnerability_check=passed' "${TEST_ROOT}/valid-gate.log"
+! grep -q 'vulnerability_check=passed' "${TEST_ROOT}/valid-gate.log" || exit 1
 
 # A staged pin change must be enforced from the candidate, not the baseline harness.
 printf 'v9.9.9\n' >"${REPOSITORY}/scripts/utils/golangci-lint-version"
@@ -101,6 +102,24 @@ STATUS=0
 grep -q 'golangci-lint v9.9.9 is required' "${TEST_ROOT}/pin.log"
 git -C "${REPOSITORY}" read-tree --reset -u "${BASELINE_TREE}"
 MAILCLI_WRITE_ROOT="${REPOSITORY}" "${REPOSITORY}/scripts/utils/manage-write-lease.sh" abort "${TOKEN}" >/dev/null
+
+# A changed shell script must pass shellcheck; an unquoted expansion fails lint.
+# shellcheck disable=SC2016 # The fixture script text is written literally.
+printf '#!/usr/bin/env bash\nset -euo pipefail\nrm -f -- $1\n' >"${REPOSITORY}/scripts/utils/remove-file.sh"
+chmod 0755 "${REPOSITORY}/scripts/utils/remove-file.sh"
+stage_path scripts/utils/remove-file.sh
+STATUS=0
+"${ROOT}/scripts/utils/run-fast-gate.sh" "${REPOSITORY}" "${BASELINE_HEAD}" \
+  "$(git -C "${REPOSITORY}" write-tree)" --lint-only >"${TEST_ROOT}/shellcheck.log" 2>&1 || STATUS=$?
+[[ "${STATUS}" != 0 ]]
+grep -q 'SC2086' "${TEST_ROOT}/shellcheck.log"
+# shellcheck disable=SC2016 # The fixture script text is written literally.
+printf '#!/usr/bin/env bash\nset -euo pipefail\nrm -f -- "$1"\n' >"${REPOSITORY}/scripts/utils/remove-file.sh"
+stage_path scripts/utils/remove-file.sh
+"${ROOT}/scripts/utils/run-fast-gate.sh" "${REPOSITORY}" "${BASELINE_HEAD}" \
+  "$(git -C "${REPOSITORY}" write-tree)" --lint-only >"${TEST_ROOT}/shellcheck-clean.log" 2>&1
+git -C "${REPOSITORY}" read-tree --reset -u "${BASELINE_TREE}"
+rm -f -- "${REPOSITORY}/scripts/utils/remove-file.sh"
 
 # A stub scanner stands in for govulncheck: `-version` reports the database
 # state from MAILCLI_TEST_VULNERABILITY_DB, and a scan finds nothing.
@@ -191,6 +210,7 @@ fi
 identity_in_fixture() { (cd "${REPOSITORY}" && export GOWORK=off && "$@"); }
 COMPILER_STUB="${TEST_ROOT}/compiler-stub"
 mkdir -p "${COMPILER_STUB}"
+# shellcheck disable=SC2016 # The stub expands its variable when it runs.
 printf '#!/bin/bash\nprintf "stub clang %%s\\n" "${MAILCLI_TEST_CC_VERSION}"\n' >"${COMPILER_STUB}/cc"
 chmod 0755 "${COMPILER_STUB}/cc"
 BUILD_BASE="$(CC="${COMPILER_STUB}/cc" MAILCLI_TEST_CC_VERSION=1 identity_in_fixture build_identity)"

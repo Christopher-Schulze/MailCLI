@@ -534,8 +534,7 @@ func (run *batchExecution) itemError(err error) *BatchItemError {
 		}
 	}
 	guidance := GuidanceForError(string(run.request.Operation), err)
-	var waiting *statepaths.AccountOwnerWaitError
-	if errors.As(err, &waiting) {
+	if _, ok := errors.AsType[*statepaths.AccountOwnerWaitError](err); ok {
 		retryable = guidance.ReplayAllowed
 	}
 	if run.request.Operation == BatchOperationAttachmentSave {

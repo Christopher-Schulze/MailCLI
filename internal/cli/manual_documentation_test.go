@@ -16,9 +16,9 @@ const manualTopics = "Overview|For agents|Install and update|Setup|Commands|Work
 
 func validateManualStructure(content string, commands []string) error {
 	var headings []string
-	for _, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(line, "## ") {
-			headings = append(headings, strings.TrimPrefix(line, "## "))
+	for line := range strings.SplitSeq(content, "\n") {
+		if after, ok := strings.CutPrefix(line, "## "); ok {
+			headings = append(headings, after)
 		}
 	}
 	if strings.Join(headings, "|") != manualTopics {
@@ -65,13 +65,13 @@ func TestManualDocumentationStructure(t *testing.T) {
 			t.Errorf("%s must link its Linux workflow at #%s: %v", workflow.command, workflow.anchor, err)
 		}
 	}
-	for _, topic := range strings.Split(manualTopics, "|") {
+	for topic := range strings.SplitSeq(manualTopics, "|") {
 		if !strings.Contains(content, "["+topic+"](#"+headingAnchor(topic)+")") {
 			t.Errorf("manual TOC omits %s", topic)
 		}
 	}
 	anchors := make(map[string]bool)
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		if heading, found := strings.CutPrefix(strings.TrimLeft(line, "#"), " "); found && strings.HasPrefix(line, "#") {
 			anchors[headingAnchor(heading)] = true
 		}
@@ -106,7 +106,7 @@ func headingAnchor(heading string) string {
 
 func TestManualStructureRejectsBrokenContracts(t *testing.T) {
 	var fixture strings.Builder
-	for _, topic := range strings.Split(manualTopics, "|") {
+	for topic := range strings.SplitSeq(manualTopics, "|") {
 		fmt.Fprintf(&fixture, "\n## %s\n", topic)
 		if topic == "Commands" {
 			fixture.WriteString("- `version`: inspect identity; main flag `--json`.\n")

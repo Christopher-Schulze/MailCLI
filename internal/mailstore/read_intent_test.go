@@ -367,7 +367,7 @@ func TestMissingSourceHeaderIntentUsesBoundedHeaderFetcher(t *testing.T) {
 	}
 	resolver := &readIntentHeaderFetcher{
 		countingFetchOperator: &countingFetchOperator{
-			stubImapOperator: stubImapOperator{uid: 202, boxes: []transport.MailboxInfo{{Name: "INBOX"}}},
+			uid: 202, boxes: []transport.MailboxInfo{{Name: "INBOX"}},
 		},
 		headers: []byte("From: Alice <alice@example.com>\r\nSubject: Status Update\r\nMessage-ID: <" + local.Summary.MessageID + ">\r\n\r\n"),
 	}

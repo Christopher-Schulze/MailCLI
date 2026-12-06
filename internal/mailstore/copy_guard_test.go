@@ -138,8 +138,7 @@ func TestGuardedCopyReportsAFailedDestinationCheckWithoutCopying(t *testing.T) {
 	if transport.ErrorCode(err) != transport.CodeIMAPCopyOutcomeUnknown {
 		t.Fatalf("TransferMessage() error = %v, want %s", err, transport.CodeIMAPCopyOutcomeUnknown)
 	}
-	var guardTimeout *transport.TransportError
-	if !errors.As(err, &guardTimeout) {
+	if _, ok := errors.AsType[*transport.TransportError](err); !ok {
 		t.Fatalf("error %v does not keep the destination check failure", err)
 	}
 	if operator.copiedUnderIt != 0 || operator.legacyCopies != 0 || len(client.copyAttempts) != 0 {

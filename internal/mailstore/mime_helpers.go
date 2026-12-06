@@ -2,6 +2,7 @@ package mailstore
 
 import (
 	"mime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -56,10 +57,8 @@ func mimePartID(path []int) string {
 
 func markMissingPart(document *mimeDocument, identifier string) {
 	document.Complete = false
-	for _, existing := range document.MissingParts {
-		if existing == identifier {
-			return
-		}
+	if slices.Contains(document.MissingParts, identifier) {
+		return
 	}
 	if document.budget != nil && !document.budget.reserveMetadata(int64(len(identifier))) {
 		markMIMEBudgetExceeded(document, document.budget.error())

@@ -793,8 +793,7 @@ func TestClientPartialHydrationFailureRetainsContentAndCauses(t *testing.T) {
 			if transport.ErrorCode(err) != test.wantCode {
 				t.Fatalf("GetMessage() error code = %q, want %q: %v", transport.ErrorCode(err), test.wantCode, err)
 			}
-			var combined *hydrationError
-			if !errors.As(err, &combined) {
+			if _, ok := errors.AsType[*hydrationError](err); !ok {
 				t.Fatalf("GetMessage() error type = %T, want hydrationError", err)
 			}
 			if test.fetchErr != nil && !errors.Is(err, test.fetchErr) {
@@ -2301,8 +2300,7 @@ func TestGetRawSourcePropagatesOversizedFetch(t *testing.T) {
 	if transport.ErrorCode(err) != transport.CodeIMAPRawSourceTooLarge {
 		t.Fatalf("GetRawSource() error = %v, want raw_source_too_large (not the masked local error)", err)
 	}
-	var combined *hydrationError
-	if !errors.As(err, &combined) {
+	if _, ok := errors.AsType[*hydrationError](err); !ok {
 		t.Fatalf("GetRawSource() error type = %T, want hydrationError", err)
 	}
 	var localErr *Error
@@ -2362,8 +2360,7 @@ func TestWriteRawSourcePreservesBothHydrationFailures(t *testing.T) {
 	if transport.ErrorCode(err) != transport.CodeIMAPTimeout {
 		t.Fatalf("WriteRawSource() error = %v, want %s", err, transport.CodeIMAPTimeout)
 	}
-	var combined *hydrationError
-	if !errors.As(err, &combined) {
+	if _, ok := errors.AsType[*hydrationError](err); !ok {
 		t.Fatalf("WriteRawSource() error type = %T, want hydrationError", err)
 	}
 	var localErr *Error
@@ -2690,8 +2687,7 @@ func TestSaveAttachmentHydrationHonorsCapAndFailsTyped(t *testing.T) {
 			} else if transport.ErrorCode(err) != test.wantCode {
 				t.Fatalf("SaveAttachmentTo() error = %v, want %s (not the masked local error)", err, test.wantCode)
 			} else {
-				var combined *hydrationError
-				if !errors.As(err, &combined) {
+				if _, ok := errors.AsType[*hydrationError](err); !ok {
 					t.Fatalf("SaveAttachmentTo() error type = %T, want hydrationError", err)
 				}
 			}

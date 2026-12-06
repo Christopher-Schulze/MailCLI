@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -142,8 +143,7 @@ func (s *fileSignatureStore) Set(ctx context.Context, entry Signature) (Signatur
 		return encodeSignatureDocument(doc)
 	})
 	if err != nil {
-		var opErr *OperationError
-		if errors.As(err, &opErr) {
+		if opErr, ok := errors.AsType[*OperationError](err); ok {
 			return Signature{}, opErr
 		}
 		return Signature{}, classifySignatureStoreError(err, "save")
@@ -199,8 +199,7 @@ func (s *fileSignatureStore) Remove(ctx context.Context, accountID, from string)
 		return encodeSignatureDocument(doc)
 	})
 	if err != nil {
-		var opErr *OperationError
-		if errors.As(err, &opErr) {
+		if opErr, ok := errors.AsType[*OperationError](err); ok {
 			return Signature{}, opErr
 		}
 		return Signature{}, classifySignatureStoreError(err, "update")
@@ -223,12 +222,10 @@ func classifySignatureStoreError(err error, action string) error {
 	if err == nil {
 		return nil
 	}
-	var opErr *OperationError
-	if errors.As(err, &opErr) {
+	if opErr, ok := errors.AsType[*OperationError](err); ok {
 		return opErr
 	}
-	var unsafeAncestor *privatefile.UnsafeDirectoryAncestor
-	if errors.As(err, &unsafeAncestor) {
+	if _, ok := errors.AsType[*privatefile.UnsafeDirectoryAncestor](err); ok {
 		return &OperationError{
 			Code:    "signature_config_unsafe",
 			Message: "signature configuration directory has an unsafe ancestor; require owner-only 0700 directory and 0600 file without symlinks",
@@ -630,11 +627,8 @@ func (s *Service) resolveSignatureIdentity(ctx context.Context, accountRef, from
 		if account.disabled || account.degraded {
 			continue
 		}
-		for _, identity := range account.identities {
-			if identity == normalizedFrom {
-				matched = append(matched, account.accountID)
-				break
-			}
+		if slices.Contains(account.identities, normalizedFrom) {
+			matched = append(matched, account.accountID)
 		}
 	}
 	if len(matched) == 1 {

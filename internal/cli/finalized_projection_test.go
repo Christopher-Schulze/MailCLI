@@ -33,7 +33,7 @@ func TestFinalizationPreservesGeneratedProjectionData(t *testing.T) {
 		t.Fatal(err)
 	}
 	pageFields := map[string]struct{}{"subject": {}}
-	entries := []draftListEntry{{DraftSummary: mail.DraftSummary{Ref: "draft_ref", Subject: "subject"}}}
+	entries := []draftListEntry{{Ref: "draft_ref", Subject: "subject"}}
 	for _, test := range []struct {
 		name, command string
 		data          responseData

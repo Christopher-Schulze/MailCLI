@@ -638,14 +638,14 @@ func draftPruneArtifactRef(name string) (string, bool, bool) {
 		return "", false, false
 	}
 	for _, suffix := range []string{handoffSnapshotSuffix, ".attachments"} {
-		if strings.HasSuffix(name, suffix) {
-			ref := strings.TrimSuffix(name, suffix)
+		if before, ok := strings.CutSuffix(name, suffix); ok {
+			ref := before
 			return ref, false, validDraftReference(ref)
 		}
 	}
 	for _, suffix := range []string{".send-claim", ".send-spool", ".save-claim", handoffClaimSuffix} {
-		if strings.HasSuffix(name, suffix) {
-			ref := strings.TrimSuffix(name, suffix)
+		if before, ok := strings.CutSuffix(name, suffix); ok {
+			ref := before
 			return ref, true, validDraftReference(ref)
 		}
 	}

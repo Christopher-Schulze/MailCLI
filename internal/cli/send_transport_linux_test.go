@@ -742,13 +742,11 @@ func newLinuxSubmissionFixture(t *testing.T, imap *linuxMirrorFixture) (*linuxSu
 				}
 				return
 			}
-			sessions.Add(1)
-			go func() {
-				defer sessions.Done()
+			sessions.Go(func() {
 				if err := fixture.serve(connection); err != nil && !errors.Is(err, io.EOF) {
 					t.Error(err)
 				}
-			}()
+			})
 		}
 	}()
 	t.Cleanup(func() {

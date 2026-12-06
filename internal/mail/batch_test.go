@@ -293,7 +293,7 @@ func TestExecuteBatchRejectsDuplicateMutationIDsAndDestinationsBeforeEffects(t *
 	service := NewService(gateway)
 	if _, err := service.ExecuteBatch(context.Background(), BatchRequest{
 		Operation: BatchOperationMark,
-		Items:     []BatchItem{{ID: "same", Ref: batchTestMessageRef(t, "one"), Read: boolPointer(true)}, {ID: "same", Ref: batchTestMessageRef(t, "two"), Read: boolPointer(false)}},
+		Items:     []BatchItem{{ID: "same", Ref: batchTestMessageRef(t, "one"), Read: new(true)}, {ID: "same", Ref: batchTestMessageRef(t, "two"), Read: new(false)}},
 	}); err == nil {
 		t.Fatal("duplicate mark IDs were accepted")
 	}
@@ -321,16 +321,16 @@ func TestExecuteBatchRejectsConflictingMessageRefsBeforeDispatch(t *testing.T) {
 		{
 			name: "contradictory marks",
 			request: BatchRequest{Operation: BatchOperationMark, Items: []BatchItem{
-				{ID: "mark-read", Ref: "private-mark-ref", Read: boolPointer(true)},
-				{ID: "mark-unread", Ref: "private-mark-ref", Read: boolPointer(false)},
+				{ID: "mark-read", Ref: "private-mark-ref", Read: new(true)},
+				{ID: "mark-unread", Ref: "private-mark-ref", Read: new(false)},
 			}},
 			ref: "private-mark-ref",
 		},
 		{
 			name: "matching marks",
 			request: BatchRequest{Operation: BatchOperationMark, Items: []BatchItem{
-				{ID: "mark-first", Ref: "private-same-ref", Read: boolPointer(true)},
-				{ID: "mark-second", Ref: "private-same-ref", Read: boolPointer(true)},
+				{ID: "mark-first", Ref: "private-same-ref", Read: new(true)},
+				{ID: "mark-second", Ref: "private-same-ref", Read: new(true)},
 			}},
 			ref: "private-same-ref",
 		},
@@ -411,7 +411,7 @@ func TestExecuteBatchAllowsIndependentMutationRefsInInputOrder(t *testing.T) {
 				items[index] = BatchItem{ID: ids[index], Ref: ref}
 				switch operation {
 				case BatchOperationMark:
-					items[index].Read = boolPointer(index%2 == 0)
+					items[index].Read = new(index%2 == 0)
 				case BatchOperationMove:
 					items[index].Mailbox = "archive"
 				}
@@ -495,7 +495,7 @@ func TestExecuteBatchAttachmentAndMarkSuccess(t *testing.T) {
 	}
 	mark, err := NewService(gateway).ExecuteBatch(context.Background(), BatchRequest{
 		Operation: BatchOperationMark,
-		Items:     []BatchItem{{ID: "mark", Ref: batchTestMessageRef(t, "message"), Read: boolPointer(true)}},
+		Items:     []BatchItem{{ID: "mark", Ref: batchTestMessageRef(t, "message"), Read: new(true)}},
 	})
 	if err != nil || !mark.Complete() || mark.Items[0].MessageState == nil || mark.Items[0].MessageState.Ref != "mark-ref" {
 		t.Fatalf("mark result = %+v, error = %v", mark, err)
@@ -612,8 +612,8 @@ func TestExecuteBatchMarkCancellationDistinguishesUncertainAndUnstarted(t *testi
 			Operation:   BatchOperationMark,
 			Concurrency: 1,
 			Items: []BatchItem{
-				{ID: "active", Ref: first, Read: boolPointer(true)},
-				{ID: "queued", Ref: second, Read: boolPointer(true)},
+				{ID: "active", Ref: first, Read: new(true)},
+				{ID: "queued", Ref: second, Read: new(true)},
 			},
 		})
 		resultCh <- result
@@ -781,13 +781,13 @@ func TestExecuteBatchMutationValidationRejectsStrayFieldsBeforeEffects(t *testin
 		request BatchRequest
 	}{
 		{"move without mailbox", BatchRequest{Operation: BatchOperationMove, Items: []BatchItem{{ID: "a", Ref: "r"}}}},
-		{"move with state field", BatchRequest{Operation: BatchOperationMove, Items: []BatchItem{{ID: "a", Ref: "r", Mailbox: "m", Read: boolPointer(true)}}}},
+		{"move with state field", BatchRequest{Operation: BatchOperationMove, Items: []BatchItem{{ID: "a", Ref: "r", Mailbox: "m", Read: new(true)}}}},
 		{"copy without mailbox", BatchRequest{Operation: BatchOperationCopy, Items: []BatchItem{{ID: "a", Ref: "r"}}}},
 		{"copy with draft flag", BatchRequest{Operation: BatchOperationCopy, Items: []BatchItem{{ID: "a", Ref: "r", Mailbox: "m", AllowDraftMutation: true}}}},
 		{"delete with mailbox", BatchRequest{Operation: BatchOperationDelete, Items: []BatchItem{{ID: "a", Ref: "r", Mailbox: "m"}}}},
 		{"delete with attachment", BatchRequest{Operation: BatchOperationDelete, Items: []BatchItem{{ID: "a", Ref: "r", AttachmentID: "1"}}}},
-		{"mark with mailbox", BatchRequest{Operation: BatchOperationMark, Items: []BatchItem{{ID: "a", Ref: "r", Read: boolPointer(true), Mailbox: "m"}}}},
-		{"mark with read defaults", BatchRequest{Operation: BatchOperationMark, Defaults: &BatchReadDefaults{View: &readView}, Items: []BatchItem{{ID: "a", Ref: "r", Read: boolPointer(true)}}}},
+		{"mark with mailbox", BatchRequest{Operation: BatchOperationMark, Items: []BatchItem{{ID: "a", Ref: "r", Read: new(true), Mailbox: "m"}}}},
+		{"mark with read defaults", BatchRequest{Operation: BatchOperationMark, Defaults: &BatchReadDefaults{View: &readView}, Items: []BatchItem{{ID: "a", Ref: "r", Read: new(true)}}}},
 		{"read with mailbox", BatchRequest{Operation: BatchOperationRead, Items: []BatchItem{{ID: "a", Ref: "r", Mailbox: "m"}}}},
 	}
 	for _, test := range cases {
@@ -798,10 +798,6 @@ func TestExecuteBatchMutationValidationRejectsStrayFieldsBeforeEffects(t *testin
 	if len(gateway.transfers) != 0 || len(gateway.deletes) != 0 || len(gateway.markRequests) != 0 || len(gateway.reads) != 0 {
 		t.Fatal("gateway was called during preflight")
 	}
-}
-
-func boolPointer(value bool) *bool {
-	return &value
 }
 
 func batchTestMessageRef(t *testing.T, id string) string {

@@ -33,8 +33,7 @@ func (c *Client) collectList(ctx context.Context, sess *session, tag string) ([]
 	for {
 		line, literals, wireBytes, err := c.readLineWithLiteralCounted(sess)
 		if err != nil {
-			var malformed *malformedResponseError
-			if errors.As(err, &malformed) {
+			if malformed, ok := errors.AsType[*malformedResponseError](err); ok {
 				sess.dirty = true
 				return mailboxes, listResponseMalformed(malformed)
 			}

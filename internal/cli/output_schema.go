@@ -229,8 +229,7 @@ func (builder *outputSchemaBuilder) node(value reflect.Type, name string, presen
 
 func (builder *outputSchemaBuilder) structFields(value reflect.Type) ([]outputNode, error) {
 	fields := []outputNode{}
-	for index := 0; index < value.NumField(); index++ {
-		field := value.Field(index)
+	for field := range value.Fields() {
 		tag := field.Tag.Get("json")
 		if field.PkgPath != "" || tag == "-" {
 			continue
@@ -403,8 +402,7 @@ func (builder *outputSchemaBuilder) commandData(command string) error {
 	}
 	value := reflect.TypeFor[responseData]()
 	fields := []outputNode{}
-	for index := 0; index < value.NumField(); index++ {
-		field := value.Field(index)
+	for field := range value.Fields() {
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if !builder.platform.isLinux() && command == "send.setup" && name == "account_change" {
 			continue

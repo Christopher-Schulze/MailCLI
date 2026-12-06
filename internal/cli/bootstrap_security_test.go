@@ -90,6 +90,7 @@ func writeBootstrapArchive(t *testing.T, path, scenario string) {
 }
 
 func TestBootstrapResourceBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{
 		"normal", "checksum at limit", "checksum overflow", "archive overflow", "entry overflow",
 		"expanded overflow", "unsafe whitespace path", "unsupported link", "redirect loop", "checksum deadline",

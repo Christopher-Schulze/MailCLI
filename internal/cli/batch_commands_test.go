@@ -48,10 +48,10 @@ func TestBatchCommandJSONProjectsReadItemsIndependently(t *testing.T) {
 	inputPath := writeBatchInput(t, mail.BatchRequest{
 		Operation: mail.BatchOperationRead, Concurrency: 1,
 		Items: []mail.BatchItem{
-			{ID: "metadata", Ref: "msg_ref", View: stringPointer(outputViewMetadata)},
-			{ID: "plain", Ref: "msg_ref", View: stringPointer(outputViewPlain)},
-			{ID: "full", Ref: "msg_ref", View: stringPointer(outputViewFull)},
-			{ID: "fields", Ref: "msg_ref", Fields: stringSlicePointer([]string{"summary", "content_complete", "content"})},
+			{ID: "metadata", Ref: "msg_ref", View: new(outputViewMetadata)},
+			{ID: "plain", Ref: "msg_ref", View: new(outputViewPlain)},
+			{ID: "full", Ref: "msg_ref", View: new(outputViewFull)},
+			{ID: "fields", Ref: "msg_ref", Fields: new([]string{"summary", "content_complete", "content"})},
 			{ID: "legacy", Ref: "msg_ref"},
 		},
 	})
@@ -351,7 +351,7 @@ func TestBatchMutationRejectsReadDefaultsBeforeDispatch(t *testing.T) {
 func TestBatchCommandSerializerOverflowReturnsBoundedEvidence(t *testing.T) {
 	inputPath := writeBatchInput(t, mail.BatchRequest{
 		Operation: mail.BatchOperationRead, Concurrency: 1,
-		Items: []mail.BatchItem{{ID: "large-metadata", Ref: "msg_ref", View: stringPointer(outputViewMetadata)}},
+		Items: []mail.BatchItem{{ID: "large-metadata", Ref: "msg_ref", View: new(outputViewMetadata)}},
 	})
 	message := projectionMessage()
 	message.Summary.Subject = strings.Repeat("s", 4096)
@@ -612,14 +612,14 @@ func TestBatchProjectionErrorsNameIndexedJSONPath(t *testing.T) {
 		name, field string
 		item        mail.BatchItem
 	}{
-		{name: "empty", field: "fields", item: mail.BatchItem{Fields: stringSlicePointer([]string{})}},
-		{name: "empty element", field: "fields", item: mail.BatchItem{Fields: stringSlicePointer([]string{""})}},
-		{name: "unknown", field: "fields", item: mail.BatchItem{Fields: stringSlicePointer([]string{"unknown"})}},
-		{name: "duplicate", field: "fields", item: mail.BatchItem{Fields: stringSlicePointer([]string{"summary", "summary"})}},
-		{name: "mixed all", field: "fields", item: mail.BatchItem{Fields: stringSlicePointer([]string{"all", "summary"})}},
-		{name: "comma", field: "fields", item: mail.BatchItem{Fields: stringSlicePointer([]string{"summary,content"})}},
-		{name: "conflict", field: "fields", item: mail.BatchItem{View: stringPointer("metadata"), Fields: stringSlicePointer([]string{"summary"})}},
-		{name: "view", field: "view", item: mail.BatchItem{View: stringPointer("unknown")}},
+		{name: "empty", field: "fields", item: mail.BatchItem{Fields: new([]string{})}},
+		{name: "empty element", field: "fields", item: mail.BatchItem{Fields: new([]string{""})}},
+		{name: "unknown", field: "fields", item: mail.BatchItem{Fields: new([]string{"unknown"})}},
+		{name: "duplicate", field: "fields", item: mail.BatchItem{Fields: new([]string{"summary", "summary"})}},
+		{name: "mixed all", field: "fields", item: mail.BatchItem{Fields: new([]string{"all", "summary"})}},
+		{name: "comma", field: "fields", item: mail.BatchItem{Fields: new([]string{"summary,content"})}},
+		{name: "conflict", field: "fields", item: mail.BatchItem{View: new("metadata"), Fields: new([]string{"summary"})}},
+		{name: "view", field: "view", item: mail.BatchItem{View: new("unknown")}},
 	} {
 		for _, index := range []int{0, 3} {
 			for _, jsonOutput := range []bool{false, true} {
@@ -673,7 +673,7 @@ func TestBatchProjectionSerializationErrorsNameIndexedJSONPath(t *testing.T) {
 		items[index] = mail.BatchItem{ID: id, Ref: "msg_ref"}
 		results[index] = mail.BatchItemResult{ID: id, State: mail.BatchItemCompleted}
 	}
-	items[3].Fields = stringSlicePointer([]string{})
+	items[3].Fields = new([]string{})
 	result := mail.BatchResult{Operation: mail.BatchOperationRead, Items: results}
 	projection, err := projectBatchResult(result, items, defaultJSONOutputBytes, true, true, true, true)
 	if err == nil || projection != nil || errorCode(err) != "invalid_argument" ||
@@ -681,14 +681,6 @@ func TestBatchProjectionSerializationErrorsNameIndexedJSONPath(t *testing.T) {
 		strings.Contains(err.Error(), "--fields") {
 		t.Fatalf("serialization projection=%+v error=%v", projection, err)
 	}
-}
-
-func stringPointer(value string) *string {
-	return &value
-}
-
-func stringSlicePointer(value []string) *[]string {
-	return &value
 }
 
 // A partial JSON batch must report its per-item evidence and exit nonzero so

@@ -136,8 +136,7 @@ func TestLinuxNewAccountStopsOnFullCatalogBeforeExternalWork(t *testing.T) {
 	if errorCode(published) != accountLimitReachedCode {
 		t.Fatalf("publication-time limit = %v", published)
 	}
-	var limit *accounts.AccountLimitError
-	if !errors.As(published, &limit) {
+	if _, ok := errors.AsType[*accounts.AccountLimitError](published); !ok {
 		t.Fatalf("publication-time limit lost its cause: %v", published)
 	}
 }

@@ -588,16 +588,13 @@ func initialLinuxMirrorPreview(ctx context.Context, paths statepaths.Paths, prof
 }
 
 func linuxSyncCommandError(err error, classify func(error) string) error {
-	var existing *commandError
-	if errors.As(err, &existing) {
+	if existing, ok := errors.AsType[*commandError](err); ok {
 		return existing
 	}
-	var operation *mail.OperationError
-	if errors.As(err, &operation) {
+	if operation, ok := errors.AsType[*mail.OperationError](err); ok {
 		return operation
 	}
-	var waiting *statepaths.AccountOwnerWaitError
-	if errors.As(err, &waiting) {
+	if waiting, ok := errors.AsType[*statepaths.AccountOwnerWaitError](err); ok {
 		return waiting
 	}
 	failure := &commandError{code: "operation_failed", message: "the Linux mail observation could not finish", cause: err}

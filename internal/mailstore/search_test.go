@@ -1142,7 +1142,7 @@ func TestBudgetLimitedBodySearchRetriesSameCursorWithLargerBudget(t *testing.T) 
 	}
 	rowIDs := []string{firstRef.LibraryID}
 	var finalPage mail.SearchPage
-	for pageNumber := 0; pageNumber < 4; pageNumber++ {
+	for pageNumber := range 4 {
 		resumed, err := mail.PrepareQuery(mail.Query{
 			MailboxRef: inboxRef, Text: "needle", Limit: 1,
 			MaxBytes: requiredBytes, MaxMessages: 4, Cursor: cursorValue,
@@ -1864,7 +1864,7 @@ func collectBodySearchRowIDs(t testing.TB, store *Store, mailboxRef, text string
 	t.Helper()
 	var rowIDs []string
 	cursor := ""
-	for pageNumber := 0; pageNumber < 1000; pageNumber++ {
+	for pageNumber := range 1000 {
 		prepared, err := mail.PrepareQuery(mail.Query{
 			MailboxRef: mailboxRef, Text: text, Limit: limit, Cursor: cursor,
 		})

@@ -336,7 +336,7 @@ func linuxDiscoveryDNSFixture(t *testing.T) *net.Resolver {
 			}
 			question := request.Questions[0]
 			reply := dnsmessage.Message{
-				Header:    dnsmessage.Header{ID: request.ID, Response: true, Authoritative: true, RecursionAvailable: true},
+				ID: request.ID, Response: true, Authoritative: true, RecursionAvailable: true,
 				Questions: request.Questions,
 			}
 			var answer dnsmessage.ResourceBody

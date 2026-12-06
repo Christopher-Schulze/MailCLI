@@ -150,11 +150,9 @@ func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, re
 			return nil, nil, nil, timeoutError(ctx, "AUTH")
 		}
 		failure := &transport.TransportError{Code: transport.CodeSMTPAuthFailed, Message: "AUTH " + mechanism + " rejected"}
-		var boundedReply *transport.TransportError
-		var reply *textproto.Error
-		if errors.As(err, &boundedReply) {
+		if boundedReply, ok := errors.AsType[*transport.TransportError](err); ok {
 			failure.Err = boundedReply
-		} else if errors.As(err, &reply) {
+		} else if reply, ok := errors.AsType[*textproto.Error](err); ok {
 			if reply.Code >= 400 && reply.Code < 500 {
 				// RFC 4954 454: a temporary authentication failure, not a
 				// rejected credential.

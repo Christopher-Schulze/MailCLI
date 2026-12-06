@@ -574,8 +574,8 @@ func (store *LinuxMirror) NewAccountMessages(ctx context.Context, paths statepat
 					return err
 				}
 			}
-			for index := len(batch.Entries) - 1; index >= 0; index-- {
-				item := batch.Entries[index]
+			for _, item := range slices.Backward(batch.Entries) {
+
 				if _, exists := known[item.UID]; exists {
 					continue
 				}

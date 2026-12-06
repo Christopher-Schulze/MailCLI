@@ -51,7 +51,7 @@ func (s *Store) openMessageSource(ctx context.Context, ref string) (resolvedMess
 // openMessageSourceWith resolves ref through selectSQL (see
 // resolveMessageWith) and opens its revalidated local source.
 func (s *Store) openMessageSourceWith(ctx context.Context, ref, selectSQL string) (resolvedMessage, *emlxSource, error) {
-	for attempt := 0; attempt < 2; attempt++ {
+	for range 2 {
 		resolved, err := s.resolveMessageWith(ctx, ref, selectSQL)
 		if err != nil {
 			return resolvedMessage{}, nil, err

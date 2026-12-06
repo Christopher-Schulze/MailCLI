@@ -762,8 +762,7 @@ func TestLinuxMirrorSearchInvalidBodyBoundaryUsesBudgetedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = reader.SearchMessages(t.Context(), prepared)
-	var budget *searchBudgetTooSmallError
-	if !errors.As(err, &budget) {
+	if _, ok := errors.AsType[*searchBudgetTooSmallError](err); !ok {
 		t.Fatalf("unbudgeted source: %v", err)
 	}
 	q.MaxBytes = int64(len(searchCorpusRFC(msg)))
@@ -1430,8 +1429,7 @@ func TestLinuxMirrorSearchBudgetsSourceVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = reader.SearchMessages(t.Context(), prepared)
-	var budget *searchBudgetTooSmallError
-	if !errors.As(err, &budget) {
+	if _, ok := errors.AsType[*searchBudgetTooSmallError](err); !ok {
 		t.Fatalf("a verification above the byte budget = %v, want search_budget_too_small", err)
 	}
 	// The sync blob audit renews the changed stamp with a compare-and-set

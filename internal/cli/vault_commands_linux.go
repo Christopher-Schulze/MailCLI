@@ -113,8 +113,7 @@ func runLinuxVaultGenerateServiceKey(ctx context.Context, _ *mail.Service, args 
 		return payload, nil
 	})
 	if err != nil {
-		var uncertain *privatefile.PublicationError
-		if errors.As(err, &uncertain) {
+		if _, ok := errors.AsType[*privatefile.PublicationError](err); ok {
 			return failCommand(command, *jsonOutput, &commandError{code: "account_credential_publication_unknown",
 				message: "inspect the protected output path before generating another service identity", cause: err}, stdout, stderr)
 		}

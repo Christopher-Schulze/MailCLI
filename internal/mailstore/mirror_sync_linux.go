@@ -151,10 +151,9 @@ func (store *LinuxMirror) syncMirrorMailbox(ctx context.Context, paths statepath
 	}
 	if resultErr == nil && mode == mail.LinuxSyncRefresh && mailbox.ID != 0 {
 		resultErr = store.materializeMirrorSources(ctx, paths, client, profile, config, mailbox)
-		var deferral *mirrorRawDeferral
 		if resultErr == nil {
 			report.CheckedSources, resultErr = store.auditMirrorBlobs(ctx, mailbox)
-		} else if errors.As(resultErr, &deferral) {
+		} else if deferral, ok := errors.AsType[*mirrorRawDeferral](resultErr); ok {
 			deferredGap, resultErr = mirrorSyncGap(deferral, report), nil
 		}
 		if resultErr == nil {

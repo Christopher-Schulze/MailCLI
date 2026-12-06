@@ -1219,7 +1219,7 @@ func TestCreateForwardAsAttachmentConflictsFailuresLimitsAndConcurrency(t *testi
 				name: "exceeds 64 MiB raw ceiling",
 				writeFn: func(_ context.Context, _ string, w io.Writer) error {
 					chunk := bytes.Repeat([]byte("A"), 1024*1024)
-					for i := 0; i < 65; i++ {
+					for range 65 {
 						if _, err := w.Write(chunk); err != nil {
 							return err
 						}
@@ -1305,10 +1305,8 @@ func TestCreateForwardAsAttachmentConflictsFailuresLimitsAndConcurrency(t *testi
 		var wg sync.WaitGroup
 		errs := make(chan error, workers)
 		refs := make(chan string, workers)
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		for range workers {
+			wg.Go(func() {
 				draft, err := svc.CreateForwardDraft(ctx, CreateForwardDraftRequest{
 					SourceRef:    sourceRef,
 					AsAttachment: true,
@@ -1325,7 +1323,7 @@ func TestCreateForwardAsAttachmentConflictsFailuresLimitsAndConcurrency(t *testi
 					return
 				}
 				refs <- draft.Ref
-			}()
+			})
 		}
 		wg.Wait()
 		close(errs)

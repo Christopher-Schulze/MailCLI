@@ -407,8 +407,7 @@ func classifyMirrorError(err error) error {
 	case errors.Is(err, unix.EIO):
 		return errors.Join(ErrLinuxMirrorIO, err)
 	}
-	var sqliteError sqlite3.Error
-	if errors.As(err, &sqliteError) {
+	if sqliteError, ok := errors.AsType[sqlite3.Error](err); ok {
 		switch sqliteError.Code {
 		case sqlite3.ErrBusy, sqlite3.ErrLocked:
 			return errors.Join(ErrLinuxMirrorBusy, err)

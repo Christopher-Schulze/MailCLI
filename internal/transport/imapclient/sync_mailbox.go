@@ -210,7 +210,7 @@ func (c *Client) examineMirror(ctx context.Context, sess *session, mailbox, modi
 	sameMailbox := sess.selectedMailbox == mailbox ||
 		strings.EqualFold(sess.selectedMailbox, `"INBOX"`) && strings.EqualFold(mailbox, `"INBOX"`)
 	waitForClose := (sess.condstore || sess.qresyncEnabled) && sess.selectedMailbox != "" && !sameMailbox
-	state := mirrorSelectionReader{MirrorSelection: MirrorSelection{Protocol: protocol, DeltaComplete: protocol == MirrorQresync},
+	state := mirrorSelectionReader{Protocol: protocol, DeltaComplete: protocol == MirrorQresync,
 		waitForClose: waitForClose}
 	remaining := int64(maxFlagResponseBytes)
 	for range maxFlagResponseCount {

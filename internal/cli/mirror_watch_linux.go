@@ -57,14 +57,12 @@ func platformSyncWatch(ctx context.Context, accountRef string, options mirrorCom
 	snapshot := &accounts.CatalogSnapshot{}
 	var workers sync.WaitGroup
 	for index, profile := range command.profiles {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			results[index], failures[index] = command.watchProfile(watchCtx, profile, inherited, snapshot, slots, logger)
 			if failures[index] != nil {
 				stop()
 			}
-		}()
+		})
 	}
 	workers.Wait()
 	result := mail.SyncResult{AccountRef: accountRef, Watch: results}

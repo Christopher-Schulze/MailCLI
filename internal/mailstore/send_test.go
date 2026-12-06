@@ -73,7 +73,7 @@ func TestSenderIdentityUsesRecentWindow(t *testing.T) {
 		closeTestResourceNow(t, writer, "sender identity fixture writer")
 		t.Fatalf("prepare sender message fixture: %v", err)
 	}
-	for index := 0; index < 2500; index++ {
+	for index := range 2500 {
 		addressID := int64(10000 + index)
 		rowID := int64(10000 + index)
 		if _, err := addressStmt.Exec(addressID, fmt.Sprintf("old-%04d@example.com", index), ""); err != nil {
@@ -98,7 +98,7 @@ func TestSenderIdentityUsesRecentWindow(t *testing.T) {
 		closeTestResourceNow(t, writer, "sender identity fixture writer")
 		t.Fatalf("insert recent sender: %v", err)
 	}
-	for index := 0; index < 3; index++ {
+	for index := range 3 {
 		if _, err := messageStmt.Exec(20000+index, 3, int64(1_000_000+index), int64(1_000_000+index), 4); err != nil {
 			_ = messageStmt.Close()
 			_ = addressStmt.Close()

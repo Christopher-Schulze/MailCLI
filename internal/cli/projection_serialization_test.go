@@ -51,7 +51,7 @@ func TestTypedResponseSerializationPreservesProjectedValues(t *testing.T) {
 
 func TestJSONStringOutputBytesMatchesCLIEncoder(t *testing.T) {
 	controls := make([]byte, 0x20)
-	for value := byte(0); value < 0x20; value++ {
+	for value := range byte(0x20) {
 		controls[value] = value
 	}
 	for _, value := range []string{
@@ -332,7 +332,7 @@ func TestDraftListRegistryKeepsCorruptStateEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		entry := draftListEntry{DraftSummary: mail.DraftSummary{Ref: "retained", StateError: "invalid retained state"}}
+		entry := draftListEntry{Ref: "retained", StateError: "invalid retained state"}
 		encoded, err := json.Marshal(draftListEntryProjectionFor(entry, outputOptions{fields: fields, fieldsProvided: true}))
 		if err != nil {
 			t.Fatal(err)
@@ -506,10 +506,9 @@ func encodedRegistryFixture(target projectionTarget, message mail.Message, optio
 		data := projectedRawData(responseData{RawSource: &raw}, options, false)
 		return data.MarshalJSON()
 	case projectionTargetDraftList:
-		entry := draftListEntry{DraftSummary: mail.DraftSummary{
+		entry := draftListEntry{
 			Ref: "draft", AccountRef: "account", Subject: "subject", From: "sender", SendAttempt: &mail.DraftSendAttemptSummary{},
-			SaveAttempt: &mail.DraftSaveAttemptSummary{}, HandoffAttempt: &mail.DraftHandoffAttemptSummary{},
-		}}
+			SaveAttempt: &mail.DraftSaveAttemptSummary{}, HandoffAttempt: &mail.DraftHandoffAttemptSummary{}}
 		if !options.fieldsProvided {
 			return json.Marshal(entry)
 		}

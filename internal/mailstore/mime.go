@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"mailcli/internal/mail"
@@ -209,18 +211,15 @@ func mimeBudgetError(document *mimeDocument, err error) *mimeResourceLimitError 
 			return budgetErr
 		}
 	}
-	var budgetErr *mimeResourceLimitError
-	if errors.As(err, &budgetErr) {
+	if budgetErr, ok := errors.AsType[*mimeResourceLimitError](err); ok {
 		return budgetErr
 	}
 	return nil
 }
 
 func appendMissingPart(document *mimeDocument, identifier string) {
-	for _, existing := range document.MissingParts {
-		if existing == identifier {
-			return
-		}
+	if slices.Contains(document.MissingParts, identifier) {
+		return
 	}
 	document.MissingParts = append(document.MissingParts, identifier)
 }
@@ -283,8 +282,6 @@ func cloneStringMap(source map[string]string) map[string]string {
 		return nil
 	}
 	cloned := make(map[string]string, len(source))
-	for key, value := range source {
-		cloned[key] = value
-	}
+	maps.Copy(cloned, source)
 	return cloned
 }

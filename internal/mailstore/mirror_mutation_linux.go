@@ -361,8 +361,7 @@ func recordMirrorEffect(ctx context.Context, store *LinuxMirror, operationID str
 	}
 	settled, err := settleMirrorEffect(ctx, store, operationID, record)
 	if err != nil && cause != nil {
-		var outcome *transport.MutationOutcomeError
-		if errors.As(err, &outcome) {
+		if outcome, ok := errors.AsType[*transport.MutationOutcomeError](err); ok {
 			outcome.Err = errors.Join(outcome.Err, cause)
 		}
 	}

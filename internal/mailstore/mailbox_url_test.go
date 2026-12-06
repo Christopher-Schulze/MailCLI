@@ -60,7 +60,6 @@ func TestParseMailboxURLRejectsEscapes(t *testing.T) {
 		"imap://951FB9AB-537B-4E97-8DCC-B241B71AD9DD/Inbox%00",
 	}
 	for _, value := range tests {
-		value := value
 		t.Run(value, func(t *testing.T) {
 			t.Parallel()
 			if _, err := parseMailboxURL(value); err == nil {

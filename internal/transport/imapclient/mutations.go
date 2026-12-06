@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -411,10 +412,8 @@ func moveOutcomeUnknown(ev transport.MutationEvidence, cause error) error {
 }
 
 func appendMutationEffect(evidence *transport.MutationEvidence, effect string) {
-	for _, existing := range evidence.CompletedEffects {
-		if existing == effect {
-			return
-		}
+	if slices.Contains(evidence.CompletedEffects, effect) {
+		return
 	}
 	evidence.CompletedEffects = append(evidence.CompletedEffects, effect)
 }

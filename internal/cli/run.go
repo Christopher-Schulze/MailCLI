@@ -235,9 +235,8 @@ func (platform platformContract) newErrorData(command string, data responseData,
 	if errors.As(err, &conflict) && conflict.Ref != "" {
 		guidance.Recovery = draftInspectRecovery(conflict.Ref, true)
 	}
-	var editor *draftEditorError
 	var editorEvidence *draftEditorEvidence
-	if errors.As(err, &editor) {
+	if editor, ok := errors.AsType[*draftEditorError](err); ok {
 		editorEvidence = &editor.evidence
 		guidance.ReplayAllowed, guidance.Retryability = false, mail.RetryObserveRequired
 		guidance.Recovery = draftInspectRecovery(editor.evidence.Ref, true)
@@ -259,14 +258,12 @@ func (platform platformContract) newErrorData(command string, data responseData,
 		requiredBytes = &value
 	}
 	var outputSize *outputSizeEvidence
-	var oversized *outputTooLargeError
-	if errors.As(err, &oversized) {
+	if oversized, ok := errors.AsType[*outputTooLargeError](err); ok {
 		evidence := oversized.sizeEvidence()
 		outputSize = &evidence
 	}
 	var unclaimedSpool *mail.UnclaimedSpoolObservation
-	var operation *mail.OperationError
-	if errors.As(err, &operation) {
+	if operation, ok := errors.AsType[*mail.OperationError](err); ok {
 		unclaimedSpool = operation.UnclaimedSpool
 	}
 	imapRejection, _ := transport.TaggedIMAPRejection(err)
@@ -306,8 +303,7 @@ func (platform platformContract) guidanceForResponse(command string, data respon
 		guidance.Retryability, guidance.ReplayAllowed = mail.RetryObserveRequired, false
 		guidance.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryObserve, Instruction: "The export is complete. Verify data.content_export.path, size and SHA-256; do not replay the export."}
 	}
-	var interactive *draftInteractiveRequiredError
-	if errors.As(err, &interactive) {
+	if interactive, ok := errors.AsType[*draftInteractiveRequiredError](err); ok {
 		guidance = mail.OperationGuidance{
 			Phase: mail.OperationPhaseValidation, EffectCertainty: mail.EffectNone,
 			Retryability: mail.RetryUserInputRequired, ReplayAllowed: false,
@@ -506,8 +502,7 @@ func handoffNeedsReconciliation(result *draftHandoffResult, err error) bool {
 	if result.Outcome == draftHandoffUnknown || result.SnapshotsRetained {
 		return true
 	}
-	var cleanupErr *mail.OperationError
-	if errors.As(err, &cleanupErr) {
+	if cleanupErr, ok := errors.AsType[*mail.OperationError](err); ok {
 		return cleanupErr.ErrorCode() == "handoff_attachment_cleanup_failed" || cleanupErr.ErrorCode() == "handoff_claim_cleanup_failed"
 	}
 	return false
@@ -777,10 +772,8 @@ func jsonSubcommandFailure(args []string) (string, string, string, []string, str
 	if isHelpArgument(args[1]) {
 		return "", "", "", nil, ""
 	}
-	for _, validSubcommand := range validSubcommands {
-		if args[1] == validSubcommand {
-			return "", "", "", nil, ""
-		}
+	if slices.Contains(validSubcommands, args[1]) {
+		return "", "", "", nil, ""
 	}
 	return "unknown_command", fmt.Sprintf("unknown %s command %q", args[0], args[1]),
 		args[0], validSubcommands, args[1]
@@ -1398,7 +1391,7 @@ Usage: mailcli <command> [flags]
 Commands:
 `)
 	for _, contract := range platform.commandRootContracts() {
-		command := strings.SplitN(contract.ID, ".", 2)[0]
+		command, _, _ := strings.Cut(contract.ID, ".")
 		writeFormat(writer, "%s: %s\n", command, contract.helpDescription)
 	}
 	writeLine(writer, "help: Show this command overview")

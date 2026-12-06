@@ -260,8 +260,7 @@ func (provider Provider) verifyToken(token *oauth2.Token) error {
 }
 
 func classifyProviderError(err error, refresh bool) error {
-	var rejected *oauth2.RetrieveError
-	if errors.As(err, &rejected) {
+	if rejected, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
 		switch rejected.ErrorCode {
 		case "temporarily_unavailable":
 			if refresh && rejected.Response != nil && (rejected.Response.StatusCode == http.StatusTooManyRequests ||

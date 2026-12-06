@@ -217,8 +217,7 @@ func (bus *localBus) verifyOwner(ctx context.Context) error {
 }
 
 func dbusErrorName(err error) string {
-	var failure dbus.Error
-	if errors.As(err, &failure) {
+	if failure, ok := errors.AsType[dbus.Error](err); ok {
 		return failure.Name
 	}
 	return ""

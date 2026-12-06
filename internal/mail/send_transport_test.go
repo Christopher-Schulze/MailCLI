@@ -45,8 +45,8 @@ func (s *stubSubmitter) Submit(
 	s.lastMessage = append(s.lastMessage[:0], message...)
 	if start := strings.Index(string(message), "Message-ID: "); start >= 0 {
 		line := string(message[start+len("Message-ID: "):])
-		if end := strings.IndexByte(line, '\r'); end >= 0 {
-			s.evidence.MessageID = strings.TrimSpace(line[:end])
+		if before, _, ok := strings.Cut(line, "\r"); ok {
+			s.evidence.MessageID = strings.TrimSpace(before)
 		}
 	}
 	if s.submitHook != nil {
@@ -244,8 +244,8 @@ func TestDeliverViaTransportUsesBoundCredentialForAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeAccount() error = %v", err)
 	}
-	submitter := &bindingSubmitter{stubSubmitter: stubSubmitter{evidence: transport.SubmitEvidence{MessageID: "<bound@icloud.com>"}}}
-	mirror := &bindingMirror{stubMirror: stubMirror{evidence: transport.AppendEvidence{Mailbox: "Sent", Appended: true}}}
+	submitter := &bindingSubmitter{evidence: transport.SubmitEvidence{MessageID: "<bound@icloud.com>"}}
+	mirror := &bindingMirror{evidence: transport.AppendEvidence{Mailbox: "Sent", Appended: true}}
 	credentials := &bindingCredentials{passwords: map[string]string{"login@icloud.com": "secret"}}
 	bindings := &memoryAccountBindingStore{document: AccountBindingFile{
 		Version:  AccountBindingVersion,
@@ -300,9 +300,7 @@ func assertNoSendClaim(t *testing.T, root string, ref string) {
 
 func TestDeliverViaTransportRetainsAcceptanceAfterSubmissionReaderCloseFailure(t *testing.T) {
 	submitter := &streamingSubmitter{
-		stubSubmitter: stubSubmitter{
-			evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
-		},
+		evidence:             transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
 		closeReaderAfterSend: true,
 	}
 	mirror := &stubMirror{
@@ -326,9 +324,7 @@ func TestDeliverViaTransportRetainsAcceptanceAfterSubmissionReaderCloseFailure(t
 func TestSendDraftRetainsAcceptanceAfterSubmissionReaderCloseFailure(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	submitter := &streamingSubmitter{
-		stubSubmitter: stubSubmitter{
-			evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
-		},
+		evidence:             transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
 		closeReaderAfterSend: true,
 	}
 	mirror := &stubMirror{
@@ -354,9 +350,8 @@ func TestSendDraftRetainsAcceptanceAfterSubmissionReaderCloseFailure(t *testing.
 		t.Fatalf("retained send attempt = %+v, error = %v, want accepted evidence", retained.SendAttempt, getErr)
 	}
 
-	restartSubmitter := &streamingSubmitter{stubSubmitter: stubSubmitter{
-		evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
-	}}
+	restartSubmitter := &streamingSubmitter{
+		evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"}}
 	restartMirror := &stubMirror{}
 	restarted := NewServiceWithTransport(nil, root, SendTransport{
 		Submitter: restartSubmitter, Mirror: restartMirror, Credentials: &stubCredentials{password: "secret"},
@@ -397,9 +392,7 @@ func TestSendDraftPreservesRejectedAndUnknownSubmissionWithReaderCloseFailure(t 
 		t.Run(test.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "drafts")
 			submitter := &streamingSubmitter{
-				stubSubmitter: stubSubmitter{
-					evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
-				},
+				evidence:             transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
 				closeReaderAfterSend: true,
 			}
 			submitter.err = test.submitErr
@@ -1094,12 +1087,10 @@ func TestSendDraftUsesReplayableStreamingTransport(t *testing.T) {
 	if err := os.WriteFile(attachment, []byte("attachment bytes"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	submitter := &streamingSubmitter{stubSubmitter: stubSubmitter{
-		evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"},
-	}}
-	mirror := &streamingMirror{stubMirror: stubMirror{
-		evidence: transport.AppendEvidence{Mailbox: "Sent", Appended: true},
-	}}
+	submitter := &streamingSubmitter{
+		evidence: transport.SubmitEvidence{ServerResponse: "250 2.0.0 OK"}}
+	mirror := &streamingMirror{
+		evidence: transport.AppendEvidence{Mailbox: "Sent", Appended: true}}
 	service := NewServiceWithTransport(nil, root, SendTransport{
 		Submitter: submitter, Mirror: mirror, Credentials: &stubCredentials{password: "secret"},
 	})

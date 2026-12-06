@@ -5,7 +5,7 @@ package mailstore
 import (
 	"context"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -255,7 +255,7 @@ func assertLiveReadP95(t *testing.T, store *Store, mailboxRef string, subject st
 
 func durationP95(values []time.Duration) time.Duration {
 	sorted := append([]time.Duration(nil), values...)
-	sort.Slice(sorted, func(left int, right int) bool { return sorted[left] < sorted[right] })
+	slices.Sort(sorted)
 	index := (len(sorted)*95+99)/100 - 1
 	return sorted[index]
 }

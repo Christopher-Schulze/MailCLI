@@ -315,6 +315,19 @@ func runReleaseInstaller(
 	homeDirectory string,
 	installationLock *os.File,
 ) error {
+	return runReleaseInstallerFromEnvironment(ctx, os.Environ(), installerPath, binaryPath, homeDirectory, installationLock)
+}
+
+// runReleaseInstallerFromEnvironment runs the installer with the given ambient
+// process environment, filtered by updateInstallerEnvironment.
+func runReleaseInstallerFromEnvironment(
+	ctx context.Context,
+	ambient []string,
+	installerPath string,
+	binaryPath string,
+	homeDirectory string,
+	installationLock *os.File,
+) error {
 	if err := validateUpdateLock(installationLock); err != nil {
 		return err
 	}
@@ -323,7 +336,7 @@ func runReleaseInstaller(
 		return fmt.Errorf("release installer is missing or invalid")
 	}
 	command := exec.CommandContext(ctx, "/bin/bash", installerPath)
-	command.Env = updateInstallerEnvironment(os.Environ(), homeDirectory, binaryPath)
+	command.Env = updateInstallerEnvironment(ambient, homeDirectory, binaryPath)
 	command.ExtraFiles = []*os.File{installationLock}
 	var output boundedUpdateOutput
 	command.Stdout = &output

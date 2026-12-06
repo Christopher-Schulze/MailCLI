@@ -480,7 +480,7 @@ func captureCommandParserFlags(t *testing.T, commandID string) map[string]parser
 		t.Fatalf("%s help exit = %d, stdout=%q, stderr=%q", commandID, code, stdout.String(), stderr.String())
 	}
 	registered := make(map[string]parserFlagSnapshot)
-	for _, line := range strings.Split(stdout.String(), "\n") {
+	for line := range strings.SplitSeq(stdout.String(), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 || !strings.HasPrefix(fields[0], "--") {
 			continue

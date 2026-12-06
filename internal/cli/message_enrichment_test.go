@@ -24,7 +24,7 @@ func captureOutputFixture(t *testing.T, service *mail.Service, args ...string) [
 func TestRealStorePageEnrichmentFlagMatrix(t *testing.T) {
 	service := mail.NewService(goldenWorkflowStore(t))
 	for _, command := range []string{"search", "list", "filter"} {
-		for mask := 0; mask < 4; mask++ {
+		for mask := range 4 {
 			t.Run(command+"/"+strconv.Itoa(mask), func(t *testing.T) {
 				args := []string{"messages", command, "--limit", "2"}
 				if mask&1 != 0 {

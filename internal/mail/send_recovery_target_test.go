@@ -35,7 +35,7 @@ func TestSendRecoveryRejectsChangedTargetBeforeIO(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				imap := &recoveryImap{reconcileImapStub: reconcileImapStub{mailboxes: []transport.MailboxInfo{{Name: "Sent", Flags: []string{"\\Sent"}}}}}
+				imap := &recoveryImap{mailboxes: []transport.MailboxInfo{{Name: "Sent", Flags: []string{"\\Sent"}}}}
 				service.send.Imap = imap
 				loads := len(credentials.lookups)
 				result, err := service.ReconcileDraft(context.Background(), draft.Ref)
@@ -82,10 +82,9 @@ func TestSendRecoveryAllowsPasswordRotationAndTerminalReplay(t *testing.T) {
 			if err := credentials.Store("sender@icloud.com", "rotated-password"); err != nil {
 				t.Fatal(err)
 			}
-			imap := &recoveryImap{reconcileImapStub: reconcileImapStub{
+			imap := &recoveryImap{
 				mailboxes: []transport.MailboxInfo{{Name: "Sent", Flags: []string{"\\Sent"}}},
-				uid:       42, fetchRaw: readRecoveryFixture(t, filepath.Join(service.draftRoot, draft.Ref+".send-spool")),
-			}}
+				uid:       42, fetchRaw: readRecoveryFixture(t, filepath.Join(service.draftRoot, draft.Ref+".send-spool"))}
 			wrapped := &recoveryMirror{stubMirror: mirror}
 			service.send.Mirror = wrapped
 			mirror.err = nil

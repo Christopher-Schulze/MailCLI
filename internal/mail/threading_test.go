@@ -401,7 +401,7 @@ func TestThreadSubjectStripsStackedPrefixes(t *testing.T) {
 func TestDeriveReplyInputCapsReferencesChain(t *testing.T) {
 	t.Parallel()
 	var refs []string
-	for index := 0; index < 25; index++ {
+	for index := range 25 {
 		refs = append(refs, fmt.Sprintf("<r%d@example.com>", index))
 	}
 	source := ThreadSource{Subject: "s", From: "a@example.com", References: strings.Join(refs, " "), MessageID: "<new@example.com>"}
@@ -449,7 +449,7 @@ func TestDerivedReplyDraftComposesCanonicalThreading(t *testing.T) {
 	t.Parallel()
 	parent := "<parent@example.com>"
 	var historical []string
-	for index := 0; index < maximumThreadReferences+4; index++ {
+	for index := range maximumThreadReferences + 4 {
 		historical = append(historical, fmt.Sprintf("<history-%d@example.com>", index))
 	}
 	source := ThreadSource{

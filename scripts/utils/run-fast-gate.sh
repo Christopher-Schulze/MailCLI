@@ -87,6 +87,7 @@ if [[ -n "${LINT_RECEIPT}" && -f "${LINT_RECEIPT}" && ! -L "${LINT_RECEIPT}" &&
   "$(cat "${LINT_RECEIPT}")" == "${LINT_IDENTITY}" ]]; then
   LINT_REUSED=true
 else
+  SHELL_SCRIPTS=()
   while IFS= read -r -d '' PATH_NAME; do
     if [[ -f "${PATH_NAME}" && "${PATH_NAME}" == *.go ]]; then
       UNFORMATTED="$(gofmt -l "${PATH_NAME}")"
@@ -95,8 +96,19 @@ else
     if [[ -f "${PATH_NAME}" && "${PATH_NAME}" == *.sh ]]; then
       [[ -x "${PATH_NAME}" ]] || { printf 'Staged shell script is not executable: %s\n' "${PATH_NAME}" >&2; exit 1; }
       bash -n "${PATH_NAME}"
+      SHELL_SCRIPTS+=("${PATH_NAME}")
     fi
   done <"${TEST_ROOT}/changed-paths"
+  # Every changed shell script must be clean under shellcheck; unchanged
+  # scripts keep their recorded baseline until they are next edited.
+  if [[ "${#SHELL_SCRIPTS[@]}" -gt 0 ]]; then
+    SHELLCHECK="$(command -v shellcheck || true)"
+    [[ -n "${SHELLCHECK}" ]] || {
+      printf 'shellcheck is required for changed shell scripts; install it (for example: brew install shellcheck)\n' >&2
+      exit 2
+    }
+    "${SHELLCHECK}" --external-sources "${SHELL_SCRIPTS[@]}"
+  fi
   if [[ "${#LINT_PACKAGES[@]}" -gt 0 ]]; then
     "${LINTER}" run --config "${PRODUCT_ROOT}/.golangci.yml" --concurrency "${MAILCLI_TEST_CPUS:-4}" "${LINT_PACKAGES[@]}"
   fi
@@ -106,7 +118,8 @@ if [[ "${MODE}" == --fast ]]; then
   if [[ "$(jq -r '.VerifyModules' "${TEST_ROOT}/plan")" == true ]]; then go mod verify; fi
   if [[ "${#PACKAGES[@]}" -gt 0 ]]; then
     printf 'selected_package=%s\n' "${PACKAGES[@]}"
-    MAILCLI_ROOT="${PRODUCT_ROOT}" MAILCLI_LIVE_TESTS= MAILCLI_KEYCHAIN_LIVE= \
+    # -vet=off: the lint step above runs govet; running vet again here only costs time.
+    MAILCLI_ROOT="${PRODUCT_ROOT}" MAILCLI_LIVE_TESTS='' MAILCLI_KEYCHAIN_LIVE='' \
       go test -mod=readonly -vet=off -count=1 -p "${MAILCLI_TEST_PACKAGES:-4}" "${PACKAGES[@]}"
   fi
   # Without the whole CLI package, documentation changes run every test of the
@@ -123,7 +136,8 @@ if [[ "${MODE}" == --fast ]]; then
     CLI_TESTS="$(awk '/^func Test[A-Za-z0-9_]+\(/ { sub(/^func /, ""); sub(/\(.*/, ""); print }' "${CLI_TEST_FILES[@]}" | LC_ALL=C sort -u | paste -sd '|' -)"
     [[ -n "${CLI_TESTS}" ]] || { printf 'No CLI documentation, skill or error catalog tests were found to run\n' >&2; exit 1; }
     printf 'selected_cli_tests=%s\n' "${CLI_TESTS}"
-    MAILCLI_ROOT="${PRODUCT_ROOT}" MAILCLI_LIVE_TESTS= MAILCLI_KEYCHAIN_LIVE= \
+    # -vet=off: the lint step above runs govet on the selected packages.
+    MAILCLI_ROOT="${PRODUCT_ROOT}" MAILCLI_LIVE_TESTS='' MAILCLI_KEYCHAIN_LIVE='' \
       go test -mod=readonly -vet=off -count=1 ./internal/cli -run "^(${CLI_TESTS})$"
   fi
 fi

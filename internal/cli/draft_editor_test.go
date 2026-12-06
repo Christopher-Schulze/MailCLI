@@ -68,8 +68,7 @@ func TestDraftEditorTerminalIOAndRestoration(t *testing.T) {
 				cancel()
 				if !waited {
 					if err := <-done; err != nil {
-						var exit *exec.ExitError
-						if !errors.As(err, &exit) {
+						if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 							t.Errorf("wait for canceled terminal helper: %v", err)
 						}
 					}

@@ -275,8 +275,7 @@ func terminateOwnedProcessGroup(processID int) error {
 
 func formatOSAError(ctx context.Context, err error, stderr []byte) error {
 	contextErr := ctx.Err()
-	var exitError *exec.ExitError
-	if errors.As(err, &exitError) {
+	if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
 		detail := strings.TrimSpace(string(stderr))
 		if detail == "" {
 			detail = strings.TrimSpace(string(exitError.Stderr))
@@ -488,29 +487,25 @@ func mapAccessGateError(err error) error {
 			Message: "Mail.app access is busy with another MailCLI operation; this request did not start",
 		}
 	}
-	var uncertainState *uncertainMailStateError
-	if errors.As(err, &uncertainState) {
+	if _, ok := errors.AsType[*uncertainMailStateError](err); ok {
 		return &OperationError{
 			Code:    "mail_recovery_required",
 			Message: "a previous Mail.app operation timed out and may still be running; quit and reopen Mail before retrying",
 		}
 	}
-	var invalidState *invalidAccessGateStateError
-	if errors.As(err, &invalidState) {
+	if _, ok := errors.AsType[*invalidAccessGateStateError](err); ok {
 		return &OperationError{
 			Code:    "mail_access_gate_corrupt",
 			Message: "MailCLI recovery state is invalid; quit Mail.app and retry this same operation while it is stopped. If repair returns mail_not_running, reopen Mail.app and retry; never remove or replace the access-gate file",
 		}
 	}
-	var unsafePath *unsafeAccessGatePathError
-	if errors.As(err, &unsafePath) {
+	if _, ok := errors.AsType[*unsafeAccessGatePathError](err); ok {
 		return &OperationError{
 			Code:    "mail_access_gate_unsafe",
 			Message: "MailCLI rejected an unsafe access-gate path before dispatch; inspect the existing directory and lock identity, and do not alter the lock until its origin is verified",
 		}
 	}
-	var notRunning *mailNotRunningError
-	if errors.As(err, &notRunning) {
+	if _, ok := errors.AsType[*mailNotRunningError](err); ok {
 		return &OperationError{
 			Code:    "mail_not_running",
 			Message: "Mail.app is not running; open it once, allow it to finish loading, then retry this same operation",

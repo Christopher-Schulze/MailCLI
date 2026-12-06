@@ -30,7 +30,7 @@ func TestBatchConflictsUseDecodedReferenceIdentity(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			items := []BatchItem{{ID: "first", Ref: legacy}, {ID: "second", Ref: compact}}
 			if operation == BatchOperationMark {
-				items[0].Read, items[1].Read = boolPointer(true), boolPointer(false)
+				items[0].Read, items[1].Read = new(true), new(false)
 			}
 			if operation == BatchOperationMove || operation == BatchOperationCopy {
 				items[0].Mailbox, items[1].Mailbox = firstMailbox, secondMailbox

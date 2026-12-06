@@ -94,10 +94,8 @@ func ordinaryPackage(pkg listedPackage) bool {
 		return false
 	}
 	if pkg.Name == "main" && strings.HasSuffix(pkg.ImportPath, ".test") {
-		for _, file := range pkg.GoFiles {
-			if filepath.IsAbs(file) {
-				return false
-			}
+		if slices.ContainsFunc(pkg.GoFiles, filepath.IsAbs) {
+			return false
 		}
 	}
 	return true

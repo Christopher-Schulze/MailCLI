@@ -157,9 +157,8 @@ func TestReconcileLargeSentCandidateStreamsAttachments(t *testing.T) {
 			if message.Size() <= MaximumRawSourceBytes || draft.Attachments[0].Size <= MaximumRawSourceBytes {
 				t.Fatal("fixture does not cross both former limits")
 			}
-			imap := &sentStreamIMAP{message: message, reconcileImapStub: reconcileImapStub{
-				mailboxes: []transport.MailboxInfo{{Name: "Sent", Flags: []string{"\\Sent"}}}, uid: 42,
-			}}
+			imap := &sentStreamIMAP{message: message,
+				mailboxes: []transport.MailboxInfo{{Name: "Sent", Flags: []string{"\\Sent"}}}, uid: 42}
 			service.send.Imap = imap
 			result, err := service.ReconcileDraft(context.Background(), draft.Ref)
 			if test.changed {
@@ -264,7 +263,7 @@ func TestSentIdentityLegacyFetcherKeepsByteBound(t *testing.T) {
 		{name: "oversize", raw: make([]byte, MaximumRawSourceBytes+1), code: "send_identity_unreadable"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			imap := &legacySentIMAP{reconcileImapStub: reconcileImapStub{fetchRaw: test.raw}}
+			imap := &legacySentIMAP{fetchRaw: test.raw}
 			source, size, err := fetchSentMessageSource(context.Background(), imap, transport.ImapConfig{}, "Sent", 42, 77)
 			if (err != nil) != (test.code != "") || errorCode(err) != test.code || imap.maximum != MaximumRawSourceBytes {
 				t.Fatalf("legacy FETCH = %v, bound = %d", err, imap.maximum)

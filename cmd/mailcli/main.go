@@ -156,14 +156,12 @@ func (t *invocationTransport) Close() error {
 func newInvocationTransport() *invocationTransport {
 	imap := newInvocationImapClient()
 	return &invocationTransport{
-		SendTransport: mail.SendTransport{
-			Submitter:       smtpclient.New(),
-			Mirror:          imap,
-			Credentials:     keychain.New(),
-			AccountBindings: mail.DefaultAccountBindingStore(),
-			Imap:            imap,
-		},
-		closeResource: imap.Close,
+		Submitter:       smtpclient.New(),
+		Mirror:          imap,
+		Credentials:     keychain.New(),
+		AccountBindings: mail.DefaultAccountBindingStore(),
+		Imap:            imap,
+		closeResource:   imap.Close,
 	}
 }
 

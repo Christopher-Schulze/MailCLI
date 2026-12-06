@@ -938,7 +938,7 @@ func TestPruneCandidateMetadataLimitReturnsTypedNoDeletionError(t *testing.T) {
 	}
 	subject := strings.Repeat("s", MaximumDraftSubjectBytes)
 	updatedAt := time.Now().Add(-40 * 24 * time.Hour).UTC()
-	for index := 0; index < 1024; index++ {
+	for index := range 1024 {
 		ref := fmt.Sprintf("draft_%024d", index)
 		payload, err := json.Marshal(Draft{Ref: ref, Subject: subject, UpdatedAt: updatedAt})
 		if err != nil {
@@ -1242,7 +1242,7 @@ func TestPruneDraftTemporaryUnknownAndMalformedNames(t *testing.T) {
 	for _, suffix := range []string{".json", ".send-spool", ".send-claim", ".save-claim", handoffClaimSuffix} {
 		names = append(names, ref+suffix+".mailcli-0123456789abcdef01234567", "."+ref+suffix+".mailcli-0123456789abcdef0123456g", "."+ref+suffix+".mailcli-0123456789abcdef012345678", ".bad"+suffix+".mailcli-0123456789abcdef01234567")
 	}
-	for index := 0; index < maximumPreservedTemporaryDiagnostics+5; index++ {
+	for index := range maximumPreservedTemporaryDiagnostics + 5 {
 		names = append(names, fmt.Sprintf(".%s.unknown.mailcli-%024x", ref, index))
 	}
 	for _, name := range names {

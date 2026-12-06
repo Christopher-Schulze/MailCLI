@@ -31,7 +31,7 @@ func TestDraftListCLIContinuationAndErrors(t *testing.T) {
 	sort.Strings(want)
 	var refs []string
 	var cursor, revision string
-	for pageNumber := 0; pageNumber < 2; pageNumber++ {
+	for pageNumber := range 2 {
 		var stdout, stderr bytes.Buffer
 		code := Run(context.Background(), service, []string{"drafts", "list", "--limit", "2", "--cursor", cursor, "--json"}, &stdout, &stderr)
 		var response struct {
@@ -198,7 +198,7 @@ func TestDraftListCustomFieldsPreserveReviewAndCursorState(t *testing.T) {
 	cursor := ""
 	var revision string
 	var refs []string
-	for pageNumber := 0; pageNumber < 2; pageNumber++ {
+	for pageNumber := range 2 {
 		var stdout, stderr bytes.Buffer
 		args := []string{"drafts", "list", "--limit", "2", "--fields", "age_days", "--cursor", cursor, "--json"}
 		if code := Run(context.Background(), service, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {

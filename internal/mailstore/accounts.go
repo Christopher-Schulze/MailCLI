@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	stdmail "net/mail"
+	"slices"
 	"sort"
 	"strings"
 
@@ -110,8 +111,7 @@ func (s *Store) accountForIdentity(
 	}
 	account, err := s.loadAccountWithBindings(ctx, location, recordsByPath, bindings, false)
 	if err != nil {
-		var issue *accountCatalogIssue
-		if errors.As(err, &issue) {
+		if issue, ok := errors.AsType[*accountCatalogIssue](err); ok {
 			return issue.account, true, nil
 		}
 		if contextErr := ctx.Err(); contextErr != nil {
@@ -176,8 +176,7 @@ func (s *Store) listAccountCatalogFromRecords(
 		// hard SQL failures abort discovery for everyone.
 		account, err := s.loadAccountWithBindings(ctx, location, recordsByPath, bindings, skipBoundIdentityScan)
 		if err != nil {
-			var issue *accountCatalogIssue
-			if errors.As(err, &issue) {
+			if issue, ok := errors.AsType[*accountCatalogIssue](err); ok {
 				accounts = append(accounts, issue.account)
 				continue
 			}
@@ -305,8 +304,7 @@ func (s *Store) loadAccountWithBindings(
 			if contextErr := ctx.Err(); contextErr != nil {
 				return mail.Account{}, contextErr
 			}
-			var dataErr *senderIdentityDataError
-			if errors.As(err, &dataErr) {
+			if dataErr, ok := errors.AsType[*senderIdentityDataError](err); ok {
 				return degraded(accountDegradedSenderIdentity, accountRemediationSenderIdentity, dataErr.coverage, err)
 			}
 			// Query and iteration failures can indicate a global SQL/schema
@@ -422,9 +420,7 @@ func strictSpecialMailboxIDs(
 	for identifier := range unique {
 		identifiers = append(identifiers, identifier)
 	}
-	sort.Slice(identifiers, func(left int, right int) bool {
-		return identifiers[left] < identifiers[right]
-	})
+	slices.Sort(identifiers)
 	return identifiers, len(identifiers) > 0, nil
 }
 

@@ -158,8 +158,7 @@ func TestSentMirrorFailureGuidanceNeverRepeatsSMTP(t *testing.T) {
 				got.Recovery.Action != RecoveryReconcile || got.Recovery.Instruction != test.instruction {
 				t.Fatalf("GuidanceForError(%q) = %+v", test.command, got)
 			}
-			var cause *transport.TransportError
-			if !errors.As(test.err, &cause) {
+			if _, ok := errors.AsType[*transport.TransportError](test.err); !ok {
 				t.Fatalf("transport cause of %v is not inspectable", test.err)
 			}
 		})

@@ -140,8 +140,7 @@ func sendData(conn net.Conn, ctx context.Context, client *smtp.Client, msg io.Re
 	source := smtpSourceReader{reader: msg}
 	written, err := io.Copy(w, &io.LimitedReader{R: source, N: size})
 	if err != nil {
-		var sourceErr *smtpSourceReadError
-		if errors.As(err, &sourceErr) {
+		if sourceErr, ok := errors.AsType[*smtpSourceReadError](err); ok {
 			return "", submissionSourceInvalidError(sourceErr.err)
 		}
 		return "", submissionDataIncompleteError(transferError(ctx, err))
@@ -379,8 +378,7 @@ func sessionError(ctx context.Context, stage string, err error) error {
 			Err:     err,
 		}
 	}
-	var tpErr *textproto.Error
-	if errors.As(err, &tpErr) {
+	if tpErr, ok := errors.AsType[*textproto.Error](err); ok {
 		return &transport.TransportError{Code: transport.CodeSMTPRejected, Message: fmt.Sprintf("%s rejected: %d %s", stage, tpErr.Code, tpErr.Msg), Err: err}
 	}
 	return fmt.Errorf("smtp %s: %w", stage, err)
@@ -398,8 +396,7 @@ func startTLSError(ctx context.Context, err error) error {
 			Err:     err,
 		}
 	}
-	var protocolErr *textproto.Error
-	if errors.As(err, &protocolErr) {
+	if _, ok := errors.AsType[*textproto.Error](err); ok {
 		return &transport.TransportError{
 			Code:    transport.CodeSMTPTLSFailed,
 			Message: "STARTTLS protocol negotiation failed",

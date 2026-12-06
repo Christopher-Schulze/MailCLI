@@ -394,10 +394,5 @@ func mailboxLeaf(name string) string {
 }
 
 func invalidMailboxPath(path []string) bool {
-	for _, segment := range path {
-		if segment == "" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(path, "")
 }

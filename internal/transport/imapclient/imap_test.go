@@ -185,13 +185,7 @@ func TestAppendToSent(t *testing.T) {
 				if !bytes.Equal(data, msg) {
 					t.Fatalf("append payload mismatch\n got %q\nwant %q", data, msg)
 				}
-				hasSeen := false
-				for _, f := range flags {
-					if f == "\\Seen" {
-						hasSeen = true
-						break
-					}
-				}
+				hasSeen := slices.Contains(flags, "\\Seen")
 				if !hasSeen {
 					t.Fatalf("append flags missing \\Seen: %v", flags)
 				}
@@ -1182,8 +1176,7 @@ func TestListLiteralSizeLimit(t *testing.T) {
 		"* LIST (\\Sent) \".\" {" + strconv.Itoa(maxListLiteralBytes+1) + "}\r\n",
 	))}
 	_, _, _, err := New().readLineWithLiteralCounted(sess)
-	var malformed *malformedResponseError
-	if !errors.As(err, &malformed) {
+	if _, ok := errors.AsType[*malformedResponseError](err); !ok {
 		t.Fatalf("readLineWithLiteralCounted() error = %v, want malformed response", err)
 	}
 }

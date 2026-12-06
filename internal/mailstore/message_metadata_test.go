@@ -138,7 +138,7 @@ func newExcerptBatchFixture(t *testing.T, operator *excerptBatchOperator) (*Clie
 	if err != nil || len(archive.Messages) != 1 {
 		t.Fatalf("archive rows=%d err=%v", len(archive.Messages), err)
 	}
-	operator.countingFetchOperator = &countingFetchOperator{stubImapOperator: stubImapOperator{boxes: []transport.MailboxInfo{{Name: "INBOX"}, {Name: "[Gmail]/All"}}}}
+	operator.countingFetchOperator = &countingFetchOperator{boxes: []transport.MailboxInfo{{Name: "INBOX"}, {Name: "[Gmail]/All"}}}
 	client := &Client{store: store, send: mail.SendTransport{Imap: operator, Credentials: stubCredentials{"metadata@gmail.com": "secret"}}}
 	refs := []string{
 		remoteRefs[0],

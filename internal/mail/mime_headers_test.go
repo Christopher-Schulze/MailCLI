@@ -261,7 +261,7 @@ func readComposedHeaderTestMessage(t *testing.T, payload []byte) *stdmail.Messag
 	field := ""
 	encodedField := false
 	fieldMaximum := 0
-	for _, line := range strings.Split(string(headers), composerCRLF) {
+	for line := range strings.SplitSeq(string(headers), composerCRLF) {
 		if strings.TrimSpace(line) == "" || strings.ContainsAny(line, "\r\n") || len(line) > 998 {
 			t.Fatalf("invalid physical header line: bytes=%d content=%q", len(line), line)
 		}
@@ -277,7 +277,7 @@ func readComposedHeaderTestMessage(t *testing.T, payload []byte) *stdmail.Messag
 		if encodedField && fieldMaximum > 76 {
 			t.Fatalf("encoded %s field contains a %d-byte line", field, fieldMaximum)
 		}
-		for _, word := range strings.Fields(line) {
+		for word := range strings.FieldsSeq(line) {
 			if !strings.HasPrefix(word, "=?UTF-8?") {
 				continue
 			}

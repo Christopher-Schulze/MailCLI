@@ -416,8 +416,7 @@ func copyOutcomeUnknownError(
 }
 
 func outcomeEvidenceFromError(err error, fallback transport.MutationEvidence) transport.MutationEvidence {
-	var outcomeErr *transport.MutationOutcomeError
-	if errors.As(err, &outcomeErr) {
+	if outcomeErr, ok := errors.AsType[*transport.MutationOutcomeError](err); ok {
 		return outcomeErr.Evidence
 	}
 	return fallback

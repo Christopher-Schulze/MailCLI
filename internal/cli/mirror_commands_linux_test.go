@@ -1141,9 +1141,7 @@ func newLinuxMirrorFixture(t testing.TB, root string, qresync bool) (*linuxMirro
 			fixture.connections++
 			fixture.active++
 			fixture.mu.Unlock()
-			sessions.Add(1)
-			go func() {
-				defer sessions.Done()
+			sessions.Go(func() {
 				defer func() {
 					fixture.mu.Lock()
 					fixture.active--
@@ -1153,7 +1151,7 @@ func newLinuxMirrorFixture(t testing.TB, root string, qresync bool) (*linuxMirro
 					!errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, errFixtureInterruptedRaw) {
 					t.Error(err)
 				}
-			}()
+			})
 		}
 	}()
 	t.Cleanup(func() {
@@ -1672,7 +1670,7 @@ func (fixture *linuxMirrorFixture) writeSingleRead(writer *bufio.Writer, name, a
 		return fmt.Errorf("fixture received an invalid read %q", args)
 	}
 	uids := make([]int, 0, strings.Count(uidSet, ",")+1)
-	for _, value := range strings.Split(uidSet, ",") {
+	for value := range strings.SplitSeq(uidSet, ",") {
 		uid, err := strconv.Atoi(value)
 		if err != nil || uid < 1 {
 			return fmt.Errorf("fixture received an invalid UID %q", value)
@@ -1948,7 +1946,7 @@ func (fixture *linuxMirrorFixture) writeMutation(writer *bufio.Writer, tag, sour
 				_, err := fmt.Fprintf(writer, "%s OK [MODIFIED %d] concurrent flag change\r\n", tag, uid)
 				return err
 			}
-			for _, flag := range strings.Fields(strings.TrimSuffix(flagList, ")")) {
+			for flag := range strings.FieldsSeq(strings.TrimSuffix(flagList, ")")) {
 				if flag == "\\Seen" {
 					item.seen = strings.HasPrefix(change, "+")
 				} else if strings.HasPrefix(change, "+") && !slices.Contains(item.flags, flag) {

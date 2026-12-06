@@ -74,8 +74,7 @@ func probeAutomationWithRunner(ctx context.Context, gate accessGate, runner scri
 			check := mail.Check{
 				Name: "mail-automation", Status: "fail", Detail: mapped.Error(),
 			}
-			var operationError *OperationError
-			if errors.As(mapped, &operationError) {
+			if operationError, ok := errors.AsType[*OperationError](mapped); ok {
 				check.Code = operationError.ErrorCode()
 			}
 			return check

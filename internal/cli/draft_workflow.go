@@ -367,8 +367,8 @@ func runDraftEdit(
 	input := draftInputFromStored(draft)
 	if !writerIsTerminal(os.Stdin) {
 		return failProjectedEmpty("drafts.edit", *jsonOutput, output, &draftInteractiveRequiredError{
-			commandError: commandError{code: "interactive_required", message: "drafts edit requires an interactive terminal; agents must use drafts update with reviewed revision and JSON input"},
-			ref:          draft.Ref, revision: draft.Revision,
+			code: "interactive_required", message: "drafts edit requires an interactive terminal; agents must use drafts update with reviewed revision and JSON input",
+			ref: draft.Ref, revision: draft.Revision,
 		}, stdout, stderr)
 	}
 	streams := draftEditorStreams{stdin: os.Stdin, stdout: stdout, stderr: stderr, jsonOutput: *jsonOutput}
@@ -416,8 +416,7 @@ func editDraftInput(
 			return
 		}
 		retainCandidate = true
-		var conflict *mail.DraftRevisionConflict
-		if errors.As(resultErr, &conflict) {
+		if conflict, ok := errors.AsType[*mail.DraftRevisionConflict](resultErr); ok {
 			conflict.CandidatePath = path
 			return
 		}

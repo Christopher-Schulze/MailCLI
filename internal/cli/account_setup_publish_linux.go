@@ -172,8 +172,7 @@ func publishLinuxAccountJournaled(ctx context.Context, paths statepaths.Paths, b
 		}
 		var err error
 		saved, err = profiles.UpsertWithRetirement(ctx, profile, before.Revision, retirement)
-		var uncertain *privatefile.PublicationError
-		if errors.As(err, &uncertain) {
+		if _, ok := errors.AsType[*privatefile.PublicationError](err); ok {
 			return &commandError{code: "account_publication_unknown", message: "account publication requires inspection; run accounts list before retrying", cause: err}
 		}
 		return err

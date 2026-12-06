@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -166,18 +167,13 @@ func BenchmarkParseMIMEAggregateBudget(b *testing.B) {
 }
 
 func containsMissingPart(document mimeDocument, identifier string) bool {
-	for _, existing := range document.MissingParts {
-		if existing == identifier {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(document.MissingParts, identifier)
 }
 
 func multipartTextFixture(parts int, text string) string {
 	var source strings.Builder
 	fmt.Fprintf(&source, "Content-Type: multipart/mixed; boundary=text-boundary\r\n\r\n")
-	for index := 0; index < parts; index++ {
+	for range parts {
 		fmt.Fprintf(&source, "--text-boundary\r\nContent-Type: text/plain\r\n\r\n%s\r\n", text)
 	}
 	source.WriteString("--text-boundary--\r\n")
@@ -187,7 +183,7 @@ func multipartTextFixture(parts int, text string) string {
 func multipartAttachmentFixture(parts int) string {
 	var source strings.Builder
 	source.WriteString("Content-Type: multipart/mixed; boundary=attachment-boundary\r\n\r\n")
-	for index := 0; index < parts; index++ {
+	for index := range parts {
 		fmt.Fprintf(&source,
 			"--attachment-boundary\r\nContent-Type: application/octet-stream\r\n"+
 				"Content-Disposition: attachment; filename=attachment-%d.bin\r\n\r\nbytes-%d\r\n",
@@ -201,7 +197,7 @@ func multipartAttachmentFixture(parts int) string {
 func nestedMultipartFixture(depth int) string {
 	var source strings.Builder
 	fmt.Fprintf(&source, "Content-Type: multipart/mixed; boundary=nested-0\r\n\r\n")
-	for index := 0; index < depth; index++ {
+	for index := range depth {
 		fmt.Fprintf(&source,
 			"--nested-%d\r\nContent-Type: multipart/mixed; boundary=nested-%d\r\n\r\n",
 			index, index+1,

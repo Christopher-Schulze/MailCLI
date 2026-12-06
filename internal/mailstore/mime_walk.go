@@ -206,8 +206,7 @@ func parseMIMEEntity(
 			}
 			document.bodyIncomplete = true
 			stage := "parse"
-			var htmlErr *mail.HTMLConversionError
-			if errors.As(conversionErr, &htmlErr) {
+			if htmlErr, ok := errors.AsType[*mail.HTMLConversionError](conversionErr); ok {
 				stage = htmlErr.Stage
 			}
 			markMissingPart(document, "mime:html:"+stage)

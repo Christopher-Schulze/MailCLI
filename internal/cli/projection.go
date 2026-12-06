@@ -864,15 +864,11 @@ func messageReadIntentForProjection(options outputOptions) mail.MessageReadInten
 		// message is not downloaded.
 		return mail.MessageReadIntentHeaders
 	}
-	for _, field := range []string{"content_source", "content_complete", "missing_parts", "hydration", "attachments"} {
-		if options.includes(field) {
-			return mail.MessageReadIntentAttachments
-		}
+	if slices.ContainsFunc([]string{"content_source", "content_complete", "missing_parts", "hydration", "attachments"}, options.includes) {
+		return mail.MessageReadIntentAttachments
 	}
-	for _, field := range []string{"summary", "reply_to", "to", "cc", "bcc", "headers", "header_fields", "excerpt", "excerpt_complete", "excerpt_source"} {
-		if options.includes(field) {
-			return mail.MessageReadIntentHeaders
-		}
+	if slices.ContainsFunc([]string{"summary", "reply_to", "to", "cc", "bcc", "headers", "header_fields", "excerpt", "excerpt_complete", "excerpt_source"}, options.includes) {
+		return mail.MessageReadIntentHeaders
 	}
 	return mail.MessageReadIntentIndex
 }
@@ -884,12 +880,7 @@ func messageStateProjectionRequired(options outputOptions, retainContent bool) b
 	if !options.fieldsProvided {
 		return options.view != outputViewMetadata
 	}
-	for _, field := range []string{"content", "content_source", "content_complete", "missing_parts", "hydration"} {
-		if options.includes(field) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc([]string{"content", "content_source", "content_complete", "missing_parts", "hydration"}, options.includes)
 }
 
 func messageStateProjectionField(field string) bool {
@@ -1423,8 +1414,7 @@ func writeProjectedFailure(stdout io.Writer, command string, data responseData, 
 	data = dataForProjection(data, options, failed)
 	var payload []byte
 	var marshalErr error
-	var oversized *outputTooLargeError
-	if !errors.As(err, &oversized) {
+	if _, ok := errors.AsType[*outputTooLargeError](err); !ok {
 		payload, marshalErr = marshalEnvelope(envelope{
 			SchemaVersion: schemaVersion, OK: false, Command: command, Data: data,
 			Error: newErrorData(command, data, err),
@@ -1476,8 +1466,7 @@ func errorCode(err error) string {
 	var typed codedError
 	if errors.As(err, &typed) && typed.ErrorCode() != "" {
 		if typed.ErrorCode() == "account_configuration_failed" {
-			var unsafe *privatefile.UnsafeDirectoryAncestor
-			if errors.As(err, &unsafe) {
+			if _, ok := errors.AsType[*privatefile.UnsafeDirectoryAncestor](err); ok {
 				return linuxPrivatePathUnsafeCode
 			}
 		}

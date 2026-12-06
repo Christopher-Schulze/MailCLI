@@ -1,7 +1,7 @@
 version: "2"
 linters:
   default: none
-  enable: [errcheck, ineffassign, staticcheck, unused]
+  enable: [errcheck, govet, ineffassign, modernize, staticcheck, unused]
   exclusions:
     generated: disable
 formatters:

@@ -93,8 +93,7 @@ func hydrationCause(err error, remote bool) *mail.HydrationCause {
 			message = "IMAP TLS certificate verification failed"
 		}
 	} else {
-		var typed *Error
-		if errors.As(err, &typed) {
+		if typed, ok := errors.AsType[*Error](err); ok {
 			message = typed.Message
 		} else {
 			message = "local message content is incomplete"

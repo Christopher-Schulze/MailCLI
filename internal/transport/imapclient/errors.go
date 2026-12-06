@@ -75,8 +75,7 @@ func wrapCommandIOError(ctx context.Context, err error, message string) error {
 	if transport.ErrorCode(err) != "" {
 		return err
 	}
-	var malformed *malformedResponseError
-	if errors.As(err, &malformed) {
+	if _, ok := errors.AsType[*malformedResponseError](err); ok {
 		return &transport.TransportError{
 			Code:    transport.CodeIMAPResponseMalformed,
 			Message: message,
@@ -97,8 +96,7 @@ func isTimeout(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return true
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
+	if netErr, ok := errors.AsType[net.Error](err); ok {
 		return netErr.Timeout()
 	}
 	return false

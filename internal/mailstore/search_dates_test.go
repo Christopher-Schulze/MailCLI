@@ -58,7 +58,7 @@ func TestSearchDatePaginationPreservesBoundsAndNullness(t *testing.T) {
 			for _, text := range []string{"", "alice"} {
 				query := mail.Query{MailboxRef: inbox, After: test.after, Before: test.before, Text: text, Limit: 1}
 				var ids []string
-				for pageNumber := 0; pageNumber < 6; pageNumber++ {
+				for range 6 {
 					page, err := service.SearchMessages(context.Background(), query)
 					if err != nil {
 						t.Fatal(err)

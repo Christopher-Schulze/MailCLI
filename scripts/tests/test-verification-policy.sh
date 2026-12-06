@@ -33,10 +33,12 @@ printf 'module verificationfixture\n\ngo %s\n' "${GOTOOLCHAIN#go}" >"${TEST_ROOT
 printf 'package verificationfixture\nfunc Value() int { return 42 }\n' >"${TEST_ROOT}/fixture.go"
 gofmt -w "${TEST_ROOT}/fixture.go"
 (cd "${TEST_ROOT}" && "${LINTER}" run --config "${ROOT}/.golangci.yml" ./...)
-for CASE in errcheck staticcheck; do
+for CASE in errcheck staticcheck govet modernize; do
   case "${CASE}" in
     errcheck) printf 'package verificationfixture\nimport "io"\nfunc Close(c io.Closer) { c.Close() }\n' ;;
     staticcheck) printf 'package verificationfixture\nimport "regexp"\nfunc Match(s string) (bool, error) { return regexp.MatchString("[a-", s) }\n' ;;
+    govet) printf 'package verificationfixture\nimport "fmt"\nfunc Label(n int) string { return fmt.Sprintf("%%s", n) }\n' ;;
+    modernize) printf 'package verificationfixture\nfunc Sum(n int) int {\n\ttotal := 0\n\tfor i := 0; i < n; i++ {\n\t\ttotal += i\n\t}\n\treturn total\n}\n' ;;
   esac >"${TEST_ROOT}/fixture.go"
   gofmt -w "${TEST_ROOT}/fixture.go"
   STATUS=0
@@ -51,6 +53,7 @@ if reject_repository_binary_write "${ROOT}/scripts/tests/"*.sh; then
   printf 'Tests must not write or alias the repository binary\n' >&2
   exit 1
 fi
+# shellcheck disable=SC2016 # The mutants are literal script text, never expanded.
 for MUTANT in \
   'go build -o "${MAILCLI_ROOT}/bin/mailcli" ./cmd/mailcli' \
   'BUILD_OUTPUT="${MAILCLI_BUILD_OUTPUT:-${MAILCLI_ROOT}/bin/mailcli}"' \
@@ -58,8 +61,12 @@ for MUTANT in \
   printf '%s\n' "${MUTANT}" >"${TEST_ROOT}/binary-write.sh"
   reject_repository_binary_write "${TEST_ROOT}/binary-write.sh" >/dev/null
 done
-grep -Fq 'go build -mod=readonly -o "${MAILCLI_BUILD_OUTPUT}" ./cmd/mailcli' "${ROOT}/scripts/tests/test.sh"
-grep -Fq 'MAILCLI_BINARY="${MAILCLI_BUILD_OUTPUT}" run_shell_test scripts/tests/test-live-responsiveness.sh' "${ROOT}/scripts/tests/test.sh"
-grep -Fqx 'BUILD_OUTPUT="${TEST_ROOT}/build/mailcli"' "${ROOT}/scripts/tests/test-skill-drift.sh"
+# shellcheck disable=SC2016 # Fixed-string patterns match literal script text.
+{
+  grep -Fq 'go build -mod=readonly -o "${MAILCLI_BUILD_OUTPUT}" ./cmd/mailcli' "${ROOT}/scripts/tests/test.sh"
+  grep -Fq 'MAILCLI_BINARY="${MAILCLI_BUILD_OUTPUT}" run_shell_test scripts/tests/test-live-responsiveness.sh' "${ROOT}/scripts/tests/test.sh"
+  grep -Fqx 'BUILD_OUTPUT="${TEST_ROOT}/build/mailcli"' "${ROOT}/scripts/tests/test-skill-drift.sh"
+}
+# -vet=off: golangci-lint owns vet; see the govet case above.
 go test -vet=off -count=1 "${ROOT}/internal/cli" -run '^TestCIRunnerDocumentationMatchesWorkflow$'
 printf 'Verification policy passed: exact toolchain, real lint diagnostics, fail-closed scanner classification\n'

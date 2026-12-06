@@ -8,7 +8,7 @@ import (
 	"fmt"
 	stdmail "net/mail"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -140,9 +140,7 @@ func (s *Store) mailboxIDsWithAttribute(ctx context.Context, attribute int) ([]i
 	for identifier := range unique {
 		identifiers = append(identifiers, identifier)
 	}
-	sort.Slice(identifiers, func(left int, right int) bool {
-		return identifiers[left] < identifiers[right]
-	})
+	slices.Sort(identifiers)
 	return identifiers, nil
 }
 
@@ -554,8 +552,7 @@ func candidateSourcePending(err error) error {
 	if err == nil {
 		return nil
 	}
-	var typed *Error
-	if errors.As(err, &typed) {
+	if typed, ok := errors.AsType[*Error](err); ok {
 		switch typed.Code {
 		case "message_source_missing", "store_changed", "invalid_message_source":
 			return nil

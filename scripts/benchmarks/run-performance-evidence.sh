@@ -257,6 +257,18 @@ run_group \
   '^BenchmarkProjectedRawOutput$' \
   5x
 run_group \
+  finalize-json \
+  'messages list envelopes of 4 KiB, 256 KiB and 4 MiB from the real success encoder through output finalization' \
+  ./internal/cli \
+  '^BenchmarkFinalizeJSON$' \
+  20x
+run_group \
+  schema-validation \
+  'generated Envelope Index schema; one capability check on the production read-only connection; statements/op counts prepared SQL statements' \
+  ./internal/mailstore \
+  '^BenchmarkValidateSchema$' \
+  200x
+run_group \
   imap-fetch-memory \
   '4 KiB and 4 MiB TLS FETCH responses; owned bytes versus replayable readers, including consumption' \
   ./internal/transport/imapclient \

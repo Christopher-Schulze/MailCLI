@@ -36,7 +36,7 @@ func TestMessageDatesPreserveNullAndEpochAcrossResults(t *testing.T) {
 	wantIDs := []int{116, 115, 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101}
 	var listed []int
 	request := mail.ListMessagesRequest{MailboxRef: inbox, Limit: 3}
-	for pageNumber := 0; pageNumber < 7; pageNumber++ {
+	for range 7 {
 		page, err := store.ListMessages(context.Background(), request)
 		if err != nil {
 			t.Fatal(err)
@@ -73,7 +73,7 @@ func TestMessageDatesPreserveNullAndEpochAcrossResults(t *testing.T) {
 			t.Run(test.name+"/text="+text, func(t *testing.T) {
 				query := mail.Query{MailboxRef: inbox, After: test.after, Before: test.before, Text: text, Limit: 3}
 				var found []int
-				for pageNumber := 0; pageNumber < 7; pageNumber++ {
+				for range 7 {
 					prepared, err := mail.PrepareQuery(query)
 					if err != nil {
 						t.Fatal(err)

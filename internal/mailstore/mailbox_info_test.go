@@ -247,10 +247,9 @@ func TestClientRejectsMetadataOnlyTargetsBeforeRemoteDispatch(t *testing.T) {
 			if err := os.Remove(base + ".emlx"); err != nil {
 				t.Fatal(err)
 			}
-			operator := &countingFetchOperator{stubImapOperator: stubImapOperator{
+			operator := &countingFetchOperator{
 				raw:           []byte("From: Alice <alice@example.com>\r\nSubject: Status Update\r\nMessage-ID: <other@example.com>\r\n\r\nWrong message"),
-				searchMatches: candidateCount,
-			}}
+				searchMatches: candidateCount}
 			client := &Client{store: store, send: mail.SendTransport{
 				Imap: operator, Credentials: stubCredentials{"metadata@gmail.com": "secret"},
 			}}

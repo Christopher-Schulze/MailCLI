@@ -531,8 +531,7 @@ func downloadAndVerifyUpdateArchive(
 
 func contextualUpdateFailure(fallbackCode string, context string, err error) error {
 	code, message := fallbackCode, err.Error()
-	var typed *updateError
-	if errors.As(err, &typed) {
+	if typed, ok := errors.AsType[*updateError](err); ok {
 		if typed.code != "" {
 			code = typed.code
 		}
@@ -542,8 +541,7 @@ func contextualUpdateFailure(fallbackCode string, context string, err error) err
 }
 
 func sanitizeUpdateRequestError(err error) error {
-	var typed *updateError
-	if errors.As(err, &typed) {
+	if typed, ok := errors.AsType[*updateError](err); ok {
 		return &updateError{code: typed.code, message: typed.message, cause: err}
 	}
 	message := "release request failed"

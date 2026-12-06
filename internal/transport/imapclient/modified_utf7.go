@@ -25,8 +25,8 @@ func capabilityLineTokens(line string) []string {
 		if end >= 0 {
 			capability = upper[start+len("[CAPABILITY ") : start+len("[CAPABILITY ")+end]
 		}
-	} else if strings.HasPrefix(upper, "* CAPABILITY ") {
-		capability = strings.TrimPrefix(upper, "* CAPABILITY ")
+	} else if after, ok := strings.CutPrefix(upper, "* CAPABILITY "); ok {
+		capability = after
 	}
 	return strings.Fields(capability)
 }

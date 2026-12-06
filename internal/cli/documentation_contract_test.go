@@ -406,7 +406,7 @@ func ciWorkflowRunners(t *testing.T, workflow string) []string {
 		if values == nil {
 			t.Fatalf("CI matrix key %q has no inline label list", match[1])
 		}
-		for _, value := range strings.Split(values[1], ",") {
+		for value := range strings.SplitSeq(values[1], ",") {
 			runners = append(runners, strings.Trim(strings.TrimSpace(value), `"'`))
 		}
 	}
@@ -415,7 +415,7 @@ func ciWorkflowRunners(t *testing.T, workflow string) []string {
 
 func ciDocumentationParagraph(t *testing.T, documentation string) string {
 	t.Helper()
-	for _, paragraph := range strings.Split(documentation, "\n\n") {
+	for paragraph := range strings.SplitSeq(documentation, "\n\n") {
 		if strings.Contains(paragraph, "`.github/workflows/ci.yml`") {
 			return strings.Join(strings.Fields(paragraph), " ")
 		}
@@ -605,13 +605,7 @@ func findCapability(t *testing.T, manifest capabilityManifest, id string) comman
 
 func containsAll(values []string, wanted ...string) bool {
 	for _, value := range wanted {
-		found := false
-		for _, candidate := range values {
-			if candidate == value {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(values, value)
 		if !found {
 			return false
 		}

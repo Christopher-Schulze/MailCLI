@@ -271,8 +271,7 @@ func TestDraftEditorCLICancellationKeepsJSONAndCandidate(t *testing.T) {
 			t.Error(err)
 		}
 		if err := <-done; err != nil {
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) {
+			if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 				t.Errorf("wait for canceled editor CLI: %v", err)
 			}
 		}

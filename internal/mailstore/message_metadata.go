@@ -413,7 +413,7 @@ func excerptText(ctx context.Context, data []byte) (string, bool, error) {
 	var plain, html strings.Builder
 	remaining := mail.MaximumExcerptSourceBytes
 	decodedComplete := true
-	for count := 0; count < 64; count++ {
+	for range 64 {
 		if ctx.Err() != nil {
 			return preferredExcerptText(ctx, plain.String(), html.String(), false)
 		}

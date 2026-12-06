@@ -51,7 +51,7 @@ func TestSearchPageSourceCompletenessSurvivesPagination(t *testing.T) {
 			query := mail.Query{MailboxRef: inboxRef, Subject: "Status", Text: "needle", Limit: 1}
 			allSourcesComplete := true
 			revision := ""
-			for pageNumber := 0; pageNumber < 4; pageNumber++ {
+			for pageNumber := range 4 {
 				page, err := store.SearchMessages(context.Background(), mustPrepareQuery(t, query))
 				if err != nil {
 					t.Fatal(err)

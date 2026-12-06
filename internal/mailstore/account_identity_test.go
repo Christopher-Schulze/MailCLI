@@ -101,8 +101,7 @@ func TestResolveAccountEmailFromCatalog(t *testing.T) {
 				t.Fatalf("error = %v, code = %q, want %q containing %q", err, errorCodeForTest(err), test.wantCode, test.wantText)
 			}
 			if test.name == "all references preserve categories" {
-				var corrupt *mailref.AccountReferenceError
-				if !errors.As(err, &corrupt) {
+				if _, ok := errors.AsType[*mailref.AccountReferenceError](err); !ok {
 					t.Fatalf("error = %v, want preserved DecodeAccount cause", err)
 				}
 				if containsText(err, "acct_not-valid") {

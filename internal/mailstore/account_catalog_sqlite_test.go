@@ -28,8 +28,7 @@ func TestListAccountCatalogKeepsGlobalSchemaFailureHardAndWrapped(t *testing.T) 
 	if errorCodeForTest(err) != "account_catalog_incomplete" {
 		t.Fatalf("ListAccountCatalog() error = %v, want account_catalog_incomplete", err)
 	}
-	var sqliteErr sqlite3.Error
-	if !errors.As(err, &sqliteErr) {
+	if _, ok := errors.AsType[sqlite3.Error](err); !ok {
 		t.Fatalf("ListAccountCatalog() error = %v, want wrapped sqlite error", err)
 	}
 }

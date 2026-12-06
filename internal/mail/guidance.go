@@ -114,8 +114,7 @@ func GuidanceForError(command string, err error) OperationGuidance {
 			Retryability: RetrySafe, ReplayAllowed: true, Recovery: RecoveryGuidance{Action: RecoveryRetry},
 		}
 	}
-	var exportOutcome *ContentExportOutcomeError
-	if errors.As(err, &exportOutcome) {
+	if exportOutcome, ok := errors.AsType[*ContentExportOutcomeError](err); ok {
 		return OperationGuidance{
 			Phase: OperationPhaseExecution, EffectCertainty: exportOutcome.EffectCertainty,
 			Retryability: RetryObserveRequired, ReplayAllowed: false,
@@ -123,16 +122,14 @@ func GuidanceForError(command string, err error) OperationGuidance {
 		}
 	}
 	if command == "drafts.adopt" {
-		var adoption *DraftAdoptionError
-		if errors.As(err, &adoption) {
+		if adoption, ok := errors.AsType[*DraftAdoptionError](err); ok {
 			return guidanceForDraftAdoption(adoption)
 		}
 	}
 	if guidance, matched := guidanceForAccessGatePreflight(command, code); matched {
 		return guidance
 	}
-	var attachmentOutcome *AttachmentSaveOutcomeError
-	if errors.As(err, &attachmentOutcome) {
+	if attachmentOutcome, ok := errors.AsType[*AttachmentSaveOutcomeError](err); ok {
 		return guidanceForAttachmentSaveOutcome(attachmentOutcome, code)
 	}
 	var mutation *transport.MutationOutcomeError
@@ -791,8 +788,7 @@ func guidanceForHandoffUnknown() OperationGuidance {
 
 func guidanceForMutationUnknown(err error) OperationGuidance {
 	guidance := OperationGuidance{Phase: OperationPhaseMutation, EffectCertainty: EffectUnknown, Retryability: RetryObserveRequired, Recovery: RecoveryGuidance{Action: RecoveryObserve}}
-	var outcome *transport.MutationOutcomeError
-	if errors.As(err, &outcome) {
+	if outcome, ok := errors.AsType[*transport.MutationOutcomeError](err); ok {
 		guidance.Recovery.OperationID = outcome.Evidence.OperationID
 		if outcome.Evidence.HasPartialEffects() {
 			guidance.EffectCertainty = EffectPartial

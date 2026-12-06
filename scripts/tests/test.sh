@@ -28,7 +28,15 @@ case "${1:-}" in
   --list-shell-tests) printf '%s\n' "${SHELL_TESTS[@]}"; exit 0 ;;
   --list-live-shell-tests) printf '%s\n' "${LIVE_SHELL_TESTS[@]}"; exit 0 ;;
   --core-source | --core-only) ;;
-  --full) exec "${MAILCLI_ROOT}/scripts/utils/manage-full-proof.sh" run "${MAILCLI_ROOT}" ;;
+  --full)
+    # Coverage instrumentation slows every package; --cover opts in.
+    case "${2:-}" in
+      '') ;;
+      --cover) export MAILCLI_TEST_COVER=1 ;;
+      *) printf 'Unknown full verification argument: %s\n' "$2" >&2; exit 2 ;;
+    esac
+    [[ "$#" -le 2 ]] || { printf 'Too many full verification arguments\n' >&2; exit 2; }
+    exec "${MAILCLI_ROOT}/scripts/utils/manage-full-proof.sh" run "${MAILCLI_ROOT}" ;;
   --push-check) exec "${MAILCLI_ROOT}/scripts/utils/manage-full-proof.sh" check "${MAILCLI_ROOT}" ;;
   --full-checks) ;;
   --fast | '')
@@ -152,9 +160,24 @@ run_go_checks() {
 
   "${MAILCLI_ROOT}/scripts/utils/run-vulnerability-check.sh" || exit "$?"
 
-  MAILCLI_LIVE_TESTS= MAILCLI_KEYCHAIN_LIVE= \
-    go test -vet=off -count=1 -cover -p "${MAILCLI_TEST_PACKAGES}" \
+  # -vet=off: golangci-lint above runs govet; running vet again here only costs time.
+  local COVER_ARGUMENT
+  local COVER_ARGUMENTS=()
+  COVER_ARGUMENT="$(go_test_cover_arguments)" || exit "$?"
+  [[ -z "${COVER_ARGUMENT}" ]] || COVER_ARGUMENTS=("${COVER_ARGUMENT}")
+  MAILCLI_LIVE_TESTS='' MAILCLI_KEYCHAIN_LIVE='' \
+    go test -vet=off -count=1 ${COVER_ARGUMENTS[@]+"${COVER_ARGUMENTS[@]}"} -p "${MAILCLI_TEST_PACKAGES}" \
     -parallel "${MAILCLI_TEST_CPUS}" ./... || exit "$?"
+}
+
+# go_test_cover_arguments prints -cover only when MAILCLI_TEST_COVER=1
+# (set by test.sh --full --cover); any other non-empty value is rejected.
+go_test_cover_arguments() {
+  case "${MAILCLI_TEST_COVER:-}" in
+    '') ;;
+    1) printf -- '-cover\n' ;;
+    *) printf 'MAILCLI_TEST_COVER must be 1 or unset\n' >&2; return 2 ;;
+  esac
 }
 
 run_core_checks() {
@@ -162,13 +185,13 @@ run_core_checks() {
   validate_product_contract
   run_go_checks
   if [[ -n "${MAILCLI_GATE_RECEIPTS:-}" ]]; then
-    CORE_HASH="$(declare -f validate_product_contract run_go_checks run_core_checks | shasum -a 256 | awk '{print $1}')"
+    CORE_HASH="$(declare -f validate_product_contract run_go_checks go_test_cover_arguments run_core_checks | shasum -a 256 | awk '{print $1}')"
     printf '%s\tcore-checks\n' "${CORE_HASH}" >>"${MAILCLI_GATE_RECEIPTS}"
   fi
 }
 
 if [[ "${1:-}" == --core-source ]]; then
-  declare -f validate_product_contract run_go_checks run_core_checks
+  declare -f validate_product_contract run_go_checks go_test_cover_arguments run_core_checks
   exit 0
 fi
 if [[ "${1:-}" == --core-only ]]; then

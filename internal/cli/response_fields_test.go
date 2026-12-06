@@ -7,10 +7,9 @@ import (
 )
 
 func responseDataJSONTags() []string {
-	value := reflect.TypeOf(responseData{})
+	value := reflect.TypeFor[responseData]()
 	tags := make([]string, 0, value.NumField())
-	for index := 0; index < value.NumField(); index++ {
-		field := value.Field(index)
+	for field := range value.Fields() {
 		tag := field.Tag.Get("json")
 		if tag == "" || tag == "-" {
 			continue

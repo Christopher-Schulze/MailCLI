@@ -63,7 +63,7 @@ func TestBatchMutationCancellationUsesOutcomeEvidence(t *testing.T) {
 					item := BatchItem{ID: "item", Ref: ref}
 					switch operation {
 					case BatchOperationMark:
-						item.Read = boolPointer(true)
+						item.Read = new(true)
 					case BatchOperationMove, BatchOperationCopy:
 						item.Mailbox = batchTestMailboxRef(t, "Archive")
 					}

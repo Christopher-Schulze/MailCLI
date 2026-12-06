@@ -245,7 +245,7 @@ func writeIgnoredResponseBytes(writer *bufio.Writer, wireBytes int64) error {
 	lineCount := (wireBytes + targetLineBytes - 1) / targetLineBytes
 	baseLineBytes := wireBytes / lineCount
 	extraBytes := wireBytes % lineCount
-	for line := int64(0); line < lineCount; line++ {
+	for line := range lineCount {
 		lineBytes := baseLineBytes
 		if line < extraBytes {
 			lineBytes++

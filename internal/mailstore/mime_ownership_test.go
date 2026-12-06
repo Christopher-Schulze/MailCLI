@@ -19,7 +19,7 @@ func TestMIMEPlainTextTrimAndOwnership(t *testing.T) {
 			inputs = append(inputs, []byte(string(character)+"kept"+string(character)))
 		}
 	}
-	for value := 0; value < 256; value++ {
+	for value := range 256 {
 		inputs = append(inputs, []byte{' ', byte(value), 'x', byte(value), ' '})
 	}
 	inputs = append(inputs, []byte("\xff\xc0\x80 kept \xe2\x80"), []byte(strings.Repeat(" ", 1024*1024)+"kept"+strings.Repeat(" ", 1024*1024)))

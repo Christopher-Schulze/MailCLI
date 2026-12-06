@@ -128,8 +128,7 @@ func TestRunWithFactoriesDirectRecoverySkipsMailStore(t *testing.T) {
 	if _, err := service.SendDraft(context.Background(), mail.SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision}); err == nil {
 		t.Fatal("SendDraft() error = nil, want unknown submission")
 	} else {
-		var submissionErr *transport.SubmissionError
-		if !errors.As(err, &submissionErr) {
+		if _, ok := errors.AsType[*transport.SubmissionError](err); !ok {
 			t.Fatalf("SendDraft() error = %v, want unknown submission", err)
 		}
 	}
@@ -145,9 +144,7 @@ func TestRunWithFactoriesDirectRecoverySkipsMailStore(t *testing.T) {
 		return runWithFactories(nil, func() *invocationTransport {
 			factoryCalls++
 			return &invocationTransport{
-				SendTransport: mail.SendTransport{
-					Submitter: submitter, Mirror: imap, Credentials: directRecoveryCredentials{}, Imap: imap,
-				},
+				Submitter: submitter, Mirror: imap, Credentials: directRecoveryCredentials{}, Imap: imap,
 			}
 		})
 	})

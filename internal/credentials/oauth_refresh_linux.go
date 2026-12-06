@@ -224,8 +224,7 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	if refreshErr != nil {
-		var rejected *mailoauth.Error
-		if errors.As(refreshErr, &rejected) {
+		if rejected, ok := errors.AsType[*mailoauth.Error](refreshErr); ok {
 			switch rejected.Code {
 			case mailoauth.CodeReauthorizationRequired, mailoauth.CodeDenied:
 				grant.RefreshState = oauthRefreshInvalid

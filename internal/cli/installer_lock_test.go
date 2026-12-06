@@ -13,7 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,6 +152,7 @@ func installerTestManifest(t *testing.T, fixture installerFixture) (string, []by
 }
 
 func TestInstallerCheckpointAllowsDelayedReadiness(t *testing.T) {
+	t.Parallel()
 	fixture := newInstallerFixture(t)
 	owner, _, resume := pauseInstallerTestProcess(t, fixture, fixture.environment.executablePath, "MAILCLI_TEST_READY_DELAY=2.1")
 	installerTestManifest(t, fixture)
@@ -229,6 +230,7 @@ func TestInstallerSharedDescriptorRemainsLockedAfterChildExit(t *testing.T) {
 }
 
 func TestInstallerDirectLockWaitIsBounded(t *testing.T) {
+	t.Parallel()
 	fixture := newInstallerFixture(t)
 	// The documented 30-second bound is pinned by the documentation contract;
 	// this test proves the bounded-wait mechanism with a 2-second copy.
@@ -385,6 +387,7 @@ func TestInstallerRecoversKilledOwnerAndPreservesReplacements(t *testing.T) {
 }
 
 func TestPerformUpdateKeepsLockThroughFinalVerification(t *testing.T) {
+	t.Parallel()
 	archive := buildTestUpdateArchive(t, "1.0.5")
 	server := newUpdateTestServer(t, "1.0.5", archive, checksumFile("mailcli_1.0.5_darwin_arm64.tar.gz", archive))
 	defer server.Close()
@@ -417,6 +420,7 @@ func TestPerformUpdateKeepsLockThroughFinalVerification(t *testing.T) {
 }
 
 func TestInstallerRejectsReplacedLockOwnership(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"lock", "state directory", "transaction directory"} {
 		t.Run(target, func(t *testing.T) {
 			fixture := newInstallerFixture(t)
@@ -482,6 +486,7 @@ func TestInstallerRejectsInheritedDescriptorForAnotherFile(t *testing.T) {
 }
 
 func TestInstallerPreservesByteIdenticalReplacement(t *testing.T) {
+	t.Parallel()
 	fixture := newInstallerFixture(t)
 	owner, processID, _ := pauseInstallerTestProcess(t, fixture, fixture.environment.executablePath)
 	if err := syscall.Kill(processID, syscall.SIGKILL); err != nil {
@@ -635,7 +640,7 @@ func TestInstallerPreparedStageReplacementEvidence(t *testing.T) {
 					finishInstallerTestProcess(t, owner, false)
 					_, manifest := installerTestManifest(t, fixture)
 					stage := ""
-					for _, line := range strings.Split(string(manifest), "\n") {
+					for line := range strings.SplitSeq(string(manifest), "\n") {
 						if value, found := strings.CutPrefix(line, component+"_stage\t"); found {
 							stage = value
 						}
@@ -763,6 +768,7 @@ func TestInstallerPreservesNonemptyManifestlessTransaction(t *testing.T) {
 }
 
 func TestPerformUpdateInstallsVerifiedRelease(t *testing.T) {
+	t.Parallel()
 	archive := buildTestUpdateArchive(t, "1.0.5")
 	checksums := checksumFile("mailcli_1.0.5_darwin_arm64.tar.gz", archive)
 	server := newUpdateTestServer(t, "1.0.5", archive, checksums)
@@ -827,7 +833,7 @@ func TestPerformUpdateLockHoldMeasurement(t *testing.T) {
 		}
 		durations = append(durations, duration)
 	}
-	sort.Slice(durations, func(left, right int) bool { return durations[left] < durations[right] })
+	slices.Sort(durations)
 	t.Logf("archive_sha256=%x archive_bytes=%d lock_hold_samples=%v lock_hold_median=%s", sha256.Sum256(archive), len(archive), durations, durations[1])
 }
 
@@ -835,8 +841,7 @@ func TestPerformUpdateDownloadsBeforeLockAndSerializesConcurrentUpdates(t *testi
 	fixture := newGatedUpdateFixture(t, "1.0.4", 2)
 	installCount := countUpdateInstalls(&fixture.environment)
 	lockIntervals := recordUpdateLockIntervals(&fixture.environment)
-	updateContext, cancelUpdates := context.WithCancel(context.Background())
-	defer cancelUpdates()
+	updateContext := t.Context()
 	startedAt := time.Now()
 	attempts := startUpdateAttempts(updateContext, fixture.environment, 2)
 	networkStart := waitForArchiveStart(t, fixture.archiveStarted)
@@ -852,6 +857,7 @@ func TestPerformUpdateDownloadsBeforeLockAndSerializesConcurrentUpdates(t *testi
 }
 
 func TestUpdateReportsVerificationFailureAfterInstallation(t *testing.T) {
+	t.Parallel()
 	for _, jsonOutput := range []bool{true, false} {
 		mode := "human"
 		if jsonOutput {
@@ -868,6 +874,7 @@ func TestUpdateReportsVerificationFailureAfterInstallation(t *testing.T) {
 }
 
 func TestUpdateReportsInstallerErrorAfterCommitAsUnknown(t *testing.T) {
+	t.Parallel()
 	environment := newIsolatedUpdateEnvironment(t)
 	installPackage := environment.installPackage
 	environment.installPackage = func(
@@ -886,6 +893,7 @@ func TestUpdateReportsInstallerErrorAfterCommitAsUnknown(t *testing.T) {
 }
 
 func TestUpdateReportsPostInstallCleanupAndLockFailures(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		phase string
@@ -1138,6 +1146,7 @@ func assertConcurrentUpdateResults(
 }
 
 func TestUpdateBoundaryErrorsRetainCancellation(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"installed version", "package verification", "installer", "installed verification"} {
 		t.Run(stage, func(t *testing.T) {
 			environment := newIsolatedUpdateEnvironment(t)

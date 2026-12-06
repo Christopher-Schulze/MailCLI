@@ -51,7 +51,7 @@ func TestSendSetupValidatesBindingBeforePasswordIO(t *testing.T) {
 					doc.Bindings = []mail.AccountBinding{{AccountID: "ACCOUNT-NEW", SenderAliases: aliases, CredentialAccount: "login@icloud.com"}}
 				}
 				if mode == "binding limit" {
-					for i := 0; i < 128; i++ {
+					for i := range 128 {
 						doc.Bindings = append(doc.Bindings, mail.AccountBinding{AccountID: fmt.Sprintf("ACCOUNT-%d", i), SenderAliases: []string{"known@icloud.com"}, CredentialAccount: "login@icloud.com"})
 					}
 				}

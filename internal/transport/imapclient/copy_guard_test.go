@@ -73,8 +73,7 @@ func TestCopyMessageIfAbsentWrapsAnObservationFailureAndSendsNoCopy(t *testing.T
 	srv := newFakeServer(t, fakeServerConfig{authOK: true, otherMboxes: []string{"INBOX", "Archive"}})
 	client, cfg := guardedCopyClient(t, srv, t.TempDir())
 	_, _, err := client.CopyMessageIfAbsent(context.Background(), cfg, "INBOX", 42, 12345, "Archive", "not a message id")
-	var guardErr *transport.CopyGuardError
-	if !errors.As(err, &guardErr) {
+	if _, ok := errors.AsType[*transport.CopyGuardError](err); !ok {
 		t.Fatalf("error = %v, want a CopyGuardError", err)
 	}
 	srv.mu.Lock()

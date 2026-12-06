@@ -889,15 +889,13 @@ func accountBindingBusyError(err error) error {
 }
 
 func accountBindingLeaseError(err error) error {
-	var binding *AccountBindingError
-	if errors.As(err, &binding) {
+	if _, ok := errors.AsType[*AccountBindingError](err); ok {
 		return err
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return accountBindingBusyError(err)
 	}
-	var operation *OperationError
-	if errors.As(err, &operation) {
+	if operation, ok := errors.AsType[*OperationError](err); ok {
 		switch operation.Code {
 		case "draft_busy":
 			return accountBindingBusyError(err)

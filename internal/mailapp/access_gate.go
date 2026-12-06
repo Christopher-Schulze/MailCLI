@@ -440,8 +440,7 @@ func validateAccessGateState(
 	}
 	state, err := readAccessGateState(files)
 	if err != nil {
-		var invalid *invalidAccessGateStateError
-		if errors.As(err, &invalid) {
+		if _, ok := errors.AsType[*invalidAccessGateStateError](err); ok {
 			return repairCorruptAccessGateState(ctx, files, mailPID)
 		}
 		return err
@@ -574,7 +573,7 @@ func currentMailPID(ctx context.Context) (int, error) {
 		}
 		return 0, fmt.Errorf("resolve Mail.app process: %w", err)
 	}
-	value := strings.SplitN(strings.TrimSpace(string(output)), "\n", 2)[0]
+	value, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n")
 	pid, err := strconv.Atoi(value)
 	if err != nil {
 		return 0, fmt.Errorf("parse Mail.app process ID: %w", err)

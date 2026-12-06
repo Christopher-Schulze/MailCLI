@@ -172,8 +172,7 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		document, err = scopedLinuxSMTPSetup(ctx, *input, before, *removeSMTP)
 	case *input == "" && before.ID == "" && options.interactive:
 		document, err = promptLinuxSetup(ctx, stderr)
-		var choice *linuxOAuthSetupChoice
-		if errors.As(err, &choice) {
+		if choice, ok := errors.AsType[*linuxOAuthSetupChoice](err); ok {
 			return continueLinuxOAuthSetup(ctx, command, paths, before, choice, options, stdout, stderr)
 		}
 	default:
@@ -433,17 +432,14 @@ func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome lin
 }
 
 func linuxAccountFailure(cause error) error {
-	var commandFailure *commandError
-	if errors.As(cause, &commandFailure) {
+	if commandFailure, ok := errors.AsType[*commandError](cause); ok {
 		return commandFailure
 	}
-	var limit *accounts.AccountLimitError
-	if errors.As(cause, &limit) {
+	if limit, ok := errors.AsType[*accounts.AccountLimitError](cause); ok {
 		return &commandError{code: accountLimitReachedCode, message: limit.Error() +
 			"; reconfigure a disabled profile with accounts setup --account REF --expected-revision N instead", cause: cause}
 	}
-	var oauthFailure *mailoauth.Error
-	if errors.As(cause, &oauthFailure) {
+	if oauthFailure, ok := errors.AsType[*mailoauth.Error](cause); ok {
 		return &commandError{code: oauthFailure.Code, message: oauthFailure.Message, cause: oauthFailure}
 	}
 	for _, restoreErr := range []error{statepaths.ErrRestoreMarker, statepaths.ErrRestoreAccount} {

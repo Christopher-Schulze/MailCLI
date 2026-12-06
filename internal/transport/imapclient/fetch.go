@@ -111,8 +111,7 @@ func fetchReadError(ctx context.Context, err error, maxBytes int64) error {
 	if transport.ErrorCode(err) != "" {
 		return err
 	}
-	var limitErr *literalLimitError
-	if errors.As(err, &limitErr) {
+	if limitErr, ok := errors.AsType[*literalLimitError](err); ok {
 		return &transport.TransportError{
 			Code: transport.CodeIMAPRawSourceTooLarge,
 			Message: fmt.Sprintf(
@@ -122,12 +121,10 @@ func fetchReadError(ctx context.Context, err error, maxBytes int64) error {
 			Err: err,
 		}
 	}
-	var malformed *malformedResponseError
-	if errors.As(err, &malformed) {
+	if _, ok := errors.AsType[*malformedResponseError](err); ok {
 		return &transport.TransportError{Code: transport.CodeIMAPResponseMalformed, Message: "IMAP FETCH response malformed", Err: err}
 	}
-	var literalErr *literalReadError
-	if errors.As(err, &literalErr) {
+	if literalErr, ok := errors.AsType[*literalReadError](err); ok {
 		return wrapIOError(ctx, literalErr, transport.CodeIMAPFetchFailed, "IMAP FETCH read literal bytes")
 	}
 	return wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP FETCH read")

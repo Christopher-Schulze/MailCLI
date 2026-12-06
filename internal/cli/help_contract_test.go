@@ -233,7 +233,7 @@ func TestHelpAndFamilyChoicesComeFromCommandContracts(t *testing.T) {
 		t.Fatalf("top-level help code = %d, stderr = %q", code, stderr.String())
 	}
 	for _, contract := range commandRootContracts() {
-		command := strings.SplitN(contract.ID, ".", 2)[0]
+		command, _, _ := strings.Cut(contract.ID, ".")
 		entry := fmt.Sprintf("%s: %s", command, contract.helpDescription)
 		if contract.helpDescription == "" || !strings.Contains(topLevel.String(), entry) {
 			t.Errorf("top-level help is missing contract entry %q", entry)

@@ -16,7 +16,7 @@ import (
 	"io"
 	"math/big"
 	"net"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -267,7 +267,7 @@ func (s *fakeServer) DeletedUIDs() []uint32 {
 	for uid := range s.deletedUIDs {
 		uids = append(uids, uid)
 	}
-	sort.Slice(uids, func(left, right int) bool { return uids[left] < uids[right] })
+	slices.Sort(uids)
 	return uids
 }
 
@@ -702,7 +702,7 @@ func (s *fakeServer) handle(conn net.Conn) {
 						}
 					}
 					s.mu.Unlock()
-					sort.Slice(matches, func(i, j int) bool { return matches[i] < matches[j] })
+					slices.Sort(matches)
 					s.writeLine(bw, "* SEARCH "+strings.Join(matches, " "))
 				}
 				s.writeLine(bw, tag+" OK SEARCH completed")
@@ -965,10 +965,8 @@ func (s *fakeServer) handle(conn net.Conn) {
 func (s *fakeServer) messageMissing(mailbox string, uid uint32) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, missing := range s.config.missingUIDs {
-		if uid == missing {
-			return true
-		}
+	if slices.Contains(s.config.missingUIDs, uid) {
+		return true
 	}
 	return s.removedUIDs[mailbox][uid]
 }
@@ -1176,7 +1174,7 @@ func parseFlagList(s string) []string {
 		s = s[1 : len(s)-1]
 	}
 	var flags []string
-	for _, f := range strings.Fields(s) {
+	for f := range strings.FieldsSeq(s) {
 		if f != "" {
 			flags = append(flags, f)
 		}
@@ -1185,9 +1183,9 @@ func parseFlagList(s string) []string {
 }
 
 func messageIDFromMessage(data []byte) string {
-	for _, line := range strings.Split(string(data), "\r\n") {
-		if strings.HasPrefix(line, "Message-ID: ") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "Message-ID: "))
+	for line := range strings.SplitSeq(string(data), "\r\n") {
+		if after, ok := strings.CutPrefix(line, "Message-ID: "); ok {
+			return strings.TrimSpace(after)
 		}
 	}
 	return ""

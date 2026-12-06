@@ -63,7 +63,7 @@ func TestMutationMailboxAmbiguityEvidenceIsBounded(t *testing.T) {
 			if !IsAmbiguousMailbox(err) {
 				t.Fatalf("ambiguity = %v", err)
 			}
-			for index := 0; index < 10; index++ {
+			for index := range 10 {
 				if !strings.Contains(err.Error(), fmt.Sprintf("candidate-%02d", index)) {
 					t.Fatalf("missing bounded candidate %d: %v", index, err)
 				}

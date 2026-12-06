@@ -277,8 +277,7 @@ func inputJSONToken(decoder *json.Decoder, path string) (json.Token, error) {
 }
 
 func inputJSONDecodeError(err error) error {
-	var typeError *json.UnmarshalTypeError
-	if errors.As(err, &typeError) {
+	if typeError, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		return invalidDraftInput(fmt.Sprintf("invalid JSON value at $.%s near byte %d", typeError.Field, typeError.Offset))
 	}
 	return invalidDraftInput("invalid JSON value for the input schema")

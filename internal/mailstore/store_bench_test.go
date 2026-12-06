@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -884,7 +884,7 @@ func reportMailboxListPlanLatencies(b *testing.B, latencies []time.Duration) {
 		b.Fatal("mailbox list-plan benchmark recorded no operation samples")
 	}
 	ordered := append([]time.Duration(nil), latencies...)
-	sort.Slice(ordered, func(left, right int) bool { return ordered[left] < ordered[right] })
+	slices.Sort(ordered)
 	median := ordered[(len(ordered)-1)/2]
 	if len(ordered)%2 == 0 {
 		median = (ordered[len(ordered)/2-1] + ordered[len(ordered)/2]) / 2

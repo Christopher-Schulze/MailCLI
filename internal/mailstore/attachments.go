@@ -298,10 +298,7 @@ func (s *Store) findExternalAttachment(
 		if err := ctx.Err(); err != nil {
 			return externalAttachment{}, false, err
 		}
-		readSize := maximumExternalAttachmentDirectoryEntries - len(entries)
-		if readSize > 128 {
-			readSize = 128
-		}
+		readSize := min(maximumExternalAttachmentDirectoryEntries-len(entries), 128)
 		batch, readErr := directoryFile.ReadDir(readSize)
 		entries = append(entries, batch...)
 		budget.directoryEntries = len(entries)

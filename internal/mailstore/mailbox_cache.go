@@ -63,8 +63,7 @@ func readMailboxCache(
 
 func closeMailboxCache(resultErr *error, file *os.File) {
 	if err := file.Close(); err != nil {
-		var typed *Error
-		if errors.As(*resultErr, &typed) {
+		if typed, ok := errors.AsType[*Error](*resultErr); ok {
 			typed.Message += "; cannot close mailbox cache"
 			typed.Err = errors.Join(typed.Err, err)
 			return
