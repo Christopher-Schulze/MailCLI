@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -48,7 +49,14 @@ const (
 
 // SubjectHash is the 4-byte subject fingerprint carried by message refs; 0 means no subject check.
 func SubjectHash(subject string) uint32 {
-	sum := sha256.Sum256([]byte(subject))
+	// Copy into stack storage when it fits: the conversion of a subject longer
+	// than 32 bytes would allocate for every list row.
+	var scratch [256]byte
+	data := scratch[:0]
+	if len(subject) > len(scratch) {
+		data = make([]byte, 0, len(subject))
+	}
+	sum := sha256.Sum256(append(data, subject...))
 	hash := binary.BigEndian.Uint32(sum[:subjectHashBytes])
 	if hash == 0 {
 		return 1
@@ -78,37 +86,50 @@ type binaryWriter struct {
 }
 
 func newBinaryWriter(flags uint64) *binaryWriter {
-	writer := &binaryWriter{buffer: []byte{binaryPayloadMarker}}
-	writer.uvarint(flags)
-	return writer
+	return &binaryWriter{buffer: appendBinaryHeader(nil, flags)}
+}
+
+// The append functions below are the encoding primitives. The writer methods
+// delegate to them; appendBinaryMessage calls them directly so its buffer can
+// stay in the caller's stack storage.
+
+func appendBinaryHeader(buffer []byte, flags uint64) []byte {
+	return binary.AppendUvarint(append(buffer, binaryPayloadMarker), flags)
+}
+
+func appendBinaryText(buffer []byte, value string) []byte {
+	return append(binary.AppendUvarint(buffer, uint64(len(value))), value...)
+}
+
+func appendBinaryIdentifier(buffer []byte, value string, raw [uuidRawBytes]byte, isUUID bool) []byte {
+	if isUUID {
+		return append(buffer, raw[:]...)
+	}
+	return appendBinaryText(buffer, value)
+}
+
+func appendBinaryPath(buffer []byte, path []string) []byte {
+	buffer = binary.AppendUvarint(buffer, uint64(len(path)))
+	for _, component := range path {
+		buffer = appendBinaryText(buffer, component)
+	}
+	return buffer
 }
 
 func (w *binaryWriter) uvarint(value uint64) {
 	w.buffer = binary.AppendUvarint(w.buffer, value)
 }
 
-func (w *binaryWriter) varint(value int64) {
-	w.buffer = binary.AppendVarint(w.buffer, value)
-}
-
 func (w *binaryWriter) text(value string) {
-	w.uvarint(uint64(len(value)))
-	w.buffer = append(w.buffer, value...)
+	w.buffer = appendBinaryText(w.buffer, value)
 }
 
 func (w *binaryWriter) identifier(value string, raw [uuidRawBytes]byte, isUUID bool) {
-	if isUUID {
-		w.buffer = append(w.buffer, raw[:]...)
-		return
-	}
-	w.text(value)
+	w.buffer = appendBinaryIdentifier(w.buffer, value, raw, isUUID)
 }
 
 func (w *binaryWriter) path(path []string) {
-	w.uvarint(uint64(len(path)))
-	for _, component := range path {
-		w.text(component)
-	}
+	w.buffer = appendBinaryPath(w.buffer, path)
 }
 
 type binaryReader struct {
@@ -230,21 +251,36 @@ func ValidUUID(value string) bool {
 	return valid
 }
 
+// parseCanonicalUUID accepts only the canonical uppercase 8-4-4-4-12 form and
+// decodes it without allocating.
 func parseCanonicalUUID(value string) ([uuidRawBytes]byte, bool) {
 	var raw [uuidRawBytes]byte
 	if len(value) != uuidTextLength || value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' {
 		return raw, false
 	}
-	compact := value[:8] + value[9:13] + value[14:18] + value[19:23] + value[24:]
-	if compact != strings.ToUpper(compact) {
-		return raw, false
+	nibble := 0
+	for index := range len(value) {
+		if index == 8 || index == 13 || index == 18 || index == 23 {
+			continue
+		}
+		digit, valid := upperHexDigit(value[index])
+		if !valid {
+			return [uuidRawBytes]byte{}, false
+		}
+		raw[nibble/2] |= digit << (4 * (1 - nibble%2))
+		nibble++
 	}
-	decoded, err := hex.DecodeString(compact)
-	if err != nil || len(decoded) != uuidRawBytes {
-		return raw, false
-	}
-	copy(raw[:], decoded)
 	return raw, true
+}
+
+func upperHexDigit(character byte) (byte, bool) {
+	switch {
+	case character >= '0' && character <= '9':
+		return character - '0', true
+	case character >= 'A' && character <= 'F':
+		return character - 'A' + 10, true
+	}
+	return 0, false
 }
 
 func formatUUID(raw []byte) string {
@@ -259,12 +295,20 @@ func sanitizeUTF8(value string) string {
 	return string([]rune(value))
 }
 
+// sanitizePath returns path itself when every component is valid UTF-8 and a
+// repaired copy otherwise; callers only read the result.
 func sanitizePath(path []string) []string {
-	clean := make([]string, len(path))
 	for index, component := range path {
-		clean[index] = sanitizeUTF8(component)
+		if utf8.ValidString(component) {
+			continue
+		}
+		clean := slices.Clone(path)
+		for repair := index; repair < len(clean); repair++ {
+			clean[repair] = sanitizeUTF8(clean[repair])
+		}
+		return clean
 	}
-	return clean
+	return path
 }
 
 func validateBinaryBounds(path []string, texts ...string) error {
@@ -346,6 +390,11 @@ func decodeBinaryMailbox(payload []byte) (*Mailbox, error) {
 var errNoncanonicalBinary = errors.New("binary ref is not in canonical form")
 
 func encodeBinaryMessage(ref Message) ([]byte, error) {
+	return appendBinaryMessage(nil, ref)
+}
+
+// appendBinaryMessage writes the binary message payload into buffer's storage.
+func appendBinaryMessage(buffer []byte, ref Message) ([]byte, error) {
 	ref.AccountID, ref.MailboxPath = sanitizeUTF8(ref.AccountID), sanitizePath(ref.MailboxPath)
 	ref.LibraryID, ref.ExpectedMessageID = sanitizeUTF8(ref.LibraryID), sanitizeUTF8(ref.ExpectedMessageID)
 	ref.ExpectedStoreUUID = sanitizeUTF8(ref.ExpectedStoreUUID)
@@ -360,40 +409,40 @@ func encodeBinaryMessage(ref Message) ([]byte, error) {
 		subjectHash = SubjectHash(ref.ExpectedSubject)
 	}
 	flags := messageFlags(ref, accountIsUUID, storeIsUUID, libraryIsNumber, subjectHash)
-	writer := newBinaryWriter(flags)
-	writer.identifier(ref.AccountID, accountRaw, accountIsUUID)
-	writer.path(ref.MailboxPath)
+	buffer = appendBinaryHeader(buffer[:0], flags)
+	buffer = appendBinaryIdentifier(buffer, ref.AccountID, accountRaw, accountIsUUID)
+	buffer = appendBinaryPath(buffer, ref.MailboxPath)
 	if libraryIsNumber {
-		writer.uvarint(libraryNumber)
+		buffer = binary.AppendUvarint(buffer, libraryNumber)
 	} else {
-		writer.text(ref.LibraryID)
+		buffer = appendBinaryText(buffer, ref.LibraryID)
 	}
 	if flags&flagMessageID != 0 {
-		writer.text(ref.ExpectedMessageID)
+		buffer = appendBinaryText(buffer, ref.ExpectedMessageID)
 	}
 	if flags&flagIMAPUID != 0 {
-		writer.uvarint(uint64(ref.ExpectedIMAPUID))
+		buffer = binary.AppendUvarint(buffer, uint64(ref.ExpectedIMAPUID))
 	}
 	if flags&flagIMAPUIDValidity != 0 {
-		writer.uvarint(uint64(ref.ExpectedIMAPUIDValidity))
+		buffer = binary.AppendUvarint(buffer, uint64(ref.ExpectedIMAPUIDValidity))
 	}
 	if flags&flagIMAPMailbox != 0 {
-		writer.uvarint(uint64(ref.ExpectedIMAPMailboxID))
+		buffer = binary.AppendUvarint(buffer, uint64(ref.ExpectedIMAPMailboxID))
 	}
 	if flags&flagSubjectHash != 0 {
-		writer.buffer = binary.BigEndian.AppendUint32(writer.buffer, subjectHash)
+		buffer = binary.BigEndian.AppendUint32(buffer, subjectHash)
 	}
 	if flags&flagStoreIdentity != 0 {
-		writer.identifier(ref.ExpectedStoreUUID, storeRaw, storeIsUUID)
-		writer.varint(ref.ExpectedStoreMailboxID)
+		buffer = appendBinaryIdentifier(buffer, ref.ExpectedStoreUUID, storeRaw, storeIsUUID)
+		buffer = binary.AppendVarint(buffer, ref.ExpectedStoreMailboxID)
 		if flags&flagWideStoreMessageID != 0 {
-			writer.buffer = binary.BigEndian.AppendUint64(writer.buffer, uint64(ref.ExpectedStoreMessageID))
+			buffer = binary.BigEndian.AppendUint64(buffer, uint64(ref.ExpectedStoreMessageID))
 		} else {
-			writer.varint(ref.ExpectedStoreMessageID)
+			buffer = binary.AppendVarint(buffer, ref.ExpectedStoreMessageID)
 		}
-		writer.varint(ref.ExpectedStoreGlobalID)
+		buffer = binary.AppendVarint(buffer, ref.ExpectedStoreGlobalID)
 	}
-	return writer.buffer, nil
+	return buffer, nil
 }
 
 func messageFlags(ref Message, accountIsUUID bool, storeIsUUID bool, libraryIsNumber bool, subjectHash uint32) uint64 {
@@ -421,12 +470,19 @@ func varintLength(value int64) int {
 	return binary.PutVarint(scratch[:], value)
 }
 
+// canonicalDecimal accepts the decimal form strconv.FormatUint would produce:
+// digits only, no leading zero, within uint64.
 func canonicalDecimal(value string) (uint64, bool) {
-	number, err := strconv.ParseUint(value, 10, 64)
-	if err != nil || strconv.FormatUint(number, 10) != value {
+	if value == "" || len(value) > 1 && value[0] == '0' {
 		return 0, false
 	}
-	return number, true
+	for index := range len(value) {
+		if value[index] < '0' || value[index] > '9' {
+			return 0, false
+		}
+	}
+	number, err := strconv.ParseUint(value, 10, 64)
+	return number, err == nil
 }
 
 func decodeBinaryMessage(payload []byte) (*Message, error) {

@@ -527,7 +527,7 @@ func canonicalRichContent(ctx context.Context, format DraftBodyFormat, source st
 
 type contentDiagnosticCollector struct {
 	values []ContentDiagnostic
-	seen   map[string]struct{}
+	seen   map[ContentDiagnostic]struct{}
 }
 
 func (collector *contentDiagnosticCollector) add(code, element, attribute string) {
@@ -535,16 +535,16 @@ func (collector *contentDiagnosticCollector) add(code, element, attribute string
 		return
 	}
 	if collector.seen == nil {
-		collector.seen = make(map[string]struct{})
+		collector.seen = make(map[ContentDiagnostic]struct{})
 	}
-	key := code + "\x00" + element + "\x00" + attribute
-	if _, exists := collector.seen[key]; exists {
+	// The comparable struct is the key, so a repeated diagnostic costs no
+	// concatenated key string.
+	diagnostic := ContentDiagnostic{Code: code, Element: element, Attribute: attribute}
+	if _, exists := collector.seen[diagnostic]; exists {
 		return
 	}
-	collector.seen[key] = struct{}{}
-	collector.values = append(collector.values, ContentDiagnostic{
-		Code: code, Element: element, Attribute: attribute,
-	})
+	collector.seen[diagnostic] = struct{}{}
+	collector.values = append(collector.values, diagnostic)
 }
 
 func contentDiagnosticsEqual(left, right []ContentDiagnostic) bool {

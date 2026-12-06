@@ -150,7 +150,10 @@ func EncodeMessage(ref Message) (string, error) {
 	if err := ref.validateIMAPIdentity(); err != nil {
 		return "", err
 	}
-	payload, err := encodeBinaryMessage(ref)
+	// A typical payload is under 100 bytes; stack storage keeps list rows
+	// from allocating for it.
+	var scratch [256]byte
+	payload, err := appendBinaryMessage(scratch[:0], ref)
 	if err != nil {
 		return "", fmt.Errorf("encode message ref: %w", err)
 	}
@@ -438,7 +441,15 @@ func EncodeToken(prefix string, payload []byte) (string, error) {
 	if len(payload) > MaxCompactPayloadBytes {
 		return "", fmt.Errorf("token payload exceeds %d bytes", MaxCompactPayloadBytes)
 	}
-	return prefix + base64.RawURLEncoding.EncodeToString(payload), nil
+	// Encode into stack storage when it fits, so the token string is the
+	// only allocation.
+	var scratch [512]byte
+	token := scratch[:0]
+	if size := len(prefix) + base64.RawURLEncoding.EncodedLen(len(payload)); size > len(scratch) {
+		token = make([]byte, 0, size)
+	}
+	token = base64.RawURLEncoding.AppendEncode(append(token, prefix...), payload)
+	return string(token), nil
 }
 
 // EncodeCompactTokenPayload encodes and frames a compact token in one step.

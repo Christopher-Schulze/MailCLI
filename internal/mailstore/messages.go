@@ -368,11 +368,11 @@ func formatSender(name string, address string) string {
 	if name == "" {
 		return address
 	}
-	formatted := (&stdmail.Address{Name: name, Address: address}).String()
 	if !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
-		return formatted
+		return (&stdmail.Address{Name: name, Address: address}).String()
 	}
 	var quoted strings.Builder
+	quoted.Grow(len(name) + strings.Count(name, `"`) + strings.Count(name, `\`) + len(address) + 6)
 	quoted.WriteByte('"')
 	for _, character := range name {
 		if character == '"' || character == '\\' {
