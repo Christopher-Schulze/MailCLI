@@ -194,9 +194,10 @@ type attachmentProjection struct {
 }
 
 type messageListPageProjection struct {
-	Messages      []messagePageItemProjection `json:"messages"`
-	NextCursor    string                      `json:"next_cursor,omitempty"`
-	LocalCoverage *mail.MessageListCoverage   `json:"local_coverage,omitempty"`
+	Messages          []messagePageItemProjection `json:"messages"`
+	NextCursor        string                      `json:"next_cursor,omitempty"`
+	LocalCoverage     *mail.MessageListCoverage   `json:"local_coverage,omitempty"`
+	EnrichmentMissing int                         `json:"enrichment_missing,omitempty"`
 }
 
 type messageThreadProjection struct {
@@ -209,9 +210,10 @@ type messageThreadProjection struct {
 }
 
 type searchPageProjection struct {
-	Messages   []searchPageMessageProjection `json:"messages"`
-	NextCursor string                        `json:"next_cursor,omitempty"`
-	Coverage   mail.SearchCoverage           `json:"coverage"`
+	Messages          []searchPageMessageProjection `json:"messages"`
+	NextCursor        string                        `json:"next_cursor,omitempty"`
+	Coverage          mail.SearchCoverage           `json:"coverage"`
+	EnrichmentMissing int                           `json:"enrichment_missing,omitempty"`
 }
 
 type searchPageMessageProjection struct {
@@ -736,7 +738,9 @@ func projectMessageListPage(page mail.MessagePage, fields map[string]struct{}) *
 			messages[index] = projectMessageSummary(message, fields)
 		}
 	}
-	return rawResponsePage(messageListPageProjection{Messages: messages, NextCursor: page.NextCursor, LocalCoverage: page.LocalCoverage})
+	return rawResponsePage(messageListPageProjection{
+		Messages: messages, NextCursor: page.NextCursor, LocalCoverage: page.LocalCoverage, EnrichmentMissing: page.EnrichmentMissing,
+	})
 }
 
 func projectSearchPage(page mail.SearchPage, fields map[string]struct{}) *json.RawMessage {
@@ -755,7 +759,9 @@ func projectSearchPage(page mail.SearchPage, fields map[string]struct{}) *json.R
 			messages[index] = projected
 		}
 	}
-	return rawResponsePage(searchPageProjection{Messages: messages, NextCursor: page.NextCursor, Coverage: page.Coverage})
+	return rawResponsePage(searchPageProjection{
+		Messages: messages, NextCursor: page.NextCursor, Coverage: page.Coverage, EnrichmentMissing: page.EnrichmentMissing,
+	})
 }
 
 func projectMessageSummary(message mail.MessageSummary, fields map[string]struct{}) messagePageItemProjection {

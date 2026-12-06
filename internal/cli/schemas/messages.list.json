@@ -78,20 +78,6 @@
       "value_type": "field_list",
       "takes_value": true,
       "value_required": true,
-      "values": [
-        "all",
-        "attachment_count",
-        "date_received",
-        "date_sent",
-        "deleted",
-        "flagged",
-        "junk",
-        "message_id",
-        "read",
-        "sender",
-        "size",
-        "subject"
-      ],
       "description": "comma-separated page fields; refs and page metadata are retained"
     }
   ],

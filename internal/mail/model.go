@@ -1188,6 +1188,9 @@ type MessagePage struct {
 	Messages      []MessageSummary     `json:"messages"`
 	NextCursor    string               `json:"next_cursor,omitempty"`
 	LocalCoverage *MessageListCoverage `json:"local_coverage,omitempty"`
+	// EnrichmentMissing counts rows whose requested threading or excerpt
+	// is missing; each such row names the reason in enrichment_error.
+	EnrichmentMissing int `json:"enrichment_missing,omitempty"`
 }
 
 // MessageListCoverage describes the recorded local inventories for a list scope.

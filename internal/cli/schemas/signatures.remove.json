@@ -23,12 +23,6 @@
       "value_type": "field_list",
       "takes_value": true,
       "value_required": true,
-      "values": [
-        "account_id",
-        "body",
-        "format",
-        "from"
-      ],
       "description": "comma-separated signature fields; account_id, from and format are retained, body only when named; all or no --fields returns everything"
     },
     {

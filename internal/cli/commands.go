@@ -379,14 +379,15 @@ func runMessagesList(ctx context.Context, service *mail.Service, args []string, 
 	if err := enrichSummaries(ctx, operationCtx, service, summaries, *enrichment); err != nil {
 		return failCommand("messages.list", *jsonOutput, err, stdout, stderr)
 	}
+	page.EnrichmentMissing = countEnrichmentMissing(summaries)
 	if *jsonOutput && projection != nil {
 		return writeBoundedListSuccess(stdout, "messages.list", responseData{
-			Page: projectMessageListPage(page, pageFields), Projection: projection,
+			Page: projectMessageListPage(page, pageFields), Projection: projection, enrichmentMissing: page.EnrichmentMissing,
 		}, *maxBytes, listOutputRecovery("messages.list"))
 	}
 	if *jsonOutput {
 		return writeBoundedListSuccess(stdout, "messages.list", responseData{
-			Page: messageResponsePage(&page),
+			Page: messageResponsePage(&page), enrichmentMissing: page.EnrichmentMissing,
 		}, *maxBytes, listOutputRecovery("messages.list"))
 	}
 	return writeMessagePage(stdout, "messages.list", page, *jsonOutput)

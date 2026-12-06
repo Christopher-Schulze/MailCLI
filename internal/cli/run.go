@@ -141,6 +141,7 @@ type responseData struct {
 	sendObservationOnly      bool                         `json:"-"` // drafts reconcile --observe-only: routing stays read-only
 	draftRef                 string                       `json:"-"`
 	searchRecoveryArgs       []string                     `json:"-"`
+	enrichmentMissing        int                          `json:"-"` // page rows without their requested enrichment
 	readRecoveryArgs         []string                     `json:"-"`
 	draftListRecovery        *mail.RecoveryGuidance       `json:"-"`
 	listRecovery             *mail.RecoveryGuidance       `json:"-"`
@@ -267,13 +268,17 @@ func (platform platformContract) newErrorData(command string, data responseData,
 	if operation, ok := errors.AsType[*mail.OperationError](err); ok {
 		unclaimedSpool = operation.UnclaimedSpool
 	}
+	var choices *unknownSubcommandData
+	if rejected, ok := errors.AsType[*choicesError](err); ok {
+		choices = &unknownSubcommandData{Requested: rejected.requested, Choices: rejected.choices}
+	}
 	retryAfterSeconds := 0
 	if limit, ok := errors.AsType[*updateRateLimit](err); ok {
 		retryAfterSeconds = limit.RetryAfterSeconds()
 	}
 	imapRejection, _ := transport.TaggedIMAPRejection(err)
 	return &errorData{
-		Code: code, Message: publicFailureMessage(err), Guidance: &guidance, IMAPRejection: imapRejection,
+		Code: code, Message: publicFailureMessage(err), Guidance: &guidance, IMAPRejection: imapRejection, Data: choices,
 		RequiredBytes: requiredBytes, DraftRevisionConflict: conflict, DraftEditor: editorEvidence,
 		Limit: limit, ObservedAtLeast: observedAtLeast, UnclaimedSpool: unclaimedSpool,
 		outputSize: outputSize, environmentRepair: errors.Is(err, fs.ErrPermission) || transport.IsConfigurationFailure(err), callerCanceled: errors.Is(err, context.Canceled),
@@ -532,7 +537,7 @@ func Run(
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
-	args, jsonOutput := NormalizeGlobalJSON(args)
+	args, jsonOutput := NormalizeGlobalJSON(expandDottedCommand(args))
 	trackedStdout := &errorTrackingWriter{writer: stdout}
 	trackedStderr := &errorTrackingWriter{writer: stderr}
 	stdout = trackedStdout
@@ -753,6 +758,14 @@ func runJSONCommand(
 	errorCode := "operation_failed"
 	if code == 2 {
 		errorCode = "invalid_argument"
+	}
+	if strings.HasPrefix(message, "unknown command ") && len(args) > 0 {
+		choices := topLevelCommandChoices()
+		if writeFailureEnvelope(stdout, AttemptedCommand(args), "unknown_command", message, choices,
+			&unknownSubcommandData{Requested: args[0], Choices: choices}) != 0 {
+			return 1
+		}
+		return code
 	}
 	if strings.Contains(message, "unknown command") ||
 		(strings.HasPrefix(message, "unknown ") && strings.Contains(message, " command ")) {
@@ -1404,6 +1417,6 @@ Commands:
 	writeRaw(writer, `
 Output: --json/--human > MAILCLI_OUTPUT=json|human > pipe:JSON, TTY:human.
 Details: mailcli <command> --help
-Contracts: mailcli capabilities --for <id> --schemas --outputs --json
+Contracts: mailcli capabilities --for <id> --schemas --json
 `)
 }

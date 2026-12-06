@@ -90,6 +90,7 @@ func runMessagesQuery(
 	if err := enrichSummaries(ctx, operationCtx, service, summaries, *enrichment); err != nil {
 		return failCommand(command, *jsonOutput, err, stdout, stderr)
 	}
+	page.EnrichmentMissing = countEnrichmentMissing(summaries)
 	if *jsonOutput {
 		var pageData *json.RawMessage
 		if projection != nil {
@@ -97,7 +98,7 @@ func runMessagesQuery(
 		} else {
 			pageData = searchResponsePage(&page)
 		}
-		return writeBoundedListSuccess(stdout, command, responseData{Page: pageData, Projection: projection},
+		return writeBoundedListSuccess(stdout, command, responseData{Page: pageData, Projection: projection, enrichmentMissing: page.EnrichmentMissing},
 			*maxOutputBytes, listOutputRecovery(command))
 	}
 	writeSearchResults(stdout, page)

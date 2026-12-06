@@ -14,13 +14,14 @@ import (
 
 // outputNode is a closed typed tree. References resolve against the containing
 // capability manifest's $defs; map values use additional_values, never a
-// permissive undeclared-field escape hatch.
+// permissive undeclared-field escape hatch. Default values are omitted and
+// declared once in the manifest's output_defaults.
 type outputNode struct {
 	Name             string          `json:"name"`
 	Type             string          `json:"type"`
-	Nullable         bool            `json:"nullable"`
-	AlwaysPresent    bool            `json:"always_present"`
-	Description      string          `json:"description"`
+	Nullable         bool            `json:"nullable,omitempty"`
+	AlwaysPresent    bool            `json:"always_present,omitempty"`
+	Description      string          `json:"description,omitempty"`
 	Ref              string          `json:"$ref,omitempty"`
 	Enum             []string        `json:"enum,omitempty"`
 	Fields           []outputNode    `json:"fields,omitempty"`
@@ -157,8 +158,20 @@ func outputDescription(name string) string {
 	case "$defs":
 		return "Shared recursive output definitions; $ref resolves here within the containing capability manifest."
 	default:
-		return strings.ReplaceAll(name, "_", " ") + " as serialized by its owning command/type; omission follows JSON tags and declared projections."
+		return ""
 	}
+}
+
+// outputDefaults declares, once per manifest, the values that output nodes
+// omit.
+type outputDefaults struct {
+	Nullable      bool   `json:"nullable"`
+	AlwaysPresent bool   `json:"always_present"`
+	Description   string `json:"description"`
+}
+
+var publishedOutputDefaults = outputDefaults{
+	Description: "A field without a description is serialized by its owning command or type; omission follows JSON tags and declared projections.",
 }
 
 func (builder *outputSchemaBuilder) node(value reflect.Type, name string, present bool) (outputNode, error) {
@@ -216,7 +229,7 @@ func (builder *outputSchemaBuilder) node(value reflect.Type, name string, presen
 			if err != nil {
 				return node, err
 			}
-			builder.definitions[key] = outputNode{Name: key, Type: "object", AlwaysPresent: true, Description: "Closed JSON object " + key + ".", Fields: fields}
+			builder.definitions[key] = outputNode{Name: key, Type: "object", AlwaysPresent: true, Fields: fields}
 		}
 	default:
 		return node, fmt.Errorf("unsupported output type %s for %s", value, name)
@@ -326,7 +339,8 @@ func outputFieldType(owner reflect.Type, name string, original reflect.Type) ref
 }
 
 func outputSchemaForCommand(command string) outputNode {
-	node := outputNode{Name: "data", Type: "object", AlwaysPresent: true, Description: outputDescription("data"), Ref: "#/$defs/data." + command}
+	// The referenced definition carries the payload description.
+	node := outputNode{Name: "data", Type: "object", AlwaysPresent: true, Ref: "#/$defs/data." + command}
 	if target, ok := projectionTargetForCommand(command); ok {
 		fields := map[string][]string{}
 		for _, field := range projectionFieldNames(target) {
@@ -457,6 +471,8 @@ func (platform platformContract) publishOutputDefinitions(manifest *capabilityMa
 	if !schemasIncludeOutput(manifest.Commands) {
 		return nil
 	}
+	defaults := publishedOutputDefaults
+	manifest.OutputDefaults = &defaults
 	for _, command := range manifest.Commands {
 		if err := builder.commandData(command.ID); err != nil {
 			return err

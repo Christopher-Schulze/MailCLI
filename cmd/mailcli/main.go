@@ -88,15 +88,25 @@ func runWithConfigFactory(
 }
 
 // commandSignalContext cancels the returned context on the first SIGINT or
-// SIGTERM for commands that honor cancellation. The default handlers are then
-// restored, so a second signal terminates a process whose path does not stop.
+// SIGTERM for commands that honor cancellation. The default handlers are
+// restored before the cancellation becomes visible, so a second signal always
+// terminates a process whose path does not stop.
 func commandSignalContext(parent context.Context, args []string) (context.Context, context.CancelFunc) {
 	if !cli.RequiresSignalContext(args) {
 		return parent, func() {}
 	}
-	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
-	context.AfterFunc(ctx, stop)
-	return ctx, stop
+	ctx, cancel := context.WithCancel(parent)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-signals:
+		case <-ctx.Done():
+		}
+		signal.Stop(signals)
+		cancel()
+	}()
+	return ctx, cancel
 }
 
 func runInvocation(

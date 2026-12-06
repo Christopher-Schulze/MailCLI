@@ -32,6 +32,60 @@ func TestMessagesNewRejectsALimitOutsideTheRange(t *testing.T) {
 	}
 }
 
+// The published --concurrency minimum matches the runtime: a negative value
+// fails as invalid input before any item runs.
+func TestBatchRejectsANegativeConcurrency(t *testing.T) {
+	inputPath := t.TempDir() + "/batch.json"
+	if err := os.WriteFile(inputPath, []byte(`{"operation":"read","items":[{"id":"first","ref":"msg_ref"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), newTestService(), []string{"batch", "--input", inputPath, "--concurrency", "-1", "--json"}, &stdout, &stderr)
+	var response envelope
+	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 2 || response.Error == nil || response.Error.Code != "invalid_argument" {
+		t.Fatalf("--concurrency -1: exit %d, output %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+// The field registry is the only source of --fields values: no schema file
+// carries a static list that could drift, and every projected command
+// publishes the registry's names.
+func TestFieldsValuesComeOnlyFromTheRegistry(t *testing.T) {
+	catalog, err := embeddedCommandSchemaCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for id, published := range catalog {
+		source, err := commandSchemaFiles.ReadFile("schemas/" + id + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file testCommandSchema
+		if err := json.Unmarshal(source, &file); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if flag, declared := schemaFlagsByName(file)["--fields"]; declared && flag.Values != nil {
+			t.Errorf("%s declares static --fields values %v; the field registry publishes them", id, flag.Values)
+		}
+		target, projected := projectionTargetForCommand(id)
+		if !projected {
+			continue
+		}
+		var schema testCommandSchema
+		if err := json.Unmarshal(published, &schema); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if got := schemaFlagsByName(schema)["--fields"].Values; !slices.Equal(got, projectionFieldNames(target)) {
+			t.Errorf("%s publishes --fields %v, want the registry's %v", id, got, projectionFieldNames(target))
+		}
+		checked++
+	}
+	if checked < 10 {
+		t.Fatalf("checked %d projected commands; the inventory is incomplete", checked)
+	}
+}
+
 func TestMessagesNewPublishesStrictFlagAndWindowEvidence(t *testing.T) {
 	var help, stderr bytes.Buffer
 	code := Run(context.Background(), nil, []string{"messages", "new", "--help"}, &help, &stderr)
@@ -932,6 +986,11 @@ func TestDraftAndBatchJSONSchemasExposeBoundedInput(t *testing.T) {
 	concurrency := jsonFieldByName(batch.JSONInput.Fields, "concurrency")
 	defaults := jsonFieldByName(batch.JSONInput.Fields, "defaults")
 	maxBytes := schemaFlagsByName(batch)["--max-bytes"]
+	concurrencyFlag := schemaFlagsByName(batch)["--concurrency"]
+	if concurrencyFlag.Minimum == nil || *concurrencyFlag.Minimum != 0 ||
+		concurrencyFlag.Maximum == nil || *concurrencyFlag.Maximum != int64(mail.MaximumBatchConcurrency) {
+		t.Fatalf("batch --concurrency bounds = %+v", concurrencyFlag)
+	}
 	if items == nil || !items.Required || !schemaHasConstraint(batch, "non_empty") ||
 		items.Maximum == nil || *items.Maximum != int64(mail.MaximumBatchItems) ||
 		defaults == nil || defaults.ValueType != "batch_read_defaults" ||

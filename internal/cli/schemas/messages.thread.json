@@ -42,7 +42,6 @@
       "value_type": "field_list",
       "takes_value": true,
       "value_required": true,
-      "values": ["all"],
       "description": "comma-separated message fields"
     },
     {

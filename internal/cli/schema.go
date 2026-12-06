@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -507,5 +508,49 @@ func capabilitySelectorIDs(value string) ([]string, error) {
 }
 
 func unknownCapabilityScope(value string) error {
-	return &commandError{code: "invalid_argument", message: fmt.Sprintf("unknown capability selector %q", value)}
+	return &choicesError{
+		err:       &commandError{code: "invalid_argument", message: fmt.Sprintf("unknown capability selector %q", value)},
+		requested: value,
+		choices:   capabilitySelectorChoices(value),
+	}
+}
+
+// choicesError carries the valid alternatives to a rejected name; the
+// failure envelope publishes them as error.data.choices.
+type choicesError struct {
+	err       error
+	requested string
+	choices   []string
+}
+
+func (e *choicesError) Error() string { return e.err.Error() }
+
+func (e *choicesError) Unwrap() error { return e.err }
+
+// capabilitySelectorChoices names the selectors to use instead of an unknown
+// one: the IDs of the requested family when it exists, otherwise every
+// top-level command and family selector.
+func capabilitySelectorChoices(value string) []string {
+	family, _, _ := strings.Cut(strings.TrimSuffix(value, ".*"), ".")
+	familyIDs, topLevel := []string{}, []string{}
+	for _, contract := range commandContracts {
+		if !commandIsPublished(contract) || !commandAvailable(contract) {
+			continue
+		}
+		first, _, nested := strings.Cut(contract.ID, ".")
+		choice := first
+		if nested {
+			choice += ".*"
+			if first == family {
+				familyIDs = append(familyIDs, contract.ID)
+			}
+		}
+		if !slices.Contains(topLevel, choice) {
+			topLevel = append(topLevel, choice)
+		}
+	}
+	if len(familyIDs) > 0 {
+		return familyIDs
+	}
+	return topLevel
 }

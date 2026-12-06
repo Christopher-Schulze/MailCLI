@@ -182,17 +182,17 @@
       },
       {
         "name": "to",
-        "value_type": "array\u003crecipient\u003e",
+        "value_type": "array<recipient>",
         "description": "recipient addresses"
       },
       {
         "name": "cc",
-        "value_type": "array\u003crecipient\u003e",
+        "value_type": "array<recipient>",
         "description": "CC recipient addresses"
       },
       {
         "name": "bcc",
-        "value_type": "array\u003crecipient\u003e",
+        "value_type": "array<recipient>",
         "description": "BCC recipient addresses"
       },
       {
@@ -218,7 +218,7 @@
       },
       {
         "name": "attachments",
-        "value_type": "array\u003cpath\u003e",
+        "value_type": "array<path>",
         "description": "absolute attachment paths"
       },
       {

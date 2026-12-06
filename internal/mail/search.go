@@ -77,6 +77,9 @@ type SearchPage struct {
 	Messages   []SearchMessage `json:"messages"`
 	NextCursor string          `json:"next_cursor,omitempty"`
 	Coverage   SearchCoverage  `json:"coverage"`
+	// EnrichmentMissing counts rows whose requested threading or excerpt
+	// is missing; each such row names the reason in enrichment_error.
+	EnrichmentMissing int `json:"enrichment_missing,omitempty"`
 }
 
 type PreparedQuery struct {

@@ -70,7 +70,8 @@ func TestContractSHA256IdentifiesTheFullContract(t *testing.T) {
 		t.Fatalf("version --json does not report the contract digest %q: %s (%v)", expected, versionOutput.String(), err)
 	}
 
-	// The digest covers the published --outputs contract, independent of the version.
+	// The digest covers the published --outputs contract plus the catalog
+	// of --errors all, independent of the version.
 	_, output, _ := captureCapabilitiesJSON(t, "--outputs", "--json")
 	var published struct {
 		Data struct {
@@ -80,6 +81,8 @@ func TestContractSHA256IdentifiesTheFullContract(t *testing.T) {
 	if err := json.Unmarshal(output, &published); err != nil {
 		t.Fatal(err)
 	}
+	_, _, catalog := captureCapabilitiesJSON(t, "--errors", "all", "--json")
+	published.Data.Capabilities.ErrorCodes = catalog.Data.Capabilities.ErrorCodes
 	publicDefinitionName := regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`)
 	for name := range published.Data.Capabilities.OutputDefinitions {
 		if !publicDefinitionName.MatchString(name) || strings.Contains(name, "mailcli") {

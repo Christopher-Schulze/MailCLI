@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -44,10 +45,44 @@ func envelopeNextAction(value envelope) *nextAction {
 		return pendingNextAction(value.Data)
 	}
 	next := failureNextAction(value.Error, value.Next)
+	if next.Do == "fix_input" && next.Command == "" && value.Error != nil {
+		if command, why, found := freshListingForStaleInput(value.Command, value.Error.Code); found {
+			next.Command, next.Args, next.Why = command, []string{"--json"}, why
+		}
+	}
 	if next.Do == "check_state" && value.Error != nil && value.Error.Guidance != nil && value.Error.Guidance.Recovery.Command == "drafts.handoff-reconcile" && value.Data.DraftHandoff != nil {
 		return pendingDraftAction(value.Data.DraftHandoff.DraftRef, false)
 	}
 	return next
+}
+
+// failingFlagPattern finds the first flag an input error names, so next.why
+// can point at it without repeating error.message.
+var failingFlagPattern = regexp.MustCompile(`--[a-z][a-z0-9-]*`)
+
+// cursorListingCommands accept --cursor; a stale cursor restarts the same
+// listing.
+var cursorListingCommands = map[string]bool{
+	"accounts.list": true, "mailboxes.list": true, "messages.list": true, "messages.filter": true,
+	"messages.search": true, "messages.thread": true, "drafts.list": true, "attachments.list": true,
+}
+
+// freshListingForStaleInput names the listing that issues a fresh cursor or
+// ref, where the failing command and the code determine it unambiguously. A
+// stale message ref is left out: its mailbox is not known here.
+func freshListingForStaleInput(command, code string) (string, string, bool) {
+	switch code {
+	case "invalid_cursor", "search_cursor_stale":
+		if cursorListingCommands[command] {
+			return command, "Rerun this listing with its original filters and without --cursor.", true
+		}
+	case "stale_reference", "invalid_reference":
+		// drafts.list exists on every platform that has draft commands.
+		if strings.HasPrefix(command, "drafts.") && command != "drafts.list" {
+			return "drafts.list", "Take a fresh draft ref from drafts list, then retry.", true
+		}
+	}
+	return "", "", false
 }
 
 func failureNextAction(failure *errorData, previous *nextAction) *nextAction {
@@ -102,6 +137,9 @@ func (platform platformContract) failureNextAction(failure *errorData, previous 
 		}
 	case guidance.Retryability == mail.RetryUserInputRequired:
 		next.Do, next.Why = "fix_input", "Fix the input."
+		if flag := failingFlagPattern.FindString(failure.Message); flag != "" {
+			next.Why = "Fix " + flag + "; error.message has the detail."
+		}
 		if platform.isLinux() && failure.Code == linuxPrivatePathUnsafeCode {
 			next.Why = "Correct the directory permissions or use a private XDG directory. See the path diagnosis."
 		}
@@ -294,6 +332,10 @@ func pendingDraftEvidence(data responseData) *nextAction {
 	return nil
 }
 
+// enrichmentMissingWhy guides a successful page whose rows lack requested
+// threading or excerpt data.
+const enrichmentMissingWhy = "Rows with enrichment_error lack requested data; read them with messages get or repeat with a smaller --limit."
+
 func pendingNextAction(data responseData) *nextAction {
 	if next := pendingDraftEvidence(data); next != nil {
 		return next
@@ -310,6 +352,9 @@ func pendingNextAction(data responseData) *nextAction {
 		}
 		next.Args = append(next.Args, "--json")
 		return next
+	}
+	if data.enrichmentMissing > 0 {
+		return &nextAction{Do: "check_state", Why: enrichmentMissingWhy}
 	}
 	if discovery := data.ProviderDiscovery; discovery != nil && discovery.OAuthProvider != "" && discovery.address != "" {
 		return &nextAction{Do: "ask_user", Command: "accounts.authorize", Args: discovery.authorizeArgs(),

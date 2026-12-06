@@ -848,6 +848,38 @@ func commandContractForArgs(args []string) (*commandContract, []string) {
 	return nil, nil
 }
 
+// expandDottedCommand rewrites a command written as its published ID
+// (messages.raw) into its words (messages raw), so capability IDs and
+// next.command values run as given. Only the first argument that is not a
+// global output flag is rewritten, and only when its first segment names a
+// command family; flag values and operands stay unchanged.
+func expandDottedCommand(args []string) []string {
+	for index, argument := range args {
+		if mode, err := outputFlagMode(argument); err != nil || mode != "" {
+			continue
+		}
+		family, subcommand, dotted := strings.Cut(argument, ".")
+		if !dotted || subcommand == "" || len(commandFamilyChoices(family)) == 0 {
+			return args
+		}
+		return slices.Concat(args[:index], []string{family, subcommand}, args[index+1:])
+	}
+	return args
+}
+
+// topLevelCommandChoices lists the first command words available on this
+// platform, in contract order.
+func topLevelCommandChoices() []string {
+	choices := []string{}
+	for _, contract := range commandContracts {
+		first, _, _ := strings.Cut(contract.ID, ".")
+		if commandAvailable(contract) && !slices.Contains(choices, first) {
+			choices = append(choices, first)
+		}
+	}
+	return choices
+}
+
 func commandFamilyChoices(family string) []string {
 	return nativePlatformContract().commandFamilyChoices(family)
 }

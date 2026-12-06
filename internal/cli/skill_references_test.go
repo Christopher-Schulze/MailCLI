@@ -43,29 +43,57 @@ var skillContractText = []string{
 	"Never cache `doctor --live`",
 }
 
+// linuxSkillContractText is the text the Linux skill must keep verbatim.
+var linuxSkillContractText = []string{
+	"## Error contract",
+	"data.contract_sha256",
+	"capabilities schema 3",
+	"after 3 identical failures ask the user",
+	"mailcli sync --account ACCOUNT --json",
+	"--offline",
+	"`coverage.sources_complete:true` on every page",
+	"--confirm --expected-revision REV",
+	"page.enrichment_missing",
+}
+
 func TestSkillKeepsContractText(t *testing.T) {
-	root := filepath.Join("..", "..", "skills", "mailcli")
+	for _, skill := range []struct {
+		name     string
+		required []string
+	}{
+		{name: "mailcli", required: skillContractText},
+		{name: "mailcli-linux", required: linuxSkillContractText},
+	} {
+		documents := skillDocuments(t, skill.name)
+		for _, required := range skill.required {
+			found := false
+			for _, document := range documents {
+				found = found || strings.Contains(document, required)
+			}
+			if !found {
+				t.Errorf("skill %s lost required contract text %q", skill.name, required)
+			}
+		}
+	}
+}
+
+// skillDocuments returns the entry point and every reference of one skill.
+func skillDocuments(t *testing.T, skill string) map[string]string {
+	t.Helper()
+	root := filepath.Join("..", "..", "skills", skill)
 	references, err := filepath.Glob(filepath.Join(root, "references", "*.md"))
 	if err != nil || len(references) == 0 {
-		t.Fatalf("the macOS skill references are missing: %v", err)
+		t.Fatalf("the %s skill references are missing: %v", skill, err)
 	}
-	documents := make([]string, 0, len(references)+1)
+	documents := make(map[string]string, len(references)+1)
 	for _, path := range append([]string{filepath.Join(root, "SKILL.md")}, references...) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		documents = append(documents, string(data))
+		documents[path] = string(data)
 	}
-	for _, required := range skillContractText {
-		found := false
-		for _, document := range documents {
-			found = found || strings.Contains(document, required)
-		}
-		if !found {
-			t.Errorf("the macOS skill lost required contract text %q", required)
-		}
-	}
+	return documents
 }
 
 const (

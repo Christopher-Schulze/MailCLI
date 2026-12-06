@@ -212,7 +212,8 @@ func TestNextActionWhyNamesTheConcreteFix(t *testing.T) {
 	for _, test := range []struct {
 		name, command, code, message, want string
 	}{
-		{"input avoids repeating the message", "messages.get", "invalid_argument", "missing required --ref or REF", "Fix the input."},
+		{"input names the flag without repeating the message", "messages.get", "invalid_argument", "missing required --ref or REF", "Fix --ref; error.message has the detail."},
+		{"input without a flag stays generic", "messages.get", "invalid_argument", "REF is malformed", "Fix the input."},
 		{"long input stays compact", "messages.get", "invalid_argument", long, "Fix the input."},
 		{"terminal outcome", "messages.delete", "message_already_trashed", "already in trash", "The message is already in Trash; nothing to do."},
 		{"terminal default names the message", "update", "update_signature_invalid", "SHA256SUMS signature is invalid", "Stop: SHA256SUMS signature is invalid"},

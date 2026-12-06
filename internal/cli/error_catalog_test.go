@@ -196,7 +196,11 @@ func TestErrorCatalogIsPublishedWithOutputs(t *testing.T) {
 	if plain.Data.Capabilities.ErrorCodes != nil {
 		t.Fatal("ordinary discovery must not include the error catalog")
 	}
-	_, _, full := captureCapabilitiesJSON(t, "--outputs", "--json")
+	_, _, outputs := captureCapabilitiesJSON(t, "--outputs", "--json")
+	if outputs.Data.Capabilities.ErrorCodes != nil {
+		t.Fatal("the unfiltered output view must leave the catalog to --errors all")
+	}
+	_, _, full := captureCapabilitiesJSON(t, "--errors", "all", "--json")
 	want := errorCatalog()
 	if !reflect.DeepEqual(full.Data.Capabilities.ErrorCodes, want) {
 		t.Fatalf("published catalog differs from its resolved platform inventory, got %d codes, want %d", len(full.Data.Capabilities.ErrorCodes), len(want))

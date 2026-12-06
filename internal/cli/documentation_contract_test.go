@@ -104,8 +104,8 @@ func TestCapabilityDependencyDocumentationMatchesRuntimeContract(t *testing.T) {
 		version string
 	}{
 		{path: "README.md"},
-		{path: "docs/documentation.md", version: "`data.capabilities.schema_version:2`"},
-		{path: "skills/mailcli/SKILL.md", version: "capabilities schema 2"},
+		{path: "docs/documentation.md", version: "`data.capabilities.schema_version:3`"},
+		{path: "skills/mailcli/SKILL.md", version: "capabilities schema 3"},
 	}
 	for _, test := range versions {
 		content := readRepositoryFile(t, test.path)
@@ -529,7 +529,7 @@ func assertHelpClaims(t *testing.T, help string) {
 	t.Helper()
 	for _, claim := range []string{
 		"Details: mailcli <command> --help",
-		"Contracts: mailcli capabilities --for <id> --schemas --outputs --json",
+		"Contracts: mailcli capabilities --for <id> --schemas --json",
 	} {
 		if !strings.Contains(help, claim) {
 			t.Errorf("top-level help omits %q contract: %s", claim, help)

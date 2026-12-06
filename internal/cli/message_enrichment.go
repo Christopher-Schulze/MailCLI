@@ -59,6 +59,18 @@ func newMessageMetadataField(field string) bool {
 	return field == "header_fields" || field == "excerpt" || field == "excerpt_complete" || field == "excerpt_source"
 }
 
+// countEnrichmentMissing counts the page rows whose requested enrichment is
+// missing, so the page states the gap once instead of only per row.
+func countEnrichmentMissing(summaries []*mail.MessageSummary) int {
+	missing := 0
+	for _, summary := range summaries {
+		if summary.EnrichmentError != "" {
+			missing++
+		}
+	}
+	return missing
+}
+
 // enrichmentPageSourceBytes caps the excerpt source bytes one page may read.
 const enrichmentPageSourceBytes = int64(8 << 20)
 

@@ -22,12 +22,12 @@ func TestPlatformHelpGoldens(t *testing.T) {
 	}{
 		{
 			platformContract{operatingSystem: "darwin", architecture: "arm64"},
-			"9c841ef85ba05573ad9c695186138627aae9cbe984b2a347a6822ddd1aeccdc9",
+			"f6acbea73027c687c5ff4f4ef21c368cd977e4612e3b8aaf8b8b50edaf8477cb",
 			"eac38ac8288c684dabc4e98e525982bbc321e63f0149b64be8b8bdf4e752725c",
 		},
 		{
 			platformContract{operatingSystem: "linux", architecture: "arm64", mirror: true},
-			"e10fcb72dc3e79c6243ab709e7d7e0a1701c85c1e73574b1efa83d952bbd59b9",
+			"ea38cd22644e5f15c05be1a8482d4ae8e5f4e516c2cfcae99705f85be56c96d7",
 			"c4a09c17859e0f6aa1cd2be0d62ce7b7d82dbdb3ac5647ea360ef669de4beb22",
 		},
 	} {

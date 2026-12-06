@@ -16,6 +16,7 @@
       "takes_value": true,
       "value_required": true,
       "default": "0",
+      "minimum": 0,
       "maximum": 8,
       "description": "maximum concurrent items; 0 uses the default, 1-8 are accepted"
     },
@@ -90,7 +91,7 @@
       },
       {
         "name": "items",
-        "value_type": "array\u003cbatch_item\u003e",
+        "value_type": "array<batch_item>",
         "required": true,
         "maximum": 100,
         "description": "ordered bounded batch items"
@@ -116,7 +117,7 @@
       },
       {
         "name": "fields",
-        "value_type": "array\u003cmessage_field\u003e",
+        "value_type": "array<message_field>",
         "values": [
           "summary",
           "reply_to",
@@ -204,7 +205,7 @@
       },
       {
         "name": "fields",
-        "value_type": "array\u003cmessage_field\u003e",
+        "value_type": "array<message_field>",
         "values": [
           "summary",
           "reply_to",

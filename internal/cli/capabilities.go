@@ -13,7 +13,7 @@ import (
 	"mailcli/internal/transport/imapclient"
 )
 
-const capabilitySchemaVersion = 2
+const capabilitySchemaVersion = 3
 
 type dependencyKind string
 
@@ -81,9 +81,11 @@ type capabilityManifest struct {
 	Limits            capabilityLimits      `json:"limits"`
 	SyncCheckPolicy   *syncCheckPolicy      `json:"sync_check_policy,omitempty"`
 	DraftSavePolicy   *draftSavePolicy      `json:"draft_save_policy,omitempty"`
+	OutputDefaults    *outputDefaults       `json:"output_defaults,omitempty"`
 	OutputDefinitions map[string]outputNode `json:"$defs,omitempty"`
 	ErrorCodes        []errorCatalogEntry   `json:"error_codes,omitempty"`
 	outputDataOnly    bool
+	omitErrorCatalog  bool
 }
 
 type syncCheckPolicy struct {
@@ -109,7 +111,7 @@ type commandCapability struct {
 	StoreDependency string                     `json:"store_dependency"`
 	Dependencies    []commandDependency        `json:"dependencies"`
 	ResultStates    []string                   `json:"result_states"`
-	LimitRefs       []string                   `json:"limit_refs"`
+	LimitRefs       []string                   `json:"limit_refs,omitempty"`
 }
 
 type capabilityLimits struct {
@@ -482,16 +484,29 @@ func runCapabilities(args []string, stdout io.Writer, stderr io.Writer) int {
 	if err != nil {
 		return failCommand("capabilities", *jsonOutput, err, stdout, stderr)
 	}
-	if *limitsOnly {
+	switch {
+	case *limitsOnly:
 		manifest.Commands = []commandCapability{}
+	case !*includeOutputs:
+		// The unfiltered call is the discovery index: schemas stay one
+		// --for ID --schemas call away.
+		if err := referenceCapabilitySchemas(manifest.Commands); err != nil {
+			return failCommand("capabilities", *jsonOutput, err, stdout, stderr)
+		}
+		for index := range manifest.Commands {
+			manifest.Commands[index].LimitRefs = nil
+		}
 	}
+	// The full error catalog is its own view (--errors all); in the unfiltered
+	// output view it would add about 165 KB. Scoped --for views keep theirs.
+	manifest.omitErrorCatalog = true
 	return writeCapabilitiesWithOutputs(stdout, stderr, *jsonOutput, manifest, *includeOutputs)
 }
 
 // runCapabilityErrors answers `capabilities --errors CODE[,CODE...]` with the
 // catalog entries of those codes only: no command contracts, limits or shared
-// output definitions, so a lookup costs about a kilobyte instead of the 64 KB
-// of --outputs. --for restricts the commands inside each entry.
+// output definitions, so a lookup costs about a kilobyte. `--errors all`
+// returns the whole catalog. --for restricts the commands inside each entry.
 func runCapabilityErrors(spec string, selectors repeatableStringFlag, otherView bool, jsonOutput bool, stdout, stderr io.Writer) int {
 	invalid := func(message string) int {
 		return failCommand("capabilities", jsonOutput, &commandError{code: "invalid_argument", message: message}, stdout, stderr)
@@ -528,6 +543,13 @@ func runCapabilityErrors(spec string, selectors repeatableStringFlag, otherView 
 			return failCommand("capabilities", jsonOutput, err, stdout, stderr)
 		}
 		catalog = errorCatalogFor(manifest.Commands)
+	}
+	if slices.Equal(codes, []string{"all"}) {
+		// The whole catalog, restricted to the selected commands under --for.
+		codes = codes[:0]
+		for _, entry := range catalog {
+			codes = append(codes, entry.Code)
+		}
 	}
 	entries := make([]errorCatalogEntry, 0, len(codes))
 	for _, code := range codes {
@@ -581,7 +603,7 @@ func writeCapabilitiesWithOutputs(stdout, stderr io.Writer, jsonOutput bool, man
 		if err := attachOutputSchemas(manifest.Commands); err != nil {
 			return failCommand("capabilities", jsonOutput, err, stdout, stderr)
 		}
-		if !manifest.outputDataOnly {
+		if !manifest.outputDataOnly && !manifest.omitErrorCatalog {
 			manifest.ErrorCodes = errorCatalogFor(manifest.Commands)
 		}
 	}

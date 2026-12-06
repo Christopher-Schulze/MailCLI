@@ -10,7 +10,7 @@ Codex ~/.agents/skills/mailcli; Claude Code ~/.claude/skills/mailcli can link ve
 
 Gmail/iCloud: `mailcli send setup --from ALIAS [--account REF] --json`; without REF it binds the one account owning ALIAS (store read) or fails before the prompt, and doctor `send-bindings` warn lists unbound accounts with their command. Other domains add account + SMTP/IMAP host/port; --credential-account LOGIN selects login. Resolve account/alias via accounts list, obey schema; validate public endpoints before password entry. Never guess hosts; never ask the user to paste account passwords in chat.
 
-The first Keychain read of each installed binary (again after `mailcli update` or a rebuild) shows a macOS prompt. One step per status:
+The first Keychain read of each installed binary (again after `update` or a rebuild) shows a macOS prompt. One step per status:
 
 | Status | Next step |
 | --- | --- |

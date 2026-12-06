@@ -24,6 +24,9 @@ func TestCapabilityLimitReferencesMatchSelectedWireKeys(t *testing.T) {
 			}
 			selected := response.Data.Capabilities.Commands[0]
 			selected = resolveCapabilitySchema(t, selected)
+			if len(command.LimitRefs) == 0 {
+				command.LimitRefs = nil // an empty list is omitted on the wire
+			}
 			if !reflect.DeepEqual(selected, command) {
 				t.Fatalf("selected contract changed: %+v vs %+v", selected, command)
 			}

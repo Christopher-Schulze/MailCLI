@@ -11,7 +11,7 @@ import (
 // ResolveOutputMode consumes global output flags before initialization.
 // Command option values and operands following -- remain untouched.
 func ResolveOutputMode(args []string, stdout io.Writer, environment string) ([]string, bool, error) {
-	normalized, explicit, insertion, err := separateOutputFlags(args)
+	normalized, explicit, insertion, err := separateOutputFlags(expandDottedCommand(args))
 	jsonOutput := !writerIsTerminal(stdout)
 	switch environment {
 	case "human":
