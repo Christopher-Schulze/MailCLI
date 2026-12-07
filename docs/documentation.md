@@ -1105,7 +1105,7 @@ Greeting, EHLO/HELO, AUTH, MAIL, each RCPT and DATA acceptance additionally cap 
 After DATA, a complete SMTP 4xx or 5xx final reply is a definitive `smtp_rejected` whose `error.message` keeps the full reply and enhanced status; 4xx may be retried by a later explicit send once the server condition is resolved, 5xx needs corrected content or recipients.
 If SMTP accepted the message but closing the composed reader fails, MailCLI keeps the acceptance evidence and diagnostic and never submits again.
 
-SMTPUTF8 is decided from actual envelope addresses and raw headers at every MIME level; encoded display names with ASCII addresses and UTF-8 bodies alone do not need it.
+SMTPUTF8 is decided from actual envelope addresses and raw headers at every MIME level; encoded display names with ASCII addresses and UTF-8 bodies alone do not need it. A message composed in the same invocation carries the composer's record of non-ASCII header text, so its source is not scanned again; a retained recovery spool is scanned.
 When the envelope does not already require it, the client inspects the replayable source before MAIL with bounded MIME traversal (8 MiB aggregate header accounting, 4096 entities, nesting depth 64) without rewriting bytes; an unclassifiable structure fails with `smtp_rejected`.
 Internationalized envelopes or headers require SMTPUTF8 and 8BITMIME after STARTTLS; otherwise `smtp_utf8_unsupported` stops before AUTH, MAIL, RCPT or DATA, clears the transient claim and keeps the unchanged draft.
 Address identity and case are preserved with SMTP quoting restored; there is no transliteration ([RFC 6531](https://www.rfc-editor.org/rfc/rfc6531#section-3.2), [RFC 6532](https://www.rfc-editor.org/rfc/rfc6532#section-3.7)).

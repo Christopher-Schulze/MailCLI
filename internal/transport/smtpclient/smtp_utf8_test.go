@@ -3,7 +3,9 @@ package smtpclient
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	stdmail "net/mail"
@@ -338,5 +340,119 @@ func TestStoredDraftSMTPUTF8AndAliasIdentity(t *testing.T) {
 				t.Fatalf("MAIL = %q", server.mailCommand)
 			}
 		})
+	}
+}
+
+// hiddenFactSource serves a composed source without its header fact, so the
+// preflight must scan it; reads counts the bytes the scan consumed.
+type hiddenFactSource struct {
+	source io.ReadSeeker
+	reads  int64
+}
+
+func (s *hiddenFactSource) Read(buffer []byte) (int, error) {
+	n, err := s.source.Read(buffer)
+	s.reads += int64(n)
+	return n, err
+}
+
+func (s *hiddenFactSource) Seek(offset int64, whence int) (int64, error) {
+	return s.source.Seek(offset, whence)
+}
+
+// factSource forwards the composer's header fact and counts bytes read.
+type factSource struct {
+	hiddenFactSource
+	fact transport.ComposedHeaderFact
+}
+
+func (s *factSource) HeadersRequireUTF8() (bool, bool) { return s.fact.HeadersRequireUTF8() }
+
+func composeUTF8FactDrafts(t *testing.T) []mail.Draft {
+	t.Helper()
+	attachment := filepath.Join(t.TempDir(), "Bericht-Grüße.txt")
+	content := []byte("Grüße aus der Anlage\n")
+	if err := os.WriteFile(attachment, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(content)
+	attached := []mail.DraftAttachment{{Path: attachment, Size: int64(len(content)), SHA256: hex.EncodeToString(digest[:])}}
+	to := []mail.Recipient{{Address: "recipient@example.com"}}
+	return []mail.Draft{
+		{From: "sender@example.com", To: to, Subject: "ASCII", Body: "plain"},
+		{From: "Jörg Müller <sender@example.com>", To: to, Subject: "display name", Body: "Grüße"},
+		{From: "sender@example.com", To: []mail.Recipient{{Name: "用户", Address: "用户@example.com"}}, Subject: "local part", Body: "x"},
+		{From: "Jörg@example.com", To: to, Subject: "sender local part", Body: "x"},
+		{From: "sender@example.com", CC: []mail.Recipient{{Address: "name@bücher.example"}}, To: to, Subject: "domain", Body: "x"},
+		{From: "sender@example.com", To: to, Subject: "Grüße – 你好", Body: "x"},
+		{From: "sender@example.com", To: to, Subject: "nested", Body: "x", BodyHTML: "<p>Grüße</p>", Attachments: attached},
+		{From: "sender@example.com", To: []mail.Recipient{{Address: "用户@example.com"}}, Subject: "nested utf8", Body: "x", BodyHTML: "<p>x</p>", Attachments: attached},
+	}
+}
+
+// For every composed message the recorded header fact equals the header scan.
+func TestComposedHeaderFactMatchesHeaderScan(t *testing.T) {
+	seen := map[bool]bool{}
+	for index, draft := range composeUTF8FactDrafts(t) {
+		message, err := mail.ComposeMessageSpoolContext(context.Background(), draft, "<fact-"+string(rune('a'+index))+"@example.com>")
+		if err != nil {
+			t.Fatalf("%s: %v", draft.Subject, err)
+		}
+		reader, err := message.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact, ok := reader.(transport.ComposedHeaderFact)
+		required, known := false, false
+		if ok {
+			required, known = fact.HeadersRequireUTF8()
+		}
+		scanned, err := submissionRequiresUTF8(context.Background(), "sender@example.com", []string{"recipient@example.com"}, &hiddenFactSource{source: reader}, message.Size())
+		if err != nil || !known || required != scanned {
+			t.Fatalf("%s: fact = %v (known %v), scan = %v, %v", draft.Subject, required, known, scanned, err)
+		}
+		seen[required] = true
+		if err := errors.Join(reader.Close(), message.Remove()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !seen[true] || !seen[false] {
+		t.Fatalf("table must cover both outcomes, saw %v", seen)
+	}
+}
+
+// A composed source is decided without reading it; a source without the
+// fact is scanned as before.
+func TestComposedSourceSkipsPreflightScan(t *testing.T) {
+	draft := composeUTF8FactDrafts(t)[6]
+	message, err := mail.ComposeMessageSpoolContext(context.Background(), draft, "<skip@example.com>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := message.Remove(); err != nil {
+			t.Error(err)
+		}
+	})
+	reader, err := message.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := reader.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	fact, ok := reader.(transport.ComposedHeaderFact)
+	if !ok {
+		t.Fatal("composed reader does not report its header fact")
+	}
+	composed := &factSource{source: reader, fact: fact}
+	if _, err := submissionRequiresUTF8(context.Background(), "sender@example.com", []string{"recipient@example.com"}, composed, message.Size()); err != nil || composed.reads != 0 {
+		t.Fatalf("composed preflight read %d bytes, error %v", composed.reads, err)
+	}
+	foreign := &hiddenFactSource{source: reader}
+	if _, err := submissionRequiresUTF8(context.Background(), "sender@example.com", []string{"recipient@example.com"}, foreign, message.Size()); err != nil || foreign.reads == 0 {
+		t.Fatalf("foreign preflight read %d bytes, error %v", foreign.reads, err)
 	}
 }

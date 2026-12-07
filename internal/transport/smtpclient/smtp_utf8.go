@@ -39,6 +39,11 @@ func submissionRequiresUTF8(ctx context.Context, from string, recipients []strin
 	if required {
 		return true, nil
 	}
+	if fact, ok := source.(transport.ComposedHeaderFact); ok {
+		if headersRequired, known := fact.HeadersRequireUTF8(); known {
+			return headersRequired, nil
+		}
+	}
 	position, err := source.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return false, &transport.TransportError{Code: transport.CodeSMTPRejected, Message: "inspect message source position", Err: err}

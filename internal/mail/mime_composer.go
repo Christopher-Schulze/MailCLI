@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"mailcli/internal/transport"
 )
 
 const (
@@ -62,6 +64,10 @@ type ComposedMessage struct {
 	storage         *draftStorage
 	storageName     string
 	storageIdentity os.FileInfo
+	// headerUTF8 records whether a header the composer wrote holds non-ASCII
+	// text; headerUTF8Known is false for spools read back from storage.
+	headerUTF8      bool
+	headerUTF8Known bool
 	lifecycleMu     sync.Mutex
 	readers         int
 	removed         bool
@@ -69,11 +75,30 @@ type ComposedMessage struct {
 }
 
 type composedMessageReader struct {
-	section   *io.SectionReader
-	remaining int64
-	closeFn   func() error
-	mu        sync.Mutex
-	closed    bool
+	section         *io.SectionReader
+	remaining       int64
+	closeFn         func() error
+	headerUTF8      bool
+	headerUTF8Known bool
+	mu              sync.Mutex
+	closed          bool
+}
+
+var _ transport.ComposedHeaderFact = (*composedMessageReader)(nil)
+
+// HeadersRequireUTF8 reports the composer's record for the exact bytes this
+// reader serves; a spool read back from storage reports it as unknown.
+func (r *composedMessageReader) HeadersRequireUTF8() (required, known bool) {
+	return r.headerUTF8, r.headerUTF8Known
+}
+
+func containsNonASCII(value []byte) bool {
+	for _, character := range value {
+		if character > 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *composedMessageReader) Read(p []byte) (int, error) {
@@ -173,6 +198,9 @@ func composeMessageSpoolContext(
 		return nil, err
 	}
 	header.WriteString(composerCRLF)
+	// Every other header the composer writes is fixed ASCII apart from the
+	// attachment headers, which are checked as they are written.
+	headerUTF8 := containsNonASCII(header.Bytes())
 
 	var (
 		file        *os.File
@@ -296,6 +324,7 @@ func composeMessageSpoolContext(
 				cleanup()
 				return nil, err
 			}
+			headerUTF8 = headerUTF8 || containsNonASCII([]byte(headers))
 			if err := write(headers); err != nil {
 				cleanup()
 				return nil, &ComposerError{Message: "write attachment headers", Err: err}
@@ -355,6 +384,7 @@ func composeMessageSpoolContext(
 	message := &ComposedMessage{
 		path: path, size: stat.Size(), messageID: messageID, attachmentMIME: attachmentMIME,
 		file: file, storage: storage, storageName: storageName, storageIdentity: identity,
+		headerUTF8: headerUTF8, headerUTF8Known: true,
 	}
 	if digest != nil {
 		message.sha256 = hex.EncodeToString(digest.Sum(nil))
@@ -387,9 +417,11 @@ func (m *ComposedMessage) Open() (io.ReadSeekCloser, error) {
 		m.readers++
 	}
 	return &composedMessageReader{
-		section:   io.NewSectionReader(file, 0, m.size),
-		remaining: m.size,
-		closeFn:   closeFn,
+		section:         io.NewSectionReader(file, 0, m.size),
+		remaining:       m.size,
+		closeFn:         closeFn,
+		headerUTF8:      m.headerUTF8,
+		headerUTF8Known: m.headerUTF8Known,
 	}, nil
 }
 

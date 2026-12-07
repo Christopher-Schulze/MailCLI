@@ -305,6 +305,15 @@ type StreamingSubmitter interface {
 	SubmitReader(ctx context.Context, cfg SubmitConfig, from string, rcpts []string, messageID string, msg io.ReadSeeker, size int64) (SubmitEvidence, error)
 }
 
+// ComposedHeaderFact is an optional extension of a submission source. A
+// source composed in this process reports known=true and whether any MIME
+// header the composer wrote holds non-ASCII text, which is exactly what a
+// header scan of those bytes would find; other sources report known=false and
+// are scanned.
+type ComposedHeaderFact interface {
+	HeadersRequireUTF8() (required, known bool)
+}
+
 // SentMirror mirrors an accepted message into the account's Sent mailbox.
 type SentMirror interface {
 	AppendToSent(ctx context.Context, cfg ImapConfig, msg []byte, messageID string) (AppendEvidence, error)
