@@ -434,14 +434,23 @@ func (platform platformContract) linuxAccountOperationGuidance(command, code str
 	case "oauth_registration_unavailable":
 		result.Recovery.Instruction = "Configure the provider's qualified public client in oauth-registrations.json or use a build with that registration."
 		return result, true
-	case "oauth_reauthorization_required", "oauth_refresh_uncertain":
+	case "oauth_reauthorization_required":
 		result.Phase = mail.OperationPhaseRead
 		result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryCorrect, Command: "accounts.authorize",
 			Instruction: "Authorize the account again before attempting another exchange."}
-		if code == "oauth_refresh_uncertain" {
-			result.EffectCertainty = mail.EffectUnknown
-		}
 		return result, true
+	case "oauth_refresh_uncertain":
+		// Read commands repeat safely; a mutation may have taken effect on an
+		// earlier connection, so it keeps the generic guidance.
+		switch command {
+		case "doctor", "sync", "messages.new", "messages.list", "messages.get", "messages.raw", "messages.state", "messages.effect", "drafts.open", "attachments.list":
+			result.Phase, result.Retryability, result.ReplayAllowed = mail.OperationPhaseRead, mail.RetrySafe, true
+			result.Recovery = mail.RecoveryGuidance{Action: mail.RecoveryRetry,
+				Instruction: "Retry; the next attempt repeats the exchange with the saved grant. Authorize again only if the provider then rejects the grant."}
+			return result, true
+		default:
+			return mail.OperationGuidance{}, false
+		}
 	case "oauth_denied", "oauth_authorization_expired", "oauth_invalid_binding", "oauth_provider_unavailable":
 		result.Recovery.Instruction = "Check the provider and account settings before starting a new authorization."
 		return result, true

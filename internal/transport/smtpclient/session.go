@@ -39,7 +39,28 @@ func (c *Client) Probe(ctx context.Context, cfg transport.SubmitConfig) error {
 	return nil
 }
 
+// openSession dials and authenticates. When the server rejects the OAuth
+// access token and the configuration carries a renewer, it renews the token
+// once and dials once more; a second rejection is returned.
 func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, requiresUTF8 bool) (
+	*smtp.Client, *replyBudgetConn, func(), error,
+) {
+	client, conn, closeSession, err := c.openSessionOnce(ctx, cfg, requiresUTF8)
+	if err == nil || cfg.OAuthRenewer == nil || cfg.AccessToken == "" || !errors.Is(err, transport.ErrOAuthAccessRejected) {
+		return client, conn, closeSession, err
+	}
+	token, renewErr := cfg.OAuthRenewer.Renew(ctx, cfg.AccessToken)
+	if renewErr != nil {
+		return nil, nil, nil, renewErr
+	}
+	if token == "" || token == cfg.AccessToken {
+		return nil, nil, nil, err
+	}
+	cfg.AccessToken = token
+	return c.openSessionOnce(ctx, cfg, requiresUTF8)
+}
+
+func (c *Client) openSessionOnce(ctx context.Context, cfg transport.SubmitConfig, requiresUTF8 bool) (
 	client *smtp.Client, conn *replyBudgetConn, closeSession func(), resultErr error,
 ) {
 	stopNotice := transport.StartPhaseNotice(ctx, "the SMTP server", cfg.Host)
@@ -179,6 +200,9 @@ func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, re
 				safe.Msg = "5.7.8 invalid authentication credentials"
 			}
 			failure.Err = safe
+			if mechanism == "XOAUTH2" && failure.Code == transport.CodeSMTPAuthFailed {
+				failure.Err = errors.Join(transport.ErrOAuthAccessRejected, safe)
+			}
 		}
 		return nil, nil, nil, failure
 	}

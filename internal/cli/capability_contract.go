@@ -30,11 +30,11 @@ func (platform platformContract) contractSHA256() (string, error) {
 	case platformContract{operatingSystem: "darwin", architecture: "arm64"}:
 		return "dbdfc70fb70427e4b0173a83b2380d457912d0ffa27331a31000bb13b3508b69", nil
 	case platformContract{operatingSystem: "linux", architecture: "arm64", mirror: true}:
-		return "cd319e67a271180bdb864efa33f17519f10e8c76873d36c3b4abcd39a10fa401", nil
+		return "be1c9c3546ad0b2896cee6b1c984bb230c169b38651e2a8a206194149c69823a", nil
 	case platformContract{operatingSystem: "linux", architecture: "arm64"}:
 		return "2477204c55e5b80f46237c0f4ec3081b8752200ce42802474337993f380c6738", nil
 	case platformContract{operatingSystem: "linux", architecture: "amd64", mirror: true}:
-		return "f384b9f46302307d76c32f3c323038de7c6c7427e4caa5177f3b38b06d8ea3fd", nil
+		return "d490c49a4cd6a72ad05347ba24b77e85787d57af72f87129fab9219ea671f821", nil
 	case platformContract{operatingSystem: "linux", architecture: "amd64"}:
 		return "5872ae9156c2d1e27e9e81cb2f9817e4a5ea3f063fdfdf3b4e62b2e95c6c689a", nil
 	default:

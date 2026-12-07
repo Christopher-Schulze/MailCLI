@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"strings"
 
 	"mailcli/internal/transport"
@@ -72,7 +73,11 @@ func (c *Client) authenticateXOAUTH2(ctx context.Context, sess *session, cfg tra
 				return imapXOAUTH2Error("IMAP XOAUTH2 was rejected")
 			}
 			if status != "OK" || failed {
-				return imapAuthenticateRejection(line, tag, status, "IMAP XOAUTH2 was rejected")
+				rejection := imapAuthenticateRejection(line, tag, status, "IMAP XOAUTH2 was rejected")
+				if failure, ok := errors.AsType[*transport.TransportError](rejection); ok && failure.Code == transport.CodeIMAPAuthFailed {
+					failure.Err = transport.ErrOAuthAccessRejected
+				}
+				return rejection
 			}
 			if err := sess.readStatusCapabilities(line, tag, "AUTHENTICATE"); err != nil {
 				return imapXOAUTH2Error("invalid authenticated IMAP capabilities")

@@ -424,8 +424,10 @@ func TestVaultOAuthAccessReuseFollowsScopeSlotAndGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A new credential generation, as written by a new authorization,
+	// carries no stored access token.
 	grant := *record.Value.OAuth
-	grant.RefreshToken = "synthetic-other-generation"
+	grant.RefreshToken, grant.Access = "synthetic-other-generation", nil
 	if _, err := vault.Replace(ctx, slots[IMAP], record.Revision, Value{OAuth: &grant}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -438,9 +440,10 @@ func TestVaultOAuthAccessReuseFollowsScopeSlotAndGeneration(t *testing.T) {
 	assertRefresh(ctx, IMAP, primary, 5)
 	assertRefresh(ctx, IMAP, primary, 6)
 	assertRefresh(ctx, IMAP, primary, 6)
+	// A later invocation reuses the stored token of the last refresh.
 	other, clearOther := WithOAuthAccessCache(t.Context())
 	defer clearOther()
-	assertRefresh(other, IMAP, primary, 7)
+	assertRefresh(other, IMAP, primary, 6)
 }
 
 func TestVaultOAuthRefreshSerializesProcessesAndPersistsUncertainty(t *testing.T) {
@@ -466,6 +469,11 @@ func TestVaultOAuthRefreshSerializesProcessesAndPersistsUncertainty(t *testing.T
 		want := fixtureOAuthInitialRefresh
 		if sequence > 1 {
 			want = fmt.Sprintf("synthetic-rotated-refresh-%d", sequence-1)
+		}
+		if sequence == 4 {
+			// The retry after the crash repeats the exchange with the saved
+			// grant of the crashed attempt.
+			want = "synthetic-rotated-refresh-2"
 		}
 		if err := request.ParseForm(); err != nil || request.Form.Get("refresh_token") != want {
 			t.Error("the refresh exchange did not use the current credential generation")
@@ -521,10 +529,13 @@ func TestVaultOAuthRefreshSerializesProcessesAndPersistsUncertainty(t *testing.T
 	if err != nil || record.Value.OAuth.RefreshState != oauthRefreshPending || record.Value.OAuth.RefreshToken != "synthetic-rotated-refresh-2" {
 		t.Fatalf("crashed refresh published an unproven generation: %v", err)
 	}
-	_, err = refreshOAuth(t.Context(), paths, vault, profile, slot, false, matchesOAuthFixture, fixtureOAuthExchange(server.URL, server.Client()))
-	var uncertain *mailoauth.Error
-	if !errors.As(err, &uncertain) || uncertain.Code != mailoauth.CodeUncertain || count.Load() != 3 {
-		t.Fatalf("credential crash replayed a possibly rotated grant: %v", err)
+	access, err := refreshOAuth(t.Context(), paths, vault, profile, slot, false, matchesOAuthFixture, fixtureOAuthExchange(server.URL, server.Client()))
+	if err != nil || access.Token != "synthetic-access-value" || count.Load() != 4 {
+		t.Fatalf("the crashed exchange was not retried once with its saved grant: %v", err)
+	}
+	record, err = vault.Read(t.Context(), slot, false)
+	if err != nil || record.Value.OAuth.RefreshState != oauthRefreshReady || record.Value.OAuth.RefreshToken != "synthetic-rotated-refresh-4" {
+		t.Fatalf("the retried exchange did not publish its result: %v", err)
 	}
 	name, err := vault.filename(slot)
 	if err != nil {

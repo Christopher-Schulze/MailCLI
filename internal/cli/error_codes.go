@@ -326,7 +326,7 @@ var linuxAccountErrorDefinitions = []errorCodeDefinition{
 	{"oauth_authorization_expired", "The one-time authorization expired.", []string{"accounts.authorize"}},
 	{"oauth_provider_unavailable", "The selected OAuth provider did not complete authorization.", []string{"accounts.authorize"}},
 	{"oauth_reauthorization_required", "The saved grant is invalid, revoked, or belongs to another registration.", []string{"accounts.authorize", "sync", "messages.new"}},
-	{"oauth_refresh_uncertain", "The saved grant requires reauthorization before another exchange can be attempted.", []string{"sync", "messages.new"}},
+	{"oauth_refresh_uncertain", "The outcome of the last OAuth refresh is unknown; the next attempt repeats the exchange with the saved grant.", []string{"sync", "messages.new"}},
 	{"oauth_refresh_busy", "Another process currently owns the saved grant refresh.", []string{"sync", "messages.new"}},
 	{"oauth_refresh_deferred", "The provider definitively deferred the OAuth refresh. Watch respects its retry time.", []string{"sync", "messages.new", "doctor"}},
 	{"oauth_refresh_unsent", "The refresh stopped before dispatch and the same saved grant can be retried.", []string{"sync", "messages.new", "doctor"}},

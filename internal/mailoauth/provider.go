@@ -277,7 +277,7 @@ func classifyProviderError(err error, refresh bool) error {
 		}
 	}
 	if refresh {
-		return &Error{Code: CodeUncertain, Message: "OAuth refresh outcome is uncertain. Authorize the account again."}
+		return &Error{Code: CodeUncertain, Message: "OAuth refresh outcome is uncertain"}
 	}
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled

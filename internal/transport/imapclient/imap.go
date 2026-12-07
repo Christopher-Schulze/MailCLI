@@ -19,6 +19,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -355,10 +356,28 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 	return true
 }
 
-// connect dials and logs in, returning a ready session. The session outlives
-// ctx: per-command cancellation is handled by the acquire watcher, which
-// force-closes the connection.
+// connect dials and logs in, returning a ready session. When the server
+// rejects the OAuth access token and the configuration carries a renewer,
+// it renews the token once and dials once more; a second rejection is
+// returned. The session outlives ctx: per-command cancellation is handled by
+// the acquire watcher, which force-closes the connection.
 func (c *Client) connect(ctx context.Context, cfg transport.ImapConfig) (*session, error) {
+	sess, err := c.connectOnce(ctx, cfg)
+	if err == nil || cfg.OAuthRenewer == nil || cfg.AccessToken == "" || !errors.Is(err, transport.ErrOAuthAccessRejected) {
+		return sess, err
+	}
+	token, renewErr := cfg.OAuthRenewer.Renew(ctx, cfg.AccessToken)
+	if renewErr != nil {
+		return nil, renewErr
+	}
+	if token == "" || token == cfg.AccessToken {
+		return nil, err
+	}
+	cfg.AccessToken = token
+	return c.connectOnce(ctx, cfg)
+}
+
+func (c *Client) connectOnce(ctx context.Context, cfg transport.ImapConfig) (*session, error) {
 	if cfg.Host == "" {
 		return nil, &transport.TransportError{
 			Code:    transport.CodeIMAPConnectFailed,

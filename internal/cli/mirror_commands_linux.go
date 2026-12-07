@@ -186,6 +186,7 @@ func linuxMirrorIMAPConfig(ctx context.Context, paths statepaths.Paths, profile 
 				return transport.ImapConfig{}, linuxAccountFailure(err)
 			}
 			config.AccessToken, config.OAuthRevision, config.OAuthExpiry = access.Token, access.Revision, access.Expiry
+			config.OAuthRenewer = &linuxOAuthRenewer{paths: paths, profile: profile, protocol: credentials.IMAP, provider: provider}
 			return config, nil
 		}
 		return transport.ImapConfig{}, &commandError{code: mailoauth.CodeInvalidBinding, message: "the configured IMAP endpoint does not accept a registered OAuth grant"}
@@ -232,6 +233,56 @@ var (
 	linuxOpenReadBackend    = openLinuxCredentialBackend
 	linuxRefreshOAuthAccess = credentials.RefreshOAuth
 )
+
+// linuxOAuthRenewer serves one configuration whose access token a mail
+// server rejected: the first call drops that token from the credential store
+// and the invocation cache and refreshes once; every later call returns the
+// same token or error, so a second rejection is reported instead of looping.
+// It opens a non-interactive credential backend, so no prompt runs during a
+// transfer; one-shot inputs such as --unlock-fd cannot be read again, and
+// renewal then reports that the store is locked.
+type linuxOAuthRenewer struct {
+	paths    statepaths.Paths
+	profile  accounts.Account
+	protocol credentials.Protocol
+	provider mailoauth.Provider
+
+	mu    sync.Mutex
+	done  bool
+	token string
+	err   error
+}
+
+func (renewer *linuxOAuthRenewer) Renew(ctx context.Context, rejected string) (string, error) {
+	renewer.mu.Lock()
+	defer renewer.mu.Unlock()
+	if !renewer.done {
+		renewer.done = true
+		renewer.token, renewer.err = renewLinuxOAuthAccess(ctx, renewer.paths, renewer.profile, renewer.protocol, renewer.provider, rejected)
+	}
+	return renewer.token, renewer.err
+}
+
+func renewLinuxOAuthAccess(ctx context.Context, paths statepaths.Paths, profile accounts.Account, protocol credentials.Protocol,
+	provider mailoauth.Provider, rejected string) (_ string, resultErr error) {
+	backend, err := linuxOpenReadBackend(ctx, paths, profile, -1, false, false)
+	if err != nil {
+		return "", linuxAccountFailure(err)
+	}
+	defer func() {
+		if err := closeLinuxCredentialBackend(backend); err != nil && resultErr == nil {
+			resultErr = linuxAccountFailure(err)
+		}
+	}()
+	if err := credentials.DiscardOAuthAccess(ctx, paths, backend, profile, protocol, rejected); err != nil {
+		return "", linuxAccountFailure(err)
+	}
+	access, err := linuxRefreshOAuthAccess(ctx, paths, backend, profile, protocol, provider, false)
+	if err != nil {
+		return "", linuxAccountFailure(err)
+	}
+	return access.Token, nil
+}
 
 func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jsonOutput *bool, stdout, stderr io.Writer) (context.Context, int) {
 	id := strings.ReplaceAll(flags.Name(), " ", ".")

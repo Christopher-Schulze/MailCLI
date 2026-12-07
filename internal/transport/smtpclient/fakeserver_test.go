@@ -44,6 +44,8 @@ type fakeSMTPServer struct {
 
 	authUser              string
 	authPass              string
+	oauthAccepted         string
+	oauthTokens           []string
 	authFail              bool
 	authFailReply         string
 	authAdvertisement     string
@@ -262,6 +264,20 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 			}
 		case upper == "AUTH LOGIN":
 			if !s.handleLogin(conn, r) {
+				return
+			}
+		case strings.HasPrefix(upper, "AUTH XOAUTH2 "):
+			decoded, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(cmd[len("AUTH XOAUTH2 "):]))
+			_, bearer, _ := strings.Cut(string(decoded), "auth=Bearer ")
+			token, _, _ := strings.Cut(bearer, "\x01")
+			s.mu.Lock()
+			s.oauthTokens = append(s.oauthTokens, token)
+			s.mu.Unlock()
+			reply := "235 2.7.0 Accepted"
+			if token == "" || token != s.oauthAccepted {
+				reply = "535 5.7.8 Error: authentication failed"
+			}
+			if !writeLine(conn, reply) {
 				return
 			}
 		case upper == "*":

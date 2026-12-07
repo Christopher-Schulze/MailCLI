@@ -76,6 +76,16 @@ func (cache *oauthAccessCache) lookup(key oauthAccessKey, profileRevision uint64
 	return entry.access, true
 }
 
+func (cache *oauthAccessCache) discard(token string) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for key, entry := range cache.entries {
+		if entry.access.Token == token {
+			delete(cache.entries, key)
+		}
+	}
+}
+
 func (cache *oauthAccessCache) store(key oauthAccessKey, profileRevision uint64, grant OAuthGrant, token *oauth2.Token, access OAuthAccess) {
 	cutoff := time.Now().Add(oauthReuseMargin)
 	if !access.Expiry.After(cutoff) {
@@ -200,10 +210,12 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 		return OAuthAccess{}, &mailoauth.Error{Code: mailoauth.CodeReauthorizationRequired, Message: "the stored grant belongs to a different OAuth registration. Authorize the account again."}
 	}
 	grant := *record.Value.OAuth
-	switch grant.RefreshState {
-	case oauthRefreshPending:
-		return OAuthAccess{}, refreshUncertain()
-	case oauthRefreshInvalid:
+	// A pending grant seen under the lock belongs to an exchange that ended
+	// without a recorded outcome; no other process is inside it. The
+	// exchange is repeated with the same refresh token: the supported
+	// providers keep a used refresh token valid, and a provider that does not
+	// rejects it definitively, which marks the grant invalid below.
+	if grant.RefreshState == oauthRefreshInvalid {
 		return OAuthAccess{}, &mailoauth.Error{Code: mailoauth.CodeReauthorizationRequired, Message: "the provider rejected the saved grant. Authorize the account again."}
 	}
 	cache, reusable := ctx.Value(oauthAccessContextKey{}).(*oauthAccessCache)
@@ -216,7 +228,13 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 			return access, nil
 		}
 	}
-	grant.RefreshState = oauthRefreshPending
+	if access, found := storedOAuthAccess(grant, record.Revision, current.Revision, scopes, time.Now()); found {
+		if err := ctx.Err(); err != nil {
+			return OAuthAccess{}, err
+		}
+		return access, nil
+	}
+	grant.RefreshState, grant.Access = oauthRefreshPending, nil
 	pending, err := backend.Replace(ctx, slot, record.Revision, Value{OAuth: &grant}, false)
 	if err != nil {
 		return OAuthAccess{}, err
@@ -249,6 +267,7 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 		grant.RefreshToken = token.RefreshToken
 	}
 	grant.RefreshState = oauthRefreshReady
+	grant.Access = newStoredOAuthAccess(token, grant.Scopes, current.Revision, time.Now())
 	updated, err := backend.Replace(commitCtx, slot, pending.Revision, Value{OAuth: &grant}, false)
 	if err != nil {
 		return OAuthAccess{}, refreshUncertain()
@@ -264,5 +283,69 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 }
 
 func refreshUncertain() error {
-	return &mailoauth.Error{Code: mailoauth.CodeUncertain, Message: "OAuth refresh outcome requires reauthorization before another exchange"}
+	return &mailoauth.Error{Code: mailoauth.CodeUncertain, Message: "the OAuth refresh outcome is unknown; the next attempt repeats the exchange with the saved grant"}
+}
+
+// storedOAuthAccess returns the grant's stored access token when the grant
+// is ready, the token was issued under the current profile revision, stays
+// valid beyond the reuse margin and covers the requested scopes. An empty
+// scope request never reuses a token, as with the invocation cache.
+func storedOAuthAccess(grant OAuthGrant, recordRevision, profileRevision uint64, scopes []string, now time.Time) (OAuthAccess, bool) {
+	stored := grant.Access
+	if stored == nil || grant.RefreshState != oauthRefreshReady || len(scopes) == 0 ||
+		stored.ProfileRevision != profileRevision || !stored.Expiry.After(now.Add(oauthReuseMargin)) {
+		return OAuthAccess{}, false
+	}
+	for _, scope := range scopes {
+		if scope != "offline_access" && !slices.Contains(stored.Scopes, scope) {
+			return OAuthAccess{}, false
+		}
+	}
+	return OAuthAccess{Token: stored.Token, Revision: recordRevision, Expiry: stored.Expiry}, true
+}
+
+// newStoredOAuthAccess keeps a refreshed access token for later invocations
+// when it outlives the reuse margin and fits the record bounds.
+func newStoredOAuthAccess(token *oauth2.Token, grantScopes []string, profileRevision uint64, now time.Time) *OAuthStoredAccess {
+	stored := &OAuthStoredAccess{Token: token.AccessToken, Expiry: token.Expiry, Scopes: slices.Clone(grantScopes), ProfileRevision: profileRevision}
+	if reported, ok := token.Extra("scope").(string); ok {
+		stored.Scopes = strings.Fields(reported)
+	}
+	if !stored.Expiry.After(now.Add(oauthReuseMargin)) || !validStoredAccess(&OAuthGrant{Access: stored}) {
+		return nil
+	}
+	return stored
+}
+
+// DiscardOAuthAccess drops an access token a mail server rejected from the
+// invocation cache and from the credential store, so the next lookup
+// refreshes. A stored token that another process already replaced is left
+// untouched.
+func DiscardOAuthAccess(ctx context.Context, paths statepaths.Paths, backend Store, profile accounts.Account, protocol Protocol, rejected string) error {
+	if cache, ok := ctx.Value(oauthAccessContextKey{}).(*oauthAccessCache); ok {
+		cache.discard(rejected)
+	}
+	if backend == nil {
+		return ErrServiceUnavailable
+	}
+	slot, err := SlotFor(profile, protocol)
+	if err != nil {
+		return err
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return WithOAuthSlotLock(lockCtx, paths, slot, func() error {
+		record, err := backend.Read(lockCtx, slot, false)
+		if err != nil {
+			return err
+		}
+		grant := record.Value.OAuth
+		if grant == nil || grant.Access == nil || grant.Access.Token != rejected {
+			return nil
+		}
+		updated := *grant
+		updated.Access = nil
+		_, err = backend.Replace(lockCtx, slot, record.Revision, Value{OAuth: &updated}, false)
+		return err
+	})
 }

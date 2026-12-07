@@ -219,6 +219,7 @@ func linuxSubmissionConfig(ctx context.Context, paths statepaths.Paths, profile 
 				return transport.SubmitConfig{}, linuxAccountFailure(err)
 			}
 			config.AccessToken = access.Token
+			config.OAuthRenewer = &linuxOAuthRenewer{paths: paths, profile: profile, protocol: credentials.SMTP, provider: provider}
 			return config, nil
 		}
 		return transport.SubmitConfig{}, &commandError{code: mailoauth.CodeInvalidBinding, message: "the SMTP endpoint does not accept the configured OAuth grant"}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	stdmail "net/mail"
 	"slices"
@@ -12,14 +13,27 @@ import (
 	"time"
 )
 
+// ErrOAuthAccessRejected marks a server's definitive rejection of an OAuth
+// access token, as opposed to an I/O failure during authentication.
+var ErrOAuthAccessRejected = errors.New("the server rejected the OAuth access token")
+
+// OAuthRenewer replaces an OAuth access token that a mail server rejected.
+// A client calls Renew at most once per connection attempt and only after
+// ErrOAuthAccessRejected; an implementation refreshes at most once and then
+// returns the same token or error to every later call.
+type OAuthRenewer interface {
+	Renew(ctx context.Context, rejected string) (string, error)
+}
+
 // SubmitConfig carries one SMTP submission target with credentials.
 type SubmitConfig struct {
-	Host        string
-	Port        int
-	Username    string
-	Password    string
-	AccessToken string
-	ImplicitTLS bool
+	Host         string
+	Port         int
+	Username     string
+	Password     string
+	AccessToken  string
+	OAuthRenewer OAuthRenewer
+	ImplicitTLS  bool
 }
 
 // ImapConfig carries one IMAP mirror target with credentials.
@@ -31,6 +45,7 @@ type ImapConfig struct {
 	AccessToken     string
 	OAuthRevision   uint64
 	OAuthExpiry     time.Time
+	OAuthRenewer    OAuthRenewer
 	RequireStartTLS bool
 	ProfileID       string
 	ProfileRevision uint64

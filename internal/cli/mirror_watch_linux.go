@@ -178,7 +178,7 @@ func (command linuxMirrorCommand) runWatchedProfile(ctx context.Context, initial
 			case "linux_mail_store_unavailable":
 				watchStatus(result, logger, "failed", code)
 				return err
-			case transport.CodeIMAPAuthFailed, mailoauth.CodeReauthorizationRequired, mailoauth.CodeUncertain, mailoauth.CodeDenied:
+			case transport.CodeIMAPAuthFailed, mailoauth.CodeReauthorizationRequired, mailoauth.CodeDenied:
 				blockedRevision = profile.Revision
 				command.client.RefreshCredentials(config, transport.ImapConfig{})
 				config = transport.ImapConfig{}

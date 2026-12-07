@@ -467,8 +467,10 @@ func linuxLiveCheck(name string, err error) mail.Check {
 		detail = "Unlock the configured keyring or vault and retry."
 	case "account_credential_store_unavailable", "account_credential_missing":
 		detail = "Restore access to the credential store or authorize this protocol again."
-	case "oauth_refresh_uncertain", "oauth_reauthorization_required", "oauth_denied", "oauth_registration_unavailable":
+	case "oauth_reauthorization_required", "oauth_denied", "oauth_registration_unavailable":
 		detail = "Review the OAuth registration and authorize the affected protocol again."
+	case "oauth_refresh_uncertain":
+		detail = "The last OAuth refresh outcome is unknown. Retry; the next attempt repeats the exchange with the saved grant."
 	case "oauth_refresh_deferred":
 		detail = "The OAuth provider deferred authentication. Wait for its retry window before running another live probe."
 	case "oauth_refresh_unsent":

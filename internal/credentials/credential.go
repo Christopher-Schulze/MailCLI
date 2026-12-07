@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"mailcli/internal/accounts"
 )
@@ -85,6 +86,21 @@ type OAuthGrant struct {
 	RefreshToken string            `json:"refresh_token"`
 	Scopes       []string          `json:"scopes"`
 	RefreshState oauthRefreshState `json:"refresh_state,omitempty"`
+	// Access is the access token of the last successful refresh. Later
+	// invocations reuse it until shortly before it expires; any refresh,
+	// authorization or rejection replaces or drops it.
+	Access *OAuthStoredAccess `json:"access,omitempty"`
+}
+
+// OAuthStoredAccess is a provider access token with its expiry and the
+// scopes the provider issued it for.
+type OAuthStoredAccess struct {
+	Token  string    `json:"token"`
+	Expiry time.Time `json:"expiry"`
+	Scopes []string  `json:"scopes"`
+	// ProfileRevision is the account profile revision the token was issued
+	// under; a changed profile refreshes instead of reusing it.
+	ProfileRevision uint64 `json:"profile_revision"`
 }
 
 type oauthRefreshState string
@@ -208,8 +224,20 @@ func validRecord(slot Slot, record Record) bool {
 	case accounts.AuthOAuth:
 		return value.Password == "" && value.OAuth != nil && value.OAuth.Provider != "" &&
 			value.OAuth.ClientID != "" && value.OAuth.RefreshToken != "" && len(value.OAuth.RefreshToken) <= 32<<10 &&
-			(value.OAuth.RefreshState == oauthRefreshReady || value.OAuth.RefreshState == oauthRefreshPending || value.OAuth.RefreshState == oauthRefreshInvalid)
+			(value.OAuth.RefreshState == oauthRefreshReady || value.OAuth.RefreshState == oauthRefreshPending || value.OAuth.RefreshState == oauthRefreshInvalid) &&
+			validStoredAccess(value.OAuth)
 	default:
 		return false
 	}
+}
+
+// validStoredAccess admits a stored access token only on a ready grant, with
+// a bounded token and a known expiry.
+func validStoredAccess(grant *OAuthGrant) bool {
+	access := grant.Access
+	if access == nil {
+		return true
+	}
+	return grant.RefreshState == oauthRefreshReady && access.Token != "" && len(access.Token) <= 16<<10 &&
+		!strings.ContainsAny(access.Token, "\x00\r\n") && !access.Expiry.IsZero()
 }
