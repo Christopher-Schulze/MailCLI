@@ -13,6 +13,12 @@ import (
 	"mailcli/internal/transport"
 )
 
+// ehloAddressLiteral is the EHLO argument: a syntactically valid RFC 5321
+// address literal that names no real host. The local interface address would
+// leak the private network address into every Received header, and
+// "localhost" is not a fully qualified domain.
+const ehloAddressLiteral = "[127.0.0.1]"
+
 // Probe verifies the SMTP submission endpoint and credentials without issuing
 // MAIL, RCPT, or DATA.
 func (c *Client) Probe(ctx context.Context, cfg transport.SubmitConfig) error {
@@ -88,7 +94,7 @@ func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, re
 	if err := bumpDeadline(replies, ctx); err != nil {
 		return nil, nil, nil, sessionError(ctx, "EHLO", err)
 	}
-	if err := opened.Hello("localhost"); err != nil {
+	if err := opened.Hello(ehloAddressLiteral); err != nil {
 		return nil, nil, nil, sessionError(ctx, "EHLO", err)
 	}
 	if !cfg.ImplicitTLS {

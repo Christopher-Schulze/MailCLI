@@ -101,6 +101,10 @@ func TestSubmitSuccess(t *testing.T) {
 	if srv.authCalls != 1 {
 		t.Errorf("authCalls = %d, want 1", srv.authCalls)
 	}
+	// Both greetings, before and after STARTTLS, name the address literal.
+	if want := []string{"[127.0.0.1]", "[127.0.0.1]"}; !reflect.DeepEqual(srv.ehloArguments, want) {
+		t.Errorf("EHLO arguments = %q, want %q", srv.ehloArguments, want)
+	}
 }
 
 func TestSubmitReaderSuccess(t *testing.T) {

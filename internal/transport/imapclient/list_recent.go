@@ -53,8 +53,11 @@ func (c *Client) ListRecentMessages(
 	if info.exists == 0 {
 		return result, nil
 	}
-	if err := checkUIDValidity(info.uidvalidity, info.uidvalidity); err != nil {
-		return result, err
+	if info.uidvalidity == 0 {
+		return result, &transport.TransportError{
+			Code:    transport.CodeIMAPUIDValidityUnknown,
+			Message: "mailbox UIDVALIDITY is unknown; refusing to list recent messages whose UIDs would have no generation; refresh mailbox state and rerun the command",
+		}
 	}
 	first := max(1, info.exists-count+1)
 	tag := ps.sess.nextTag()

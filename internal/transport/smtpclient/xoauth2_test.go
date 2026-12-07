@@ -92,7 +92,7 @@ func runSMTPXOAUTH2Peer(listener net.Listener, offered, policy bool) (resultErr 
 		return err
 	}
 	line, err := reader.ReadString('\n')
-	if err != nil || line != "EHLO localhost\r\n" {
+	if err != nil || line != "EHLO [127.0.0.1]\r\n" {
 		return fmt.Errorf("SMTP peer expected EHLO: %v", err)
 	}
 	mechanisms := "PLAIN"

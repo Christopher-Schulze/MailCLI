@@ -1013,7 +1013,7 @@ func observeLinuxSetupIMAP(conn net.Conn, password string) error {
 func observeLinuxSetupSMTP(conn net.Conn, password string, deny bool) error {
 	reader := bufio.NewReader(conn)
 	for _, pair := range []struct{ reply, command string }{
-		{"220 fixture ESMTP ready", "EHLO localhost"},
+		{"220 fixture ESMTP ready", "EHLO [127.0.0.1]"},
 		{"250-fixture\r\n250 AUTH PLAIN", "AUTH PLAIN " + base64.StdEncoding.EncodeToString([]byte("\x00sender\x00"+password))},
 	} {
 		if _, err := io.WriteString(conn, pair.reply+"\r\n"); err != nil {

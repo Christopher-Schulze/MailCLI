@@ -43,3 +43,24 @@ func TestWriteTableRowPadsWideAndCombiningTextByCells(t *testing.T) {
 		t.Fatalf("writeTableRow() = %q", output.String())
 	}
 }
+
+type writeCountingBuffer struct {
+	bytes.Buffer
+	writes int
+}
+
+func (buffer *writeCountingBuffer) Write(data []byte) (int, error) {
+	buffer.writes++
+	return buffer.Buffer.Write(data)
+}
+
+func TestWriteTableRowWritesEachRowOnce(t *testing.T) {
+	var output writeCountingBuffer
+	writeTableRow(&output, []string{"msg_1", "2026-12-07", "Ann <ann@example.com>", "Status"}, []int{8, 10, 12, 10})
+	if output.writes != 1 {
+		t.Fatalf("writes per row = %d, want 1", output.writes)
+	}
+	if want := "msg_1     2026-12-07  Ann <ann@ex…  Status\n"; output.String() != want {
+		t.Fatalf("writeTableRow() = %q, want %q", output.String(), want)
+	}
+}

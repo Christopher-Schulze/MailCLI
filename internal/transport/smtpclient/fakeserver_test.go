@@ -38,6 +38,7 @@ type fakeSMTPServer struct {
 	authCalls      int
 	secureAuth     int
 	authMechanism  string
+	ehloArguments  []string
 	loginResponses int
 	dataCalls      int
 
@@ -167,8 +168,14 @@ func (s *fakeSMTPServer) handle(conn net.Conn, isTLS bool) {
 		cmd := strings.TrimRight(line, "\r\n")
 		upper := strings.ToUpper(cmd)
 		phase, arguments, _ := strings.Cut(upper, " ")
-		if phase == "EHLO" && isTLS {
-			phase = "EHLO_TLS"
+		if phase == "EHLO" {
+			_, argument, _ := strings.Cut(cmd, " ")
+			s.mu.Lock()
+			s.ehloArguments = append(s.ehloArguments, argument)
+			s.mu.Unlock()
+			if isTLS {
+				phase = "EHLO_TLS"
+			}
 		}
 		if phase == "AUTH" {
 			mechanism, _, _ := strings.Cut(arguments, " ")

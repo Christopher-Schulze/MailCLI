@@ -33,20 +33,23 @@ func writeTerminalTable(writer io.Writer, headers []string, rows [][]string) boo
 	return true
 }
 
+// writeTableRow builds the row and writes it with a single call.
 func writeTableRow(writer io.Writer, row []string, widths []int) {
+	var line strings.Builder
 	for index := range widths {
 		value := ""
 		if index < len(row) {
 			value = oneLine(row[index])
 		}
 		value = truncateText(value, widths[index])
-		writeRaw(writer, value)
+		line.WriteString(value)
 		if index < len(widths)-1 {
 			padding := widths[index] - textWidth(value) + tableColumnGap
-			writeRaw(writer, strings.Repeat(" ", max(0, padding)))
+			line.WriteString(strings.Repeat(" ", max(0, padding)))
 		}
 	}
-	writeLine(writer)
+	line.WriteByte('\n')
+	writeRaw(writer, line.String())
 }
 
 func fitTableWidths(widths []int, headers []string, terminalColumns int) bool {
