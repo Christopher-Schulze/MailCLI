@@ -43,7 +43,7 @@ func TestSendCredentialWaitEndsWithCommandContext(t *testing.T) {
 				}
 				service.send.Imap = operator
 			}
-			before, err := service.GetDraft(draft.Ref)
+			before, err := service.GetDraftContext(context.Background(), draft.Ref)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,7 +74,7 @@ func TestSendCredentialWaitEndsWithCommandContext(t *testing.T) {
 			if submitter.calls != previousSubmits || mirror.calls != previousMirrors || operator.lists != 0 || operator.searchCalls != 0 || operator.fetchCalls != 0 {
 				t.Fatalf("canceled credential wait dispatched transport: submits=%d mirrors=%d IMAP=%+v", submitter.calls, mirror.calls, operator)
 			}
-			after, err := service.GetDraft(draft.Ref)
+			after, err := service.GetDraftContext(context.Background(), draft.Ref)
 			if err != nil || !reflect.DeepEqual(after.SendAttempt, before.SendAttempt) {
 				t.Fatalf("canceled credential wait changed claim: before=%+v after=%+v error=%v", before.SendAttempt, after.SendAttempt, err)
 			}
@@ -115,7 +115,7 @@ func TestSendCredentialErrorsPreserveCauseAndClaims(t *testing.T) {
 					}
 					service.send.Imap = operator
 				}
-				before, err := service.GetDraft(draft.Ref)
+				before, err := service.GetDraftContext(context.Background(), draft.Ref)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -151,7 +151,7 @@ func TestSendCredentialErrorsPreserveCauseAndClaims(t *testing.T) {
 				if submitter.calls != previousSubmits || mirror.calls != previousMirrors || operator.lists != 0 || operator.searchCalls != 0 || operator.fetchCalls != 0 {
 					t.Fatalf("credential failure dispatched transport: submits=%d mirrors=%d IMAP=%+v", submitter.calls, mirror.calls, operator)
 				}
-				after, err := service.GetDraft(draft.Ref)
+				after, err := service.GetDraftContext(context.Background(), draft.Ref)
 				if err != nil || !reflect.DeepEqual(after.SendAttempt, before.SendAttempt) {
 					t.Fatalf("credential failure changed retained claim: before=%+v after=%+v error=%v", before.SendAttempt, after.SendAttempt, err)
 				}

@@ -24,7 +24,7 @@ func createDraftListFixture(t testing.TB, count, bodyBytes int) (*Service, []str
 	// The first draft goes through the real creation path; every further draft
 	// copies its immutable record bytes under a fresh reference, which skips
 	// two full-device flushes per draft. Listing still reads every record.
-	template, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	template, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Listed", Body: strings.Repeat("x", bodyBytes),
 	}})
 	if err != nil {
@@ -199,17 +199,17 @@ func TestDraftListCursorAcrossCollectionChanges(t *testing.T) {
 			if err != nil || first.Pagination.NextCursor == "" {
 				t.Fatalf("first page=%+v, error=%v", first, err)
 			}
-			draft, err := service.GetDraft(refs[0])
+			draft, err := service.GetDraftContext(context.Background(), refs[0])
 			if err != nil {
 				t.Fatal(err)
 			}
 			switch mutation {
 			case "create":
-				_, err = service.CreateDraft(CreateDraftRequest{Input: DraftInput{To: draft.To, Body: "added"}})
+				_, err = service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{To: draft.To, Body: "added"}})
 			case "update":
-				_, err = service.UpdateDraft(UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{To: draft.To, Body: "changed"}})
+				_, err = service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{To: draft.To, Body: "changed"}})
 			case "discard":
-				err = service.DiscardDraft(draft.Ref)
+				err = service.DiscardDraftContext(context.Background(), draft.Ref)
 			case "claim":
 				_, err = beginSendAttempt(sendAttemptOptions{Root: service.draftRoot, Ref: draft.Ref})
 			case "root replacement":
@@ -447,7 +447,7 @@ func TestReadOnlyDraftOperationsDoNotCreateTheDraftDirectory(t *testing.T) {
 			t.Fatalf("PruneDraftsContext(missing root, dry run) = %+v, %v", dryRun, err)
 		}
 		absent("drafts prune dry run")
-		if _, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+		if _, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 			To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Created", Body: "Body",
 		}}); err != nil {
 			t.Fatalf("CreateDraft() error = %v", err)

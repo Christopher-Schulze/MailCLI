@@ -72,7 +72,7 @@ func TestDraftDiagnosticsSurviveCreationAndUpdate(t *testing.T) {
 					if !reflect.DeepEqual(draft.ContentDiagnostics, test.want) || !reflect.DeepEqual(stored.ContentDiagnostics, test.want) {
 						t.Errorf("%s lost diagnostics: returned=%+v stored=%+v want=%+v", operation, draft.ContentDiagnostics, stored.ContentDiagnostics, test.want)
 					}
-					read, err := service.GetDraft(draft.Ref)
+					read, err := service.GetDraftContext(context.Background(), draft.Ref)
 					if err != nil || !reflect.DeepEqual(read.ContentDiagnostics, test.want) || read.Revision != draft.Revision || draft.Revision != created.Revision || read.Body != draft.Body || read.BodyHTML != draft.BodyHTML || read.BodySource != draft.BodySource {
 						t.Errorf("%s changed canonical content or revision across persistence: %+v, %v", operation, read, err)
 					}
@@ -86,7 +86,7 @@ func TestDraftUpdateReplacesContentDiagnostics(t *testing.T) {
 	root := t.TempDir()
 	service := NewServiceWithDraftRoot(nil, root)
 	input := DraftInput{To: []Recipient{{Address: "recipient@example.com"}}, Body: "Initial"}
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: input})
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: input})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestStoredDraftDiagnosticIntegrity(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			service := NewServiceWithDraftRoot(nil, root)
-			draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 				To: []Recipient{{Address: "recipient@example.com"}}, BodyFormat: DraftBodyHTML,
 				Body: `<p onclick="private()">Visible</p><script>private()</script>`,
 			}})
@@ -165,7 +165,7 @@ func TestStoredDraftDiagnosticIntegrity(t *testing.T) {
 			if err := os.WriteFile(path, payload, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			read, err := service.GetDraft(draft.Ref)
+			read, err := service.GetDraftContext(context.Background(), draft.Ref)
 			if test.invalid {
 				// The inspection path trusts stored diagnostics; the canonical
 				// mutation gate still rejects them.

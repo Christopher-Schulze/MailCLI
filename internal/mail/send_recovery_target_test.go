@@ -174,7 +174,7 @@ func pendingRecoveryDraft(t *testing.T, outcome SendOutcome) (*Service, Draft, A
 	root := t.TempDir()
 	store := NewAccountBindingStore(filepath.Join(root, "bindings.json"))
 	binding := AccountBinding{AccountID: "account-a", SenderAliases: []string{"sender@icloud.com"}, CredentialAccount: "sender@icloud.com", SMTPHost: "smtp.mail.me.com", SMTPPort: 587, IMAPHost: "imap.mail.me.com", IMAPPort: 993}
-	if err := store.UpsertAccountBinding(binding); err != nil {
+	if err := store.UpsertAccountBinding(context.Background(), binding); err != nil {
 		t.Fatal(err)
 	}
 	credentials := &bindingCredentials{passwords: map[string]string{"sender@icloud.com": "first-password"}}

@@ -17,7 +17,7 @@ func TestDraftUpdateMergesUnsetFlagFields(t *testing.T) {
 	if err := os.WriteFile(attachment, []byte("evidence"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To:      []mail.Recipient{{Address: "to@example.com"}},
 		CC:      []mail.Recipient{{Address: "cc@example.com"}},
 		BCC:     []mail.Recipient{{Address: "bcc@example.com"}},
@@ -35,7 +35,7 @@ func TestDraftUpdateMergesUnsetFlagFields(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("drafts update code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
-	updated, err := service.GetDraft(draft.Ref)
+	updated, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestDraftUpdateJSONMergeKeepsOmittedFields(t *testing.T) {
 	if err := os.WriteFile(attachment, []byte("evidence"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "to@example.com"}}, Subject: "original",
 		Body: "kept body", Attachments: []string{attachment},
 	}})
@@ -76,7 +76,7 @@ func TestDraftUpdateJSONMergeKeepsOmittedFields(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("drafts update code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
-	updated, err := service.GetDraft(draft.Ref)
+	updated, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestDraftUpdateExplicitEmptyClearsFields(t *testing.T) {
 	if err := os.WriteFile(attachment, []byte("evidence"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "to@example.com"}},
 		CC: []mail.Recipient{{Address: "cc@example.com"}}, Subject: "original",
 		Body: "kept body", Attachments: []string{attachment},
@@ -112,7 +112,7 @@ func TestDraftUpdateExplicitEmptyClearsFields(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("drafts update code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
-	updated, err := service.GetDraft(draft.Ref)
+	updated, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestDraftUpdateExplicitEmptyClearsFields(t *testing.T) {
 
 func TestDraftUpdateBodyFormatChangeRequiresBody(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "to@example.com"}}, Body: "kept body",
 	}})
 	if err != nil {
@@ -138,7 +138,7 @@ func TestDraftUpdateBodyFormatChangeRequiresBody(t *testing.T) {
 	if code != 2 || !strings.Contains(stderr.String()+stdout.String(), "requires a new body") {
 		t.Fatalf("drafts update code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
-	unchanged, err := service.GetDraft(draft.Ref)
+	unchanged, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}

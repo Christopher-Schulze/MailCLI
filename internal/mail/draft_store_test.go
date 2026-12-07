@@ -122,7 +122,7 @@ func TestPrepareDraftRejectsResourceExhaustion(t *testing.T) {
 
 func TestMissingGatewayRejectsComposeWithoutPanicking(t *testing.T) {
 	service := NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Local review", Body: "Body",
 	}})
@@ -135,7 +135,7 @@ func TestMissingGatewayRejectsComposeWithoutPanicking(t *testing.T) {
 	if _, err := service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision}); errorCode(err) != "send_transport_unavailable" {
 		t.Fatalf("SendDraft() error = %v", err)
 	}
-	if _, err := service.GetDraft(draft.Ref); err != nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("GetDraft() after blocked compose error = %v", err)
 	}
 }
@@ -154,7 +154,7 @@ func TestSendDraftStopsWhenContextIsCanceledBeforeStart(t *testing.T) {
 	if submitter.calls != 0 || mirror.calls != 0 {
 		t.Fatalf("transport calls = submitter %d, mirror %d, want zero", submitter.calls, mirror.calls)
 	}
-	if _, err := service.GetDraft(draft.Ref); err != nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("GetDraft() after canceled send = %v", err)
 	}
 }
@@ -162,7 +162,7 @@ func TestSendDraftStopsWhenContextIsCanceledBeforeStart(t *testing.T) {
 func TestSaveDraftStopsWhenContextIsCanceledBeforeStart(t *testing.T) {
 	gateway := &draftGateway{}
 	service := NewServiceWithDraftRoot(gateway, filepath.Join(t.TempDir(), "drafts"))
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "mail@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Canceled save", Body: "Body",
 	}})
@@ -178,7 +178,7 @@ func TestSaveDraftStopsWhenContextIsCanceledBeforeStart(t *testing.T) {
 	if gateway.saves != 0 {
 		t.Fatalf("gateway saves = %d, want zero", gateway.saves)
 	}
-	if _, err := service.GetDraft(draft.Ref); err != nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("GetDraft() after canceled save = %v", err)
 	}
 }
@@ -201,11 +201,11 @@ func TestPrepareDraftHandoffRejectsUnsupportedSemantics(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			service := NewServiceWithDraftRoot(&gatewayStub{}, filepath.Join(t.TempDir(), "drafts"))
-			draft, err := service.CreateDraft(CreateDraftRequest{Input: test.input})
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: test.input})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := service.PrepareDraftHandoff(draft.Ref); err == nil {
+			if _, err := service.PrepareDraftHandoffContext(context.Background(), draft.Ref); err == nil {
 				t.Fatal("PrepareDraftHandoff() error = nil")
 			}
 		})
@@ -216,7 +216,7 @@ func TestSaveDraftPersistsToMailBeforeLocalCleanup(t *testing.T) {
 	gateway := &draftGateway{}
 	gateway.mailboxes = nil
 	service := NewServiceWithDraftRoot(gateway, filepath.Join(t.TempDir(), "drafts"))
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "mail@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Saved", Body: "Body",
 	}})
@@ -228,7 +228,7 @@ func TestSaveDraftPersistsToMailBeforeLocalCleanup(t *testing.T) {
 	if err != nil || saved.Message.Ref != "msg_saved" || gateway.saves != 1 {
 		t.Fatalf("SaveDraft() = %+v, error = %v, saves = %d", saved, err, gateway.saves)
 	}
-	if _, err := service.GetDraft(draft.Ref); err == nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err == nil {
 		t.Fatal("saved local draft still exists")
 	}
 }
@@ -238,7 +238,7 @@ func TestSaveDraftReconcilesHistoricalClaimWithoutNewInvocation(t *testing.T) {
 	gateway.accounts = []Account{{EmailAddresses: []string{"mail@example.com"}}}
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(gateway, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "mail@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Saved once", Body: "Body",
 	}})
@@ -256,7 +256,7 @@ func TestSaveDraftReconcilesHistoricalClaimWithoutNewInvocation(t *testing.T) {
 	if gateway.reconcileCalls != 1 {
 		t.Fatalf("reconcile calls = %d, want 1", gateway.reconcileCalls)
 	}
-	if _, err := service.GetDraft(draft.Ref); errorCode(err) != "not_found" {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); errorCode(err) != "not_found" {
 		t.Fatalf("GetDraft() after reconcile error = %v", err)
 	}
 }
@@ -265,7 +265,7 @@ func TestSaveDraftRetainsLegacyClaimAfterUnprovenReconcile(t *testing.T) {
 	gateway := &unknownDraftSaveGateway{}
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(gateway, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body",
 	}})
 	if err != nil {
@@ -278,7 +278,7 @@ func TestSaveDraftRetainsLegacyClaimAfterUnprovenReconcile(t *testing.T) {
 		if _, err := service.SaveDraft(context.Background(), draft.Ref); errorCode(err) != "draft_save_outcome_unknown" {
 			t.Fatalf("SaveDraft() attempt %d error = %v", attempt, err)
 		}
-		current, err := service.GetDraft(draft.Ref)
+		current, err := service.GetDraftContext(context.Background(), draft.Ref)
 		if err != nil {
 			t.Fatalf("GetDraft() after attempt %d error = %v", attempt, err)
 		}
@@ -296,7 +296,7 @@ func TestSaveDraftReportsPostflightFailureWithoutRetainingLocalDraft(t *testing.
 		Code: "bridge_cleanup_failed", Message: "private bridge request remained",
 	}}
 	service := NewServiceWithDraftRoot(gateway, filepath.Join(t.TempDir(), "drafts"))
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "mail@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Saved", Body: "Body",
 	}})
@@ -308,7 +308,7 @@ func TestSaveDraftReportsPostflightFailureWithoutRetainingLocalDraft(t *testing.
 	if errorCode(err) != "draft_postflight_failed" || saved.Message.Ref != "msg_saved" {
 		t.Fatalf("SaveDraft() = %+v, error = %v", saved, err)
 	}
-	if _, err := service.GetDraft(draft.Ref); err == nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err == nil {
 		t.Fatal("observed native draft left a retryable local draft")
 	}
 }
@@ -322,21 +322,21 @@ func TestListDraftsReturnsSummariesWithoutRender(t *testing.T) {
 	observer := &contentRenderCounter{}
 	service.contentObserver = observer
 	t.Cleanup(func() { service.contentObserver = nil })
-	plain, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	plain, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "a@example.com"}},
 		Subject: "Plain", Body: "Hello\n",
 	}})
 	if err != nil {
 		t.Fatalf("CreateDraft() error = %v", err)
 	}
-	rich, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	rich, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "b@example.com"}},
 		Subject: "Rich", Body: "# Title\n\nSome *text*.\n", BodyFormat: DraftBodyMarkdown,
 	}})
 	if err != nil {
 		t.Fatalf("CreateDraft() error = %v", err)
 	}
-	html, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	html, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "c@example.com"}},
 		Subject: "Page", Body: "<p>Hi</p>", BodyFormat: DraftBodyHTML,
 	}})
@@ -406,7 +406,7 @@ func TestListDraftsKeepsCorruptBodyDraft(t *testing.T) {
 	observer := &contentRenderCounter{}
 	service.contentObserver = observer
 	t.Cleanup(func() { service.contentObserver = nil })
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "a@example.com"}},
 		Subject: "Rich", BodyFormat: DraftBodyHTML,
 		Body: `<p onclick="private()">Visible</p><script>private()</script>`,
@@ -434,7 +434,7 @@ func TestListDraftsKeepsCorruptBodyDraft(t *testing.T) {
 	if err := os.WriteFile(path, tampered, 0o600); err != nil {
 		t.Fatalf("write tampered draft: %v", err)
 	}
-	if _, err := service.GetDraft(draft.Ref); err != nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("GetDraft() rejected a structurally valid draft: %v", err)
 	}
 	if calls := observer.calls.Load(); calls != 1 {
@@ -499,7 +499,7 @@ func TestDraftSummaryFromKeepsAttemptState(t *testing.T) {
 func TestListDraftsRedactsLegacySaveAttemptMaterializedBody(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Listed", Body: "draft body",
 	}})
 	if err != nil {
@@ -558,7 +558,7 @@ func writeLegacyDraftSaveAttempt(
 func TestDraftSaveClaimRejectsNilBaselineBeforePersistence(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body",
 	}})
 	if err != nil {
@@ -582,7 +582,7 @@ func TestDraftSaveClaimRejectsNilBaselineBeforePersistence(t *testing.T) {
 func TestDraftSaveClaimReadRejectsNilBaseline(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body",
 	}})
 	if err != nil {
@@ -612,7 +612,7 @@ func TestDraftSaveClaimReadRejectsNilBaseline(t *testing.T) {
 func TestListDraftsBoundsOversizedLegacySaveAttempt(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Listed", Body: "draft body",
 	}})
 	if err != nil {
@@ -655,7 +655,7 @@ func TestDraftLifecycleAndAttachmentIntegrity(t *testing.T) {
 	service := NewServiceWithTransport(nil, root, SendTransport{
 		Submitter: submitter, Mirror: mirror, Credentials: &stubCredentials{password: "secret"},
 	})
-	draft, err := service.CreateDraft(CreateDraftRequest{Kind: DraftKindNew, Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Kind: DraftKindNew, Input: DraftInput{
 		From:    "sender@icloud.com",
 		To:      []Recipient{{Name: "Ada", Address: "ada@example.com"}},
 		Subject: "Subject", Body: "Exact body\n", Attachments: []string{attachmentPath},
@@ -666,7 +666,7 @@ func TestDraftLifecycleAndAttachmentIntegrity(t *testing.T) {
 	if len(draft.Attachments) != 1 || draft.Attachments[0].SHA256 == "" {
 		t.Fatalf("draft attachments = %+v", draft.Attachments)
 	}
-	updated, err := service.UpdateDraft(UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
+	updated, err := service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
 		From: "sender@icloud.com", To: []Recipient{{Address: "ada@example.com"}},
 		Subject: "Updated", Body: "Exact body\n",
 		Attachments: []string{attachmentPath},
@@ -693,7 +693,7 @@ func TestDraftLifecycleAndAttachmentIntegrity(t *testing.T) {
 	if err != nil || result.Outcome != SendOutcomeSent || !result.Accepted || submitter.calls != 1 || mirror.calls != 1 {
 		t.Fatalf("SendDraft() = %+v, error = %v, submits = %d", result, err, submitter.calls)
 	}
-	if _, err := service.GetDraft(draft.Ref); err == nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err == nil {
 		t.Fatal("sent draft still exists")
 	}
 }
@@ -718,7 +718,7 @@ func TestSendDraftUsesVerifiedAttachmentSnapshot(t *testing.T) {
 		},
 	}
 	service := newTransportService(root, submitter, mirror, credentials)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Send test", Body: "Body", Attachments: []string{attachmentPath},
 	}})
@@ -741,7 +741,7 @@ func TestSendDraftUsesVerifiedAttachmentSnapshot(t *testing.T) {
 
 func TestSendNewDraftRequiresExplicitSender(t *testing.T) {
 	service := NewServiceWithDraftRoot(&draftGateway{}, filepath.Join(t.TempDir(), "drafts"))
-	draft, err := service.CreateDraft(CreateDraftRequest{Kind: DraftKindNew, Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Kind: DraftKindNew, Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Subject", Body: "Body",
 	}})
 	if err != nil {
@@ -754,20 +754,20 @@ func TestSendNewDraftRequiresExplicitSender(t *testing.T) {
 
 func TestDerivedDraftValidation(t *testing.T) {
 	service := NewServiceWithDraftRoot(&draftGateway{}, filepath.Join(t.TempDir(), "drafts"))
-	if _, err := service.CreateDraft(CreateDraftRequest{Kind: DraftKindReply, Input: DraftInput{Body: "Reply"}}); err == nil {
+	if _, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Kind: DraftKindReply, Input: DraftInput{Body: "Reply"}}); err == nil {
 		t.Fatal("reply without source error = nil")
 	}
-	if _, err := service.CreateDraft(CreateDraftRequest{
+	if _, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind: DraftKindReply, SourceRef: "msg_ref", Input: DraftInput{Body: "Reply"},
 	}); errorCode(err) != "invalid_argument" {
 		t.Fatalf("reply with non-store source error = %v", err)
 	}
-	if _, err := service.CreateDraft(CreateDraftRequest{
+	if _, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind: DraftKindForward, SourceRef: storeBoundSourceRef(t), Input: DraftInput{Body: "Forward"},
 	}); errorCode(err) != "invalid_argument" {
 		t.Fatalf("forward without recipient error = %v", err)
 	}
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind: DraftKindReply, SourceRef: storeBoundSourceRef(t), ReplyAll: true, Input: DraftInput{Body: "Reply"},
 	})
 	if err != nil || draft.Kind != DraftKindReply || !draft.ReplyAll {
@@ -777,7 +777,7 @@ func TestDerivedDraftValidation(t *testing.T) {
 
 func TestDraftValidationRejectsDuplicateRecipientAcrossRoles(t *testing.T) {
 	service := NewServiceWithDraftRoot(&draftGateway{}, filepath.Join(t.TempDir(), "drafts"))
-	_, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	_, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "person@example.com"}},
 		CC: []Recipient{{Address: "person@EXAMPLE.COM"}}, Body: "Body",
 	}})
@@ -805,16 +805,16 @@ func TestClaimedDraftBlocksMutationUntilExplicitDiscard(t *testing.T) {
 	if _, err := beginSendAttempt(sendAttemptOptions{Root: root, Ref: draft.Ref}); err != nil {
 		t.Fatalf("beginSendAttempt() error = %v", err)
 	}
-	_, updateErr := service.UpdateDraft(UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
+	_, updateErr := service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "changed",
 	}})
 	if errorCode(updateErr) != "send_retry_blocked" {
 		t.Fatalf("UpdateDraft() error = %v", updateErr)
 	}
-	if err := service.DiscardDraft(draft.Ref); err != nil {
+	if err := service.DiscardDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("DiscardDraft() error = %v", err)
 	}
-	if _, err := service.GetDraft(draft.Ref); err == nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err == nil {
 		t.Fatal("discarded claimed draft still exists")
 	}
 	claimPath, err := sendClaimPath(root, draft.Ref)
@@ -1051,7 +1051,7 @@ func TestDraftLeaseProcessHelper(t *testing.T) {
 
 func createSendTestDraft(t *testing.T, service *Service) Draft {
 	t.Helper()
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Send test", Body: "Body",
 	}})
@@ -1073,7 +1073,7 @@ func TestDiscardDraftRemovesLockFile(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(&draftGateway{}, root)
 	draft := createSendTestDraft(t, service)
-	if err := service.DiscardDraft(draft.Ref); err != nil {
+	if err := service.DiscardDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("DiscardDraft() error = %v", err)
 	}
 	assertNoDraftLockFiles(t, root)
@@ -1231,7 +1231,7 @@ func TestPruneDryRunListsOnlyStaleNeverSentDrafts(t *testing.T) {
 	stale := createSendTestDraft(t, service)
 	fresh := createSendTestDraft(t, service)
 	ageDraftFile(t, root, stale.Ref, 40)
-	result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour})
+	result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour})
 	if err != nil {
 		t.Fatalf("PruneDrafts() error = %v", err)
 	}
@@ -1257,7 +1257,7 @@ func TestPruneRejectsSubDayThresholds(t *testing.T) {
 	service := NewServiceWithDraftRoot(&draftGateway{}, filepath.Join(t.TempDir(), "drafts"))
 	draft := createSendTestDraft(t, service)
 	for _, olderThan := range []time.Duration{0, -24 * time.Hour} {
-		result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: olderThan, Confirm: true})
+		result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: olderThan, Confirm: true})
 		if err == nil || len(result.Candidates) != 0 || result.Removed != nil {
 			t.Fatalf("PruneDrafts(%v) = %+v, error = %v; want rejection before any listing", olderThan, result, err)
 		}
@@ -1265,10 +1265,10 @@ func TestPruneRejectsSubDayThresholds(t *testing.T) {
 			t.Fatalf("PruneDrafts(%v) error = %v, want invalid_argument", olderThan, err)
 		}
 	}
-	if _, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour}); err != nil {
+	if _, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour}); err != nil {
 		t.Fatalf("PruneDrafts(24h) error = %v; the exact 1-day floor is valid", err)
 	}
-	if _, err := service.GetDraft(draft.Ref); err != nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("rejected prune deleted the draft: %v", err)
 	}
 }
@@ -1279,7 +1279,7 @@ func TestPruneConfirmRemovesStaleDraftsAndLockFiles(t *testing.T) {
 	stale := createSendTestDraft(t, service)
 	fresh := createSendTestDraft(t, service)
 	ageDraftFile(t, root, stale.Ref, 40)
-	result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true})
+	result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true})
 	if err != nil {
 		t.Fatalf("PruneDrafts() error = %v", err)
 	}
@@ -1309,7 +1309,7 @@ func TestPruneSkipsDraftsWithSendAttempt(t *testing.T) {
 	if _, err := beginSendAttempt(sendAttemptOptions{Root: root, Ref: draft.Ref}); err != nil {
 		t.Fatalf("beginSendAttempt() error = %v", err)
 	}
-	result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true})
+	result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true})
 	if err != nil {
 		t.Fatalf("PruneDrafts() error = %v", err)
 	}
@@ -1324,7 +1324,7 @@ func TestPruneSkipsDraftsWithSendAttempt(t *testing.T) {
 func TestListDraftsSurfacesCorruptFiles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(&draftGateway{}, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Kind: DraftKindNew, Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Kind: DraftKindNew, Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Valid", Body: "Body",
 	}})
 	if err != nil {
@@ -1360,7 +1360,7 @@ func TestListDraftsSurfacesCorruptFiles(t *testing.T) {
 func TestCreateDraftIsAtomic(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(&draftGateway{}, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Kind: DraftKindNew, Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Kind: DraftKindNew, Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Atomic", Body: "Body",
 	}})
 	if err != nil {
@@ -1407,7 +1407,7 @@ func (c *expiringContext) Err() error {
 
 func TestDraftHandoffTimeoutNamesTheHandoff(t *testing.T) {
 	service := NewServiceWithDraftRoot(nil, t.TempDir())
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "Reviewed",
 	}})
 	if err != nil {
@@ -1424,7 +1424,7 @@ func TestDraftHandoffTimeoutNamesTheHandoff(t *testing.T) {
 func TestFullDraftReadsStopOnCancellation(t *testing.T) {
 	root := t.TempDir()
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, BodyFormat: DraftBodyHTML,
 		Body: "<p>" + strings.Repeat("Large reviewed content. ", 40000) + "</p>",
 	}})

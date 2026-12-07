@@ -35,7 +35,7 @@ func TestDraftPreviewExportWritesSelectedView(t *testing.T) {
 		{"html", "<p>Rich</p>"},
 	} {
 		service, ref := createPreviewExportDraft(t, test.format, test.body)
-		draft, err := service.GetDraft(ref)
+		draft, err := service.GetDraftContext(context.Background(), ref)
 		if err != nil {
 			t.Fatal(err)
 		}

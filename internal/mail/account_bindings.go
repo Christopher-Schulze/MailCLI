@@ -72,7 +72,7 @@ type AccountBindingStore interface {
 	LoadAccountBindings(context.Context) (AccountBindingFile, error)
 	UpdateAccountBindings(context.Context, AccountBindingUpdate) error
 	// UpsertAccountBinding replaces one account binding through the same serialized update.
-	UpsertAccountBinding(AccountBinding) error
+	UpsertAccountBinding(context.Context, AccountBinding) error
 }
 
 // AccountBindingError is a typed failure for binding state or validation.
@@ -613,12 +613,12 @@ func loadAccountBindingsFromStorage(ctx context.Context, storage *draftStorage, 
 	return document, info, nil
 }
 
-func (s *fileAccountBindingStore) UpsertAccountBinding(binding AccountBinding) error {
+func (s *fileAccountBindingStore) UpsertAccountBinding(ctx context.Context, binding AccountBinding) error {
 	normalized, err := NormalizeAccountBinding(binding)
 	if err != nil {
 		return err
 	}
-	return s.UpdateAccountBindings(context.Background(), func(document AccountBindingFile) (AccountBindingFile, error) {
+	return s.UpdateAccountBindings(ctx, func(document AccountBindingFile) (AccountBindingFile, error) {
 		for index := range document.Bindings {
 			if document.Bindings[index].AccountID == normalized.AccountID {
 				document.Bindings[index] = normalized

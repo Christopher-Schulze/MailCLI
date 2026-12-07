@@ -28,7 +28,7 @@ func (g *localRefStoreReadGateway) OpenDraft(ctx context.Context, ref string) (m
 
 func TestDraftOpenRejectsLocalDraftRefWhileInspectReviewsIt(t *testing.T) {
 	service := mail.NewServiceWithTransport(&localRefStoreReadGateway{}, t.TempDir(), mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "local body"}})
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "local body"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestDraftEditAudienceAndNonTerminalRecovery(t *testing.T) {
 	}
 	root := t.TempDir()
 	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "reviewed body"}})
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "reviewed body"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestDraftEditAudienceAndNonTerminalRecovery(t *testing.T) {
 	if code := Run(context.Background(), service, args, &stdout, &stderr); code != 0 {
 		t.Fatalf("recovery code=%d output=%s stderr=%s", code, &stdout, &stderr)
 	}
-	updated, err := service.GetDraft(draft.Ref)
+	updated, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || updated.Subject != "authorized update" || updated.Body != draft.Body || updated.Revision == draft.Revision {
 		t.Fatalf("updated=%+v err=%v", updated, err)
 	}

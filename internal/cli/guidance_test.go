@@ -163,7 +163,7 @@ func TestDraftSendSourceInvalidGuidanceInspectsRetainedDraft(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{
 		Submitter: submitter, Mirror: mirror, Credentials: cliCredentials{},
 	})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Source integrity", Body: "Body",
 	}})
@@ -212,7 +212,7 @@ func TestDraftSendForeignSpoolGuidanceCarriesNoFollowEvidence(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{
 		Submitter: submitter, Mirror: &cliMirror{}, Credentials: cliCredentials{},
 	})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Foreign spool", Body: "Body",
 	}})
@@ -285,7 +285,7 @@ func TestDraftSendForeignSpoolGuidanceCarriesNoFollowEvidence(t *testing.T) {
 func TestDraftReconcileForeignAcceptedSpoolKeepsReconciliationGuidance(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := newTransportTestService(root, mirrorFailure())
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Accepted spool", Body: "Body",
 	}})
@@ -504,7 +504,7 @@ func TestReadTimeoutRemainsReplayable(t *testing.T) {
 func TestDraftInspectPermissionEnvelopePreservesCorrectiveRecovery(t *testing.T) {
 	root := t.TempDir()
 	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Permission", Body: "Body",
 	}})
 	if err != nil {

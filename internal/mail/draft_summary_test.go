@@ -96,7 +96,7 @@ func TestDraftSummaryProjectionCancelsDuringLargeBody(t *testing.T) {
 func TestDraftSummaryMatchesFullRecordAndRetainsClaimValidation(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Summary", Body: strings.Repeat("x", 1024*1024),
 	}})
@@ -162,7 +162,7 @@ func BenchmarkDraftSummaryBodies(b *testing.B) {
 		b.Run(fixture.name, func(b *testing.B) {
 			root := filepath.Join(b.TempDir(), "drafts")
 			service := NewServiceWithDraftRoot(nil, root)
-			draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 				To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Summary", Body: strings.Repeat("x", fixture.size),
 			}})
 			if err != nil {
@@ -232,7 +232,7 @@ func BenchmarkDraftSummaryBodies(b *testing.B) {
 func TestDraftListShowsValidDraftWithOversizedSummaryMetadata(t *testing.T) {
 	service := NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
 	name := strings.Repeat("N", 1536*1024)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Name: name, Address: "recipient@example.com"}},
 		Subject: "Large display name", Body: "Body",
 	}})

@@ -111,7 +111,7 @@ func TestDraftEditorCancellationCleansOwnedDescendants(t *testing.T) {
 	writeExecutableTestScript(t, editorPath, script)
 	t.Setenv("MAILCLI_TEST_PROCESS_FILE", processFile)
 	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(directory, "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Body",
 	}})
 	if err != nil {
@@ -150,7 +150,7 @@ func TestDraftEditorCancellationCleansOwnedDescendants(t *testing.T) {
 	for _, processID := range processIDs {
 		assertTestProcessGone(t, processID)
 	}
-	unchanged, err := service.GetDraft(draft.Ref)
+	unchanged, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || unchanged.Body != "Body" {
 		t.Fatalf("draft after canceled edit = %+v, error = %v", unchanged, err)
 	}

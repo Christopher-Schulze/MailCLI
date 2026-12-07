@@ -45,7 +45,7 @@ func TestQuotedMailboxStoredDraftLoopback(t *testing.T) {
 			account := ""
 			if !test.unbound {
 				bindings = mail.NewAccountBindingStore(filepath.Join(root, "bindings.json"))
-				if err := bindings.UpsertAccountBinding(mail.AccountBinding{AccountID: "QUOTED", SenderAliases: []string{test.sender}, CredentialAccount: credential}); err != nil {
+				if err := bindings.UpsertAccountBinding(context.Background(), mail.AccountBinding{AccountID: "QUOTED", SenderAliases: []string{test.sender}, CredentialAccount: credential}); err != nil {
 					t.Fatal(err)
 				}
 				var err error
@@ -61,11 +61,11 @@ func TestQuotedMailboxStoredDraftLoopback(t *testing.T) {
 			mirror := &utf8TestMirror{}
 			service := mail.NewServiceWithTransport(nil, filepath.Join(root, "drafts"), mail.SendTransport{Submitter: submitter, Mirror: mirror, Credentials: utf8TestCredentials{credential: server.authPass}, AccountBindings: bindings})
 			input := mail.DraftInput{AccountRef: account, From: "Jörg <" + test.sender + ">", To: []mail.Recipient{{Name: "Recipient", Address: test.recipient}}, CC: []mail.Recipient{{Name: "Copy", Address: `"Copy Box"@example.com`}}, BCC: []mail.Recipient{{Name: "Hidden", Address: test.hidden}}, Body: "Body"}
-			draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: input})
+			draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: input})
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, err := service.GetDraft(draft.Ref)
+			stored, err := service.GetDraftContext(context.Background(), draft.Ref)
 			if err != nil || stored.Revision != draft.Revision || stored.From != input.From || !reflect.DeepEqual(stored.To, input.To) {
 				t.Fatalf("stored draft changed identity: %+v, %v", stored, err)
 			}
@@ -78,7 +78,7 @@ func TestQuotedMailboxStoredDraftLoopback(t *testing.T) {
 				t.Fatalf("streaming calls = %d, error=%v", submitter.readerCalls, err)
 			}
 			if test.utf8 && !test.supported {
-				retained, getErr := service.GetDraft(draft.Ref)
+				retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 				server.mu.Lock()
 				defer server.mu.Unlock()
 				if transport.ErrorCode(err) != transport.CodeSMTPUTF8Unsupported || result.SubmissionAccepted || server.authCalls != 0 || server.mailCommand != "" || len(server.rcpts) != 0 || mirror.payload != nil || getErr != nil || retained.Revision != draft.Revision || retained.SendAttempt != nil {

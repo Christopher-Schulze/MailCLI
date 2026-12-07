@@ -18,7 +18,7 @@ import (
 func TestTransferSharesMailboxListWithResolveForDistinctLogin(t *testing.T) {
 	fixture := newMutationIdentityFixture(t)
 	bindings := mail.NewAccountBindingStore(fixture.bindingPath)
-	if err := bindings.UpsertAccountBinding(mail.AccountBinding{
+	if err := bindings.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: testAccountID, SenderAliases: []string{"identity@gmail.com"}, CredentialAccount: "login-name@gmail.com",
 	}); err != nil {
 		t.Fatalf("bind distinct login: %v", err)

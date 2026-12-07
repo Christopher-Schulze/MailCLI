@@ -148,7 +148,7 @@ func TestReplyAllOwnIdentitiesAndRecipientCase(t *testing.T) {
 				t.Fatalf("explicit To changed: %+v", input.To)
 			}
 			service := NewServiceWithDraftRoot(&gatewayStub{}, t.TempDir())
-			draft, err := service.CreateDraft(CreateDraftRequest{Kind: DraftKindReply, SourceRef: storeBoundSourceRef(t), ReplyAll: true, Input: input, SourceMessageID: id, SourceReferences: refs})
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Kind: DraftKindReply, SourceRef: storeBoundSourceRef(t), ReplyAll: true, Input: input, SourceMessageID: id, SourceReferences: refs})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -252,7 +252,7 @@ func TestDeriveReplyInputUsesCompleteReplyToList(t *testing.T) {
 		t.Fatalf("to = %+v, want complete Reply-To list", input.To)
 	}
 	service := NewServiceWithDraftRoot(&gatewayStub{}, filepath.Join(t.TempDir(), "drafts"))
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind: DraftKindReply, SourceRef: storeBoundSourceRef(t), Input: input,
 		SourceMessageID: "<m1@example.com>", SourceReferences: "<m1@example.com>",
 	})
@@ -461,7 +461,7 @@ func TestDerivedReplyDraftComposesCanonicalThreading(t *testing.T) {
 		t.Fatalf("DeriveReplyInput() error = %v", err)
 	}
 	service := NewServiceWithDraftRoot(&gatewayStub{}, filepath.Join(t.TempDir(), "drafts"))
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind: DraftKindReply, SourceRef: storeBoundSourceRef(t), Input: input,
 		SourceMessageID: sourceMessageID, SourceReferences: references,
 	})
@@ -546,7 +546,7 @@ func TestThreadSourceDelegatesToProvider(t *testing.T) {
 func TestCreateDraftStoresThreadSource(t *testing.T) {
 	t.Parallel()
 	service := NewServiceWithDraftRoot(&gatewayStub{}, filepath.Join(t.TempDir(), "drafts"))
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind: DraftKindReply, SourceRef: storeBoundSourceRef(t),
 		SourceMessageID: "<m1@example.com>", SourceReferences: "<m0@example.com> <m1@example.com>",
 		Input: DraftInput{To: []Recipient{{Address: "zoe@example.com"}}, Body: "Reply"},
@@ -558,7 +558,7 @@ func TestCreateDraftStoresThreadSource(t *testing.T) {
 		draft.SourceReferences != "<m0@example.com> <m1@example.com>" {
 		t.Fatalf("thread source = %q / %q", draft.SourceMessageID, draft.SourceReferences)
 	}
-	if _, err := service.CreateDraft(CreateDraftRequest{
+	if _, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind: DraftKindReply, SourceRef: storeBoundSourceRef(t),
 		SourceMessageID: "<m1@example.com>\r\nX-Injected: 1",
 		Input:           DraftInput{To: []Recipient{{Address: "zoe@example.com"}}, Body: "Reply"},

@@ -1179,7 +1179,7 @@ WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?`, key.A
 	if contents, err := store.RawSource(ctx, key); err != nil || string(contents) != mirrorPreviousSource {
 		t.Fatalf("original did not survive generation change and empty-cache restart: %v", err)
 	}
-	durableDraft, err := mail.NewServiceWithTransport(nil, draftRoot, mail.SendTransport{}).GetDraft(draft.Ref)
+	durableDraft, err := mail.NewServiceWithTransport(nil, draftRoot, mail.SendTransport{}).GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || durableDraft.Revision != draft.Revision || durableDraft.Body != draft.Body {
 		t.Fatalf("unsent draft did not survive generation change and empty-cache restart: %v", err)
 	}

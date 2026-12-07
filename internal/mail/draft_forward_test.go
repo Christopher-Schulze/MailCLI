@@ -272,7 +272,7 @@ func TestCreateForwardDraftFixedPlainAndHTMLQuoteAndCIDPlaceholders(t *testing.T
 	if richDraft.EditableBodySource() != "Please review **below**." {
 		t.Fatalf("EditableBodySource = %q", richDraft.EditableBodySource())
 	}
-	reloaded, err := service.GetDraft(richDraft.Ref)
+	reloaded, err := service.GetDraftContext(context.Background(), richDraft.Ref)
 	if err != nil || reloaded.Revision != richDraft.Revision || reloaded.Body != richDraft.Body || reloaded.BodyHTML != richDraft.BodyHTML {
 		t.Fatalf("reload mismatch: err=%v rev=%s", err, reloaded.Revision)
 	}
@@ -603,7 +603,7 @@ func TestLegacyDraftRevisionPreimageUnchangedAndTamperedFilenameRejected(t *test
 
 	// Tampered invalid Filename on disk must fail reload with draft_state_error.
 	service := NewServiceWithDraftRoot(&forwardTestGateway{}, draftRoot)
-	created, err := service.CreateDraft(CreateDraftRequest{
+	created, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		NoSignature: true,
 		Input: DraftInput{
 			To:          []Recipient{{Address: "bob@example.com"}},
@@ -624,7 +624,7 @@ func TestLegacyDraftRevisionPreimageUnchangedAndTamperedFilenameRejected(t *test
 	if err := os.WriteFile(jsonPath, []byte(tampered), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.GetDraft(created.Ref); err == nil || errorCodeOf(err) != "draft_state_error" {
+	if _, err := service.GetDraftContext(context.Background(), created.Ref); err == nil || errorCodeOf(err) != "draft_state_error" {
 		t.Fatalf("tampered filename err = %v, want draft_state_error", err)
 	}
 }

@@ -23,7 +23,7 @@ func createSizedDraft(t *testing.T, format DraftBodyFormat, body string) (*Servi
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Sized draft", Body: body, BodyFormat: format,
 	}})
@@ -48,7 +48,7 @@ func TestDraftStateSizeDependsOnSizeNotCharacterClass(t *testing.T) {
 	if err != nil || info.Size() <= 3*6*int64(MaximumDraftBodyBytes) || info.Size() > maximumDraftStateBytes {
 		t.Fatalf("worst-case draft file = %v, %v", info, err)
 	}
-	loaded, err := service.GetDraft(draft.Ref)
+	loaded, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || loaded.Revision != draft.Revision || loaded.BodySource != draft.BodySource {
 		t.Fatalf("worst-case draft reload revision %q/%q error = %v", loaded.Revision, draft.Revision, err)
 	}
@@ -80,7 +80,7 @@ func TestDraftDocumentDecodeKeepsV1Strictness(t *testing.T) {
 			if err := os.WriteFile(path, []byte(test.document), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			loaded, err := service.GetDraft(draft.Ref)
+			loaded, err := service.GetDraftContext(context.Background(), draft.Ref)
 			if test.valid && (err != nil || loaded.Revision != draft.Revision) {
 				t.Fatalf("GetDraft() revision %q (want %q), error = %v", loaded.Revision, draft.Revision, err)
 			}
@@ -109,7 +109,7 @@ func TestDraftStateKeepsHTMLCharactersRawAndReadsLegacyEscapes(t *testing.T) {
 	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := service.GetDraft(draft.Ref)
+	loaded, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || loaded.Body != draft.Body || loaded.Revision != draft.Revision {
 		t.Fatalf("legacy draft = body %q revision %q (want %q), error = %v", loaded.Body, loaded.Revision, draft.Revision, err)
 	}

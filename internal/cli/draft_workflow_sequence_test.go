@@ -43,13 +43,13 @@ func TestDraftWorkflowReusesReviewedResultsThroughRecovery(t *testing.T) {
 			if repeated == nil || len(repeated.CC) != 0 || repeated.Revision == updated.Revision {
 				t.Fatalf("same-format explicit clear: %+v", repeated)
 			}
-			beforeConflict, err := service.GetDraft(created.Ref)
+			beforeConflict, err := service.GetDraftContext(context.Background(), created.Ref)
 			if err != nil {
 				t.Fatal(err)
 			}
 			conflict := invoke([]string{"drafts", "update", "--ref", created.Ref, "--expected-revision", created.Revision,
 				"--subject", "Wrong"}, 1)
-			afterConflict, err := service.GetDraft(created.Ref)
+			afterConflict, err := service.GetDraftContext(context.Background(), created.Ref)
 			if err != nil || conflict.Error == nil || conflict.Error.Code != "draft_revision_conflict" || !reflect.DeepEqual(beforeConflict, afterConflict) {
 				t.Fatalf("conflict mutated reviewed state: %v %+v", err, conflict.Error)
 			}
@@ -87,13 +87,13 @@ func TestDraftWorkflowReusesReviewedResultsThroughRecovery(t *testing.T) {
 
 func TestDraftPreviewBudgetKeepsCompletePayloadOrReturnsInspectRoute(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	small, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	small, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Stable preview", Body: "complete preview body",
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := service.GetDraft(small.Ref)
+	stored, err := service.GetDraftContext(context.Background(), small.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestDraftPreviewBudgetKeepsCompletePayloadOrReturnsInspectRoute(t *testing.
 		t.Fatalf("default preview payload changed: code=%d got=%s want=%s stderr=%s", code, stdout.String(), want.String(), stderr.String())
 	}
 
-	large, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	large, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: strings.Repeat("b", mail.MaximumDraftBodyBytes),
 	}})
 	if err != nil {

@@ -331,10 +331,6 @@ func handoffRetryBlockedError(attemptID string) error {
 	}
 }
 
-func (s *Service) BeginDraftHandoff(ref string) (*DraftHandoffSession, error) {
-	return s.BeginDraftHandoffContext(context.Background(), ref)
-}
-
 func (s *Service) BeginDraftHandoffContext(ctx context.Context, ref string) (session *DraftHandoffSession, resultErr error) {
 	if err := draftContextError(ctx, "handoff"); err != nil {
 		return nil, err
@@ -502,7 +498,9 @@ func (s *DraftHandoffSession) MarkDispatched(ctx context.Context) error {
 	return nil
 }
 
-func (s *DraftHandoffSession) Finish(outcome HandoffOutcome) (resultErr error) {
+// Finish records the terminal outcome; the record and cleanup run under the
+// cleanup budget derived from ctx, detached from its cancellation.
+func (s *DraftHandoffSession) Finish(ctx context.Context, outcome HandoffOutcome) (resultErr error) {
 	if s.closed {
 		return &OperationError{Code: "handoff_session_closed", Message: "handoff session is already closed"}
 	}
@@ -514,9 +512,7 @@ func (s *DraftHandoffSession) Finish(outcome HandoffOutcome) (resultErr error) {
 	}
 	s.attempt.Outcome = outcome
 	s.attempt.UpdatedAt = time.Now().UTC()
-	// The session API has no caller context (TASK 1099); the terminal record
-	// and cleanup still run under the named cleanup budget.
-	cleanupContext, cancel := draftCleanupContext(context.Background())
+	cleanupContext, cancel := draftCleanupContext(ctx)
 	defer cancel()
 	resultErr = replaceHandoffAttempt(cleanupContext, s.ref, s.attempt, s.lease.storage)
 	if resultErr == nil && outcome != HandoffOutcomeUnknown {
@@ -526,18 +522,18 @@ func (s *DraftHandoffSession) Finish(outcome HandoffOutcome) (resultErr error) {
 	return errors.Join(resultErr, s.lease.release())
 }
 
-func (s *DraftHandoffSession) CancelBeforeDispatch() error {
+// CancelBeforeDispatch records a canceled attempt, or an unknown outcome once
+// dispatch started, under the cleanup budget derived from ctx.
+func (s *DraftHandoffSession) CancelBeforeDispatch(ctx context.Context) error {
 	if s.closed {
 		return &OperationError{Code: "handoff_session_closed", Message: "handoff session is already closed"}
 	}
 	if s.attempt.DispatchStarted {
-		return s.Finish(HandoffOutcomeUnknown)
+		return s.Finish(ctx, HandoffOutcomeUnknown)
 	}
 	s.attempt.Outcome = HandoffOutcomeCanceled
 	s.attempt.UpdatedAt = time.Now().UTC()
-	// The session API has no caller context (TASK 1099); the terminal record
-	// and cleanup still run under the named cleanup budget.
-	cleanupContext, cancel := draftCleanupContext(context.Background())
+	cleanupContext, cancel := draftCleanupContext(ctx)
 	defer cancel()
 	cleanupErr := replaceHandoffAttempt(cleanupContext, s.ref, s.attempt, s.lease.storage)
 	if cleanupErr == nil {
@@ -547,18 +543,14 @@ func (s *DraftHandoffSession) CancelBeforeDispatch() error {
 	return errors.Join(cleanupErr, s.lease.release())
 }
 
-func (s *DraftHandoffSession) Close() error {
+func (s *DraftHandoffSession) Close(ctx context.Context) error {
 	if s.closed {
 		return nil
 	}
 	if s.attempt.DispatchStarted {
-		return s.Finish(HandoffOutcomeUnknown)
+		return s.Finish(ctx, HandoffOutcomeUnknown)
 	}
-	return s.CancelBeforeDispatch()
-}
-
-func (s *Service) ReconcileDraftHandoff(ref string, attemptID string, resolution HandoffResolution) (HandoffReconcileResult, error) {
-	return s.ReconcileDraftHandoffContext(context.Background(), ref, attemptID, resolution)
+	return s.CancelBeforeDispatch(ctx)
 }
 
 func (s *Service) ReconcileDraftHandoffContext(

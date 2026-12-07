@@ -125,7 +125,7 @@ func TestAdoptStoreDraftTextOnly(t *testing.T) {
 		t.Fatalf("adopted draft file missing: %v", err)
 	}
 	// The adopted draft participates in the normal local lifecycle.
-	inspected, err := service.GetDraft(draft.Ref)
+	inspected, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || inspected.Revision != draft.Revision || inspected.Body != draft.Body {
 		t.Fatalf("GetDraft() = %+v, error = %v", inspected, err)
 	}
@@ -501,7 +501,7 @@ func TestAdoptStoreDraftDownloadOutsidePruneRootWithoutLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil {
+	if _, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil {
 		t.Fatal(err)
 	}
 	current, err := os.Lstat(path)
@@ -599,7 +599,7 @@ func (f *adoptionPublicationFixture) finish(err error, started bool) error {
 
 func assertAdoptionPublishedAttachments(t *testing.T, service *Service, expected Draft) {
 	t.Helper()
-	loaded, err := service.GetDraft(expected.Ref)
+	loaded, err := service.GetDraftContext(context.Background(), expected.Ref)
 	if err != nil || loaded.Revision != expected.Revision || len(loaded.Attachments) != len(expected.Attachments) {
 		t.Fatalf("persisted draft=%+v, %v", loaded, err)
 	}
@@ -618,7 +618,7 @@ func assertAdoptionPublishedAttachments(t *testing.T, service *Service, expected
 func TestAdoptStoreDraftFingerprintedStageSurvivesPrune(t *testing.T) {
 	f := newAdoptionPublicationFixture(t)
 	service := NewServiceWithDraftRoot(nil, f.root)
-	if _, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil {
+	if _, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil {
 		t.Fatal(err)
 	}
 	lease := f.acquire(t, true)

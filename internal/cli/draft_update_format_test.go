@@ -28,14 +28,14 @@ func TestDraftPartialUpdateFormatPreservesReviewedContent(t *testing.T) {
 						BCC: []mail.Recipient{{Address: "bcc@example.com"}}, Subject: "Before", BodyFormat: format,
 						Body: "<p>HTML</p>\n\n**Markdown**", Attachments: []string{attachment},
 					}
-					draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: input})
+					draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: input})
 					if err != nil {
 						t.Fatal(err)
 					}
 					args := partialFormatArguments(t, mode, change, draft)
 					var stdout, stderr bytes.Buffer
 					code := Run(context.Background(), service, args, &stdout, &stderr)
-					stored, err := service.GetDraft(draft.Ref)
+					stored, err := service.GetDraftContext(context.Background(), draft.Ref)
 					if err != nil {
 						t.Fatal(err)
 					}

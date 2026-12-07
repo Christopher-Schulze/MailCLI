@@ -298,7 +298,7 @@ func TestMIMEV2ClaimReconciliationAfterAttachmentRemovalAndMutationRejection(t *
 	}
 	mirror := &stubMirror{}
 	service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Input: DraftInput{
 			From:        "sender@icloud.com",
 			To:          []Recipient{{Address: "recipient@example.com"}},
@@ -344,7 +344,7 @@ func TestMIMEV2ClaimReconciliationAfterAttachmentRemovalAndMutationRejection(t *
 		}
 	}
 
-	storedDraft, err := service.GetDraft(draft.Ref)
+	storedDraft, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("GetDraft: %v", err)
 	}
@@ -449,7 +449,7 @@ func TestMIMEV2SentMirrorSpoolRetryWithoutSMTPSubmission(t *testing.T) {
 		err: errors.New("temporary IMAP mirror refusal"),
 	}
 	service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Input: DraftInput{
 			From:        "sender@icloud.com",
 			To:          []Recipient{{Address: "recipient@example.com"}},
@@ -510,7 +510,7 @@ func TestMIMEV1LegacyClaimReconciliationAndIsolation(t *testing.T) {
 	}
 	submitter := &stubSubmitter{}
 	service := newTransportService(root, submitter, nil, &stubCredentials{password: "secret"})
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Input: DraftInput{
 			From:        "sender@icloud.com",
 			To:          []Recipient{{Address: "recipient@example.com"}},
@@ -607,7 +607,7 @@ func TestReadSendAttemptStrictMIMEPolicyValidationAndPublicJSON(t *testing.T) {
 	if err := os.WriteFile(txtPath, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Input: DraftInput{
 			From:        "sender@icloud.com",
 			To:          []Recipient{{Address: "recipient@example.com"}},
@@ -723,7 +723,7 @@ func TestReadSendAttemptStrictMIMEPolicyValidationAndPublicJSON(t *testing.T) {
 	if err := os.WriteFile(claimPath, append(payload, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	inspected, err := service.GetDraft(draft.Ref)
+	inspected, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || inspected.SendAttempt == nil {
 		t.Fatalf("GetDraft(valid v2): draft=%+v err=%v", inspected, err)
 	}

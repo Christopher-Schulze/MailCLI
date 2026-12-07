@@ -137,7 +137,7 @@ func TestAccountsListReportsDirectOpsAnnotation(t *testing.T) {
 		t.Fatalf("EncodeAccount() error = %v", err)
 	}
 	bindings := mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "account-bindings.json"))
-	if err := bindings.UpsertAccountBinding(mail.AccountBinding{
+	if err := bindings.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: "ACCOUNT-1", SenderAliases: []string{"user@corp.example"}, CredentialAccount: "user@corp.example",
 		SMTPHost: "smtp.corp.example", SMTPPort: 587,
 		IMAPHost: "imap.corp.example", IMAPPort: 993,

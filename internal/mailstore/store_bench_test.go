@@ -1344,7 +1344,7 @@ func newMutationIdentityFixture(tb testing.TB) mutationIdentityFixture {
 		{AccountID: testAccountID, SenderAliases: []string{"identity@gmail.com"}, CredentialAccount: "identity@gmail.com"},
 		{AccountID: secondaryCatalogAccountID, SenderAliases: []string{"other@gmail.com"}, CredentialAccount: "other@gmail.com"},
 	} {
-		if err := bindings.UpsertAccountBinding(binding); err != nil {
+		if err := bindings.UpsertAccountBinding(context.Background(), binding); err != nil {
 			tb.Fatalf("write generated mutation identity binding: %v", err)
 		}
 	}

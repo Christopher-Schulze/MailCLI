@@ -18,18 +18,18 @@ func TestPersistentHandoffPreservesApprovedBytesAndCleansUp(t *testing.T) {
 	}
 
 	service := NewServiceWithDraftRoot(nil, t.TempDir())
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body", Attachments: []string{source},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoff(draft.Ref)
+	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := session.Close(); err != nil {
+		if err := session.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -47,7 +47,7 @@ func TestPersistentHandoffPreservesApprovedBytesAndCleansUp(t *testing.T) {
 	if info, err := os.Stat(paths[0]); err != nil || info.Mode().Perm() != 0o400 {
 		t.Fatalf("snapshot mode = %v, %v", info, err)
 	}
-	if err := session.CancelBeforeDispatch(); err != nil {
+	if err := session.CancelBeforeDispatch(context.Background()); err != nil {
 		t.Fatalf("CancelBeforeDispatch() error = %v", err)
 	}
 	if _, err := os.Stat(paths[0]); !errors.Is(err, os.ErrNotExist) {
@@ -120,7 +120,7 @@ func TestPersistentHandoffUsesOneAuthoritativeReadAfterPreflight(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 	service := NewServiceWithDraftRoot(&gatewayStub{}, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body", Attachments: []string{source},
 	}})
 	if err != nil {
@@ -136,7 +136,7 @@ func TestPersistentHandoffUsesOneAuthoritativeReadAfterPreflight(t *testing.T) {
 		t.Fatalf("BeginDraftHandoffContext() error = %v", err)
 	}
 	t.Cleanup(func() {
-		if err := session.Close(); err != nil {
+		if err := session.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -201,18 +201,18 @@ func TestPersistentHandoffReportsCleanupFailure(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 	service := NewServiceWithDraftRoot(nil, t.TempDir())
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body", Attachments: []string{source},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoff(draft.Ref)
+	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := session.Close(); err != nil {
+		if err := session.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -221,7 +221,7 @@ func TestPersistentHandoffReportsCleanupFailure(t *testing.T) {
 	if err := os.WriteFile(foreign, []byte("foreign bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.CancelBeforeDispatch(); err == nil {
+	if err := session.CancelBeforeDispatch(context.Background()); err == nil {
 		t.Fatal("cleanup silently removed an unrelated file")
 	}
 	for retainedPath, want := range map[string]string{path: string(content), foreign: "foreign bytes"} {
@@ -229,7 +229,7 @@ func TestPersistentHandoffReportsCleanupFailure(t *testing.T) {
 			t.Fatalf("retained file = %q, %v", got, err)
 		}
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.HandoffAttempt == nil || retained.HandoffAttempt.ID != session.AttemptID() {
 		t.Fatalf("cleanup lost owning claim: %+v, %v", retained.HandoffAttempt, err)
 	}

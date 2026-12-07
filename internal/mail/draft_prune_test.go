@@ -30,7 +30,7 @@ func TestPruneSweepsOrphanSendClaimAndSpool(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, draft.Ref+".json")); err != nil {
 		t.Fatalf("remove draft error = %v", err)
 	}
-	result, err := service.PruneDrafts(
+	result, err := service.PruneDraftsContext(context.Background(),
 		PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true},
 	)
 	if err != nil {
@@ -95,7 +95,7 @@ func TestPrunePreservesAmbiguousOrphanHandoffArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := service.PruneDrafts(
+	result, err := service.PruneDraftsContext(context.Background(),
 		PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true},
 	)
 	if err == nil || len(result.Failed) != 1 || result.Failed[0].Ref != draft.Ref || len(result.SweptArtifacts) != 0 {
@@ -116,7 +116,7 @@ func TestPruneKeepsArtifactsWhileDraftExists(t *testing.T) {
 	if _, err := beginSendAttempt(sendAttemptOptions{Root: root, Ref: draft.Ref}); err != nil {
 		t.Fatalf("beginSendAttempt() error = %v", err)
 	}
-	result, err := service.PruneDrafts(
+	result, err := service.PruneDraftsContext(context.Background(),
 		PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true},
 	)
 	if err != nil {
@@ -140,7 +140,7 @@ func TestPruneDryRunListsOrphanArtifactsWithoutRemoving(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, draft.Ref+".json")); err != nil {
 		t.Fatalf("remove draft error = %v", err)
 	}
-	result, err := service.PruneDrafts(
+	result, err := service.PruneDraftsContext(context.Background(),
 		PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour},
 	)
 	if err != nil {
@@ -175,7 +175,7 @@ func TestPruneSkipsOrphanArtifactsWhileLocked(t *testing.T) {
 			t.Fatalf("release() error = %v", err)
 		}
 	}()
-	result, err := service.PruneDrafts(
+	result, err := service.PruneDraftsContext(context.Background(),
 		PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true},
 	)
 	if err != nil {
@@ -198,13 +198,13 @@ func TestPruneSweepsPreparedOrphanHandoffAttempt(t *testing.T) {
 	if err := os.WriteFile(attachment, []byte("staged attachment"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "ada@example.com"}}, Body: "Body", Attachments: []string{attachment},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoff(draft.Ref)
+	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestPruneSweepsPreparedOrphanHandoffAttempt(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, draft.Ref+".json")); err != nil {
 		t.Fatal(err)
 	}
-	result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
+	result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
 	if err != nil || len(result.SweptArtifacts) != 1 || result.SweptArtifacts[0] != draft.Ref {
 		t.Fatalf("prepared orphan prune = %+v, %v", result, err)
 	}
@@ -239,13 +239,13 @@ func TestPrunePreservesDispatchedOrphanHandoffAttempt(t *testing.T) {
 	if err := os.WriteFile(attachment, []byte("retained attachment"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "ada@example.com"}}, Body: "Body", Attachments: []string{attachment},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoff(draft.Ref)
+	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestPrunePreservesDispatchedOrphanHandoffAttempt(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, draft.Ref+".json")); err != nil {
 		t.Fatal(err)
 	}
-	result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
+	result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
 	if err == nil || len(result.Failed) != 1 || result.Failed[0].Ref != draft.Ref || len(result.SweptArtifacts) != 0 {
 		t.Fatalf("dispatched orphan prune = %+v, %v; want retained evidence", result, err)
 	}
@@ -293,11 +293,11 @@ func TestPruneFindsAndRemovesOrphanDraftJSONTemporary(t *testing.T) {
 	}
 	// Crash cleanup now requires age as well as exclusive ref ownership.
 	ageDraftTemporary(t, filepath.Join(root, validName))
-	dryRun, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour})
+	dryRun, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour})
 	if err != nil || !dryRun.DryRun || len(dryRun.OrphanArtifacts) != 1 || dryRun.OrphanArtifacts[0] != ref {
 		t.Fatalf("orphan temporary dry run = %+v, %v", dryRun, err)
 	}
-	result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
+	result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
 	if err != nil || len(result.SweptArtifacts) != 1 || result.SweptArtifacts[0] != ref {
 		t.Fatalf("orphan temporary cleanup = %+v, %v", result, err)
 	}
@@ -333,7 +333,7 @@ func TestDraftMutationLeavesJSONTemporaryForConfirmedPrune(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || string(got) != "partial draft update" {
 			t.Fatalf("mutation or dry run changed crash temporary: %q, %v", got, err)
 		}
-		result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: confirm})
+		result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: confirm})
 		if err != nil || len(result.TemporaryArtifacts) != 1 || result.TemporaryArtifacts[0].Name != name {
 			t.Fatalf("prune confirm=%t: %+v, %v", confirm, result, err)
 		}
@@ -341,7 +341,7 @@ func TestDraftMutationLeavesJSONTemporaryForConfirmedPrune(t *testing.T) {
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("confirmed prune retained stale JSON temporary: %v", err)
 	}
-	if stored, err := service.GetDraft(draft.Ref); err != nil || stored.Ref != draft.Ref || stored.Revision != draft.Revision {
+	if stored, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil || stored.Ref != draft.Ref || stored.Revision != draft.Revision {
 		t.Fatalf("temporary recovery changed the stable draft: %+v, %v", stored, err)
 	}
 }
@@ -485,13 +485,13 @@ func TestPruneMixedDirectoryReportsAndPreservesArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPruneInventoryPaths(t, inventory, before)
-	dryRun, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour})
+	dryRun, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertPruneArtifactReport(t, refs, temporaries, dryRun, true)
 	assertPrunePathChanges(t, before, snapshotPrunePaths(t, service.draftRoot), nil)
-	result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true})
+	result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true})
 	if errorCode(err) != "prune_failed" {
 		t.Fatalf("confirmed mixed prune error = %v, want unsafe temporary refusal", err)
 	}
@@ -1191,7 +1191,7 @@ func TestPruneDraftTemporaryWriterSuffixes(t *testing.T) {
 						}
 					}
 					for _, confirm := range []bool{false, true} {
-						result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: confirm})
+						result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: confirm})
 						wantFailure := confirm && state == "symlink"
 						if (err != nil) != wantFailure {
 							t.Fatalf("prune confirm=%t: %+v, %v", confirm, result, err)
@@ -1253,7 +1253,7 @@ func TestPruneDraftTemporaryUnknownAndMalformedNames(t *testing.T) {
 	}
 	service := NewServiceWithDraftRoot(nil, root)
 	for _, confirm := range []bool{false, true} {
-		result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: confirm})
+		result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: confirm})
 		if err != nil || result.PreservedTemporaryCount != maximumPreservedTemporaryDiagnostics+5 || len(result.PreservedTemporaries) != maximumPreservedTemporaryDiagnostics || len(result.SweptArtifacts) != 0 {
 			t.Fatalf("unknown cleanup=%+v, %v", result, err)
 		}

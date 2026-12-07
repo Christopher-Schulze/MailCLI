@@ -181,13 +181,9 @@ func pruneAgeDays(updatedAt time.Time) int {
 	return int(time.Since(updatedAt).Hours() / 24)
 }
 
-// PruneDrafts lists (dry run) or deletes stale never-sent local drafts and
-// expired terminal send receipts. Drafts with a send or save attempt remain
-// reconcilable at-most-once state and are never pruned.
-func (s *Service) PruneDrafts(request PruneDraftsRequest) (PruneDraftsResult, error) {
-	return s.PruneDraftsContext(context.Background(), request)
-}
-
+// PruneDraftsContext lists (dry run) or deletes stale never-sent local drafts
+// and expired terminal send receipts. Drafts with a send or save attempt
+// remain reconcilable at-most-once state and are never pruned.
 func (s *Service) PruneDraftsContext(ctx context.Context, request PruneDraftsRequest) (PruneDraftsResult, error) {
 	if err := draftContextError(ctx, "prune"); err != nil {
 		return PruneDraftsResult{}, err

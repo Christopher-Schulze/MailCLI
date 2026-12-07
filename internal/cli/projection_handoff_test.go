@@ -65,9 +65,9 @@ func TestDraftProjectionPreservesRealHandoffEvidence(t *testing.T) {
 				})
 			}
 			if outcome == mail.HandoffOutcomeUnknown {
-				session, err := service.BeginDraftHandoff(draft.Ref)
+				session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
 				if session != nil {
-					if closeErr := session.Close(); closeErr != nil {
+					if closeErr := session.Close(context.Background()); closeErr != nil {
 						t.Fatal(closeErr)
 					}
 				}
@@ -89,7 +89,7 @@ func createProjectionHandoffState(t *testing.T, outcome mail.HandoffOutcome, pen
 	if err := os.WriteFile(attachment, []byte("retained bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "canonical body",
 		Attachments: []string{attachment},
 	}})
@@ -99,12 +99,12 @@ func createProjectionHandoffState(t *testing.T, outcome mail.HandoffOutcome, pen
 	if outcome == "" {
 		return service, draft
 	}
-	session, err := service.BeginDraftHandoff(draft.Ref)
+	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := session.Close(); err != nil {
+		if err := session.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -115,11 +115,11 @@ func createProjectionHandoffState(t *testing.T, outcome mail.HandoffOutcome, pen
 		}
 	}
 	if outcome == mail.HandoffOutcomeCanceled {
-		err = session.CancelBeforeDispatch()
+		err = session.CancelBeforeDispatch(context.Background())
 	} else if outcome != mail.HandoffOutcomePrepared {
 		err = session.MarkDispatched(context.Background())
 		if err == nil && outcome != mail.HandoffOutcomeDispatched {
-			err = session.Finish(outcome)
+			err = session.Finish(context.Background(), outcome)
 		}
 	}
 	if pending {
@@ -130,7 +130,7 @@ func createProjectionHandoffState(t *testing.T, outcome mail.HandoffOutcome, pen
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	draft, err = service.GetDraft(draft.Ref)
+	draft, err = service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}

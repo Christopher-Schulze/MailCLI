@@ -71,7 +71,7 @@ func TestQuotedMailboxDiscoveredIdentityMatchesBindings(t *testing.T) {
 				}
 			}
 			bindings := mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "bindings.json"))
-			if err := bindings.UpsertAccountBinding(mail.AccountBinding{AccountID: testAccountID, SenderAliases: []string{address}, CredentialAccount: address}); err != nil {
+			if err := bindings.UpsertAccountBinding(context.Background(), mail.AccountBinding{AccountID: testAccountID, SenderAliases: []string{address}, CredentialAccount: address}); err != nil {
 				t.Fatal(err)
 			}
 			store.accountBindings = bindings
@@ -131,7 +131,7 @@ func TestReplySourcePreservesMalformedRecipientEvidence(t *testing.T) {
 						t.Fatal(err)
 					}
 					service := mail.NewServiceWithTransport(client, t.TempDir(), mail.SendTransport{})
-					draft, err := service.CreateDraft(mail.CreateDraftRequest{Kind: mail.DraftKindReply, SourceRef: ref, ReplyAll: test.all, Input: input, SourceMessageID: id, SourceReferences: refs})
+					draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Kind: mail.DraftKindReply, SourceRef: ref, ReplyAll: test.all, Input: input, SourceMessageID: id, SourceReferences: refs})
 					if err != nil || len(draft.To) != 1 || draft.To[0].Address != "alice@example.com" || len(draft.CC) != len(input.CC) || len(input.CC) > 0 && !reflect.DeepEqual(draft.CC, input.CC) {
 						t.Fatalf("supported reply = %+v, error = %v", draft, err)
 					}

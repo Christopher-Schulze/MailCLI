@@ -86,7 +86,7 @@ func TestDraftInputRejectsMixedJSONAndNativeFlags(t *testing.T) {
 
 func TestDraftEditValidatesThenAtomicallyUpdates(t *testing.T) {
 	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "ada@example.com"}}, Subject: "Before", Body: "Body",
 	}})
 	if err != nil {
@@ -133,7 +133,7 @@ func TestDraftHandoffUsesValidatedVisibleComposeRequest(t *testing.T) {
 	if err := os.WriteFile(attachmentPath, attachmentBytes, 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To:      []mail.Recipient{{Name: "Ada", Address: "ada@example.com"}},
 		Subject: "Visible", Body: "**Hello**", BodyFormat: mail.DraftBodyMarkdown,
 		Attachments: []string{attachmentPath},
@@ -171,7 +171,7 @@ func TestDraftHandoffUsesValidatedVisibleComposeRequest(t *testing.T) {
 	if _, err := os.Stat(request.Attachments[0]); !os.IsNotExist(err) {
 		t.Fatalf("staged attachment still exists after handoff: %v", err)
 	}
-	if _, err := service.GetDraft(draft.Ref); err != nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("local draft was not retained: %v", err)
 	}
 }
@@ -182,7 +182,7 @@ func TestDraftHandoffUnknownOutcomeRetainsSnapshotUntilReconciliation(t *testing
 	if err := os.WriteFile(attachmentPath, []byte("unknown outcome bytes"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To:          []mail.Recipient{{Address: "ada@example.com"}},
 		Subject:     "Unknown outcome",
 		Body:        "Body",
@@ -217,20 +217,20 @@ func TestDraftHandoffUnknownOutcomeRetainsSnapshotUntilReconciliation(t *testing
 	if _, err := os.Stat(stagedPath); err != nil {
 		t.Fatalf("staged attachment was not retained after unknown outcome: %v", err)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("local draft was not retained: %v", err)
 	}
 	if retained.HandoffAttempt == nil || retained.HandoffAttempt.ID == "" || !retained.HandoffAttempt.SnapshotsRetained {
 		t.Fatalf("retained handoff attempt = %+v", retained.HandoffAttempt)
 	}
-	if _, err := service.ReconcileDraftHandoff(draft.Ref, retained.HandoffAttempt.ID, mail.HandoffResolutionOpened); err != nil {
+	if _, err := service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, retained.HandoffAttempt.ID, mail.HandoffResolutionOpened); err != nil {
 		t.Fatalf("ReconcileDraftHandoff() error = %v", err)
 	}
 	if _, err := os.Stat(stagedPath); !os.IsNotExist(err) {
 		t.Fatalf("staged attachment still exists after reconciliation: %v", err)
 	}
-	reconciled, err := service.GetDraft(draft.Ref)
+	reconciled, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("GetDraft() after reconciliation error = %v", err)
 	}
@@ -241,7 +241,7 @@ func TestDraftHandoffUnknownOutcomeRetainsSnapshotUntilReconciliation(t *testing
 
 func TestDraftHandoffPreDispatchFailureCleansAttempt(t *testing.T) {
 	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "ada@example.com"}}, Subject: "Failure", Body: "Body",
 	}})
 	if err != nil {
@@ -259,21 +259,21 @@ func TestDraftHandoffPreDispatchFailureCleansAttempt(t *testing.T) {
 		!strings.Contains(stdout.String(), `"dispatch_started":false`) {
 		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
-	if _, err := service.GetDraft(draft.Ref); err != nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("draft after pre-dispatch failure = %v", err)
 	}
-	next, err := service.BeginDraftHandoff(draft.Ref)
+	next, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("BeginDraftHandoff() after pre-dispatch failure = %v", err)
 	}
-	if err := next.CancelBeforeDispatch(); err != nil {
+	if err := next.CancelBeforeDispatch(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestDraftHandoffCancellationBeforeDispatchReportsCanceledState(t *testing.T) {
 	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "ada@example.com"}}, Subject: "Canceled", Body: "Body",
 	}})
 	if err != nil {
@@ -299,7 +299,7 @@ func TestDraftHandoffCancellationBeforeDispatchReportsCanceledState(t *testing.T
 
 func TestDraftHandoffDispatchMarkerCancellationReportsCanceledState(t *testing.T) {
 	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "ada@example.com"}}, Subject: "Canceled marker", Body: "Body",
 	}})
 	if err != nil {
@@ -341,7 +341,7 @@ func TestRemovedDraftSaveDoesNotStartNativePostflight(t *testing.T) {
 	service := mail.NewServiceWithTransport(
 		postflightSaveGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "mail@example.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Saved", Body: "Body",
 	}})
@@ -357,7 +357,7 @@ func TestRemovedDraftSaveDoesNotStartNativePostflight(t *testing.T) {
 		strings.Contains(stdout.String(), `"saved_draft"`) || strings.Contains(stdout.String(), "draft_postflight_failed") {
 		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.Revision != draft.Revision || retained.SaveAttempt != nil {
 		t.Fatalf("removed save changed the draft: %+v, error=%v", retained, err)
 	}
@@ -451,7 +451,7 @@ func TestDraftsAdoptPublishedFailureGuidanceInspectsDraftList(t *testing.T) {
 func TestForwardPublicationRecoveryInspectsRetainedDraft(t *testing.T) {
 	service, _, _ := newCLIForwardFixture(t)
 	ctx := context.Background()
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Retained body",
 	}})
 	if err != nil {
@@ -493,7 +493,7 @@ func TestForwardPublicationRecoveryInspectsRetainedDraft(t *testing.T) {
 			if code := Run(ctx, service, append(command, guidance.Recovery.Args...), &stdout, &stderr); code != 0 {
 				t.Fatalf("recovery failed: code=%d response=%s", code, &stdout)
 			}
-			retained, err := service.GetDraft(draft.Ref)
+			retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 			if err != nil || retained.Revision != draft.Revision {
 				t.Fatalf("recovery changed retained draft: %+v %v", retained, err)
 			}
@@ -645,7 +645,7 @@ func TestDerivedDraftReplyIdentityAndNoDraftOnRecipientLoss(t *testing.T) {
 			if code != 0 || !response.OK || response.Data.Draft == nil {
 				t.Fatalf("code = %d, response = %s", code, stdout.String())
 			}
-			draft, err := service.GetDraft(response.Data.Draft.Ref)
+			draft, err := service.GetDraftContext(context.Background(), response.Data.Draft.Ref)
 			if err != nil || draft.From != test.wantFrom || !reflect.DeepEqual(draft.CC, test.wantCC) || draft.Subject != "Re: [K List] Update" || len(draft.To) != 1 || draft.To[0].Address != "sender@example.com" {
 				t.Fatalf("persisted reply = %+v, error = %v", draft, err)
 			}
@@ -737,7 +737,7 @@ func TestReplyAmbiguousSenderEmptyVariantsBlockersAndUpdate(t *testing.T) {
 			if updateCode != 0 {
 				t.Fatalf("drafts update code=%d stdout=%s stderr=%s", updateCode, &updateOut, &updateErr)
 			}
-			updated, err := service.GetDraft(draft.Ref)
+			updated, err := service.GetDraftContext(context.Background(), draft.Ref)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -49,7 +49,7 @@ func TestReconcileSavedDraftNeverStartsNewSave(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "drafts")
 			gateway := &reconcileOnlySaveGateway{observed: test.observed}
 			service := NewServiceWithDraftRoot(gateway, root)
-			draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{To: []Recipient{{Address: "recipient@example.com"}}, Body: "retained reviewed body"}})
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{To: []Recipient{{Address: "recipient@example.com"}}, Body: "retained reviewed body"}})
 			if err != nil {
 				t.Fatal(err)
 			}

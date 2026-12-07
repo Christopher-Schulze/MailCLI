@@ -338,7 +338,7 @@ func TestUpdateRichDraftCancellationPreservesReviewedFile(t *testing.T) {
 		t.Run(string(format), func(t *testing.T) {
 			root := t.TempDir()
 			service := NewServiceWithDraftRoot(nil, root)
-			draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 				To: []Recipient{{Address: "recipient@example.com"}}, BodyFormat: DraftBodyHTML, Body: "<p>Reviewed</p>",
 			}})
 			if err != nil {

@@ -32,7 +32,7 @@ func TestSendDraftFailsBeforeSMTPWhenMutationLockSetupFailed(t *testing.T) {
 		t.Fatalf("SendDraft() result=%+v, submitter calls=%d, mirror calls=%d, credential loads=%d; want no dispatch",
 			result, submitter.calls, mirror.calls, credentialLoads)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("GetDraft() after preflight failure: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestSendDraftFailsBeforeSMTPWhenMutationLockInitializationFails(t *testing.
 		t.Fatalf("SendDraft() result=%+v, submitter calls=%d, mirror calls=%d, credential loads=%d; want no dispatch",
 			result, submitter.calls, mirror.calls, credentialLoads)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("GetDraft() after preflight failure: %v", err)
 	}

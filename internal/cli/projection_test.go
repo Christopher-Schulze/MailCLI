@@ -498,7 +498,7 @@ func TestMessageAndRawExportAreExclusiveAndContentFreeInJSON(t *testing.T) {
 func TestDraftProjectionViewsAndExport(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Subject",
 		Body: "canonical body", BodyFormat: mail.DraftBodyMarkdown,
 	}})
@@ -602,7 +602,7 @@ func TestCompletedExportSurvivesOutputAndFinalizationFailures(t *testing.T) {
 				case "raw":
 					want = []byte(gateway.raw)
 				case "drafts":
-					draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "draft body"}})
+					draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "draft body"}})
 					if err != nil {
 						t.Fatal(err)
 					}

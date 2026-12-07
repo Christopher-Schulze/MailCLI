@@ -119,7 +119,7 @@ func TestQuotedMailboxSenderBindingsRoundTrip(t *testing.T) {
 				t.Errorf("sender lost provider-resolvable syntax: %q, %v", sender, err)
 			}
 			store := NewAccountBindingStore(filepath.Join(t.TempDir(), "bindings.json"))
-			if err := store.UpsertAccountBinding(AccountBinding{AccountID: "quoted", SenderAliases: []string{address}, CredentialAccount: address}); err != nil {
+			if err := store.UpsertAccountBinding(context.Background(), AccountBinding{AccountID: "quoted", SenderAliases: []string{address}, CredentialAccount: address}); err != nil {
 				t.Fatal(err)
 			}
 			document, err := store.LoadAccountBindings(context.Background())
@@ -186,7 +186,7 @@ func TestQuotedMailboxStoredInvalidInputStopsBeforeSMTP(t *testing.T) {
 			root := t.TempDir()
 			submitter, mirror := sendTransportStubs()
 			service := newTransportService(root, submitter, mirror, &stubCredentials{password: "test"})
-			draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{From: "sender@icloud.com", To: []Recipient{{Address: `"A B"@example.com`}}, Body: "Body"}})
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{From: "sender@icloud.com", To: []Recipient{{Address: `"A B"@example.com`}}, Body: "Body"}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -74,7 +74,7 @@ func draftEffectCommand(t *testing.T, service *mail.Service, command string) ([]
 	if command == "create" {
 		return args, ""
 	}
-	draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Before", Body: "Body",
 	}})
 	if err != nil {
@@ -94,7 +94,7 @@ func onlyPersistedOutputDraft(t *testing.T, service *mail.Service, root string) 
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("expected exactly one persisted draft: %v %v", paths, err)
 	}
-	draft, err := service.GetDraft(strings.TrimSuffix(filepath.Base(paths[0]), ".json"))
+	draft, err := service.GetDraftContext(context.Background(), strings.TrimSuffix(filepath.Base(paths[0]), ".json"))
 	if err != nil {
 		t.Fatal(err)
 	}

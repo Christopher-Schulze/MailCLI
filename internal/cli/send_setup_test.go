@@ -68,8 +68,8 @@ func (s *setupBindingPublicationFaultStore) UpdateAccountBindings(
 	return &setupBindingPublicationError{status: s.status}
 }
 
-func (s *setupBindingPublicationFaultStore) UpsertAccountBinding(binding mail.AccountBinding) error {
-	return s.store.UpsertAccountBinding(binding)
+func (s *setupBindingPublicationFaultStore) UpsertAccountBinding(ctx context.Context, binding mail.AccountBinding) error {
+	return s.store.UpsertAccountBinding(ctx, binding)
 }
 
 type setupCredentialInvalidatingImap struct {
@@ -393,7 +393,7 @@ func seedSetupBinding(t *testing.T, aliases []string) (string, mail.AccountBindi
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "account-bindings.json")
 	store := mail.NewAccountBindingStore(path)
-	if err := store.UpsertAccountBinding(mail.AccountBinding{
+	if err := store.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: "ACCOUNT-1", SenderAliases: aliases, CredentialAccount: "login@icloud.com",
 	}); err != nil {
 		t.Fatalf("seed UpsertAccountBinding() error = %v", err)
@@ -547,7 +547,7 @@ func TestSendSetupPreservesExistingBindingCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeAccount() error = %v", err)
 	}
-	if err := bindings.UpsertAccountBinding(mail.AccountBinding{
+	if err := bindings.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: "ACCOUNT-1", SenderAliases: []string{"alias@icloud.com"}, CredentialAccount: "login@icloud.com",
 	}); err != nil {
 		t.Fatalf("UpsertAccountBinding() error = %v", err)
@@ -812,7 +812,7 @@ func TestSendSetupPreservesBindingHostsWithoutFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeAccount() error = %v", err)
 	}
-	if err := bindings.UpsertAccountBinding(mail.AccountBinding{
+	if err := bindings.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID:         "ACCOUNT-1",
 		SenderAliases:     []string{"user@corp.example"},
 		CredentialAccount: "user@corp.example",

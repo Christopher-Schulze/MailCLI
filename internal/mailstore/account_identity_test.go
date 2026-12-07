@@ -244,7 +244,7 @@ func TestMutationAccountBindingSnapshotIsFreshPerInvocation(t *testing.T) {
 	if sender, _, _, err := client.resolveAccountIdentity(firstInvocation, testAccountID); err != nil || sender != "identity@gmail.com" {
 		t.Fatalf("first invocation identity = %q, error = %v", sender, err)
 	}
-	if err := mail.NewAccountBindingStore(fixture.bindingPath).UpsertAccountBinding(mail.AccountBinding{
+	if err := mail.NewAccountBindingStore(fixture.bindingPath).UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: testAccountID, SenderAliases: []string{"identity@gmail.com"}, CredentialAccount: "changed@gmail.com",
 	}); err != nil {
 		t.Fatalf("change binding for next invocation: %v", err)
@@ -416,7 +416,7 @@ func TestMutationAccountResolutionPreservesSentSenderEvidence(t *testing.T) {
 func TestMutationAccountResolutionFallsBackForInactiveTarget(t *testing.T) {
 	fixture := newMutationIdentityFixture(t)
 	_, client, bindings, _ := openMutationIdentityClient(t, fixture)
-	if err := bindings.UpsertAccountBinding(mail.AccountBinding{
+	if err := bindings.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: "INACTIVE-ACCOUNT", SenderAliases: []string{"inactive@gmail.com"}, CredentialAccount: "inactive@gmail.com",
 	}); err != nil {
 		t.Fatalf("add inactive account binding: %v", err)

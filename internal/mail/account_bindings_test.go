@@ -22,7 +22,7 @@ func TestAccountBindingStoreRoundTripNormalizesAndProtectsFile(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "private", "account-bindings.json")
 	store := NewAccountBindingStore(path)
-	if err := store.UpsertAccountBinding(AccountBinding{
+	if err := store.UpsertAccountBinding(context.Background(), AccountBinding{
 		AccountID:         "account-1",
 		SenderAliases:     []string{"ZED@gmail.com", "Alias@gmail.com"},
 		CredentialAccount: "login@gmail.com",
@@ -92,7 +92,7 @@ func assertAccountBindingPublicationFailure(
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "account-bindings.json")
 	seed := NewAccountBindingStore(path)
-	if err := seed.UpsertAccountBinding(AccountBinding{
+	if err := seed.UpsertAccountBinding(context.Background(), AccountBinding{
 		AccountID: "ACCOUNT-A", SenderAliases: []string{"before@icloud.com"},
 		CredentialAccount: "login@icloud.com",
 	}); err != nil {
@@ -639,7 +639,7 @@ func assertAccountBindingWriterResult(t *testing.T, path string, test accountBin
 func TestAccountBindingBusyAndCanceledUpdatesPreserveDocument(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "account-bindings.json")
 	store := NewAccountBindingStore(path)
-	if err := store.UpsertAccountBinding(AccountBinding{
+	if err := store.UpsertAccountBinding(context.Background(), AccountBinding{
 		AccountID: "ACCOUNT-A", SenderAliases: []string{"first@icloud.com"}, CredentialAccount: "login@icloud.com",
 	}); err != nil {
 		t.Fatalf("seed UpsertAccountBinding() error = %v", err)
@@ -754,7 +754,7 @@ func newAccountBindingParentFixture(t *testing.T) accountBindingParentFixture {
 	}
 	path := filepath.Join(directory, "account-bindings.json")
 	store := NewAccountBindingStore(path)
-	if err := store.UpsertAccountBinding(AccountBinding{
+	if err := store.UpsertAccountBinding(context.Background(), AccountBinding{
 		AccountID: "ACCOUNT-A", SenderAliases: []string{"first@icloud.com"}, CredentialAccount: "login@icloud.com",
 	}); err != nil {
 		t.Fatalf("seed UpsertAccountBinding() error = %v", err)
@@ -981,7 +981,7 @@ func TestAccountBindingMixedVersionWritersPreserveLockInodes(t *testing.T) {
 			if err := os.Mkdir(drafts, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := NewServiceWithDraftRoot(nil, drafts).PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil {
+			if _, err := NewServiceWithDraftRoot(nil, drafts).PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil {
 				t.Fatal(err)
 			}
 			for index, name := range names {
@@ -1446,12 +1446,12 @@ func (s *memoryAccountBindingStore) UpdateAccountBindings(ctx context.Context, u
 	return nil
 }
 
-func (s *memoryAccountBindingStore) UpsertAccountBinding(binding AccountBinding) error {
+func (s *memoryAccountBindingStore) UpsertAccountBinding(ctx context.Context, binding AccountBinding) error {
 	normalized, err := NormalizeAccountBinding(binding)
 	if err != nil {
 		return err
 	}
-	return s.UpdateAccountBindings(context.Background(), func(document AccountBindingFile) (AccountBindingFile, error) {
+	return s.UpdateAccountBindings(ctx, func(document AccountBindingFile) (AccountBindingFile, error) {
 		for index := range document.Bindings {
 			if document.Bindings[index].AccountID == normalized.AccountID {
 				document.Bindings[index] = normalized

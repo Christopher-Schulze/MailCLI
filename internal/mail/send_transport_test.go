@@ -167,7 +167,7 @@ func newTransportService(
 
 func createTransportDraft(t *testing.T, service *Service) Draft {
 	t.Helper()
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Send test", Body: "Body",
 	}})
@@ -343,7 +343,7 @@ func TestSendDraftRetainsAcceptanceAfterSubmissionReaderCloseFailure(t *testing.
 	if sendErr == nil || !strings.Contains(sendErr.Error(), "file already closed") {
 		t.Fatalf("SendDraft() error = %v, want submission reader close diagnostic", sendErr)
 	}
-	retained, getErr := service.GetDraft(draft.Ref)
+	retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 	if getErr != nil || retained.SendAttempt == nil || !retained.SendAttempt.AcceptedByMail ||
 		retained.SendAttempt.Transport == nil || !retained.SendAttempt.Transport.SubmissionAccepted ||
 		retained.SendAttempt.Transport.ServerResponse != "250 2.0.0 OK" {
@@ -410,7 +410,7 @@ func TestSendDraftPreservesRejectedAndUnknownSubmissionWithReaderCloseFailure(t 
 				t.Fatalf("SendDraft() error = %v, want reader close diagnostic", sendErr)
 			}
 			if test.wantRetained {
-				retained, getErr := service.GetDraft(draft.Ref)
+				retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 				if getErr != nil || retained.SendAttempt == nil || retained.SendAttempt.Outcome != SendOutcomeUnknown {
 					t.Fatalf("retained send attempt = %+v, error = %v, want unknown outcome", retained.SendAttempt, getErr)
 				}
@@ -505,7 +505,7 @@ func TestSendDraftRejectsHistoricalSaveClaimBeforeTransport(t *testing.T) {
 	if !bytes.Equal(draftBefore, draftAfter) || !bytes.Equal(saveClaimBefore, saveClaimAfter) {
 		t.Fatal("historical draft or save claim changed after rejected send")
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SaveAttempt == nil || retained.SaveAttempt.ID != attempt.ID {
 		t.Fatalf("retained draft = %+v, error = %v, want original save claim", retained, err)
 	}
@@ -546,7 +546,7 @@ func TestSendDraftRetainsUnknownSMTPOutcome(t *testing.T) {
 		!result.DraftRetained || submitter.calls != 1 || mirror.calls != 0 {
 		t.Fatalf("SendDraft() = %+v, error = %v, submitter calls = %d, mirror calls = %d", result, err, submitter.calls, mirror.calls)
 	}
-	retained, getErr := service.GetDraft(draft.Ref)
+	retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 	if getErr != nil || retained.SendAttempt == nil || retained.SendAttempt.Transport == nil ||
 		retained.SendAttempt.Transport.SubmissionStage != "final_reply" {
 		t.Fatalf("retained attempt = %+v, error = %v", retained.SendAttempt, getErr)
@@ -572,7 +572,7 @@ func TestSendDraftRetainsClaimWhenContextIsCanceledDuringUnknownSubmission(t *te
 		result.Outcome != SendOutcomeUnknown || !result.DraftRetained {
 		t.Fatalf("SendDraft() = %+v, error = %v, want retained unknown outcome", result, err)
 	}
-	retained, getErr := service.GetDraft(draft.Ref)
+	retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 	if getErr != nil || retained.SendAttempt == nil {
 		t.Fatalf("retained draft = %+v, error = %v", retained, getErr)
 	}
@@ -593,7 +593,7 @@ func TestReconcileDoesNotReplayUnknownSentAppend(t *testing.T) {
 		result.Outcome != SendOutcomeMirrorPending || mirror.calls != 1 {
 		t.Fatalf("SendDraft() = %+v, error = %v, mirror calls = %d", result, err, mirror.calls)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil || retained.SendAttempt.Transport == nil ||
 		!retained.SendAttempt.Transport.MirrorOutcomeUnknown {
 		t.Fatalf("retained attempt = %+v, error = %v", retained.SendAttempt, err)
@@ -643,7 +643,7 @@ func TestReconcileDoesNotReplayJoinedUnknownSentAppend(t *testing.T) {
 			if !strings.Contains(err.Error(), "APPEND final response lost") || !strings.Contains(err.Error(), "close mirror reader") {
 				t.Fatalf("joined mirror diagnostics = %v", err)
 			}
-			retained, getErr := service.GetDraft(draft.Ref)
+			retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 			if getErr != nil || retained.SendAttempt == nil || retained.SendAttempt.Transport == nil ||
 				!retained.SendAttempt.Transport.MirrorOutcomeUnknown {
 				t.Fatalf("retained attempt = %+v, error = %v, want unknown mirror outcome", retained.SendAttempt, getErr)
@@ -679,7 +679,7 @@ func TestSendDraftDeliversViaTransportAndMirrors(t *testing.T) {
 	if mirror.calls != 1 || mirror.lastID != submitter.evidence.MessageID {
 		t.Fatalf("mirror = %+v", mirror)
 	}
-	if _, err := service.GetDraft(draft.Ref); err == nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err == nil {
 		t.Fatal("sent draft still exists")
 	}
 	assertNoSendClaim(t, root, draft.Ref)
@@ -829,7 +829,7 @@ func TestSendDraftRecoversReceiptPersistedBeforeDraftCleanup(t *testing.T) {
 	if err != nil || !result.Replayed || result.Receipt == nil || !sendReceiptsEqual(*result.Receipt, *written) {
 		t.Fatalf("recovery SendDraft() = %+v, error = %v", result, err)
 	}
-	if _, err := service.GetDraft(draft.Ref); errorCode(err) != "not_found" {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); errorCode(err) != "not_found" {
 		t.Fatalf("recovered draft error = %v, want not_found", err)
 	}
 	assertNoSendClaim(t, root, draft.Ref)
@@ -858,7 +858,7 @@ func TestSendDraftRejectsMalformedReceiptWithoutSubmission(t *testing.T) {
 func TestExpiredSendReceiptIsBlockedAndPruned(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := newTransportService(root, nil, nil, &stubCredentials{password: "secret"})
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body",
 	}})
 	if err != nil {
@@ -907,7 +907,7 @@ func TestSendDraftRetainsClaimWhenContextIsCanceledDuringMirror(t *testing.T) {
 		result.Outcome != SendOutcomeMirrorPending || !result.DraftRetained {
 		t.Fatalf("SendDraft() = %+v, error = %v, want retained mirror-pending outcome", result, err)
 	}
-	retained, getErr := service.GetDraft(draft.Ref)
+	retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 	if getErr != nil || retained.SendAttempt == nil ||
 		retained.SendAttempt.Outcome != SendOutcomeMirrorPending {
 		t.Fatalf("retained draft = %+v, error = %v", retained, getErr)
@@ -923,7 +923,7 @@ func TestSendDraftWithoutTransportIsRejected(t *testing.T) {
 	if errorCode(err) != "send_transport_unavailable" || result.AttemptID != "" {
 		t.Fatalf("SendDraft() = %+v, error = %v", result, err)
 	}
-	inspected, err := service.GetDraft(draft.Ref)
+	inspected, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || inspected.SendAttempt != nil {
 		t.Fatalf("GetDraft() = %+v, error = %v", inspected, err)
 	}
@@ -1043,7 +1043,7 @@ func TestSendDraftAppendIncompleteReconcilesWithoutResubmitting(t *testing.T) {
 	if errorCode(sendErr) != transport.CodeIMAPAppendIncomplete || result.Outcome != SendOutcomeMirrorPending || !result.DraftRetained {
 		t.Fatalf("SendDraft() = %+v, error = %v", result, sendErr)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil || retained.SendAttempt.Transport == nil ||
 		retained.SendAttempt.Transport.MirrorOutcomeUnknown {
 		t.Fatalf("retained attempt = %+v, error = %v, want known incomplete APPEND", retained.SendAttempt, err)
@@ -1088,7 +1088,7 @@ func TestSendDraftUnsupportedProviderIsRejected(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	submitter, mirror := sendTransportStubs()
 	service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@unknown.example", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Send test", Body: "Body",
 	}})
@@ -1118,7 +1118,7 @@ func TestSendDraftUsesReplayableStreamingTransport(t *testing.T) {
 	service := NewServiceWithTransport(nil, root, SendTransport{
 		Submitter: submitter, Mirror: mirror, Credentials: &stubCredentials{password: "secret"},
 	})
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Stream", Body: "Body", Attachments: []string{attachment},
 	}})
@@ -1151,7 +1151,7 @@ func TestSendDraftMirrorPendingKeepsClaimReconcilable(t *testing.T) {
 	if submitter.calls != 1 {
 		t.Fatalf("submitter calls = %d", submitter.calls)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil ||
 		retained.SendAttempt.Outcome != SendOutcomeMirrorPending ||
 		retained.SendAttempt.Transport == nil ||
@@ -1178,7 +1178,7 @@ func TestSendDraftMirrorPendingKeepsClaimReconcilable(t *testing.T) {
 	if mirror.calls != 2 || mirror.lastID != submitter.evidence.MessageID {
 		t.Fatalf("mirror = %+v", mirror)
 	}
-	if _, err := service.GetDraft(draft.Ref); err == nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err == nil {
 		t.Fatal("reconciled draft still exists")
 	}
 	assertNoSendClaim(t, root, draft.Ref)
@@ -1199,7 +1199,7 @@ func TestReconcileMirrorPendingAdoptsSentAfterAttachmentRemoval(t *testing.T) {
 	service := NewServiceWithTransport(nil, root, SendTransport{
 		Submitter: submitter, Mirror: mirror, Credentials: &stubCredentials{password: "secret"}, Imap: imap,
 	})
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Attachment recovery", Body: "Body", Attachments: []string{attachment},
 	}})
@@ -1209,7 +1209,7 @@ func TestReconcileMirrorPendingAdoptsSentAfterAttachmentRemoval(t *testing.T) {
 	if _, err := service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision}); errorCode(err) != transport.CodeIMAPAppendFailed {
 		t.Fatalf("SendDraft() error = %v, want known APPEND failure", err)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil {
 		t.Fatalf("GetDraft() = %+v, error = %v", retained, err)
 	}
@@ -1248,7 +1248,7 @@ func TestReconcileMirrorPendingReplaysDurableSpoolAfterRestart(t *testing.T) {
 	submitter, mirror := sendTransportStubs()
 	mirror.err = &transport.TransportError{Code: transport.CodeIMAPAppendFailed, Message: "NO mailbox"}
 	service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Restart recovery", Body: "Body", Attachments: []string{attachment},
 	}})
@@ -1259,7 +1259,7 @@ func TestReconcileMirrorPendingReplaysDurableSpoolAfterRestart(t *testing.T) {
 		t.Fatalf("SendDraft() error = %v, want known APPEND failure", err)
 	}
 	acceptedBytes := append([]byte(nil), submitter.lastMessage...)
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil || retained.SendAttempt.RecoverySpool == nil {
 		t.Fatalf("retained attempt = %+v, error = %v, want recovery spool", retained.SendAttempt, err)
 	}
@@ -1340,7 +1340,7 @@ func TestReconcileMirrorPendingBlocksMissingOrCorruptSpool(t *testing.T) {
 			submitter, mirror := sendTransportStubs()
 			mirror.err = &transport.TransportError{Code: transport.CodeIMAPAppendFailed, Message: "NO mailbox"}
 			service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
-			draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 				From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}},
 				Subject: "Spool evidence", Body: "Body", Attachments: []string{attachment},
 			}})
@@ -1385,7 +1385,7 @@ func TestReconcileMirrorPendingBlocksMissingOrCorruptSpool(t *testing.T) {
 					t.Fatalf("accepted foreign target changed: read error = %v", readErr)
 				}
 			}
-			retained, getErr := service.GetDraft(draft.Ref)
+			retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 			if getErr != nil || retained.SendAttempt == nil || retained.SendAttempt.Outcome != SendOutcomeMirrorPending {
 				t.Fatalf("retained draft = %+v, error = %v", retained, getErr)
 			}
@@ -1403,7 +1403,7 @@ func TestReconcileMirrorRetryArmsUnknownOutcomeBeforeAppend(t *testing.T) {
 	if _, err := service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision}); errorCode(err) != transport.CodeIMAPAppendFailed {
 		t.Fatalf("SendDraft() error = %v, want known APPEND failure", err)
 	}
-	first, err := service.GetDraft(draft.Ref)
+	first, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || first.SendAttempt == nil || first.SendAttempt.Transport == nil {
 		t.Fatalf("GetDraft() = %+v, error = %v", first, err)
 	}
@@ -1416,7 +1416,7 @@ func TestReconcileMirrorRetryArmsUnknownOutcomeBeforeAppend(t *testing.T) {
 	if _, err := service.ReconcileDraft(context.Background(), draft.Ref); errorCode(err) != transport.CodeIMAPAppendOutcomeUnknown {
 		t.Fatalf("ReconcileDraft() error = %v, want unknown APPEND outcome", err)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil || retained.SendAttempt.Transport == nil {
 		t.Fatalf("retained draft = %+v, error = %v", retained, err)
 	}
@@ -1440,7 +1440,7 @@ func TestReconcileMirrorRetryArmsUnknownOutcomeBeforeAppend(t *testing.T) {
 	if _, err := restarted.ReconcileDraft(t.Context(), draft.Ref); errorCode(err) != "send_mirror_outcome_unknown" {
 		t.Fatalf("restart lost uncertain APPEND: %v", err)
 	}
-	saved, err := restarted.GetDraft(draft.Ref)
+	saved, err := restarted.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || saved.SendAttempt == nil || saved.SendAttempt.Transport == nil || saved.SendAttempt.MessageID != retained.SendAttempt.MessageID || !saved.SendAttempt.Transport.SubmissionAccepted || !saved.SendAttempt.Transport.MirrorOutcomeUnknown || freshSMTP.calls != 0 || freshMirror.calls != 0 {
 		t.Fatalf("restart replayed or lost durable submission: smtp=%d append=%d error=%v", freshSMTP.calls, freshMirror.calls, err)
 	}
@@ -1460,7 +1460,7 @@ func TestReconcileMirrorPendingVerifiesExistingSentIdentity(t *testing.T) {
 	if _, err := service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision}); errorCode(err) != "imap_append_failed" {
 		t.Fatalf("SendDraft() error = %v", err)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil || retained.SendAttempt.Transport == nil {
 		t.Fatalf("GetDraft() = %+v, error = %v", retained, err)
 	}
@@ -1497,7 +1497,7 @@ func TestReconcileMirrorRetryUsesResolvedSentMailbox(t *testing.T) {
 	if _, err := service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision}); errorCode(err) != transport.CodeIMAPAppendFailed {
 		t.Fatalf("SendDraft() error = %v", err)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil {
 		t.Fatalf("GetDraft() = %+v, error = %v", retained, err)
 	}
@@ -1536,7 +1536,7 @@ func TestReconcileDraftMirrorFailureKeepsClaim(t *testing.T) {
 		result.Outcome != SendOutcomeMirrorPending || !result.DraftRetained {
 		t.Fatalf("ReconcileDraft() = %+v, error = %v", result, err)
 	}
-	retained, err := service.GetDraft(draft.Ref)
+	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 	if err != nil || retained.SendAttempt == nil || retained.SendAttempt.Outcome != SendOutcomeMirrorPending {
 		t.Fatalf("GetDraft() = %+v, error = %v", retained, err)
 	}
@@ -1574,7 +1574,7 @@ func TestReconcileDraftObservesGatewaySentStoreWithoutSendingAgain(t *testing.T)
 	if gateway.reconcileCalls != 1 {
 		t.Fatalf("reconcile calls = %d", gateway.reconcileCalls)
 	}
-	if _, err := service.GetDraft(draft.Ref); err == nil {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err == nil {
 		t.Fatal("reconciled draft still exists")
 	}
 }
@@ -1751,7 +1751,7 @@ func TestSendDraftPreservesAmbiguousSpoolAndPruneSkipsIt(t *testing.T) {
 	if err != nil || !bytes.Equal(beforeTarget, []byte("unverified")) {
 		t.Fatalf("foreign target changed by send refusal: bytes = %q, error = %v", beforeTarget, err)
 	}
-	pruned, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true})
+	pruned, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 30 * 24 * time.Hour, Confirm: true})
 	if err != nil || len(pruned.SweptArtifacts) != 0 {
 		t.Fatalf("PruneDrafts() = %+v, error = %v; want no artifact sweep", pruned, err)
 	}
@@ -1869,7 +1869,7 @@ func TestReconcileUnknownClaimFindsSentMessage(t *testing.T) {
 	if imap.searchCalls != 1 || imap.searchBox != "Sent Messages" || imap.searchID != "<claim@example.com>" {
 		t.Fatalf("IMAP search = %q in %q after %d calls", imap.searchID, imap.searchBox, imap.searchCalls)
 	}
-	if _, err := service.GetDraft(draft.Ref); errorCode(err) != "not_found" {
+	if _, err := service.GetDraftContext(context.Background(), draft.Ref); errorCode(err) != "not_found" {
 		t.Fatalf("reconciled draft error = %v, want not_found", err)
 	}
 	receipt, err := service.GetSendReceipt(context.Background(), draft.Ref)
@@ -1897,7 +1897,7 @@ func TestObserveUnknownClaimKeepsClaimUnreconciled(t *testing.T) {
 	if err != nil || result.Reconciled || !result.SentCopyObserved || !result.SentStoreObserved || result.Outcome != SendOutcomeUnknown || result.Receipt != nil {
 		t.Fatalf("ObserveDraftSend() = %+v, error = %v", result, err)
 	}
-	if retained, err := service.GetDraft(draft.Ref); err != nil || retained.SendAttempt == nil || retained.SendAttempt.Outcome != SendOutcomeUnknown {
+	if retained, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil || retained.SendAttempt == nil || retained.SendAttempt.Outcome != SendOutcomeUnknown {
 		t.Fatalf("observation changed the retained claim: %+v, error = %v", retained.SendAttempt, err)
 	}
 	finalized, err := service.ReconcileDraft(context.Background(), draft.Ref)
@@ -1966,7 +1966,7 @@ func TestReconcileUnknownClaimNotFoundStaysUnknown(t *testing.T) {
 		!strings.Contains(err.Error(), "discard the draft") {
 		t.Fatalf("unverifiable error lacks actionable context: %v", err)
 	}
-	retained, getErr := service.GetDraft(draft.Ref)
+	retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 	if getErr != nil || retained.SendAttempt == nil || retained.SendAttempt.Outcome != SendOutcomeUnknown {
 		t.Fatalf("claim after not-found = %+v, error = %v", retained.SendAttempt, getErr)
 	}

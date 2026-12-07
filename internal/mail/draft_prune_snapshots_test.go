@@ -71,7 +71,7 @@ func TestPrunePreservesSymlinkedSnapshotObjects(t *testing.T) {
 			if err := os.Symlink(relativeTarget, link); err != nil {
 				t.Fatal(err)
 			}
-			result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
+			result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
 			if err == nil || len(result.Failed) != 1 || len(result.SweptArtifacts) != 0 {
 				t.Errorf("unsafe snapshot cleanup = %+v, %v", result, err)
 			}
@@ -350,7 +350,7 @@ func TestPruneReportsUnsafeLayoutAlongsideCompletedCleanup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
+			result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
 			if err == nil || len(result.Failed) != 1 || result.Failed[0].Ref != bad.Ref ||
 				len(result.SweptArtifacts) != 1 || result.SweptArtifacts[0] != good.Ref {
 				t.Fatalf("partial cleanup = %+v, %v", result, err)
@@ -383,7 +383,7 @@ func TestPruneRejectsUnclaimedSymlinkSnapshotRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, confirm := range []bool{false, true} {
-		result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: confirm})
+		result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: confirm})
 		if confirm {
 			if err == nil || len(result.Failed) != 1 || len(result.SweptArtifacts) != 0 {
 				t.Fatalf("confirmed unsafe root = %+v, %v", result, err)
@@ -417,7 +417,7 @@ func TestPruneHealsOnlyEmptyPrivateUnclaimedSnapshotParents(t *testing.T) {
 				}
 			}
 			service := NewServiceWithDraftRoot(nil, root)
-			result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
+			result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
 			if state == "empty" {
 				if err != nil || len(result.SweptArtifacts) != 1 {
 					t.Fatalf("empty parent not healed: %+v, %v", result, err)
@@ -491,7 +491,7 @@ func TestDiscardRemovesEmptyLegacySnapshotParent(t *testing.T) {
 	if err := os.Mkdir(parent, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.DiscardDraft(draft.Ref); err != nil {
+	if err := service.DiscardDraftContext(context.Background(), draft.Ref); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(parent); !os.IsNotExist(err) {
@@ -511,12 +511,12 @@ func TestPruneResumesTerminalOrphanHandoffCleanup(t *testing.T) {
 				}
 				var err error
 				if outcome == HandoffOutcomeCanceled {
-					err = session.CancelBeforeDispatch()
+					err = session.CancelBeforeDispatch(context.Background())
 				} else {
 					if err := session.MarkDispatched(context.Background()); err != nil {
 						t.Fatal(err)
 					}
-					err = session.Finish(outcome)
+					err = session.Finish(context.Background(), outcome)
 				}
 				if err == nil {
 					t.Fatal("initial cleanup unexpectedly succeeded")
@@ -553,7 +553,7 @@ func TestPruneResumesTerminalOrphanHandoffCleanup(t *testing.T) {
 				if err := os.Rename(draftFile, retainedDraft); err != nil {
 					t.Fatal(err)
 				}
-				result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
+				result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
 				if err != nil || len(result.Failed) != 0 || len(result.SweptArtifacts) != 1 || result.SweptArtifacts[0] != draft.Ref {
 					t.Fatalf("terminal orphan cleanup = %+v, %v", result, err)
 				}

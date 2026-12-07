@@ -87,7 +87,7 @@ func TestDraftJSONRejectsAmbiguityBeforeAnyMutation(t *testing.T) {
 				root := t.TempDir()
 				gateway := &jsonInputGateway{}
 				service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
-				draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+				draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 					To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Original body",
 				}})
 				if err != nil {
@@ -183,7 +183,7 @@ func TestDraftJSONValidInputKeepsWorkflowMeaning(t *testing.T) {
 	for _, command := range []string{"create", "update", "reply", "forward"} {
 		t.Run(command, func(t *testing.T) {
 			service := mail.NewServiceWithTransport(&jsonInputGateway{}, t.TempDir(), mail.SendTransport{})
-			draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+			draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 				To: []mail.Recipient{{Address: "before@example.com"}}, Body: "Before",
 			}})
 			if err != nil {
@@ -208,7 +208,7 @@ func TestDraftJSONValidInputKeepsWorkflowMeaning(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 0 || stderr.Len() != 0 || !response.OK || response.Data.Draft == nil {
 				t.Fatalf("valid input failed: code=%d error=%v stdout=%s stderr=%s", code, err, &stdout, &stderr)
 			}
-			stored, err := service.GetDraft(response.Data.Draft.Ref)
+			stored, err := service.GetDraftContext(context.Background(), response.Data.Draft.Ref)
 			if err != nil || stored.Subject != "" || len(stored.CC) != 0 || len(stored.To) != 1 ||
 				stored.To[0].Name != "Jörg 🌍" || stored.To[0].Address != "after@example.com" ||
 				stored.Body != "Grüße 李\nEscaped \"quote\" and \\ path." {
@@ -232,7 +232,7 @@ func TestDraftJSONEditorRejectsAmbiguityWithoutChangingStorage(t *testing.T) {
 	} {
 		root := t.TempDir()
 		service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
-		draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{
+		draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 			To: []mail.Recipient{{Address: "original@example.com"}}, Body: "Original body",
 		}})
 		if err != nil {

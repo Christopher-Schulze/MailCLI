@@ -17,7 +17,7 @@ func TestDraftValidationUnderLeaseStopsAtTheOperationDeadline(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
 	body := strings.Repeat(`<p>Rich <b>content</b> <a href="https://example.com/x">link</a></p>`+"\n", 2048)
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Rich", Body: body, BodyFormat: DraftBodyHTML,
 	}})

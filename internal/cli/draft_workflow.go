@@ -102,7 +102,7 @@ func runDraftHandoffWithDispatch(
 	if err != nil {
 		return failCommand("drafts.handoff", *jsonOutput, err, stdout, stderr)
 	}
-	defer func() { _ = session.Close() }()
+	defer func() { _ = session.Close(ctx) }()
 	preparation := session.Preparation()
 	draft := preparation.Draft
 	response := draftHandoffResult{DraftRef: draft.Ref, AttemptID: session.AttemptID(), DraftRetained: true}
@@ -121,7 +121,7 @@ func runDraftHandoffWithDispatch(
 		return dispatchErr
 	})
 	if dispatchErr != nil {
-		cleanupErr := session.CancelBeforeDispatch()
+		cleanupErr := session.CancelBeforeDispatch(ctx)
 		response.Outcome = draftHandoffNotHandedOff
 		response.SnapshotsRetained = session.Preparation().Attempt.SnapshotsRetained
 		return failCommandWithData("drafts.handoff", *jsonOutput, responseData{DraftHandoff: &response}, errors.Join(dispatchErr, cleanupErr), stdout, stderr)
@@ -129,7 +129,7 @@ func runDraftHandoffWithDispatch(
 	if handoffErr != nil {
 		var composeErr *compose.Error
 		if result.State == compose.StateConfirmedCompletion {
-			finishErr := session.Finish(mail.HandoffOutcomeConfirmedOpened)
+			finishErr := session.Finish(ctx, mail.HandoffOutcomeConfirmedOpened)
 			response.Outcome, response.Opened, response.MailApplication = draftHandoffHandedOff, result.Opened, result.MailApplication
 			response.DispatchStarted = session.Dispatched()
 			response.SnapshotsRetained = session.Preparation().Attempt.SnapshotsRetained
@@ -138,32 +138,32 @@ func runDraftHandoffWithDispatch(
 		if errors.As(handoffErr, &composeErr) && !composeErr.DispatchedToNative() && !composeErr.OutcomeUnknown() {
 			var cleanupErr error
 			if session.Dispatched() {
-				cleanupErr = session.Finish(mail.HandoffOutcomeConfirmedFailed)
+				cleanupErr = session.Finish(ctx, mail.HandoffOutcomeConfirmedFailed)
 			} else {
-				cleanupErr = session.CancelBeforeDispatch()
+				cleanupErr = session.CancelBeforeDispatch(ctx)
 			}
 			response.Outcome = draftHandoffNotHandedOff
 			response.SnapshotsRetained = session.Preparation().Attempt.SnapshotsRetained
 			return failCommandWithData("drafts.handoff", *jsonOutput, responseData{DraftHandoff: &response}, errors.Join(handoffErr, cleanupErr), stdout, stderr)
 		}
 		if !session.Dispatched() {
-			cleanupErr := session.CancelBeforeDispatch()
+			cleanupErr := session.CancelBeforeDispatch(ctx)
 			response.Outcome = draftHandoffNotHandedOff
 			response.SnapshotsRetained = session.Preparation().Attempt.SnapshotsRetained
 			return failCommandWithData("drafts.handoff", *jsonOutput, responseData{DraftHandoff: &response}, errors.Join(handoffErr, cleanupErr), stdout, stderr)
 		}
 		if !errors.As(handoffErr, &composeErr) || composeErr.OutcomeUnknown() || composeErr.State != compose.StateConfirmedFailure {
-			finishErr := session.Finish(mail.HandoffOutcomeUnknown)
+			finishErr := session.Finish(ctx, mail.HandoffOutcomeUnknown)
 			response.Outcome, response.DispatchStarted = draftHandoffUnknown, true
 			response.SnapshotsRetained = session.Preparation().Attempt.SnapshotsRetained
 			return failCommandWithData("drafts.handoff", *jsonOutput, responseData{DraftHandoff: &response}, errors.Join(handoffErr, finishErr), stdout, stderr)
 		}
-		finishErr := session.Finish(mail.HandoffOutcomeConfirmedFailed)
+		finishErr := session.Finish(ctx, mail.HandoffOutcomeConfirmedFailed)
 		response.Outcome, response.DispatchStarted = draftHandoffNotHandedOff, session.Dispatched()
 		response.SnapshotsRetained = session.Preparation().Attempt.SnapshotsRetained
 		return failCommandWithData("drafts.handoff", *jsonOutput, responseData{DraftHandoff: &response}, errors.Join(handoffErr, finishErr), stdout, stderr)
 	}
-	finishErr := session.Finish(mail.HandoffOutcomeConfirmedOpened)
+	finishErr := session.Finish(ctx, mail.HandoffOutcomeConfirmedOpened)
 	response.Outcome, response.Opened, response.MailApplication = draftHandoffHandedOff, result.Opened, result.MailApplication
 	response.DispatchStarted, response.SnapshotsRetained = session.Dispatched(), session.Preparation().Attempt.SnapshotsRetained
 	if finishErr != nil {

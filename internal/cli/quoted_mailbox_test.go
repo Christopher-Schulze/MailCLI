@@ -39,11 +39,11 @@ func TestQuotedMailboxNativeAndJSONDraftInputs(t *testing.T) {
 			}
 			for _, source := range []mail.DraftInput{input, fromJSON} {
 				service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
-				draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: source})
+				draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: source})
 				if err != nil {
 					t.Fatal(err)
 				}
-				stored, err := service.GetDraft(draft.Ref)
+				stored, err := service.GetDraftContext(context.Background(), draft.Ref)
 				if err != nil || stored.Revision != draft.Revision || !reflect.DeepEqual(stored.To, source.To) {
 					t.Fatalf("stored input = %+v, %v", stored, err)
 				}

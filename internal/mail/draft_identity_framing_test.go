@@ -157,7 +157,7 @@ func TestEnvelopeFingerprintPolicyIsStoredAndLegacyStillVerifies(t *testing.T) {
 func TestReconcileRejectsSentCopyWithShiftedRecipientRoles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := newTransportService(root, nil, nil, &stubCredentials{password: "secret"})
-	draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@icloud.com", To: framingRecipients("a@example.com", "b@example.com"), CC: framingRecipients("c@example.com"),
 		Subject: "Send test", Body: "Body",
 	}})

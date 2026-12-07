@@ -55,7 +55,7 @@ func TestDerivedReplyRequiresUnambiguousAuthor(t *testing.T) {
 				t.Fatal(err)
 			}
 			service := mail.NewServiceWithTransport(client, t.TempDir(), mail.SendTransport{})
-			draft, err := service.CreateDraft(mail.CreateDraftRequest{Kind: mail.DraftKindReply, SourceRef: ref, Input: input, SourceMessageID: parent, SourceReferences: chain})
+			draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Kind: mail.DraftKindReply, SourceRef: ref, Input: input, SourceMessageID: parent, SourceReferences: chain})
 			if err != nil {
 				t.Fatal(err)
 			}

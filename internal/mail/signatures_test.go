@@ -539,7 +539,7 @@ func TestSignatureSnapshotImmutabilityUpdateActionsAndLegacyRevision(t *testing.
 	if _, err := store.Set(ctx, Signature{AccountID: acctID, From: "alice@example.com", Format: DraftBodyPlain, Body: "V2 Sig"}); err != nil {
 		t.Fatal(err)
 	}
-	afterConfigChange, err := service.GetDraft(signed.Ref)
+	afterConfigChange, err := service.GetDraftContext(context.Background(), signed.Ref)
 	if err != nil || afterConfigChange.Revision != v1Rev || !strings.HasSuffix(afterConfigChange.Body, "V1 Sig") {
 		t.Fatalf("config edit mutated existing draft: rev=%s body=%q err=%v", afterConfigChange.Revision, afterConfigChange.Body, err)
 	}

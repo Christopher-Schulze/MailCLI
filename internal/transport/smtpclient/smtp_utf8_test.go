@@ -298,7 +298,7 @@ func TestStoredDraftSMTPUTF8AndAliasIdentity(t *testing.T) {
 			})
 			root := t.TempDir()
 			bindings := mail.NewAccountBindingStore(filepath.Join(root, "bindings.json"))
-			if err := bindings.UpsertAccountBinding(mail.AccountBinding{AccountID: "ACCOUNT-UTF8", SenderAliases: []string{test.sender}, CredentialAccount: server.authUser}); err != nil {
+			if err := bindings.UpsertAccountBinding(context.Background(), mail.AccountBinding{AccountID: "ACCOUNT-UTF8", SenderAliases: []string{test.sender}, CredentialAccount: server.authUser}); err != nil {
 				t.Fatal(err)
 			}
 			account, err := mailref.EncodeAccount("ACCOUNT-UTF8")
@@ -308,7 +308,7 @@ func TestStoredDraftSMTPUTF8AndAliasIdentity(t *testing.T) {
 			submitter := &loopbackDraftSubmitter{Client: server.client(), server: server}
 			mirror := &utf8TestMirror{}
 			service := mail.NewServiceWithTransport(nil, filepath.Join(root, "drafts"), mail.SendTransport{Submitter: submitter, Mirror: mirror, Credentials: utf8TestCredentials{server.authUser: server.authPass}, AccountBindings: bindings})
-			draft, err := service.CreateDraft(mail.CreateDraftRequest{Input: mail.DraftInput{AccountRef: account, From: "Jörg <" + test.sender + ">", BCC: []mail.Recipient{{Address: test.recipient}}, Subject: "UTF8", Body: "Grüße"}})
+			draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{AccountRef: account, From: "Jörg <" + test.sender + ">", BCC: []mail.Recipient{{Address: test.recipient}}, Subject: "UTF8", Body: "Grüße"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -319,7 +319,7 @@ func TestStoredDraftSMTPUTF8AndAliasIdentity(t *testing.T) {
 			server.mu.Lock()
 			defer server.mu.Unlock()
 			if test.wantBlocked {
-				retained, getErr := service.GetDraft(draft.Ref)
+				retained, getErr := service.GetDraftContext(context.Background(), draft.Ref)
 				if transport.ErrorCode(err) != transport.CodeSMTPUTF8Unsupported || result.SubmissionAccepted || server.mailCommand != "" || mirror.payload != nil || getErr != nil || retained.Revision != draft.Revision || retained.SendAttempt != nil {
 					t.Fatalf("blocked draft: result=%+v error=%v retained=%+v get=%v MAIL=%q", result, err, retained, getErr, server.mailCommand)
 				}

@@ -14,7 +14,7 @@ func TestAccountBindingLoadsDecodeOncePerFileVersion(t *testing.T) {
 		t.Fatal("NewAccountBindingStore did not return the file store")
 	}
 	binding := AccountBinding{AccountID: "ACCOUNT-1", SenderAliases: []string{"first@gmail.com"}, CredentialAccount: "first@gmail.com"}
-	if err := store.UpsertAccountBinding(binding); err != nil {
+	if err := store.UpsertAccountBinding(t.Context(), binding); err != nil {
 		t.Fatalf("write binding: %v", err)
 	}
 	store.decodes = 0
@@ -33,7 +33,7 @@ func TestAccountBindingLoadsDecodeOncePerFileVersion(t *testing.T) {
 
 	// The invocation's own update is visible to the next load.
 	binding.CredentialAccount = "second@gmail.com"
-	if err := store.UpsertAccountBinding(binding); err != nil {
+	if err := store.UpsertAccountBinding(t.Context(), binding); err != nil {
 		t.Fatalf("update binding: %v", err)
 	}
 	document, err := store.LoadAccountBindings(t.Context())
@@ -44,7 +44,7 @@ func TestAccountBindingLoadsDecodeOncePerFileVersion(t *testing.T) {
 	// An update by another writer is detected through the file identity.
 	other := NewAccountBindingStore(path)
 	binding.CredentialAccount = "third@gmail.com"
-	if err := other.UpsertAccountBinding(binding); err != nil {
+	if err := other.UpsertAccountBinding(t.Context(), binding); err != nil {
 		t.Fatalf("external update: %v", err)
 	}
 	document, err = store.LoadAccountBindings(t.Context())
@@ -62,7 +62,7 @@ func TestAccountBindingLoadEndsWithTheCallersCancellation(t *testing.T) {
 	if !ok {
 		t.Fatal("NewAccountBindingStore did not return the file store")
 	}
-	if err := store.UpsertAccountBinding(AccountBinding{AccountID: "ACCOUNT-1", SenderAliases: []string{"first@gmail.com"}, CredentialAccount: "first@gmail.com"}); err != nil {
+	if err := store.UpsertAccountBinding(t.Context(), AccountBinding{AccountID: "ACCOUNT-1", SenderAliases: []string{"first@gmail.com"}, CredentialAccount: "first@gmail.com"}); err != nil {
 		t.Fatalf("write binding: %v", err)
 	}
 	store.decodes = 0

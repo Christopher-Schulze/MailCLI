@@ -9,10 +9,6 @@ import (
 	"mailcli/internal/statepaths"
 )
 
-func (s *Service) CreateDraft(request CreateDraftRequest) (Draft, error) {
-	return s.CreateDraftContext(context.Background(), request)
-}
-
 func (s *Service) CreateDraftContext(ctx context.Context, request CreateDraftRequest) (Draft, error) {
 	if err := draftContextError(ctx, "create"); err != nil {
 		return Draft{}, err
@@ -50,10 +46,6 @@ func (s *Service) CreateDraftContext(ctx context.Context, request CreateDraftReq
 		return Draft{}, classifyDraftContextError(ctx, err, "create")
 	}
 	return draft, nil
-}
-
-func (s *Service) GetDraft(ref string) (Draft, error) {
-	return s.GetDraftContext(context.Background(), ref)
 }
 
 // readableDraftRoot resolves the root for single-draft reads; a missing
@@ -132,10 +124,6 @@ func (s *Service) GetSendReceipt(ctx context.Context, ref string) (SendReceipt, 
 		return SendReceipt{}, &OperationError{Code: "not_found", Message: "send receipt not found"}
 	}
 	return *receipt, nil
-}
-
-func (s *Service) PrepareDraftHandoff(ref string) (Draft, error) {
-	return s.PrepareDraftHandoffContext(context.Background(), ref)
 }
 
 func (s *Service) PrepareDraftHandoffContext(ctx context.Context, ref string) (Draft, error) {
@@ -243,10 +231,6 @@ func DraftHandoffAttemptSummaryFrom(attempt *HandoffAttempt) *DraftHandoffAttemp
 	}
 }
 
-func (s *Service) UpdateDraft(request UpdateDraftRequest) (result Draft, resultErr error) {
-	return s.UpdateDraftContext(context.Background(), request)
-}
-
 func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftRequest) (result Draft, resultErr error) {
 	if err := draftContextError(ctx, "update"); err != nil {
 		return Draft{}, err
@@ -328,10 +312,6 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 		return Draft{}, classifyDraftContextError(ctx, err, "update")
 	}
 	return replacement, nil
-}
-
-func (s *Service) DiscardDraft(ref string) (resultErr error) {
-	return s.DiscardDraftContext(context.Background(), ref)
 }
 
 func (s *Service) DiscardDraftContext(ctx context.Context, ref string) error {

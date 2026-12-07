@@ -219,7 +219,7 @@ func TestDraftTemporaryPublicationLeaseProtectsActualWriter(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				result, err := service.PruneDrafts(PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
+				result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true})
 				if err != nil || len(result.Failed) != 0 || len(result.SweptArtifacts) != 0 || len(result.TemporaryArtifacts) != 0 {
 					t.Fatalf("prune touched active writer: %+v, %v", result, err)
 				}
@@ -242,7 +242,7 @@ func TestDraftTemporaryPublicationLeaseProtectsActualWriter(t *testing.T) {
 				if _, err := os.Lstat(path); !os.IsNotExist(err) {
 					t.Fatalf("publication temporary remains: %v", err)
 				}
-				loaded, err := service.GetDraft(draft.Ref)
+				loaded, err := service.GetDraftContext(context.Background(), draft.Ref)
 				if canceled && !update {
 					if errorCode(err) != "not_found" {
 						t.Fatalf("canceled create published: %+v, %v", loaded, err)
@@ -297,7 +297,7 @@ func TestDraftLeasePinsReadsWritesClaimsAndCleanupAfterRootReplacement(t *testin
 	base := t.TempDir()
 	root := filepath.Join(base, "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind:  DraftKindNew,
 		Input: DraftInput{To: []Recipient{{Address: "recipient@example.com"}}, Subject: "original", Body: "body"},
 	})
@@ -409,7 +409,7 @@ func TestUpdateDraftUsesLeasedRootWhenPathSwapsDuringPreparation(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraft(CreateDraftRequest{
+	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
 		Kind:  DraftKindNew,
 		Input: DraftInput{To: []Recipient{{Address: "recipient@example.com"}}, Subject: "original", Body: "body"},
 	})
@@ -421,7 +421,7 @@ func TestUpdateDraftUsesLeasedRootWhenPathSwapsDuringPreparation(t *testing.T) {
 		replacement: filepath.Join(base, "replacement-drafts"), ref: draft.Ref,
 	}
 	service.contentObserver = observer
-	updated, err := service.UpdateDraft(UpdateDraftRequest{
+	updated, err := service.UpdateDraftContext(context.Background(), UpdateDraftRequest{
 		Ref:              draft.Ref,
 		ExpectedRevision: draft.Revision,
 		Input:            DraftInput{To: []Recipient{{Address: "recipient@example.com"}}, Subject: "updated", Body: "body 2"},

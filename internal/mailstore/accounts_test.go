@@ -89,7 +89,7 @@ func TestListAccountCatalogResolvesExplicitBindingWithoutSentHistory(t *testing.
 		t.Fatalf("WriteFile(mailbox cache) error = %v", err)
 	}
 	bindingStore := mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "account-bindings.json"))
-	if err := bindingStore.UpsertAccountBinding(mail.AccountBinding{
+	if err := bindingStore.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: testAccountID, SenderAliases: []string{"alias@gmail.com"}, CredentialAccount: "login@gmail.com",
 	}); err != nil {
 		t.Fatalf("UpsertAccountBinding() error = %v", err)
@@ -143,7 +143,7 @@ func TestProbeReportsIMAPAccountsWithoutSendBinding(t *testing.T) {
 			}
 			bindingStore := mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "account-bindings.json"))
 			if bound {
-				if err := bindingStore.UpsertAccountBinding(mail.AccountBinding{
+				if err := bindingStore.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 					AccountID: testAccountID, SenderAliases: []string{"alias@gmail.com"}, CredentialAccount: "alias@gmail.com",
 				}); err != nil {
 					t.Fatalf("UpsertAccountBinding() error = %v", err)
@@ -192,7 +192,7 @@ func TestListAccountCatalogAnnotatesExplicitHostBinding(t *testing.T) {
 		t.Fatalf("WriteFile(mailbox cache) error = %v", err)
 	}
 	bindingStore := mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "account-bindings.json"))
-	if err := bindingStore.UpsertAccountBinding(mail.AccountBinding{
+	if err := bindingStore.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: testAccountID, SenderAliases: []string{"user@corp.example"}, CredentialAccount: "user@corp.example",
 		SMTPHost: "smtp.corp.example", SMTPPort: 587,
 		IMAPHost: "imap.corp.example", IMAPPort: 993,
@@ -297,7 +297,7 @@ func TestListBindingValidationCatalogSkipsBoundIdentityScan(t *testing.T) {
 		t.Fatalf("close observed sender writer: %v", err)
 	}
 	bindingStore := mail.NewAccountBindingStore(filepath.Join(t.TempDir(), "account-bindings.json"))
-	if err := bindingStore.UpsertAccountBinding(mail.AccountBinding{
+	if err := bindingStore.UpsertAccountBinding(context.Background(), mail.AccountBinding{
 		AccountID: testAccountID, SenderAliases: []string{"alias@gmail.com"}, CredentialAccount: "login@gmail.com",
 	}); err != nil {
 		t.Fatalf("UpsertAccountBinding() error = %v", err)

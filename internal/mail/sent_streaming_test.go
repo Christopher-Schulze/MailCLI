@@ -105,7 +105,7 @@ func TestReconcileLargeSentCandidateStreamsAttachments(t *testing.T) {
 			root := filepath.Join(directory, "drafts")
 			submitter, mirror := &sentStreamSubmitter{}, &sentStreamMirror{}
 			service := NewServiceWithTransport(nil, root, SendTransport{Submitter: submitter, Mirror: mirror, Credentials: &stubCredentials{password: "secret"}})
-			draft, err := service.CreateDraft(CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
 				From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}},
 				Subject: "Large send", Body: "Body", Attachments: []string{path},
 			}})
@@ -118,7 +118,7 @@ func TestReconcileLargeSentCandidateStreamsAttachments(t *testing.T) {
 				if errorCode(err) != transport.CodeIMAPAppendIncomplete || result.Outcome != SendOutcomeMirrorPending || !result.DraftRetained {
 					t.Fatalf("SendDraft() = %+v, %v", result, err)
 				}
-				retained, err := service.GetDraft(draft.Ref)
+				retained, err := service.GetDraftContext(context.Background(), draft.Ref)
 				if err != nil || retained.SendAttempt == nil {
 					t.Fatalf("missing accepted claim: %+v, %v", retained, err)
 				}
@@ -165,7 +165,7 @@ func TestReconcileLargeSentCandidateStreamsAttachments(t *testing.T) {
 				if errorCode(err) != "send_identity_mismatch" || !result.DraftRetained {
 					t.Fatalf("changed ReconcileDraft() = %+v, %v", result, err)
 				}
-				if retained, err := service.GetDraft(draft.Ref); err != nil || retained.SendAttempt == nil {
+				if retained, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil || retained.SendAttempt == nil {
 					t.Fatalf("claim lost: %+v, %v", retained, err)
 				}
 			} else if err != nil || result.Outcome != SendOutcomeSent || !result.Reconciled || result.DraftRetained || result.Receipt == nil {
