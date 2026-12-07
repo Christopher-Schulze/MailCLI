@@ -104,7 +104,7 @@ func (c *Client) resolveImapTargetWithOptions(
 		})
 	}
 
-	email, cfg, err := c.imapConfigForAccountID(ctx, resolved.Reference.AccountID)
+	_, cfg, err := c.imapConfigForAccountID(ctx, resolved.Reference.AccountID)
 	if err != nil {
 		return target, err
 	}
@@ -118,7 +118,7 @@ func (c *Client) resolveImapTargetWithOptions(
 	}
 
 	// Discover and cache mailboxes
-	boxes, err := c.getOrLoadMailboxes(ctx, imapOp, cfg, email)
+	boxes, err := c.getOrLoadMailboxes(ctx, imapOp, cfg)
 	if err != nil {
 		return target, err
 	}
@@ -464,34 +464,33 @@ func accountReferenceDecodeError(accountID string, failures []error) error {
 	)
 }
 
-func (c *Client) getOrLoadMailboxes(ctx context.Context, op transport.ImapOperator, cfg transport.ImapConfig, email string) ([]transport.MailboxInfo, error) {
+// mailboxLoadTimeout bounds the shared LIST load, which outlives the caller
+// that started it so other waiters still receive the mailbox list.
+const mailboxLoadTimeout = 60 * time.Second
+
+func (c *Client) getOrLoadMailboxes(ctx context.Context, op transport.ImapOperator, cfg transport.ImapConfig) ([]transport.MailboxInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key := mailboxCacheKey(cfg, email)
-	now := time.Now()
-	c.mailboxCacheMu.Lock()
-	if entry, ok := c.mailboxCache[key]; ok && now.Before(entry.expiresAt) {
-		boxes := cloneMailboxInfos(entry.boxes)
-		c.mailboxCacheMu.Unlock()
+	key := mailboxCacheKey(cfg)
+	if boxes, ok := c.cachedMailboxes(key); ok {
 		return boxes, nil
 	}
-	if c.mailboxCache != nil {
-		delete(c.mailboxCache, key)
-	}
-	c.mailboxCacheMu.Unlock()
 
-	// Concurrent rows of one page share a single LIST per account.
-	loaded, err, _ := c.mailboxLoads.Do(key, func() (any, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	// Concurrent callers share a single LIST per IMAP login. The load runs
+	// under its own bounded context so one canceled caller does not fail the
+	// others; each caller still returns when its own context ends.
+	loads := c.mailboxLoads.DoChan(key, func() (any, error) {
+		// A caller that missed the cache while a previous load was finishing
+		// arrives here after that load stored its result.
+		if boxes, ok := c.cachedMailboxes(key); ok {
+			return boxes, nil
 		}
-		boxes, err := op.ListMailboxes(ctx, cfg)
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailboxLoadTimeout)
+		defer cancel()
+		boxes, err := op.ListMailboxes(loadCtx, cfg)
 		if err != nil {
 			return boxes, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
 		}
 		c.mailboxCacheMu.Lock()
 		if c.mailboxCache == nil {
@@ -504,14 +503,37 @@ func (c *Client) getOrLoadMailboxes(ctx context.Context, op transport.ImapOperat
 		c.mailboxCacheMu.Unlock()
 		return boxes, nil
 	})
-	boxes, _ := loaded.([]transport.MailboxInfo)
-	return cloneMailboxInfos(boxes), err
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-loads:
+		boxes, _ := result.Val.([]transport.MailboxInfo)
+		return cloneMailboxInfos(boxes), result.Err
+	}
 }
 
-func mailboxCacheKey(cfg transport.ImapConfig, email string) string {
-	// LIST results are scoped to every non-secret server/account identity input;
-	// NUL separators avoid collisions between values containing punctuation.
-	return fmt.Sprintf("%s\x00%d\x00%s\x00%s", cfg.Host, cfg.Port, cfg.Username, email)
+// cachedMailboxes returns a copy of the unexpired mailbox list for key and
+// drops an expired entry.
+func (c *Client) cachedMailboxes(key string) ([]transport.MailboxInfo, bool) {
+	c.mailboxCacheMu.Lock()
+	defer c.mailboxCacheMu.Unlock()
+	entry, ok := c.mailboxCache[key]
+	if !ok {
+		return nil, false
+	}
+	if time.Now().Before(entry.expiresAt) {
+		return cloneMailboxInfos(entry.boxes), true
+	}
+	delete(c.mailboxCache, key)
+	return nil, false
+}
+
+// mailboxCacheKey identifies the IMAP login whose LIST result is cached: the
+// server and the login name, never the account address, so every caller of
+// one login shares the entry. NUL separators avoid collisions between values
+// containing punctuation.
+func mailboxCacheKey(cfg transport.ImapConfig) string {
+	return fmt.Sprintf("%s\x00%d\x00%s", cfg.Host, cfg.Port, cfg.Username)
 }
 
 func cloneMailboxInfos(boxes []transport.MailboxInfo) []transport.MailboxInfo {

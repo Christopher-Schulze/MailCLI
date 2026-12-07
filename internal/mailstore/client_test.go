@@ -3206,12 +3206,12 @@ func TestMailboxCacheIsScopedClonedAndExpires(t *testing.T) {
 	operator := &stubImapOperator{boxes: []transport.MailboxInfo{{Name: "Inbox", Flags: []string{"\\Inbox"}}}}
 	client := &Client{}
 	cfg := transport.ImapConfig{Host: "imap.example.com", Port: 993, Username: "alice@example.com"}
-	first, err := client.getOrLoadMailboxes(context.Background(), operator, cfg, cfg.Username)
+	first, err := client.getOrLoadMailboxes(context.Background(), operator, cfg)
 	if err != nil {
 		t.Fatalf("first mailbox load: %v", err)
 	}
 	first[0].Flags[0] = "mutated"
-	second, err := client.getOrLoadMailboxes(context.Background(), operator, cfg, cfg.Username)
+	second, err := client.getOrLoadMailboxes(context.Background(), operator, cfg)
 	if err != nil {
 		t.Fatalf("cached mailbox load: %v", err)
 	}
@@ -3220,19 +3220,19 @@ func TestMailboxCacheIsScopedClonedAndExpires(t *testing.T) {
 	}
 	otherCfg := cfg
 	otherCfg.Username = "bob@example.com"
-	if _, err := client.getOrLoadMailboxes(context.Background(), operator, otherCfg, otherCfg.Username); err != nil {
+	if _, err := client.getOrLoadMailboxes(context.Background(), operator, otherCfg); err != nil {
 		t.Fatalf("isolated mailbox load: %v", err)
 	}
 	if operator.listCalls != 2 {
 		t.Fatalf("list calls for isolated identity = %d, want 2", operator.listCalls)
 	}
-	key := mailboxCacheKey(cfg, cfg.Username)
+	key := mailboxCacheKey(cfg)
 	client.mailboxCacheMu.Lock()
 	entry := client.mailboxCache[key]
 	entry.expiresAt = time.Now().Add(-time.Second)
 	client.mailboxCache[key] = entry
 	client.mailboxCacheMu.Unlock()
-	if _, err := client.getOrLoadMailboxes(context.Background(), operator, cfg, cfg.Username); err != nil {
+	if _, err := client.getOrLoadMailboxes(context.Background(), operator, cfg); err != nil {
 		t.Fatalf("expired mailbox load: %v", err)
 	}
 	if operator.listCalls != 3 {
@@ -3242,20 +3242,18 @@ func TestMailboxCacheIsScopedClonedAndExpires(t *testing.T) {
 
 func TestMailboxCacheKeyIncludesEverySelectionIdentity(t *testing.T) {
 	base := transport.ImapConfig{Host: "imap.example.com", Port: 993, Username: "alice@example.com"}
-	baseKey := mailboxCacheKey(base, "alice@example.com")
+	baseKey := mailboxCacheKey(base)
 	tests := []struct {
-		name  string
-		cfg   transport.ImapConfig
-		email string
+		name string
+		cfg  transport.ImapConfig
 	}{
-		{name: "host", cfg: transport.ImapConfig{Host: "imap.other.example", Port: 993, Username: base.Username}, email: "alice@example.com"},
-		{name: "port", cfg: transport.ImapConfig{Host: base.Host, Port: 143, Username: base.Username}, email: "alice@example.com"},
-		{name: "username", cfg: transport.ImapConfig{Host: base.Host, Port: base.Port, Username: "bob@example.com"}, email: "alice@example.com"},
-		{name: "account", cfg: base, email: "alias@example.com"},
+		{name: "host", cfg: transport.ImapConfig{Host: "imap.other.example", Port: 993, Username: base.Username}},
+		{name: "port", cfg: transport.ImapConfig{Host: base.Host, Port: 143, Username: base.Username}},
+		{name: "username", cfg: transport.ImapConfig{Host: base.Host, Port: base.Port, Username: "bob@example.com"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := mailboxCacheKey(test.cfg, test.email); got == baseKey {
+			if got := mailboxCacheKey(test.cfg); got == baseKey {
 				t.Fatalf("mailboxCacheKey() = %q, collides with base key", got)
 			}
 		})

@@ -45,11 +45,11 @@ func (c *Client) resolveServerTarget(ctx context.Context, value string) (imapTar
 	if imapOp == nil {
 		return imapTarget{}, &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Message: "IMAP operator is not configured"}
 	}
-	email, cfg, err := c.imapConfigForAccountID(ctx, server.AccountID)
+	_, cfg, err := c.imapConfigForAccountID(ctx, server.AccountID)
 	if err != nil {
 		return imapTarget{}, err
 	}
-	boxes, err := c.getOrLoadMailboxes(ctx, imapOp, cfg, email)
+	boxes, err := c.getOrLoadMailboxes(ctx, imapOp, cfg)
 	if err != nil {
 		return imapTarget{}, err
 	}

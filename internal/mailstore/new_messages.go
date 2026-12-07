@@ -154,14 +154,14 @@ func (c *Client) newMessagesForAccount(
 	if err := newMessagesCancellation(ctx, nil); err != nil {
 		return err
 	}
-	email, cfg, err := imapConfigForAccount(ctx, account, c.send.Credentials, bindings)
+	_, cfg, err := imapConfigForAccount(ctx, account, c.send.Credentials, bindings)
 	if err != nil {
 		return fail("", err)
 	}
 	if err := newMessagesCancellation(ctx, nil); err != nil {
 		return err
 	}
-	serverBoxes, err := c.getOrLoadMailboxes(ctx, c.send.ImapClient(), cfg, email)
+	serverBoxes, err := c.getOrLoadMailboxes(ctx, c.send.ImapClient(), cfg)
 	if err != nil {
 		return fail("", err)
 	}

@@ -46,7 +46,7 @@ func (c *Client) TransferMessage(ctx context.Context, request mail.TransferMessa
 		}
 	}
 
-	boxes, err := c.getOrLoadMailboxes(ctx, imapOp, target.cfg, target.cfg.Username)
+	boxes, err := c.getOrLoadMailboxes(ctx, imapOp, target.cfg)
 	if err != nil {
 		return mail.MessageSummary{}, err
 	}

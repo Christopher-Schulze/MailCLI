@@ -391,7 +391,7 @@ func (c *Client) SyncCheck(ctx context.Context, accountRef string) (mail.SyncChe
 			continue
 		}
 
-		serverBoxes, err := c.getOrLoadMailboxes(ctx, imapOp, cfg, email)
+		serverBoxes, err := c.getOrLoadMailboxes(ctx, imapOp, cfg)
 		serverCatalogComplete := true
 		if err != nil {
 			result.Failures = append(result.Failures, mail.SyncCheckFailure{
