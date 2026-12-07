@@ -95,10 +95,11 @@ HOME="${WORK}/relative-alias/home" sh "${PACKAGE}/install.sh" --prefix "${WORK}/
 cmp "${BIN}" "${WORK}/home/relative-install/bin/mailcli"
 alias_key="$(printf '%s' "${WORK}/home/relative-install/bin/mailcli" | sha256sum)"
 grep -Fxq opt_out "${WORK}/home/.local/state/mailcli/linux-update-skill-${alias_key%% *}"
-if HOME="${WORK}/home" "${PACKAGE}/install.sh"; then
-  printf 'A second installation was allowed to replace an existing executable\n' >&2
-  exit 1
-fi
+installed_identity="$(stat -c '%d:%i:%Y' "${BIN}")"
+HOME="${WORK}/home" "${PACKAGE}/install.sh" >"${WORK}/second-install.out"
+grep -Fxq "MailCLI ${VERSION} is already installed at ${BIN}; run mailcli update to update it" "${WORK}/second-install.out"
+[[ "$(stat -c '%d:%i:%Y' "${BIN}")" == "${installed_identity}" ]]
+cmp "${PACKAGE}/bin/mailcli" "${BIN}"
 if [[ "${MAILCLI_TEST_MIRROR_SYSCALLS:-0}" == 1 ]]; then
   mkdir -m 0700 "${WORK}/interrupted"
   printf 'unrelated fixture bytes\n' >"${WORK}/interrupted/keep"
