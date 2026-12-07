@@ -147,27 +147,7 @@ func (s *Store) saveAttachmentToWithEvidence(
 			return s.copyExternalAttachmentWithEvidence(ctx, external, outputPath)
 		}
 	}
-	document, err := parseMIMEDocumentWithContext(ctx, source.Reader(), source.partial, false, false)
-	if err != nil {
-		return mail.AttachmentEvidence{}, err
-	}
-	part, foundInMIME := document.Parts[attachmentID]
-	if !foundInMIME {
-		if !foundInStore {
-			return mail.AttachmentEvidence{}, operationError("not_found", "attachment is not present on this message")
-		}
-		return mail.AttachmentEvidence{}, operationError(
-			"attachment_not_downloaded",
-			"attachment bytes are not downloaded; a targeted Mail.app fallback is required",
-		)
-	}
-	if !part.Complete {
-		return mail.AttachmentEvidence{}, operationError(
-			"attachment_not_downloaded",
-			"attachment bytes are not downloaded; a targeted Mail.app fallback is required",
-		)
-	}
-	return extractMIMEAttachmentWithEvidence(ctx, source.Reader(), attachmentID, outputPath)
+	return saveMIMEAttachmentWithEvidence(ctx, s.measuredSourceReader(source), source.partial, foundInStore, attachmentID, outputPath)
 }
 
 // saveMaterializedAttachmentWithEvidence copies an externally materialized

@@ -81,10 +81,14 @@ func parseMIMEEntity(
 		var size int64
 		var digest string
 		var err error
+		body := io.Reader(entity.Body)
+		if document.attachmentStage != nil && document.attachmentStage.partID == partID {
+			body = document.attachmentStage.capture(body)
+		}
 		if embedded {
-			size, digest, err = consumeEmbeddedMessage(entity.Body, int64(len(path))+1, document, hashAttachments && !document.skipNonTextBodies)
+			size, digest, err = consumeEmbeddedMessage(body, int64(len(path))+1, document, hashAttachments && !document.skipNonTextBodies)
 		} else {
-			size, digest, err = consumeMIMEAttachmentContext(document.ctx, entity.Body, hashAttachments)
+			size, digest, err = consumeMIMEAttachmentContext(document.ctx, body, hashAttachments)
 		}
 		complete := partErr == nil && err == nil && !missingAppleContent(
 			entity.Header.Get("X-Apple-Content-Length"), size, true,

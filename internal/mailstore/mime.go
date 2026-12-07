@@ -51,6 +51,9 @@ type mimeDocument struct {
 	htmlConversions int
 	ctx             context.Context
 	budget          *mimeParseBudget
+	// attachmentStage, when set, receives the decoded body of its attachment
+	// part during this parse (attachments save in one MIME pass).
+	attachmentStage *attachmentStage
 }
 
 type mimeTextRepresentation struct {
@@ -105,6 +108,24 @@ func parseMIMEDocumentWithLimitsAndRetention(
 	retainBodyText bool,
 	retainDraftHTML bool,
 ) (mimeDocument, error) {
+	return parseMIMEDocumentWithStage(
+		ctx, reader, partial, hashAttachments, skipNonTextBodies, limits, retainBodyText, retainDraftHTML, nil,
+	)
+}
+
+// parseMIMEDocumentWithStage parses like parseMIMEDocumentWithLimitsAndRetention
+// and, with a stage, tees the decoded body of the stage's attachment part into it.
+func parseMIMEDocumentWithStage(
+	ctx context.Context,
+	reader io.Reader,
+	partial bool,
+	hashAttachments bool,
+	skipNonTextBodies bool,
+	limits mimeParseBudgetLimits,
+	retainBodyText bool,
+	retainDraftHTML bool,
+	stage *attachmentStage,
+) (mimeDocument, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -116,6 +137,7 @@ func parseMIMEDocumentWithLimitsAndRetention(
 		retainDraftHTML:   retainDraftHTML,
 		ctx:               ctx,
 		budget:            budget,
+		attachmentStage:   stage,
 	}
 	if err := ctx.Err(); err != nil {
 		markMIMECanceled(&document)
