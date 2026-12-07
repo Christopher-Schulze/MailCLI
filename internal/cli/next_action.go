@@ -3,6 +3,7 @@ package cli
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mailcli/internal/mail"
@@ -390,6 +391,17 @@ func pendingNextAction(data responseData) *nextAction {
 		}
 		return &nextAction{Do: "check_state", Command: "sync", Args: args,
 			Why: "Local search indexing is pending; continue the local pass. It needs no network or credentials."}
+	}
+	if sync := data.SyncResult; sync != nil && sync.Continuable {
+		var args []string
+		if sync.AccountRef != "" {
+			args = append(args, "--account", sync.AccountRef)
+		}
+		if sync.MaxSeconds > 0 {
+			args = append(args, "--max-seconds", strconv.Itoa(sync.MaxSeconds))
+		}
+		return &nextAction{Do: "retry", Command: "sync", Args: append(args, "--json"),
+			Why: "Synchronization stopped at its per-run bound with work left; run the same command again now."}
 	}
 	if sync := data.SyncResult; sync != nil && sync.Triggered {
 		next := &nextAction{Do: "check_state", Command: "sync", Args: []string{"--check"}, Why: "Synchronization was requested; observe server coverage before claiming it is complete."}

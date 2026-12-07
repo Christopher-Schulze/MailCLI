@@ -986,9 +986,16 @@ type SyncResult struct {
 	Triggered  bool                     `json:"triggered"`
 	Linux      []LinuxSyncAccountReport `json:"linux,omitempty"`
 	Watch      []LinuxWatchAccount      `json:"watch,omitempty"`
+	// Complete reports, for a Linux sync, whether every selected account and
+	// mailbox ended without a gap.
+	Complete *bool `json:"complete,omitempty"`
 	// IndexOnly marks a local index pass, whose continuation needs neither
 	// network nor credentials.
 	IndexOnly bool `json:"-"`
+	// Continuable marks an incomplete Linux sync that another run of the same
+	// command advances; MaxSeconds is that run's --max-seconds budget.
+	Continuable bool `json:"-"`
+	MaxSeconds  int  `json:"-"`
 }
 
 type LinuxWatchAccount struct {

@@ -15,12 +15,18 @@ import (
 
 const syncCheckIncompleteExitCode = 3
 
+// maximumSyncSeconds caps the Linux sync --max-seconds budget.
+const maximumSyncSeconds = 600
+
 type mirrorCommandOptions struct {
 	unlockFD     int
 	interactive  bool
 	indexOnly    bool
 	rebuildIndex bool
 	connections  int
+	// maxSeconds lets a Linux sync start further bounded rounds until its
+	// scope is complete or the budget is spent; 0 runs one round.
+	maxSeconds int
 	// checkMailbox and checkCursor narrow a Linux sync --check to one
 	// mailbox and continue its bounded UID comparison.
 	checkMailbox string
@@ -261,9 +267,10 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	unlock := mirrorUnlockFlag(flags)
 	var indexOnly, rebuildIndex, watch bool
-	var connections int
+	var connections, maxSeconds int
 	var checkMailbox, checkCursor string
 	if linuxMirrorAvailable {
+		flags.IntVar(&maxSeconds, "max-seconds", 0, "continue bounded sync rounds for up to N seconds (1-600)")
 		flags.StringVar(&checkMailbox, "mailbox", "", "mailbox ref, role, or exact path to check alone; requires --check")
 		flags.StringVar(&checkCursor, "cursor", "", "resume_cursor of an earlier --check of the same --mailbox")
 		flags.BoolVar(&indexOnly, "index-only", false, "refresh the search index using only retained local sources")
@@ -295,8 +302,14 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 		return failCommand("sync", *jsonOutput, &commandError{code: "invalid_argument",
 			message: "--mailbox requires --check; --cursor requires --mailbox"}, stdout, stderr)
 	}
+	maxSecondsSet := false
+	flags.Visit(func(option *flag.Flag) { maxSecondsSet = maxSecondsSet || option.Name == "max-seconds" })
+	if maxSecondsSet && (maxSeconds < 1 || maxSeconds > maximumSyncSeconds || *checkOnly || indexOnly || watch) {
+		return failCommand("sync", *jsonOutput, &commandError{code: "invalid_argument",
+			message: "--max-seconds must be between 1 and 600 and excludes --check, --index-only and --watch"}, stdout, stderr)
+	}
 	options := mirrorCommandOptions{unlockFD: *unlock, interactive: !*jsonOutput, indexOnly: indexOnly, rebuildIndex: rebuildIndex,
-		connections: connections, checkMailbox: checkMailbox, checkCursor: checkCursor}
+		connections: connections, maxSeconds: maxSeconds, checkMailbox: checkMailbox, checkCursor: checkCursor}
 	if watch {
 		if buffered, ok := stderr.(*commandDiagnosticBuffer); ok {
 			stderr = buffered.processOutput
@@ -319,7 +332,9 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 	}
 	timeout := 30 * time.Second
 	if linuxMirrorAvailable && !*checkOnly {
-		timeout = 2 * time.Minute
+		// A round starts only within the budget and ends within the
+		// two-minute bound of a single sync.
+		timeout = 2*time.Minute + time.Duration(maxSeconds)*time.Second
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -400,6 +415,9 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 				writeFormat(stdout, "%s\theaders=%d\traw=%d\tindexed=%d\t%s\n",
 					mailbox.ServerName, mailbox.HeaderCount, mailbox.RawComplete, mailbox.Indexed, mailbox.Gap)
 			}
+		}
+		if result.Complete != nil {
+			writeFormat(stdout, "complete\t%t\n", *result.Complete)
 		}
 		return 0
 	}

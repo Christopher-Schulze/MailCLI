@@ -51,7 +51,7 @@ mailcli accounts setup
 mailcli sync
 ```
 
-For large mailboxes, run `mailcli sync` again to continue where it left off.
+For large mailboxes, run `mailcli sync` again to continue where it left off, or let one run keep going with `mailcli sync --max-seconds 300`.
 
 ## Using MailCLI
 

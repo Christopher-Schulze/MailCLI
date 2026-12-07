@@ -8,6 +8,7 @@ import (
 	"flag"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -371,15 +372,21 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 		}
 		return result, nil
 	}
+	deadline := time.Now().Add(time.Duration(options.maxSeconds) * time.Second)
 	for _, profile := range command.profiles {
 		accountRef, err := mailref.EncodeAccount(profile.ID)
 		if err != nil {
 			return result, errors.Join(resultErr, err)
 		}
+		// One configuration serves every round: a credential input such as
+		// --unlock-fd is read once.
 		report := mail.LinuxSyncAccountReport{Mailboxes: []mail.LinuxSyncMailboxReport{}}
 		config, err := command.configure(ctx, profile)
 		if err == nil {
-			report, err = command.store.SyncAccount(ctx, command.paths, command.client, profile, config, mail.LinuxSyncRefresh)
+			report, err = syncLinuxProfileRounds(deadline, func() bool { return linuxSyncConfigLastsARound(config, time.Now()) },
+				func() (mail.LinuxSyncAccountReport, error) {
+					return command.store.SyncAccount(ctx, command.paths, command.client, profile, config, mail.LinuxSyncRefresh)
+				})
 		}
 		report.AccountID, report.AccountRef = profile.ID, accountRef
 		if report.Mailboxes == nil {
@@ -393,7 +400,80 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 		result.Linux = append(result.Linux, report)
 		result.Triggered = result.Triggered || report.CatalogKnown
 	}
+	complete, continuable := linuxSyncCompleteness(result.Linux)
+	result.Complete, result.Continuable, result.MaxSeconds = &complete, continuable, options.maxSeconds
 	return result, resultErr
+}
+
+// linuxSyncContinuableGaps are the gaps that another bounded round advances;
+// the others need disk space, a server change or the user.
+var linuxSyncContinuableGaps = []string{"inventory_pending", "source_pending", "index_pending"}
+
+// linuxSyncRoundBound is the longest a single sync round may take: the
+// command deadline of a sync without a budget.
+const linuxSyncRoundBound = 2 * time.Minute
+
+// linuxSyncConfigLastsARound reports whether the configuration's OAuth
+// access token, if any, stays valid for another full round. A password
+// configuration does not expire.
+func linuxSyncConfigLastsARound(config transport.ImapConfig, now time.Time) bool {
+	return config.OAuthExpiry.IsZero() || config.OAuthExpiry.Sub(now) > linuxSyncRoundBound+time.Minute
+}
+
+// syncLinuxProfileRounds runs one sync round and, while the deadline has not
+// passed and the configuration lasts another round, further rounds as long
+// as the account has a continuable gap and the previous round made progress.
+// The budget is checked only between rounds.
+func syncLinuxProfileRounds(deadline time.Time, configUsable func() bool, round func() (mail.LinuxSyncAccountReport, error)) (mail.LinuxSyncAccountReport, error) {
+	report, err := round()
+	for err == nil && linuxSyncAccountContinuable(report) && time.Now().Before(deadline) && configUsable() {
+		before := linuxSyncProgress(report)
+		report, err = round()
+		if err == nil && linuxSyncProgress(report) == before {
+			break
+		}
+	}
+	return report, err
+}
+
+func linuxSyncAccountContinuable(report mail.LinuxSyncAccountReport) bool {
+	if report.FailureCode != "" {
+		return false
+	}
+	if slices.Contains(linuxSyncContinuableGaps, report.Gap) {
+		return true
+	}
+	return slices.ContainsFunc(report.Mailboxes, func(mailbox mail.LinuxSyncMailboxReport) bool {
+		return slices.Contains(linuxSyncContinuableGaps, mailbox.Gap)
+	})
+}
+
+// linuxSyncProgress sums the durable per-mailbox counts a round can advance.
+func linuxSyncProgress(report mail.LinuxSyncAccountReport) int {
+	total := 0
+	for _, mailbox := range report.Mailboxes {
+		total += mailbox.HeaderCount + mailbox.RawComplete + mailbox.RawOversize + mailbox.RawUnavailable + mailbox.Indexed
+		if mailbox.InventoryComplete {
+			total++
+		}
+	}
+	return total
+}
+
+// linuxSyncCompleteness reports whether every account and mailbox ended
+// without a gap, and whether an incomplete result can be advanced by running
+// the same command again.
+func linuxSyncCompleteness(reports []mail.LinuxSyncAccountReport) (complete, continuable bool) {
+	complete = true
+	for _, report := range reports {
+		if report.FailureCode != "" || report.Gap != "" || slices.ContainsFunc(report.Mailboxes, func(mailbox mail.LinuxSyncMailboxReport) bool {
+			return mailbox.Gap != ""
+		}) {
+			complete = false
+		}
+		continuable = continuable || linuxSyncAccountContinuable(report)
+	}
+	return complete, !complete && continuable
 }
 
 func platformSyncCheck(ctx context.Context, _ *mail.Service, ref string, options mirrorCommandOptions) (_ mail.SyncCheckResult, resultErr error) {
