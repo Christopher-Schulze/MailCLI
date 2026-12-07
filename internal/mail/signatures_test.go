@@ -243,7 +243,7 @@ func TestSignatureLegacyAndCompactRefsAndAliasIsolation(t *testing.T) {
 	service := NewServiceWithTransport(gateway, draftRoot, SendTransport{Signatures: store})
 
 	// Compact ref selects the signature stored under legacy ref's decoded AccountID.
-	d1, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	d1, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			AccountRef: compactRef1, From: "shared@EXAMPLE.COM",
@@ -258,7 +258,7 @@ func TestSignatureLegacyAndCompactRefsAndAliasIsolation(t *testing.T) {
 	}
 
 	// Second account with the same sender address selects its own signature.
-	d2, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	d2, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			AccountRef: compactRef2, From: "shared@example.com",
@@ -273,7 +273,7 @@ func TestSignatureLegacyAndCompactRefsAndAliasIsolation(t *testing.T) {
 	}
 
 	// Ambiguous sender without account_ref fails closed.
-	if _, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	if _, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			From: "shared@example.com",
@@ -284,7 +284,7 @@ func TestSignatureLegacyAndCompactRefsAndAliasIsolation(t *testing.T) {
 	}
 
 	// Stale account ref fails closed.
-	if _, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	if _, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			AccountRef: staleRef, From: "shared@example.com",
@@ -321,7 +321,7 @@ func TestSignatureCompositionMixedFormatsQuoteOrderingAndMIME(t *testing.T) {
 	service := NewServiceWithTransport(nil, draftRoot, SendTransport{Signatures: store})
 
 	// 1. Plain draft + HTML signature -> plain stays plain, script stripped with diagnostic, exact `-- ` delimiter.
-	plainDraft, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	plainDraft, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "alice@example.com",
@@ -345,7 +345,7 @@ func TestSignatureCompositionMixedFormatsQuoteOrderingAndMIME(t *testing.T) {
 	}
 
 	// 2. Empty authored body on plain draft round-trips and keeps EditableBodySource == "".
-	emptyPlain, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	emptyPlain, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "alice@example.com",
@@ -375,7 +375,7 @@ func TestSignatureCompositionMixedFormatsQuoteOrderingAndMIME(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	richFwd, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	richFwd, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind:      DraftKindForward,
 		SourceRef: sourceRef,
 		Input: DraftInput{
@@ -502,7 +502,7 @@ func TestSignatureSnapshotImmutabilityUpdateActionsAndLegacyRevision(t *testing.
 
 	// Legacy unsigned draft keeps exact revision with or without signature store configured.
 	unsignedService := NewServiceWithDraftRoot(nil, draftRoot)
-	unsignedDraft, err := unsignedService.CreateDraftContext(ctx, CreateDraftRequest{
+	unsignedDraft, err := unsignedService.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "alice@example.com",
@@ -523,7 +523,7 @@ func TestSignatureSnapshotImmutabilityUpdateActionsAndLegacyRevision(t *testing.
 	}
 
 	service := NewServiceWithTransport(nil, draftRoot, SendTransport{Signatures: store})
-	signed, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	signed, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "alice@example.com",
@@ -539,13 +539,13 @@ func TestSignatureSnapshotImmutabilityUpdateActionsAndLegacyRevision(t *testing.
 	if _, err := store.Set(ctx, Signature{AccountID: acctID, From: "alice@example.com", Format: DraftBodyPlain, Body: "V2 Sig"}); err != nil {
 		t.Fatal(err)
 	}
-	afterConfigChange, err := service.GetDraftContext(context.Background(), signed.Ref)
+	afterConfigChange, err := service.GetDraft(context.Background(), signed.Ref)
 	if err != nil || afterConfigChange.Revision != v1Rev || !strings.HasSuffix(afterConfigChange.Body, "V1 Sig") {
 		t.Fatalf("config edit mutated existing draft: rev=%s body=%q err=%v", afterConfigChange.Revision, afterConfigChange.Body, err)
 	}
 
 	// Sender-only edit keeps existing snapshot.
-	senderEdited, err := service.UpdateDraftContext(ctx, UpdateDraftRequest{
+	senderEdited, err := service.UpdateDraft(ctx, UpdateDraftRequest{
 		Ref: signed.Ref, ExpectedRevision: v1Rev,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "other@example.com",
@@ -560,7 +560,7 @@ func TestSignatureSnapshotImmutabilityUpdateActionsAndLegacyRevision(t *testing.
 	}
 
 	// Stale revision fails apply and leaves current revision intact.
-	if _, err := service.UpdateDraftContext(ctx, UpdateDraftRequest{
+	if _, err := service.UpdateDraft(ctx, UpdateDraftRequest{
 		Ref: signed.Ref, ExpectedRevision: v1Rev, SignatureAction: DraftSignatureActionApply,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "alice@example.com",
@@ -571,7 +571,7 @@ func TestSignatureSnapshotImmutabilityUpdateActionsAndLegacyRevision(t *testing.
 	}
 
 	// Explicit apply with current revision applies V2 Sig.
-	appliedV2, err := service.UpdateDraftContext(ctx, UpdateDraftRequest{
+	appliedV2, err := service.UpdateDraft(ctx, UpdateDraftRequest{
 		Ref: signed.Ref, ExpectedRevision: senderEdited.Revision, SignatureAction: DraftSignatureActionApply,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "alice@example.com",
@@ -586,7 +586,7 @@ func TestSignatureSnapshotImmutabilityUpdateActionsAndLegacyRevision(t *testing.
 	}
 
 	// Explicit remove restores ordinary plain storage shape (BodySource == "", no snapshots).
-	removed, err := service.UpdateDraftContext(ctx, UpdateDraftRequest{
+	removed, err := service.UpdateDraft(ctx, UpdateDraftRequest{
 		Ref: signed.Ref, ExpectedRevision: appliedV2.Revision, SignatureAction: DraftSignatureActionRemove,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "alice@example.com",
@@ -601,7 +601,7 @@ func TestSignatureSnapshotImmutabilityUpdateActionsAndLegacyRevision(t *testing.
 	}
 
 	// 4 MiB composed body bound is enforced when authored + signature exceeds 4 MiB.
-	if _, err := service.CreateDraftContext(ctx, CreateDraftRequest{
+	if _, err := service.CreateDraft(ctx, CreateDraftRequest{
 		Kind: DraftKindNew,
 		Input: DraftInput{
 			AccountRef: acctRef, From: "alice@example.com",

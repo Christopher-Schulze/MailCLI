@@ -847,10 +847,11 @@ func (c *Client) rejectUnconfirmedDraftMutation(ctx context.Context, ref string,
 	if !isDraft {
 		return nil
 	}
-	return operationError(
-		"draft_mutation_confirmation_required",
-		"source message is in Drafts; repeat with --allow-draft only after closing any editor for that draft",
-	)
+	return &Error{
+		Code:    "draft_mutation_confirmation_required",
+		Message: "source message is in Drafts; repeat with --allow-draft only after closing any editor for that draft",
+		Flag:    "--allow-draft",
+	}
 }
 
 func (c *Client) Sync(ctx context.Context, accountRef string) error {

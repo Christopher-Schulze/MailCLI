@@ -59,7 +59,7 @@ func TestDerivedReplyPreservesFallbackAncestry(t *testing.T) {
 				t.Fatalf("derived chain=%q error=%v; want %q", chain, err, test.chain)
 			}
 			service := mail.NewServiceWithTransport(client, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-			draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{
+			draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{
 				Kind: mail.DraftKindReply, SourceRef: ref, Input: input,
 				SourceMessageID: parent, SourceReferences: chain,
 			})

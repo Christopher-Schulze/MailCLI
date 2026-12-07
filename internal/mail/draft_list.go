@@ -222,7 +222,7 @@ func decodeDraftListCursor(cursor string) (string, string, error) {
 	if cursor == "" {
 		return "", "", nil
 	}
-	invalid := &ValidationError{Code: "invalid_cursor", Message: "invalid draft list cursor; restart drafts list without --cursor"}
+	invalid := &ValidationError{Code: "invalid_cursor", Message: "invalid draft list cursor; restart drafts list without --cursor", Flag: "--cursor"}
 	if len(cursor) > 512 {
 		return "", "", invalid
 	}
@@ -239,5 +239,5 @@ func decodeDraftListCursor(cursor string) (string, string, error) {
 }
 
 func draftListChangedError() error {
-	return &OperationError{Code: "invalid_cursor", Message: "draft directory changed during pagination; restart drafts list without --cursor"}
+	return &OperationError{Code: "invalid_cursor", Message: "draft directory changed during pagination; restart drafts list without --cursor", Flag: "--cursor"}
 }

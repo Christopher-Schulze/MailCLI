@@ -518,7 +518,9 @@ func runCapabilityErrors(spec string, selectors repeatableStringFlag, otherView 
 	for code := range strings.SplitSeq(spec, ",") {
 		code = strings.TrimSpace(code)
 		if code == "" {
-			return invalid("--errors takes a comma-separated list of error codes without empty entries")
+			return failCommand("capabilities", jsonOutput, &commandError{
+				code: "invalid_argument", message: "--errors takes a comma-separated list of error codes without empty entries", flag: "--errors",
+			}, stdout, stderr)
 		}
 		if !slices.Contains(codes, code) {
 			codes = append(codes, code)

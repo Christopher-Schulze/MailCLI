@@ -128,7 +128,7 @@ func resolveLinuxSendProfile(ctx context.Context, paths statepaths.Paths, client
 		return mail.ProfileSendRoute{}, err
 	}
 	if access.unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
-		return mail.ProfileSendRoute{}, &mail.ValidationError{Message: "--unlock-fd requires a service vault account"}
+		return mail.ProfileSendRoute{}, &mail.ValidationError{Message: "--unlock-fd requires a service vault account", Flag: "--unlock-fd"}
 	}
 	backend, err := openLinuxCredentialBackend(ctx, paths, profile, access.unlock, access.interactive, false)
 	if err != nil {
@@ -219,7 +219,7 @@ func linuxSubmissionConfig(ctx context.Context, paths statepaths.Paths, profile 
 				return transport.SubmitConfig{}, linuxAccountFailure(err)
 			}
 			config.AccessToken = access.Token
-			config.OAuthRenewer = &linuxOAuthRenewer{paths: paths, profile: profile, protocol: credentials.SMTP, provider: provider}
+			config.OAuthRenewer = newLinuxOAuthRenewer(paths, profile, credentials.SMTP, provider, backend)
 			return config, nil
 		}
 		return transport.SubmitConfig{}, &commandError{code: mailoauth.CodeInvalidBinding, message: "the SMTP endpoint does not accept the configured OAuth grant"}

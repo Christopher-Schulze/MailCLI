@@ -42,7 +42,7 @@ func loadLinuxSetupDocument(ctx context.Context, input string, before accounts.A
 	if before.ID != "" {
 		return linuxSavedSetupDocument(before), nil
 	}
-	return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "noninteractive first setup requires --input FILE or --input -"}
+	return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "noninteractive first setup requires --input FILE or --input -", flag: "--input"}
 }
 
 func linuxSavedSetupDocument(before accounts.Account) linuxSetupDocument {
@@ -106,7 +106,7 @@ func (choice *linuxOAuthSetupChoice) Error() string {
 func promptLinuxSetup(ctx context.Context, stderr io.Writer) (document linuxSetupDocument, resultErr error) {
 	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		return document, &commandError{code: "invalid_argument", message: "setup needs a terminal or --input FILE"}
+		return document, &commandError{code: "invalid_argument", message: "setup needs a terminal or --input FILE", flag: "--input"}
 	}
 	defer func() { resultErr = errors.Join(resultErr, terminal.Close()) }()
 	return readLinuxSetup(ctx, terminal, stderr, newLinuxProviderDiscovery())
@@ -256,7 +256,7 @@ func scopedLinuxSMTPSetup(ctx context.Context, input string, before accounts.Acc
 	document := linuxSavedSetupDocument(before)
 	if remove {
 		if before.IMAP == nil || before.SMTP == nil {
-			return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "--remove-smtp requires an IMAP and SMTP account; use accounts remove to disable an SMTP-only account"}
+			return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "--remove-smtp requires an IMAP and SMTP account; use accounts remove to disable an SMTP-only account", flag: "--remove-smtp"}
 		}
 		document.SMTP, document.SharedCredential = nil, false
 		return document, nil
@@ -269,7 +269,7 @@ func scopedLinuxSMTPSetup(ctx context.Context, input string, before accounts.Acc
 		if !strings.EqualFold(update.PrimarySender, before.PrimarySender) || update.SMTP == nil ||
 			update.IMAP != nil || update.DisplayName != "" || len(update.SenderAliases) != 0 ||
 			update.MailboxPolicy != nil || update.SharedCredential {
-			return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "--smtp-only input requires the saved primary sender and only an SMTP endpoint"}
+			return linuxSetupDocument{}, &commandError{code: "invalid_argument", message: "--smtp-only input requires the saved primary sender and only an SMTP endpoint", flag: "--smtp-only"}
 		}
 		document.SMTP = update.SMTP
 	}

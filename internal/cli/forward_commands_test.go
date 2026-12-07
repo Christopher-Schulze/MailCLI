@@ -552,7 +552,7 @@ func TestForwardExplicitEmptyFromAndAmbiguousSenderCLI(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &wire); err != nil || code != 0 || !wire.OK || wire.Data.Draft.Ref == "" {
 			t.Fatalf("forward failed: code=%d stdout=%s stderr=%s err=%v", code, out.String(), errOut.String(), err)
 		}
-		persisted, err := service.GetDraftContext(context.Background(), wire.Data.Draft.Ref)
+		persisted, err := service.GetDraft(context.Background(), wire.Data.Draft.Ref)
 		if err != nil {
 			t.Fatalf("GetDraft(%q): %v", wire.Data.Draft.Ref, err)
 		}
@@ -569,7 +569,7 @@ func TestForwardExplicitEmptyFromAndAmbiguousSenderCLI(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("drafts update failed: code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
 		}
-		updated, err := service.GetDraftContext(context.Background(), ref)
+		updated, err := service.GetDraft(context.Background(), ref)
 		if err != nil {
 			t.Fatalf("GetDraft after update: %v", err)
 		}

@@ -234,7 +234,7 @@ func TestInvalidComposedHeadersFailBeforeSMTP(t *testing.T) {
 			service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
 			input := DraftInput{From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body"}
 			test.change(&input)
-			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: input})
+			draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: input})
 			if err != nil {
 				t.Fatal(err)
 			}

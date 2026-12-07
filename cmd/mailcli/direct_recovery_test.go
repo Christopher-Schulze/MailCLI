@@ -118,7 +118,7 @@ func TestRunWithFactoriesDirectRecoverySkipsMailStore(t *testing.T) {
 		Mirror:      imap,
 		Credentials: directRecoveryCredentials{},
 	})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Direct recovery", Body: "Body",
 	}})
@@ -171,7 +171,7 @@ func TestRunWithFactoriesDirectRecoverySkipsMailStore(t *testing.T) {
 		response.Data.SendResult.Outcome != mail.SendOutcomeSent || response.Data.SendResult.DraftRetained {
 		t.Fatalf("reconcile response = %+v", response)
 	}
-	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err == nil {
+	if _, err := service.GetDraft(context.Background(), draft.Ref); err == nil {
 		t.Fatal("reconciled draft still exists")
 	}
 	if _, err := service.GetSendReceipt(context.Background(), draft.Ref); err != nil {

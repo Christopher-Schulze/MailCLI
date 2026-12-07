@@ -267,7 +267,10 @@ func prepareMirrorMutation(ctx context.Context, store *LinuxMirror, client *imap
 	if effect.Intent.Command != "COPY" && !allowDraft && (hasServerFlag(effect.BeforeFlags, `\Draft`) ||
 		hasServerFlag(entry.Roles, draftRole) || hasServerFlag(source.mailbox.Roles, draftRole) ||
 		(override != "" && matchesMirrorMailbox(entry, override))) {
-		return operationError("draft_mutation_confirmation_required", "the source is a draft; repeat with --allow-draft after closing its editor")
+		return &Error{
+			Code: "draft_mutation_confirmation_required", Message: "the source is a draft; repeat with --allow-draft after closing its editor",
+			Flag: "--allow-draft",
+		}
 	}
 	if effect.Intent.Command == "STORE" {
 		return nil

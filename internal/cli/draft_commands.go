@@ -32,10 +32,17 @@ type commandError struct {
 	code    string
 	message string
 	cause   error
+	// flag has the meaning of mail.ValidationError.Flag.
+	flag string
 }
 
 func (e *commandError) Error() string {
 	return e.message
+}
+
+// FailingFlag reports the flag the caller has to change, or "".
+func (e *commandError) FailingFlag() string {
+	return e.flag
 }
 
 func (e *commandError) ErrorCode() string {
@@ -61,21 +68,21 @@ func runDraftHandoffReconcile(ctx context.Context, service *mail.Service, args [
 		return code
 	}
 	if strings.TrimSpace(*ref) == "" {
-		return failCommand("drafts.handoff-reconcile", *jsonOutput, invalidDraftInput("missing required --ref"), stdout, stderr)
+		return failCommand("drafts.handoff-reconcile", *jsonOutput, invalidFlagInput("--ref", "missing required --ref"), stdout, stderr)
 	}
 	if strings.TrimSpace(*attempt) == "" {
-		return failCommand("drafts.handoff-reconcile", *jsonOutput, invalidDraftInput("missing required --attempt"), stdout, stderr)
+		return failCommand("drafts.handoff-reconcile", *jsonOutput, invalidFlagInput("--attempt", "missing required --attempt"), stdout, stderr)
 	}
 	if !*confirm {
 		return failCommand("drafts.handoff-reconcile", *jsonOutput, confirmationRequired("handoff reconciliation"), stdout, stderr)
 	}
 	resolution := mail.HandoffResolution(strings.TrimSpace(*outcome))
 	if resolution != mail.HandoffResolutionOpened && resolution != mail.HandoffResolutionFailed {
-		return failCommand("drafts.handoff-reconcile", *jsonOutput, invalidDraftInput("--outcome must be opened or failed"), stdout, stderr)
+		return failCommand("drafts.handoff-reconcile", *jsonOutput, invalidFlagInput("--outcome", "--outcome must be opened or failed"), stdout, stderr)
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, draftHandoffReconcileTimeout)
 	defer cancel()
-	result, err := service.ReconcileDraftHandoffContext(operationCtx, *ref, *attempt, resolution)
+	result, err := service.ReconcileDraftHandoff(operationCtx, *ref, *attempt, resolution)
 	if err != nil {
 		return failCommandWithData("drafts.handoff-reconcile", *jsonOutput, responseData{HandoffReconcile: &result}, err, stdout, stderr)
 	}
@@ -104,7 +111,7 @@ func runDraftReconcile(ctx context.Context, service *mail.Service, args []string
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, draftReconcileTimeout)
 	defer cancel()
-	draft, draftErr := service.GetDraftContext(operationCtx, *ref)
+	draft, draftErr := service.GetDraft(operationCtx, *ref)
 	if !linuxMirrorAvailable && draftErr == nil && draft.SaveAttempt != nil {
 		saved, err := service.ReconcileSavedDraft(operationCtx, *ref)
 		if err != nil {
@@ -224,7 +231,7 @@ func runDraftCreateContext(ctx context.Context, service *mail.Service, args []st
 	if err != nil {
 		return failProjectedEmpty("drafts.create", *jsonOutput, output, err, stdout, stderr)
 	}
-	draft, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{
+	draft, err := service.CreateDraft(ctx, mail.CreateDraftRequest{
 		Kind:        mail.DraftKindNew,
 		Input:       input,
 		NoSignature: *noSignature || jsonNoSignature,
@@ -380,6 +387,7 @@ func runDraftPrune(ctx context.Context, service *mail.Service, args []string, st
 				"--older-than must be at least 1 day (got %d); every never-sent draft would be pruned at lower values",
 				*olderThan,
 			),
+			flag: "--older-than",
 		}, stdout, stderr)
 	}
 	if int64(*olderThan) > maxPruneAgeDays {
@@ -389,11 +397,12 @@ func runDraftPrune(ctx context.Context, service *mail.Service, args []string, st
 				"--older-than must be at most %d days to fit the supported duration (got %d)",
 				maxPruneAgeDays, *olderThan,
 			),
+			flag: "--older-than",
 		}, stdout, stderr)
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, draftPruneTimeout)
 	defer cancel()
-	result, err := service.PruneDraftsContext(operationCtx, mail.PruneDraftsRequest{
+	result, err := service.PruneDrafts(operationCtx, mail.PruneDraftsRequest{
 		OlderThan: time.Duration(*olderThan) * pruneDayDuration,
 		Confirm:   *confirm,
 	})
@@ -471,9 +480,9 @@ func runDraftInspect(ctx context.Context, service *mail.Service, args []string, 
 	output.stderr = stderr
 	if *ref == "" {
 		return failProjectedEmpty("drafts.inspect", *jsonOutput, output,
-			invalidDraftInput("missing required --ref"), stdout, stderr)
+			invalidFlagInput("--ref", "missing required --ref"), stdout, stderr)
 	}
-	draft, err := service.GetDraftContext(ctx, *ref)
+	draft, err := service.GetDraft(ctx, *ref)
 	if err != nil {
 		var operation interface{ ErrorCode() string }
 		if errors.As(err, &operation) && operation.ErrorCode() == "not_found" {
@@ -544,11 +553,11 @@ func runDraftUpdate(ctx context.Context, service *mail.Service, args []string, s
 	output.stderr = stderr
 	if *ref == "" {
 		return failProjectedEmpty("drafts.update", *jsonOutput, output,
-			invalidDraftInput("missing required --ref"), stdout, stderr)
+			invalidFlagInput("--ref", "missing required --ref"), stdout, stderr)
 	}
 	if *expectedRevision == "" {
 		return failProjectedEmpty("drafts.update", *jsonOutput, output,
-			invalidDraftInput("missing required --expected-revision; inspect the draft before updating"), stdout, stderr)
+			invalidFlagInput("--expected-revision", "missing required --expected-revision; inspect the draft before updating"), stdout, stderr)
 	}
 	if *applySignature && *removeSignature {
 		return failProjectedEmpty("drafts.update", *jsonOutput, output,
@@ -567,7 +576,7 @@ func runDraftUpdate(ctx context.Context, service *mail.Service, args []string, s
 			return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
 		}
 	}
-	current, err := service.GetDraftContext(ctx, *ref)
+	current, err := service.GetDraft(ctx, *ref)
 	if err != nil {
 		return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
 	}
@@ -575,7 +584,7 @@ func runDraftUpdate(ctx context.Context, service *mail.Service, args []string, s
 	if err != nil {
 		return failProjectedEmpty("drafts.update", *jsonOutput, output, err, stdout, stderr)
 	}
-	draft, err := service.UpdateDraftContext(ctx, mail.UpdateDraftRequest{
+	draft, err := service.UpdateDraft(ctx, mail.UpdateDraftRequest{
 		Ref: *ref, ExpectedRevision: *expectedRevision, Input: input, SignatureAction: signatureAction,
 	})
 	if err != nil {
@@ -599,7 +608,7 @@ func runDraftSend(ctx context.Context, service *mail.Service, args []string, std
 		return failCommand("drafts.send", *jsonOutput, confirmationRequired("draft send"), stdout, stderr)
 	}
 	if *expectedRevision == "" {
-		return failCommand("drafts.send", *jsonOutput, invalidDraftInput("missing required --expected-revision; review the draft before sending"), stdout, stderr)
+		return failCommand("drafts.send", *jsonOutput, invalidFlagInput("--expected-revision", "missing required --expected-revision; review the draft before sending"), stdout, stderr)
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, draftSendTimeout)
 	defer cancel()
@@ -640,7 +649,7 @@ func runDraftDiscard(ctx context.Context, service *mail.Service, args []string, 
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, draftDiscardTimeout)
 	defer cancel()
-	if err := service.DiscardDraftContext(operationCtx, *ref); err != nil {
+	if err := service.DiscardDraft(operationCtx, *ref); err != nil {
 		return failCommand("drafts.discard", *jsonOutput, err, stdout, stderr)
 	}
 	if *jsonOutput {
@@ -781,7 +790,7 @@ func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.Draft
 			derived.From = from
 		}
 	}
-	draft, err := service.CreateDraftContext(ctx, mail.CreateDraftRequest{
+	draft, err := service.CreateDraft(ctx, mail.CreateDraftRequest{
 		Kind: kind, SourceRef: *ref, ReplyAll: replyAll, Input: derived,
 		NoSignature:     *noSignature || jsonNoSignature,
 		SourceMessageID: sourceMessageID, SourceReferences: references,

@@ -25,10 +25,10 @@ func TestDraftLookupsOfUnknownRefCreateNoState(t *testing.T) {
 		service := NewServiceWithDraftRoot(nil, root)
 		ctx := context.Background()
 		lookups := map[string]func() error{
-			"GetDraftContext": func() error { _, err := service.GetDraftContext(ctx, unknownDraftRef); return err },
+			"GetDraft":        func() error { _, err := service.GetDraft(ctx, unknownDraftRef); return err },
 			"GetDraftForEdit": func() error { _, err := service.GetDraftForEdit(ctx, unknownDraftRef); return err },
-			"PrepareDraftHandoffContext": func() error {
-				_, err := service.PrepareDraftHandoffContext(ctx, unknownDraftRef)
+			"PrepareDraftHandoff": func() error {
+				_, err := service.PrepareDraftHandoff(ctx, unknownDraftRef)
 				return err
 			},
 			"GetSendReceipt":   func() error { _, err := service.GetSendReceipt(ctx, unknownDraftRef); return err },
@@ -92,10 +92,10 @@ func TestObserveRacingDiscardSerializes(t *testing.T) {
 		var observeErr, discardErr error
 		var group sync.WaitGroup
 		group.Go(func() { _, observeErr = service.ObserveDraftSend(context.Background(), draft.Ref) })
-		group.Go(func() { discardErr = service.DiscardDraftContext(context.Background(), draft.Ref) })
+		group.Go(func() { discardErr = service.DiscardDraft(context.Background(), draft.Ref) })
 		group.Wait()
 		if discardErr != nil {
-			t.Fatalf("round %d: DiscardDraftContext() error = %v", round, discardErr)
+			t.Fatalf("round %d: DiscardDraft() error = %v", round, discardErr)
 		}
 		switch errorCode(observeErr) {
 		case "send_reconcile_unavailable", "not_found", "draft_lock_changed":

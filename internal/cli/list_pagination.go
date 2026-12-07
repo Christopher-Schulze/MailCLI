@@ -32,7 +32,7 @@ func validatePageLimit(limit int) error {
 	if limit < 1 || limit > mail.MaximumPageLimit {
 		return &commandError{code: "invalid_argument", message: fmt.Sprintf(
 			"--limit must be between 1 and %d", mail.MaximumPageLimit,
-		)}
+		), flag: "--limit"}
 	}
 	return nil
 }
@@ -152,6 +152,7 @@ func catalogIdentityDigest(identities []string) (string, error) {
 func invalidCatalogCursor(command string) error {
 	return &mail.ValidationError{
 		Code: "invalid_cursor", Message: "list cursor is invalid for this command, scope, or current identity order; restart without --cursor",
+		Flag: "--cursor",
 	}
 }
 

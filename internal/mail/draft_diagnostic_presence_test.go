@@ -29,7 +29,7 @@ func TestDraftDiagnosticPresenceAvoidsRepeatedRendering(t *testing.T) {
 				service := NewServiceWithDraftRoot(nil, root)
 				observer := &contentRenderCounter{}
 				service.contentObserver = observer
-				draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+				draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 					To: []Recipient{{Address: "recipient@example.com"}}, Body: fixture.body, BodyFormat: fixture.format,
 				}})
 				if err != nil {
@@ -74,7 +74,7 @@ func TestDraftDiagnosticPresenceAvoidsRepeatedRendering(t *testing.T) {
 				}
 				observer.calls.Store(0)
 				for range 3 {
-					read, err := service.GetDraftContext(context.Background(), draft.Ref)
+					read, err := service.GetDraft(context.Background(), draft.Ref)
 					if presence == "malformed" {
 						var operation *OperationError
 						if !errors.As(err, &operation) || operation.Code != "draft_state_error" {
@@ -115,7 +115,7 @@ func TestEmptyDiagnosticsDoNotBypassCanonicalMutationGates(t *testing.T) {
 				root := t.TempDir()
 				service := NewServiceWithDraftRoot(nil, root)
 				input := DraftInput{To: []Recipient{{Address: "recipient@example.com"}}, Body: "Hello", BodyFormat: format}
-				draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: input})
+				draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: input})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -134,14 +134,14 @@ func TestEmptyDiagnosticsDoNotBypassCanonicalMutationGates(t *testing.T) {
 				}
 				switch operation {
 				case "update":
-					_, err = service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: input})
+					_, err = service.UpdateDraft(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: input})
 				case "send":
 					_, err = service.SendDraft(context.Background(), SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision})
 				case "save":
 					_, err = service.SaveDraft(context.Background(), draft.Ref)
 				case "handoff":
 					var session *DraftHandoffSession
-					session, err = service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+					session, err = service.BeginDraftHandoff(context.Background(), draft.Ref)
 					if session != nil {
 						if closeErr := session.Close(context.Background()); closeErr != nil {
 							t.Error(closeErr)

@@ -165,6 +165,8 @@ type errorData struct {
 	environmentRepair     bool                            `json:"-"`
 	callerCanceled        bool                            `json:"-"`
 	retryAfterSeconds     int                             `json:"-"`
+	// failingFlag is the flag a typed input error names as the one to change.
+	failingFlag string `json:"-"`
 }
 
 type unknownSubcommandData struct {
@@ -261,13 +263,20 @@ func (platform platformContract) newErrorData(command string, data responseData,
 	if limit, ok := errors.AsType[*updateRateLimit](err); ok {
 		retryAfterSeconds = limit.RetryAfterSeconds()
 	}
+	failingFlag := ""
+	if flagged, ok := errors.AsType[interface {
+		FailingFlag() string
+		error
+	}](err); ok {
+		failingFlag = flagged.FailingFlag()
+	}
 	imapRejection, _ := transport.TaggedIMAPRejection(err)
 	return &errorData{
 		Code: code, Message: publicFailureMessage(err), Guidance: &guidance, IMAPRejection: imapRejection, Data: choices,
 		RequiredBytes: requiredBytes, DraftRevisionConflict: conflict, DraftEditor: editorEvidence,
 		Limit: limit, ObservedAtLeast: observedAtLeast, UnclaimedSpool: unclaimedSpool,
 		outputSize: outputSize, environmentRepair: errors.Is(err, fs.ErrPermission) || transport.IsConfigurationFailure(err), callerCanceled: errors.Is(err, context.Canceled),
-		retryAfterSeconds: retryAfterSeconds,
+		retryAfterSeconds: retryAfterSeconds, failingFlag: failingFlag,
 	}
 }
 

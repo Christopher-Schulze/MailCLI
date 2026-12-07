@@ -18,6 +18,12 @@ func BenchmarkProjectedRawOutput(b *testing.B) {
 		want  int
 	}{
 		{"tiny_allowed", 64, 1 << 20, 0},
+		{"128KiB_default_limit", 128 << 10, 1 << 20, 0},
+		{"256KiB_default_limit", 256 << 10, 1 << 20, 0},
+		{"512KiB_default_limit", 512 << 10, 1 << 20, 0},
+		{"1MiB_default_limit_rejected", 1 << 20, 1 << 20, 1},
+		{"128KiB_allowed", 128 << 10, 64 << 20, 0},
+		{"512KiB_allowed", 512 << 10, 64 << 20, 0},
 		{"1MiB_allowed", 1 << 20, 64 << 20, 0},
 		{"8MiB_allowed", 8 << 20, 64 << 20, 0},
 		{"8MiB_rejected", 8 << 20, 1 << 20, 1},

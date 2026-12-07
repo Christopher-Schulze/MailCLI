@@ -1149,7 +1149,7 @@ type SyncCheckRequest struct {
 // ErrSyncCheckCursor rejects a sync check cursor that does not match the
 // current mailbox comparison; callers match it with errors.Is.
 var ErrSyncCheckCursor = &OperationError{Code: "invalid_argument",
-	Message: "the sync check cursor does not match the current mailbox comparison; restart without --cursor"}
+	Message: "the sync check cursor does not match the current mailbox comparison; restart without --cursor", Flag: "--cursor"}
 
 // SyncCheckFailure records one skipped account or mailbox: the check ran,
 // this entry explains what was not verified.

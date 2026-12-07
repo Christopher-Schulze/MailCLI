@@ -293,7 +293,7 @@ func runSync(ctx context.Context, service *mail.Service, args []string, stdout i
 			message: "--index-only excludes --check and --unlock-fd; --rebuild-index requires --index-only and all accounts"}, stdout, stderr)
 	}
 	if linuxMirrorAvailable && (connections < 1 || connections > imapclient.MaximumConnectionsPerAccount) {
-		return failCommand("sync", *jsonOutput, &mail.ValidationError{Message: "--imap-connections must be between 1 and 8"}, stdout, stderr)
+		return failCommand("sync", *jsonOutput, &mail.ValidationError{Message: "--imap-connections must be between 1 and 8", Flag: "--imap-connections"}, stdout, stderr)
 	}
 	if watch && (*checkOnly || indexOnly) {
 		return failCommand("sync", *jsonOutput, &mail.ValidationError{Message: "--watch excludes --check and --index-only"}, stdout, stderr)

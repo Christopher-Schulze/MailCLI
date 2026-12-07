@@ -383,13 +383,13 @@ func (s outputFlagState) options(target projectionTarget) (outputOptions, error)
 	if s.export != nil {
 		options.exportPath = strings.TrimSpace(*s.export)
 		if exportProvided && options.exportPath == "" {
-			return outputOptions{}, &commandError{code: "invalid_argument", message: "--export requires an absolute path"}
+			return outputOptions{}, &commandError{code: "invalid_argument", message: "--export requires an absolute path", flag: "--export"}
 		}
 		if options.exportPath != "" && target != projectionTargetRaw && !options.includes("content") && !options.includes("body") {
-			return outputOptions{}, &commandError{code: "invalid_argument", message: "--export requires a content-capable view or field"}
+			return outputOptions{}, &commandError{code: "invalid_argument", message: "--export requires a content-capable view or field", flag: "--export"}
 		}
 		if options.exportPath != "" && options.view == outputViewMetadata {
-			return outputOptions{}, &commandError{code: "invalid_argument", message: "--export cannot be combined with the metadata view"}
+			return outputOptions{}, &commandError{code: "invalid_argument", message: "--export cannot be combined with the metadata view", flag: "--export"}
 		}
 		if options.exportPath != "" {
 			if err := validateContentExportPath(options.exportPath); err != nil {
@@ -404,7 +404,7 @@ func validateOutputByteLimit(maxBytes int64) error {
 	if maxBytes <= 0 || maxBytes > maximumJSONOutputBytes {
 		return &commandError{code: "invalid_argument", message: fmt.Sprintf(
 			"--max-bytes must be between 1 and %d", maximumJSONOutputBytes,
-		)}
+		), flag: "--max-bytes"}
 	}
 	return nil
 }
@@ -468,13 +468,16 @@ type projectionInputSource struct {
 
 func projectionValidationError(source projectionInputSource, field, detail string) error {
 	name := "--" + field
+	flagName := name
 	switch source.kind {
 	case projectionInputBatchItem:
 		name = fmt.Sprintf("batch read item %q at items[%d].%s", source.itemID, source.itemIndex, field)
+		flagName = ""
 	case projectionInputBatchDefaults:
 		name = "batch defaults." + field
+		flagName = ""
 	}
-	return &commandError{code: "invalid_argument", message: name + " " + detail}
+	return &commandError{code: "invalid_argument", message: name + " " + detail, flag: flagName}
 }
 
 func parseProjectionFields(target projectionTarget, value string) (map[string]struct{}, error) {

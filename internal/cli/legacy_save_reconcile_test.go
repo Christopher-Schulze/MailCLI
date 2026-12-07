@@ -51,12 +51,12 @@ func TestDraftReconcileHistoricalSaveClaims(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "drafts")
 			gateway := &legacySaveObservationGateway{observed: test.observed}
 			service := mail.NewServiceWithTransport(gateway, root, mail.SendTransport{})
-			draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "reviewed retained body"}})
+			draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "reviewed retained body"}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if test.handoffConflict {
-				session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+				session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -168,7 +168,7 @@ func TestDraftReconcileConsumedSendReceiptWithoutTransport(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{
 		Submitter: submitter, Mirror: mirror, Credentials: cliCredentials{},
 	})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "reviewed body",
 	}})
 	if err != nil {

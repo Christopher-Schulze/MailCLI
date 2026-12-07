@@ -9,7 +9,7 @@ import (
 	"mailcli/internal/statepaths"
 )
 
-func (s *Service) CreateDraftContext(ctx context.Context, request CreateDraftRequest) (Draft, error) {
+func (s *Service) CreateDraft(ctx context.Context, request CreateDraftRequest) (Draft, error) {
 	if err := draftContextError(ctx, "create"); err != nil {
 		return Draft{}, err
 	}
@@ -64,8 +64,8 @@ func (s *Service) readableDraftRoot(ctx context.Context, ref string) (string, er
 	return root, nil
 }
 
-// GetDraftContext reads a draft for display; ctx bounds the content check.
-func (s *Service) GetDraftContext(ctx context.Context, ref string) (Draft, error) {
+// GetDraft reads a draft for display; ctx bounds the content check.
+func (s *Service) GetDraft(ctx context.Context, ref string) (Draft, error) {
 	root, err := s.readableDraftRoot(ctx, ref)
 	if err != nil {
 		return Draft{}, err
@@ -78,7 +78,7 @@ func (s *Service) GetDraftContext(ctx context.Context, ref string) (Draft, error
 }
 
 // GetDraftForEdit verifies that the current revision may leave the draft store
-// for an editor. UpdateDraftContext still checks revision and epoch at save.
+// for an editor. UpdateDraft still checks revision and epoch at save.
 func (s *Service) GetDraftForEdit(ctx context.Context, ref string) (Draft, error) {
 	root, err := s.readableDraftRoot(ctx, ref)
 	if err != nil {
@@ -126,7 +126,7 @@ func (s *Service) GetSendReceipt(ctx context.Context, ref string) (SendReceipt, 
 	return *receipt, nil
 }
 
-func (s *Service) PrepareDraftHandoffContext(ctx context.Context, ref string) (Draft, error) {
+func (s *Service) PrepareDraftHandoff(ctx context.Context, ref string) (Draft, error) {
 	if err := draftContextError(ctx, "handoff"); err != nil {
 		return Draft{}, err
 	}
@@ -231,7 +231,7 @@ func DraftHandoffAttemptSummaryFrom(attempt *HandoffAttempt) *DraftHandoffAttemp
 	}
 }
 
-func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftRequest) (result Draft, resultErr error) {
+func (s *Service) UpdateDraft(ctx context.Context, request UpdateDraftRequest) (result Draft, resultErr error) {
 	if err := draftContextError(ctx, "update"); err != nil {
 		return Draft{}, err
 	}
@@ -314,7 +314,7 @@ func (s *Service) UpdateDraftContext(ctx context.Context, request UpdateDraftReq
 	return replacement, nil
 }
 
-func (s *Service) DiscardDraftContext(ctx context.Context, ref string) error {
+func (s *Service) DiscardDraft(ctx context.Context, ref string) error {
 	if err := draftContextError(ctx, "discard"); err != nil {
 		return err
 	}

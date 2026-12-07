@@ -345,7 +345,7 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 	for _, args := range [][]string{{"drafts", "list"}, {"drafts", "inspect", "--ref", draft.Ref}, {"drafts", "preview", "--ref", draft.Ref}, {"drafts", "update", "--ref", draft.Ref, "--expected-revision", draft.Revision, "--subject", "Updated fixture"}, {"drafts", "prune", "--older-than", "30"}} {
 		validate(captureOutputFixture(t, service, args...))
 	}
-	currentDraft, err := service.GetDraftContext(context.Background(), draft.Ref)
+	currentDraft, err := service.GetDraft(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestPublishedOutputContractsRemainingFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	validate(captureOutputFixture(t, boundaryService, "batch", "--input", batchPath))
-	localDraft, err := boundaryService.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Native fixture", Body: "Reviewed body"}})
+	localDraft, err := boundaryService.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Native fixture", Body: "Reviewed body"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +474,7 @@ func validateDarwinHandoffOutputFixtures(t *testing.T, service *mail.Service, re
 	if code != 1 {
 		t.Fatalf("unknown handoff exit=%d", code)
 	}
-	retained, err := service.GetDraftContext(context.Background(), ref)
+	retained, err := service.GetDraft(context.Background(), ref)
 	if err != nil || retained.HandoffAttempt == nil {
 		t.Fatalf("missing retained attempt: %+v %v", retained, err)
 	}

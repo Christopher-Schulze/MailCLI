@@ -388,7 +388,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 			return page, classifyMirrorError(err)
 		}
 		if count > query.MaxMessages {
-			return page, operationError("search_count_limit_exceeded", "exact candidate count exceeds --max-messages")
+			return page, &Error{Code: "search_count_limit_exceeded", Message: "exact candidate count exceeds --max-messages", Flag: "--max-messages"}
 		}
 	}
 	attachmentCount := gateway.store.attachmentCountSQL()

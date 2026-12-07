@@ -638,6 +638,7 @@ func (s *Service) resolveSignatureIdentity(ctx context.Context, accountRef, from
 		return "", "", false, &AccountBindingError{
 			Code:    "account_binding_ambiguous",
 			Message: fmt.Sprintf("sender %s belongs to multiple accounts; provide an explicit --account ref", normalizedFrom),
+			Flag:    "--account",
 		}
 	}
 	return "", normalizedFrom, false, nil

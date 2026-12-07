@@ -9,10 +9,17 @@ type Error struct {
 	Code    string
 	Message string
 	Err     error
+	// Flag has the meaning of mail.ValidationError.Flag.
+	Flag string
 }
 
 func (e *Error) Error() string {
 	return e.Message
+}
+
+// FailingFlag reports the flag the caller has to change, or "".
+func (e *Error) FailingFlag() string {
+	return e.Flag
 }
 
 func (e *Error) ErrorCode() string {

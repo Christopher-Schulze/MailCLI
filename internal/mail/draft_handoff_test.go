@@ -25,11 +25,11 @@ func TestDraftHandoffTerminalPathsRemoveSnapshotParent(t *testing.T) {
 					}
 					input.Attachments = []string{path}
 				}
-				draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: input})
+				draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: input})
 				if err != nil {
 					t.Fatal(err)
 				}
-				session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+				session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -50,21 +50,21 @@ func TestDraftHandoffTerminalPathsRemoveSnapshotParent(t *testing.T) {
 						err = session.Finish(context.Background(), HandoffOutcomeUnknown)
 					}
 					if err == nil {
-						_, err = service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, session.AttemptID(), HandoffResolutionFailed)
+						_, err = service.ReconcileDraftHandoff(context.Background(), draft.Ref, session.AttemptID(), HandoffResolutionFailed)
 					}
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
 				if outcome == "discard" {
-					if err := service.DiscardDraftContext(context.Background(), draft.Ref); err != nil {
+					if err := service.DiscardDraft(context.Background(), draft.Ref); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if _, err := os.Lstat(filepath.Join(root, draft.Ref+handoffSnapshotSuffix)); !os.IsNotExist(err) {
 					t.Fatalf("snapshot parent remains: %v", err)
 				}
-				if result, err := service.PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil || len(result.Failed) != 0 {
+				if result, err := service.PruneDrafts(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil || len(result.Failed) != 0 {
 					t.Fatalf("prune = %+v, %v", result, err)
 				}
 			})
@@ -79,13 +79,13 @@ func TestDraftHandoffUnknownAttemptRetainsEvidenceUntilReconciliation(t *testing
 	if err := os.WriteFile(attachment, []byte("retained bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "ada@example.com"}}, Body: "Body", Attachments: []string{attachment},
 	}})
 	if err != nil {
 		t.Fatalf("CreateDraft() error = %v", err)
 	}
-	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+	session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("BeginDraftHandoff() error = %v", err)
 	}
@@ -99,7 +99,7 @@ func TestDraftHandoffUnknownAttemptRetainsEvidenceUntilReconciliation(t *testing
 	if err := session.Finish(context.Background(), HandoffOutcomeUnknown); err != nil {
 		t.Fatalf("Finish(unknown) error = %v", err)
 	}
-	retained, err := service.GetDraftContext(context.Background(), draft.Ref)
+	retained, err := service.GetDraft(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("GetDraft() error = %v", err)
 	}
@@ -110,16 +110,16 @@ func TestDraftHandoffUnknownAttemptRetainsEvidenceUntilReconciliation(t *testing
 	if _, err := os.Stat(preparation.AttachmentPaths[0]); err != nil {
 		t.Fatalf("retained snapshot stat error = %v", err)
 	}
-	if _, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref); errorCode(err) != "handoff_retry_blocked" {
+	if _, err := service.BeginDraftHandoff(context.Background(), draft.Ref); errorCode(err) != "handoff_retry_blocked" {
 		t.Fatalf("BeginDraftHandoff() error = %v, want handoff_retry_blocked", err)
 	}
-	if _, err := service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, preparation.Attempt.ID, HandoffResolutionOpened); err != nil {
+	if _, err := service.ReconcileDraftHandoff(context.Background(), draft.Ref, preparation.Attempt.ID, HandoffResolutionOpened); err != nil {
 		t.Fatalf("ReconcileDraftHandoff() error = %v", err)
 	}
 	if _, err := os.Stat(preparation.AttachmentPaths[0]); !os.IsNotExist(err) {
 		t.Fatalf("snapshot after reconciliation stat error = %v", err)
 	}
-	reconciled, err := service.GetDraftContext(context.Background(), draft.Ref)
+	reconciled, err := service.GetDraft(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("GetDraft() after reconciliation error = %v", err)
 	}
@@ -131,13 +131,13 @@ func TestDraftHandoffUnknownAttemptRetainsEvidenceUntilReconciliation(t *testing
 func TestDraftHandoffCancellationBeforeDispatchCleansEvidence(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "ada@example.com"}}, Body: "Body",
 	}})
 	if err != nil {
 		t.Fatalf("CreateDraft() error = %v", err)
 	}
-	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+	session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("BeginDraftHandoff() error = %v", err)
 	}
@@ -145,17 +145,17 @@ func TestDraftHandoffCancellationBeforeDispatchCleansEvidence(t *testing.T) {
 	if err := session.CancelBeforeDispatch(context.Background()); err != nil {
 		t.Fatalf("CancelBeforeDispatch() error = %v", err)
 	}
-	if _, err := service.GetDraftContext(context.Background(), draft.Ref); err != nil {
+	if _, err := service.GetDraft(context.Background(), draft.Ref); err != nil {
 		t.Fatalf("GetDraft() error = %v", err)
 	}
-	next, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+	next, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("BeginDraftHandoff() after cancellation error = %v", err)
 	}
 	if err := next.CancelBeforeDispatch(context.Background()); err != nil {
 		t.Fatalf("CancelBeforeDispatch() after retry error = %v", err)
 	}
-	if _, err := service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, attemptID, HandoffResolutionFailed); errorCode(err) != "handoff_not_found" {
+	if _, err := service.ReconcileDraftHandoff(context.Background(), draft.Ref, attemptID, HandoffResolutionFailed); errorCode(err) != "handoff_not_found" {
 		t.Fatalf("ReconcileDraftHandoff() error = %v, want handoff_not_found", err)
 	}
 }
@@ -163,13 +163,13 @@ func TestDraftHandoffCancellationBeforeDispatchCleansEvidence(t *testing.T) {
 func TestDraftHandoffReconcileRejectsPreparedAttempt(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "ada@example.com"}}, Body: "Body",
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+	session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,14 +177,14 @@ func TestDraftHandoffReconcileRejectsPreparedAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	session.closed = true
-	if _, err := service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, session.AttemptID(), HandoffResolutionOpened); errorCode(err) != "handoff_not_dispatched" {
+	if _, err := service.ReconcileDraftHandoff(context.Background(), draft.Ref, session.AttemptID(), HandoffResolutionOpened); errorCode(err) != "handoff_not_dispatched" {
 		t.Fatalf("ReconcileDraftHandoff() error = %v, want handoff_not_dispatched", err)
 	}
 }
 
 func TestDraftHandoffReconcileValidatesAttemptID(t *testing.T) {
 	service := NewServiceWithDraftRoot(nil, filepath.Join(t.TempDir(), "drafts"))
-	if _, err := service.ReconcileDraftHandoffContext(context.Background(), "draft_123456789012345678901234567", "bad", HandoffResolutionFailed); errorCode(err) != "invalid_argument" {
+	if _, err := service.ReconcileDraftHandoff(context.Background(), "draft_123456789012345678901234567", "bad", HandoffResolutionFailed); errorCode(err) != "invalid_argument" {
 		t.Fatalf("ReconcileDraftHandoff() error = %v, want invalid_argument", err)
 	}
 }
@@ -196,7 +196,7 @@ func TestDraftHandoffRecoversPartialPreparedStagingAfterCrash(t *testing.T) {
 	if err := os.WriteFile(attachment, []byte("complete attachment payload"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "ada@example.com"}}, Body: "Body", Attachments: []string{attachment},
 	}})
 	if err != nil {
@@ -212,7 +212,7 @@ func TestDraftHandoffRecoversPartialPreparedStagingAfterCrash(t *testing.T) {
 	if err := os.WriteFile(partialPath, []byte("partial"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+	session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatalf("BeginDraftHandoff() after prepared crash fixture error = %v", err)
 	}
@@ -234,7 +234,7 @@ func TestDraftHandoffPreparedRecoveryPreservesSymlinkedStaging(t *testing.T) {
 	if err := os.WriteFile(attachment, []byte("complete attachment payload"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "ada@example.com"}}, Body: "Body", Attachments: []string{attachment},
 	}})
 	if err != nil {
@@ -259,7 +259,7 @@ func TestDraftHandoffPreparedRecoveryPreservesSymlinkedStaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref); err == nil {
+	if _, err := service.BeginDraftHandoff(context.Background(), draft.Ref); err == nil {
 		t.Fatal("BeginDraftHandoff() accepted symlinked prepared staging")
 	}
 	if info, err := os.Lstat(stagedPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -278,11 +278,11 @@ func TestDraftHandoffCancelPreservesClaimAfterCleanupRefusal(t *testing.T) {
 		t.Run(unsafe, func(t *testing.T) {
 			root := t.TempDir()
 			service := NewServiceWithDraftRoot(nil, root)
-			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{To: []Recipient{{Address: "ada@example.com"}}, Body: "body"}})
+			draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{To: []Recipient{{Address: "ada@example.com"}}, Body: "body"}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+			session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,14 +323,14 @@ func TestDraftHandoffCancelPreservesClaimAfterCleanupRefusal(t *testing.T) {
 			if err := json.Unmarshal(before, &original); err != nil {
 				t.Fatal(err)
 			}
-			retained, err := service.GetDraftContext(context.Background(), draft.Ref)
+			retained, err := service.GetDraft(context.Background(), draft.Ref)
 			if err != nil || retained.HandoffAttempt == nil || retained.HandoffAttempt.ID != original.Attempt.ID || retained.HandoffAttempt.Outcome != HandoffOutcomeCanceled || retained.HandoffAttempt.DispatchStarted {
 				t.Fatalf("owning canceled claim lost: %+v, %v", retained.HandoffAttempt, err)
 			}
 			if _, err := os.Lstat(parent); err != nil {
 				t.Fatalf("unsafe parent removed: %v", err)
 			}
-			if err := service.DiscardDraftContext(context.Background(), draft.Ref); errorCode(err) != "handoff_retry_blocked" {
+			if err := service.DiscardDraft(context.Background(), draft.Ref); errorCode(err) != "handoff_retry_blocked" {
 				t.Fatalf("claim no longer blocks discard: %v", err)
 			}
 		})
@@ -339,11 +339,11 @@ func TestDraftHandoffCancelPreservesClaimAfterCleanupRefusal(t *testing.T) {
 
 func TestDraftHandoffCancelAfterDispatchRetainsUncertainty(t *testing.T) {
 	service := NewServiceWithDraftRoot(nil, t.TempDir())
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{To: []Recipient{{Address: "ada@example.com"}}, Body: "body"}})
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{To: []Recipient{{Address: "ada@example.com"}}, Body: "body"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+	session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,25 +353,25 @@ func TestDraftHandoffCancelAfterDispatchRetainsUncertainty(t *testing.T) {
 	if err := session.CancelBeforeDispatch(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := service.GetDraftContext(context.Background(), draft.Ref)
+	loaded, err := service.GetDraft(context.Background(), draft.Ref)
 	if err != nil || loaded.HandoffAttempt == nil || !loaded.HandoffAttempt.DispatchStarted || loaded.HandoffAttempt.Outcome != HandoffOutcomeUnknown {
 		t.Fatalf("dispatch evidence lost: %+v, %v", loaded.HandoffAttempt, err)
 	}
 	if _, err := os.Lstat(filepath.Join(service.draftRoot, draft.Ref+handoffSnapshotSuffix)); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.DiscardDraftContext(context.Background(), draft.Ref); errorCode(err) != "handoff_retry_blocked" {
+	if err := service.DiscardDraft(context.Background(), draft.Ref); errorCode(err) != "handoff_retry_blocked" {
 		t.Fatalf("uncertain handoff discarded: %v", err)
 	}
 }
 
 func TestDraftHandoffCancelRemovesParentWithAbsentEmptyAttempt(t *testing.T) {
 	service := NewServiceWithDraftRoot(nil, t.TempDir())
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{To: []Recipient{{Address: "ada@example.com"}}, Body: "body"}})
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{To: []Recipient{{Address: "ada@example.com"}}, Body: "body"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+	session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,13 +398,13 @@ func newHandoffCleanupFixture(t *testing.T) (*Service, Draft, *DraftHandoffSessi
 		}
 		attachments = append(attachments, path)
 	}
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Body: "retained body", Attachments: attachments,
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+	session, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestHandoffTerminalCleanupPersistsOutcomeBeforeDeletion(t *testing.T) {
 					if err := session.Finish(context.Background(), HandoffOutcomeUnknown); err != nil {
 						t.Fatal(err)
 					}
-					_, err = service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, session.AttemptID(), resolution)
+					_, err = service.ReconcileDraftHandoff(context.Background(), draft.Ref, session.AttemptID(), resolution)
 				} else {
 					err = session.Finish(context.Background(), outcome)
 				}
@@ -448,7 +448,7 @@ func TestHandoffTerminalCleanupPersistsOutcomeBeforeDeletion(t *testing.T) {
 			if err == nil {
 				t.Fatal("foreign snapshot entry did not refuse cleanup")
 			}
-			retained, err := service.GetDraftContext(context.Background(), draft.Ref)
+			retained, err := service.GetDraft(context.Background(), draft.Ref)
 			if err != nil || retained.HandoffAttempt == nil || retained.HandoffAttempt.ID != session.AttemptID() || retained.HandoffAttempt.Outcome != outcome || !retained.HandoffAttempt.SnapshotsRetained {
 				t.Fatalf("confirmed outcome was lost: %+v, %v", retained.HandoffAttempt, err)
 			}
@@ -461,7 +461,7 @@ func TestHandoffTerminalCleanupPersistsOutcomeBeforeDeletion(t *testing.T) {
 			if resolution == HandoffResolutionOpened {
 				conflict = HandoffResolutionFailed
 			}
-			if _, err := service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, session.AttemptID(), conflict); err == nil {
+			if _, err := service.ReconcileDraftHandoff(context.Background(), draft.Ref, session.AttemptID(), conflict); err == nil {
 				t.Fatal("cleanup changed an already confirmed outcome")
 			}
 			if after, err := os.ReadFile(claim); err != nil || string(after) != string(before) {
@@ -473,11 +473,11 @@ func TestHandoffTerminalCleanupPersistsOutcomeBeforeDeletion(t *testing.T) {
 			if err := os.Rename(foreign, filepath.Join(t.TempDir(), "retained-foreign")); err != nil {
 				t.Fatal(err)
 			}
-			result, err := service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, session.AttemptID(), resolution)
+			result, err := service.ReconcileDraftHandoff(context.Background(), draft.Ref, session.AttemptID(), resolution)
 			if err != nil || result.Outcome != outcome || result.SnapshotsRetained {
 				t.Fatalf("cleanup retry = %+v, %v", result, err)
 			}
-			clean, err := service.GetDraftContext(context.Background(), draft.Ref)
+			clean, err := service.GetDraft(context.Background(), draft.Ref)
 			if err != nil || clean.HandoffAttempt != nil || clean.Revision != draft.Revision || clean.Body != draft.Body {
 				t.Fatalf("cleanup changed draft: %+v, %v", clean, err)
 			}
@@ -543,7 +543,7 @@ func TestPreparedHandoffCleanupResumesAfterOwnedDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			session.closed = true
-			next, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+			next, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 			if err != nil {
 				t.Fatalf("prepared recovery after %s: %v", boundary, err)
 			}
@@ -604,18 +604,18 @@ func TestHandoffConfirmedCleanupResumesAtEveryBoundary(t *testing.T) {
 				if outcome == HandoffOutcomeConfirmedOpened {
 					resolution = HandoffResolutionOpened
 				}
-				result, err := service.ReconcileDraftHandoffContext(ctx, draft.Ref, session.AttemptID(), resolution)
+				result, err := service.ReconcileDraftHandoff(ctx, draft.Ref, session.AttemptID(), resolution)
 				if !ctx.triggered || !errors.Is(err, context.Canceled) || result.Outcome != outcome {
 					t.Fatalf("boundary triggered=%t result=%+v error=%v", ctx.triggered, result, err)
 				}
 				if (boundary == "parent" || boundary == "claim") && result.SnapshotsRetained {
 					t.Fatalf("removed snapshot root was reported retained: %+v", result)
 				}
-				retained, err := service.GetDraftContext(context.Background(), draft.Ref)
+				retained, err := service.GetDraft(context.Background(), draft.Ref)
 				if err != nil || retained.HandoffAttempt == nil || retained.HandoffAttempt.Outcome != outcome {
 					t.Fatalf("interruption lost known outcome: %+v, %v", retained.HandoffAttempt, err)
 				}
-				result, err = service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, session.AttemptID(), resolution)
+				result, err = service.ReconcileDraftHandoff(context.Background(), draft.Ref, session.AttemptID(), resolution)
 				if err != nil || result.Outcome != outcome || result.SnapshotsRetained {
 					t.Fatalf("resume after %s = %+v, %v", boundary, result, err)
 				}
@@ -643,7 +643,7 @@ func TestPreparedCompleteHandoffCleanupResumesWithMissingRoots(t *testing.T) {
 				t.Fatal(err)
 			}
 			session.closed = true
-			next, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref)
+			next, err := service.BeginDraftHandoff(context.Background(), draft.Ref)
 			if err != nil {
 				t.Fatalf("full prepared recovery after %s: %v", boundary, err)
 			}
@@ -740,7 +740,7 @@ func TestHandoffCleanupPreservesTerminalEvidenceOnIOFailure(t *testing.T) {
 				if err := lease.release(); err != nil {
 					t.Fatal(err)
 				}
-				if result, err := service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, session.AttemptID(), HandoffResolutionOpened); err != nil || result.SnapshotsRetained || result.Outcome != HandoffOutcomeConfirmedOpened {
+				if result, err := service.ReconcileDraftHandoff(context.Background(), draft.Ref, session.AttemptID(), HandoffResolutionOpened); err != nil || result.SnapshotsRetained || result.Outcome != HandoffOutcomeConfirmedOpened {
 					t.Fatalf("sync-failure recovery = %+v, %v", result, err)
 				}
 			}

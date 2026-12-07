@@ -290,10 +290,10 @@ func runMailboxResolve(ctx context.Context, service *mail.Service, args []string
 		return code
 	}
 	if *accountRef == "" {
-		return failCommand("mailboxes.resolve", *jsonOutput, invalidDraftInput("missing required --account"), stdout, stderr)
+		return failCommand("mailboxes.resolve", *jsonOutput, invalidFlagInput("--account", "missing required --account"), stdout, stderr)
 	}
 	if len(path) == 0 {
-		return failCommand("mailboxes.resolve", *jsonOutput, invalidDraftInput("missing required --path"), stdout, stderr)
+		return failCommand("mailboxes.resolve", *jsonOutput, invalidFlagInput("--path", "missing required --path"), stdout, stderr)
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
@@ -473,7 +473,7 @@ func runMessagesGet(ctx context.Context, service *mail.Service, args []string, s
 	}
 	if *ref == "" {
 		return failProjectedEmpty("messages.get", *jsonOutput, output,
-			invalidDraftInput("missing required --ref"), stdout, stderr)
+			invalidFlagInput("--ref", "missing required --ref"), stdout, stderr)
 	}
 
 	operationCtx, cancel := hydrationReadContext(ctx)
@@ -653,7 +653,7 @@ func runMessagesRaw(ctx context.Context, service *mail.Service, args []string, s
 	}
 	if *ref == "" {
 		return failProjectedEmpty("messages.raw", *jsonOutput, output,
-			invalidDraftInput("missing required --ref"), stdout, stderr)
+			invalidFlagInput("--ref", "missing required --ref"), stdout, stderr)
 	}
 
 	operationCtx, cancel := hydrationReadContext(ctx)
@@ -679,7 +679,7 @@ func runMessagesRaw(ctx context.Context, service *mail.Service, args []string, s
 		return 0
 	}
 	if *jsonOutput {
-		spool, err := spoolRawSource(operationCtx, service, *ref)
+		spool, err := spoolRawSource(operationCtx, service, *ref, output.maxBytes)
 		if err != nil {
 			return failProjectedEmpty("messages.raw", true, output, err, stdout, stderr)
 		}
@@ -846,15 +846,15 @@ func flagTakesValue(value flag.Value) bool {
 
 func referenceArgumentError(flags *flag.FlagSet, state referenceArgumentState) error {
 	if state.missingFlagValue {
-		return &commandError{code: "invalid_argument", message: "--ref requires a value"}
+		return &commandError{code: "invalid_argument", message: "--ref requires a value", flag: "--ref"}
 	}
 	if slices.Contains(state.flagValues, "") {
-		return &commandError{code: "invalid_argument", message: "--ref must not be empty"}
+		return &commandError{code: "invalid_argument", message: "--ref must not be empty", flag: "--ref"}
 	}
 	if len(state.flagValues) > 1 {
 		for _, value := range state.flagValues[1:] {
 			if value != state.flagValues[0] {
-				return &commandError{code: "invalid_argument", message: "repeated --ref values must match"}
+				return &commandError{code: "invalid_argument", message: "repeated --ref values must match", flag: "--ref"}
 			}
 		}
 	}
@@ -868,7 +868,7 @@ func referenceArgumentError(flags *flag.FlagSet, state referenceArgumentState) e
 	ref := flags.Lookup("ref")
 	if len(operands) == 1 {
 		if len(state.flagValues) > 0 && state.flagValues[0] != operands[0] {
-			return &commandError{code: "invalid_argument", message: "--ref and positional REF must match"}
+			return &commandError{code: "invalid_argument", message: "--ref and positional REF must match", flag: "--ref"}
 		}
 		if len(state.flagValues) == 0 {
 			if err := ref.Value.Set(operands[0]); err != nil {
@@ -877,7 +877,7 @@ func referenceArgumentError(flags *flag.FlagSet, state referenceArgumentState) e
 		}
 	}
 	if ref.Value.String() == "" {
-		return &commandError{code: "invalid_argument", message: "missing required --ref or REF"}
+		return &commandError{code: "invalid_argument", message: "missing required --ref or REF", flag: "--ref"}
 	}
 	return nil
 }

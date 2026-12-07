@@ -981,7 +981,7 @@ func TestAccountBindingMixedVersionWritersPreserveLockInodes(t *testing.T) {
 			if err := os.Mkdir(drafts, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := NewServiceWithDraftRoot(nil, drafts).PruneDraftsContext(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil {
+			if _, err := NewServiceWithDraftRoot(nil, drafts).PruneDrafts(context.Background(), PruneDraftsRequest{OlderThan: 24 * time.Hour, Confirm: true}); err != nil {
 				t.Fatal(err)
 			}
 			for index, name := range names {

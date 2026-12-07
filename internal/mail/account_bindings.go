@@ -81,6 +81,13 @@ type AccountBindingError struct {
 	Message           string
 	Err               error
 	publicationStatus AccountBindingPublicationStatus
+	// Flag has the meaning of ValidationError.Flag.
+	Flag string
+}
+
+// FailingFlag reports the flag the caller has to change, or "".
+func (e *AccountBindingError) FailingFlag() string {
+	return e.Flag
 }
 
 func (e *AccountBindingError) Error() string {

@@ -186,7 +186,7 @@ func TestQuotedMailboxStoredInvalidInputStopsBeforeSMTP(t *testing.T) {
 			root := t.TempDir()
 			submitter, mirror := sendTransportStubs()
 			service := newTransportService(root, submitter, mirror, &stubCredentials{password: "test"})
-			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{From: "sender@icloud.com", To: []Recipient{{Address: `"A B"@example.com`}}, Body: "Body"}})
+			draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{From: "sender@icloud.com", To: []Recipient{{Address: `"A B"@example.com`}}, Body: "Body"}})
 			if err != nil {
 				t.Fatal(err)
 			}

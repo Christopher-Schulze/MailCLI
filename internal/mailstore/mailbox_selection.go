@@ -203,5 +203,9 @@ func listMailboxSelectionError(mailboxes []mail.Mailbox) error {
 		refs[index] = mailbox.Ref
 	}
 	sort.Strings(refs)
-	return operationError("ambiguous_mailbox", fmt.Sprintf("mailbox selection matches multiple candidates: %s; narrow with --account or use one mailbox ref", strings.Join(refs, ", ")))
+	return &Error{
+		Code:    "ambiguous_mailbox",
+		Message: fmt.Sprintf("mailbox selection matches multiple candidates: %s; narrow with --account or use one mailbox ref", strings.Join(refs, ", ")),
+		Flag:    "--account",
+	}
 }

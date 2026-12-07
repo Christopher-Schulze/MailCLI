@@ -64,25 +64,38 @@ func (s *Store) openMessageSourceWith(ctx context.Context, ref, selectSQL string
 		if err != nil {
 			return resolvedMessage{}, nil, err
 		}
-		stable, err := s.messageStillMatches(ctx, resolved)
+		stable, err := s.keepStableSource(ctx, resolved, source)
 		if err != nil {
-			resultErr := err
-			joinCloseError(&resultErr, source, "message source")
-			return resolvedMessage{}, nil, resultErr
+			return resolvedMessage{}, nil, err
 		}
 		if stable {
-			if s.readMetrics != nil {
-				s.readMetrics.sourceOpens.Add(1)
-			}
 			return resolved, source, nil
-		}
-		if err := source.Close(); err != nil {
-			return resolvedMessage{}, nil, fmt.Errorf("close changed message source: %w", err)
 		}
 	}
 	return resolvedMessage{}, nil, operationError(
 		"store_changed", "message moved or changed while its local source was opened",
 	)
+}
+
+// keepStableSource proves after the open that the row behind resolved still
+// has the identity it was opened with. It keeps source when the row is
+// unchanged and closes it otherwise or on error.
+func (s *Store) keepStableSource(ctx context.Context, resolved resolvedMessage, source *emlxSource) (bool, error) {
+	stable, err := s.messageStillMatches(ctx, resolved)
+	if err != nil {
+		joinCloseError(&err, source, "message source")
+		return false, err
+	}
+	if !stable {
+		if err := source.Close(); err != nil {
+			return false, fmt.Errorf("close changed message source: %w", err)
+		}
+		return false, nil
+	}
+	if s.readMetrics != nil {
+		s.readMetrics.sourceOpens.Add(1)
+	}
+	return true, nil
 }
 
 // messageRecordSelectSQL selects every column scanMessageRecord reads for one

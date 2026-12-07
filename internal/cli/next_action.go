@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,10 +55,6 @@ func envelopeNextAction(value envelope) *nextAction {
 	}
 	return next
 }
-
-// failingFlagPattern finds the first flag an input error names, so next.why
-// can point at it without repeating error.message.
-var failingFlagPattern = regexp.MustCompile(`--[a-z][a-z0-9-]*`)
 
 // cursorListingCommands accept --cursor; a stale cursor restarts the same
 // listing.
@@ -138,8 +133,8 @@ func (platform platformContract) failureNextAction(failure *errorData, previous 
 		}
 	case guidance.Retryability == mail.RetryUserInputRequired:
 		next.Do, next.Why = "fix_input", "Fix the input."
-		if flag := failingFlagPattern.FindString(failure.Message); flag != "" {
-			next.Why = "Fix " + flag + "; error.message has the detail."
+		if failure.failingFlag != "" {
+			next.Why = "Fix " + failure.failingFlag + "; error.message has the detail."
 		}
 		if platform.isLinux() && failure.Code == linuxPrivatePathUnsafeCode {
 			next.Why = "Correct the directory permissions or use a private XDG directory. See the path diagnosis."

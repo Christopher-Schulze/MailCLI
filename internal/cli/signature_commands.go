@@ -62,10 +62,10 @@ func runSignaturesSet(ctx context.Context, service *mail.Service, args []string,
 			return failCommand("signatures.set", *jsonOutput, invalidDraftInput("terminal-native signature input requires exactly one of --body or --body-file"), stdout, stderr)
 		}
 		if strings.TrimSpace(accountRef.value) == "" {
-			return failCommand("signatures.set", *jsonOutput, invalidDraftInput("missing required --account"), stdout, stderr)
+			return failCommand("signatures.set", *jsonOutput, invalidFlagInput("--account", "missing required --account"), stdout, stderr)
 		}
 		if strings.TrimSpace(from.value) == "" {
-			return failCommand("signatures.set", *jsonOutput, invalidDraftInput("missing required --from"), stdout, stderr)
+			return failCommand("signatures.set", *jsonOutput, invalidFlagInput("--from", "missing required --from"), stdout, stderr)
 		}
 		bodyText := body.value
 		if bodyFile.set {
@@ -175,10 +175,10 @@ func runSignaturesRemove(ctx context.Context, service *mail.Service, args []stri
 		return failCommand("signatures.remove", *jsonOutput, err, stdout, stderr)
 	}
 	if strings.TrimSpace(*accountRef) == "" {
-		return failCommand("signatures.remove", *jsonOutput, invalidDraftInput("missing required --account"), stdout, stderr)
+		return failCommand("signatures.remove", *jsonOutput, invalidFlagInput("--account", "missing required --account"), stdout, stderr)
 	}
 	if strings.TrimSpace(*from) == "" {
-		return failCommand("signatures.remove", *jsonOutput, invalidDraftInput("missing required --from"), stdout, stderr)
+		return failCommand("signatures.remove", *jsonOutput, invalidFlagInput("--from", "missing required --from"), stdout, stderr)
 	}
 	accountID, err := mail.DecodeSignatureAccountID(*accountRef)
 	if err != nil {

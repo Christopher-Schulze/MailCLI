@@ -20,7 +20,7 @@ func TestDraftListCLIContinuationAndErrors(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	var want []string
 	for range 3 {
-		draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+		draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 			To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Listed", Body: strings.Repeat("private", 10000),
 		}})
 		if err != nil {
@@ -72,7 +72,7 @@ func TestDraftListCLIContinuationAndErrors(t *testing.T) {
 
 func TestDraftJSONOutputKeepsHTMLCharactersLiteral(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "<b>&</b>", Body: "<p><b>&</b></p>", BodyFormat: mail.DraftBodyHTML,
 	}})
 	if err != nil {
@@ -207,7 +207,7 @@ func TestDraftListCustomFieldsPreserveReviewAndCursorState(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	wantRefs := make([]string, 0, 3)
 	for index := range 3 {
-		draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+		draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 			To:      []mail.Recipient{{Address: "recipient" + strconv.Itoa(index) + "@example.com"}},
 			Subject: "Reviewed " + strconv.Itoa(index), Body: "complete body",
 		}})
@@ -269,7 +269,7 @@ func TestDraftListCustomFieldsPreserveReviewAndCursorState(t *testing.T) {
 
 func TestDraftListBudgetPreservesDefaultPayloadAndExactBoundary(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Stable payload", Body: "body",
 	}})
 	if err != nil {
@@ -326,7 +326,7 @@ func TestDraftListBudgetPreservesDefaultPayloadAndExactBoundary(t *testing.T) {
 func TestDraftListOverflowRecoveryPreservesArguments(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
 	for index := range 80 {
-		_, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+		_, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 			To:      []mail.Recipient{{Address: "recipient" + strconv.Itoa(index) + "@example.com"}},
 			Subject: strings.Repeat("s", 32000), Body: "",
 		}})

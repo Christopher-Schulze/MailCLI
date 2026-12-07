@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -85,11 +86,12 @@ func TestStreamedRawJSONMatchesCanonicalEnvelope(t *testing.T) {
 		"utf8":        strings.Repeat("Jörg \U0001F30D 李  � ", 9000),
 		"crlf":        strings.Repeat("\r\n", 70000),
 		"controls":    strings.Repeat("<a>&\"\\\x00\x01\x1f\x7f\t", 9000),
-		"memory-edge": strings.Repeat("x", rawSpoolMemoryBytes),
-		"spill-edge":  strings.Repeat("x", rawSpoolMemoryBytes+1),
+		"memory-edge": strings.Repeat("x", rawSpoolMemoryCeiling),
+		"spill-edge":  strings.Repeat("x", rawSpoolMemoryCeiling+1),
+		"spilled":     strings.Repeat("Jörg \U0001F30D <&> \"\\\x00\r\n", 70000),
 	} {
 		var destination bytes.Buffer
-		code, stderr := runRawJSON(t, raw, &destination)
+		code, stderr := runRawJSON(t, raw, &destination, "--max-bytes", strconv.FormatInt(maximumJSONOutputBytes, 10))
 		if code != 0 || stderr != "" || !bytes.Equal(destination.Bytes(), canonicalRawEnvelope(t, raw)) {
 			t.Fatalf("%s: code=%d stderr=%q, output differs from the canonical envelope (%d bytes)", name, code, stderr, destination.Len())
 		}
@@ -117,14 +119,63 @@ func TestStreamedRawJSONBudgetIsExact(t *testing.T) {
 	}
 }
 
+// The source passes the default limit long before its invalid tail, so the
+// spool is only counting when the invalid bytes arrive; validity still wins
+// over the size refusal.
 func TestLargeInvalidRawSourceIsRefusedBeforeOutput(t *testing.T) {
-	raw := strings.Repeat("x", 3*rawSpoolMemoryBytes) + "\xe2\x80"
+	raw := strings.Repeat("x", 3*rawSpoolMemoryCeiling) + "\xe2\x80"
 	var destination bytes.Buffer
 	code, _ := runRawJSON(t, raw, &destination)
 	var response envelope
 	if err := json.Unmarshal(destination.Bytes(), &response); err != nil || code != 1 || response.Error == nil ||
 		response.Error.Code != "raw_source_invalid_utf8" || response.Data.RawSource != nil {
 		t.Fatalf("invalid large source: code=%d error=%v output=%.300s", code, err, destination.Bytes())
+	}
+}
+
+// countRawSpoolFiles counts the spool files created while the test runs.
+func countRawSpoolFiles(t *testing.T) *int {
+	t.Helper()
+	created := new(int)
+	original := createRawSpoolFile
+	createRawSpoolFile = func() (*os.File, error) {
+		*created++
+		return original()
+	}
+	t.Cleanup(func() { createRawSpoolFile = original })
+	return created
+}
+
+// A source past the output limit is refused for its exact encoded size
+// without a temporary file: below the memory ceiling, past it with the
+// default limit, and after a file already existed under a higher limit.
+func TestOversizedRawSourceIsCountedWithoutSpoolFile(t *testing.T) {
+	escapes := strings.Repeat("<\"\\\x01 ü>", (3<<20)/12)
+	for _, test := range []struct {
+		name  string
+		raw   string
+		limit int64
+		files int
+	}{
+		{"below the memory ceiling", escapes[:600<<10], 512 << 10, 0},
+		{"past the default limit", escapes, defaultJSONOutputBytes, 0},
+		{"after a spilled prefix", escapes, 3 << 20, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			created := countRawSpoolFiles(t)
+			var destination bytes.Buffer
+			code, stderr := runRawJSON(t, test.raw, &destination, "--max-bytes", strconv.FormatInt(test.limit, 10))
+			var refused envelope
+			if err := json.Unmarshal(destination.Bytes(), &refused); err != nil || code != 1 || stderr != "" || refused.Error == nil ||
+				refused.Error.Code != "output_too_large" || refused.Data.RequiredBytes == nil ||
+				*refused.Data.RequiredBytes != int64(len(canonicalRawEnvelope(t, test.raw))) ||
+				refused.Data.Measured != string(outputSizeExact) || refused.Data.RawSource != nil {
+				t.Fatalf("refusal: code=%d stderr=%q error=%v output=%.300s", code, stderr, err, destination.Bytes())
+			}
+			if *created != test.files {
+				t.Fatalf("spool files = %d, want %d", *created, test.files)
+			}
+		})
 	}
 }
 
@@ -145,8 +196,11 @@ func TestStreamedRawJSONAllocatesFixedBuffers(t *testing.T) {
 			t.Errorf("streamed run exit %d", code)
 		}
 	})
-	if allocated > 1<<20 {
-		t.Fatalf("streaming an %d-byte source allocated %d bytes, want below 1 MiB", len(raw), allocated)
+	// The streaming buffers stay below 1 MiB; the memory spool's doubling
+	// growth up to rawSpoolMemoryCeiling before the spill adds at most twice
+	// that ceiling.
+	if bound := int64(1<<20 + 2*rawSpoolMemoryCeiling); int64(allocated) > bound {
+		t.Fatalf("streaming an %d-byte source allocated %d bytes, want at most %d", len(raw), allocated, bound)
 	}
 }
 
@@ -167,11 +221,11 @@ func (w *failAfterWriter) Write(payload []byte) (int, error) {
 }
 
 func TestStreamedRawJSONFailureAfterFirstByteIsNotASuccess(t *testing.T) {
-	raw := strings.Repeat("y", 4*rawSpoolMemoryBytes)
+	raw := strings.Repeat("y", 4*rawSpoolMemoryCeiling)
 	destination := &failAfterWriter{remaining: 200 << 10}
 	output := NewJSONOutput(destination)
 	var stderr bytes.Buffer
-	args := []string{"messages", "raw", "--ref", "msg_ref", "--json"}
+	args := []string{"messages", "raw", "--ref", "msg_ref", "--max-bytes", strconv.FormatInt(maximumJSONOutputBytes, 10), "--json"}
 	code := output.Finalize(args, Run(context.Background(), mail.NewService(&projectionGateway{raw: raw}), args, output, &stderr), nil, &stderr)
 	if code != 1 || destination.written.Len() != 200<<10 || json.Valid(destination.written.Bytes()) ||
 		!strings.Contains(stderr.String(), "JSON output stopped after 204800 of") {
@@ -180,11 +234,11 @@ func TestStreamedRawJSONFailureAfterFirstByteIsNotASuccess(t *testing.T) {
 }
 
 func TestStreamedRawJSONReportsTeardownFailureOnStderr(t *testing.T) {
-	raw := strings.Repeat("z", 2*rawSpoolMemoryBytes)
+	raw := strings.Repeat("z", 2*rawSpoolMemoryCeiling)
 	var destination bytes.Buffer
 	output := NewJSONOutput(&destination)
 	var stderr bytes.Buffer
-	args := []string{"messages", "raw", "--ref", "msg_ref", "--json"}
+	args := []string{"messages", "raw", "--ref", "msg_ref", "--max-bytes", strconv.FormatInt(maximumJSONOutputBytes, 10), "--json"}
 	code := Run(context.Background(), mail.NewService(&projectionGateway{raw: raw}), args, output, &stderr)
 	if final := output.Finalize(args, code, errors.New("close failed"), &stderr); final != 1 ||
 		!bytes.Equal(destination.Bytes(), canonicalRawEnvelope(t, raw)) || stderr.String() != "close Mail resources: close failed\n" {

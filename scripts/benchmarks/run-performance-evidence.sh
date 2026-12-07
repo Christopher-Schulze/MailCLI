@@ -252,7 +252,7 @@ run_group \
   1
 run_group \
   projected-output \
-  'tiny, 1 MiB and 8 MiB raw JSON; accepted and oversized output including finalization' \
+  'tiny, 128 KiB to 1 MiB and 8 MiB raw JSON under the default and a 64 MiB limit; accepted and oversized output including finalization' \
   ./internal/cli \
   '^BenchmarkProjectedRawOutput$' \
   5x

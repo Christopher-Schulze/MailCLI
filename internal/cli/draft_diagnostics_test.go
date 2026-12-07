@@ -27,7 +27,7 @@ func TestDraftCommandsReturnPersistedDiagnostics(t *testing.T) {
 			switch command {
 			case "update":
 				var err error
-				previous, err = service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+				previous, err = service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 					To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Before",
 				}})
 				if err != nil {

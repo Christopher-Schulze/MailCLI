@@ -96,9 +96,9 @@ func runDraftHandoffWithDispatch(
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {
 		return code
 	}
-	// Staging gets its own size-aware budget inside BeginDraftHandoffContext;
+	// Staging gets its own size-aware budget inside BeginDraftHandoff;
 	// the dispatch phase keeps a fixed short deadline.
-	session, err := service.BeginDraftHandoffContext(ctx, *ref)
+	session, err := service.BeginDraftHandoff(ctx, *ref)
 	if err != nil {
 		return failCommand("drafts.handoff", *jsonOutput, err, stdout, stderr)
 	}
@@ -192,14 +192,14 @@ func runDraftPreview(ctx context.Context, service *mail.Service, args []string, 
 	exportPath, exportProvided := strings.TrimSpace(*export), false
 	flags.Visit(func(option *flag.Flag) { exportProvided = exportProvided || option.Name == "export" })
 	if exportProvided && exportPath == "" {
-		return failCommand("drafts.preview", *jsonOutput, invalidDraftInput("--export requires an absolute path"), stdout, stderr)
+		return failCommand("drafts.preview", *jsonOutput, invalidFlagInput("--export", "--export requires an absolute path"), stdout, stderr)
 	}
 	if exportPath != "" {
 		if err := validateContentExportPath(exportPath); err != nil {
 			return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
 		}
 	}
-	draft, err := service.GetDraftContext(ctx, *ref)
+	draft, err := service.GetDraft(ctx, *ref)
 	if err != nil {
 		return failCommand("drafts.preview", *jsonOutput, err, stdout, stderr)
 	}
@@ -444,7 +444,7 @@ func editDraftInput(
 	operationCtx, cancel := context.WithTimeout(ctx, draftUpdateTimeout)
 	defer cancel()
 	updateAttempted = true
-	return service.UpdateDraftContext(operationCtx, mail.UpdateDraftRequest{
+	return service.UpdateDraft(operationCtx, mail.UpdateDraftRequest{
 		Ref: ref, ExpectedRevision: expectedRevision, Input: edited,
 	})
 }
@@ -483,7 +483,7 @@ func resolveEditor(explicit string, arguments []string) (string, []string, error
 		}
 	}
 	if _, err := os.Stat("/usr/bin/vi"); err != nil {
-		return "", nil, &commandError{code: "editor_unavailable", message: "no editor configured; use --editor"}
+		return "", nil, &commandError{code: "editor_unavailable", message: "no editor configured; use --editor", flag: "--editor"}
 	}
 	return "/usr/bin/vi", append([]string(nil), arguments...), nil
 }

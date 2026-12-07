@@ -25,7 +25,7 @@ func platformResumeRestoredAccount(ctx context.Context, paths statepaths.Paths, 
 		return outcome, &mail.ValidationError{Message: "choose one enabled profile in an explicitly marked restored installation"}
 	}
 	if unlock != -1 && (profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
-		return outcome, &mail.ValidationError{Message: "--unlock-fd requires a service vault account"}
+		return outcome, &mail.ValidationError{Message: "--unlock-fd requires a service vault account", Flag: "--unlock-fd"}
 	}
 	binding, ok := ctx.Value(linuxMirrorContextKey{}).(linuxMirrorBinding)
 	if !ok || binding.open == nil {

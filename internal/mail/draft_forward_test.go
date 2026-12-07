@@ -272,11 +272,11 @@ func TestCreateForwardDraftFixedPlainAndHTMLQuoteAndCIDPlaceholders(t *testing.T
 	if richDraft.EditableBodySource() != "Please review **below**." {
 		t.Fatalf("EditableBodySource = %q", richDraft.EditableBodySource())
 	}
-	reloaded, err := service.GetDraftContext(context.Background(), richDraft.Ref)
+	reloaded, err := service.GetDraft(context.Background(), richDraft.Ref)
 	if err != nil || reloaded.Revision != richDraft.Revision || reloaded.Body != richDraft.Body || reloaded.BodyHTML != richDraft.BodyHTML {
 		t.Fatalf("reload mismatch: err=%v rev=%s", err, reloaded.Revision)
 	}
-	updated, err := service.UpdateDraftContext(ctx, UpdateDraftRequest{
+	updated, err := service.UpdateDraft(ctx, UpdateDraftRequest{
 		Ref:              richDraft.Ref,
 		ExpectedRevision: richDraft.Revision,
 		Input: DraftInput{
@@ -289,7 +289,7 @@ func TestCreateForwardDraftFixedPlainAndHTMLQuoteAndCIDPlaceholders(t *testing.T
 		},
 	})
 	if err != nil {
-		t.Fatalf("UpdateDraftContext: %v", err)
+		t.Fatalf("UpdateDraft: %v", err)
 	}
 	if gateway.openCalls != 1 {
 		t.Fatalf("update re-fetched original source: openCalls=%d", gateway.openCalls)
@@ -478,7 +478,7 @@ func TestCreateForwardDraftAttachmentsOwnershipDuplicatesUnsafeNamesUpdateAndSen
 	if err := os.WriteFile(otherPath, []byte("brand new file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := service.UpdateDraftContext(ctx, UpdateDraftRequest{
+	updated, err := service.UpdateDraft(ctx, UpdateDraftRequest{
 		Ref:              draft.Ref,
 		ExpectedRevision: draft.Revision,
 		Input: DraftInput{
@@ -493,7 +493,7 @@ func TestCreateForwardDraftAttachmentsOwnershipDuplicatesUnsafeNamesUpdateAndSen
 		},
 	})
 	if err != nil {
-		t.Fatalf("UpdateDraftContext: %v", err)
+		t.Fatalf("UpdateDraft: %v", err)
 	}
 	if updated.Attachments[0].Filename != "" ||
 		updated.Attachments[1].Filename != "report.pdf" ||
@@ -547,8 +547,8 @@ func TestCreateForwardDraftAttachmentsOwnershipDuplicatesUnsafeNamesUpdateAndSen
 	}
 
 	// Discard removes draft JSON and managed .attachments dir, keeping caller-owned explicitPath intact!
-	if err := service.DiscardDraftContext(ctx, updated.Ref); err != nil {
-		t.Fatalf("DiscardDraftContext: %v", err)
+	if err := service.DiscardDraft(ctx, updated.Ref); err != nil {
+		t.Fatalf("DiscardDraft: %v", err)
 	}
 	if _, err := os.Stat(ownedDir); !os.IsNotExist(err) {
 		t.Fatalf("owned attachments dir still exists after discard: %v", err)
@@ -603,7 +603,7 @@ func TestLegacyDraftRevisionPreimageUnchangedAndTamperedFilenameRejected(t *test
 
 	// Tampered invalid Filename on disk must fail reload with draft_state_error.
 	service := NewServiceWithDraftRoot(&forwardTestGateway{}, draftRoot)
-	created, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{
+	created, err := service.CreateDraft(context.Background(), CreateDraftRequest{
 		NoSignature: true,
 		Input: DraftInput{
 			To:          []Recipient{{Address: "bob@example.com"}},
@@ -624,7 +624,7 @@ func TestLegacyDraftRevisionPreimageUnchangedAndTamperedFilenameRejected(t *test
 	if err := os.WriteFile(jsonPath, []byte(tampered), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.GetDraftContext(context.Background(), created.Ref); err == nil || errorCodeOf(err) != "draft_state_error" {
+	if _, err := service.GetDraft(context.Background(), created.Ref); err == nil || errorCodeOf(err) != "draft_state_error" {
 		t.Fatalf("tampered filename err = %v, want draft_state_error", err)
 	}
 }
@@ -1082,7 +1082,7 @@ func TestCreateForwardAsAttachmentByteExactRoundTripAndControlledSend(t *testing
 	}
 
 	// Update preserves the exact visible filename on the unchanged verified draft-owned file.
-	updated, err := service.UpdateDraftContext(ctx, UpdateDraftRequest{
+	updated, err := service.UpdateDraft(ctx, UpdateDraftRequest{
 		Ref:              draft.Ref,
 		ExpectedRevision: draft.Revision,
 		Input: DraftInput{
@@ -1097,7 +1097,7 @@ func TestCreateForwardAsAttachmentByteExactRoundTripAndControlledSend(t *testing
 		},
 	})
 	if err != nil {
-		t.Fatalf("UpdateDraftContext: %v", err)
+		t.Fatalf("UpdateDraft: %v", err)
 	}
 	if updated.Attachments[1].Filename != "Angebot - März.eml" {
 		t.Fatalf("update lost EML visible filename: %+v", updated.Attachments[1])

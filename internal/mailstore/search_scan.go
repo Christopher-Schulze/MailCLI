@@ -17,6 +17,11 @@ type searchBudgetTooSmallError struct {
 	maximumBytes  int64
 }
 
+// FailingFlag names the budget flag the retry has to raise.
+func (e *searchBudgetTooSmallError) FailingFlag() string {
+	return "--max-scan-bytes"
+}
+
 func (e *searchBudgetTooSmallError) Error() string {
 	return fmt.Sprintf(
 		"reaching the first excluded search source requires %d RFC bytes, above --max-scan-bytes %d; retry the same search page with --max-scan-bytes at least %d, retaining --cursor when supplied",
@@ -442,13 +447,31 @@ func (s *Store) openSearchCandidate(ctx context.Context, item messageRecord) (*e
 	if err != nil {
 		return nil, candidateScan{}, operationError("unsupported_mail_store_schema", err.Error())
 	}
-	messageRef, err := encodeMessageReference(item, location.AccountID, location.VisiblePath, s.storeUUID)
+	reference, err := messageReference(item, location.AccountID, location.VisiblePath, s.storeUUID)
 	if err != nil {
 		return nil, candidateScan{}, fmt.Errorf("encode search candidate reference: %w", err)
 	}
-	// Re-resolve and revalidate the store-bound identity before opening the
-	// source so a moved or replaced Envelope Index row cannot become a hit.
-	// The candidate row is already loaded, so only identity fields are read.
+	messageRef, err := mailref.EncodeMessage(reference)
+	if err != nil {
+		return nil, candidateScan{}, fmt.Errorf("encode search candidate reference: %w", err)
+	}
+	// The candidate query loaded the row a moment ago, so the source opens
+	// from it without a second resolve; keepStableSource then proves the row
+	// still has that identity, so a moved or replaced row never becomes a hit.
+	// An inactive account, a failed open or a changed row takes the full
+	// resolve below, which reports what a fresh resolve of the ref reports.
+	if _, active := s.activeAccountKeys[location.rootKey()]; active {
+		resolved := resolvedMessage{Reference: reference, Record: item, PhysicalLocation: location}
+		if source, openErr := s.openResolvedSource(ctx, resolved); openErr == nil {
+			stable, err := s.keepStableSource(ctx, resolved, source)
+			if err != nil {
+				return nil, candidateScan{}, err
+			}
+			if stable {
+				return source, candidateScan{}, nil
+			}
+		}
+	}
 	_, source, err := s.openMessageSourceWith(ctx, messageRef, messageIdentitySelectSQL)
 	if err != nil {
 		if isUnavailableSearchSourceError(err) {

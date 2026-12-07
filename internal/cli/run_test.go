@@ -764,7 +764,7 @@ func TestMessageThreadCommand(t *testing.T) {
 
 func TestRemovedDraftSaveAndOpenCommands(t *testing.T) {
 	service := mail.NewServiceWithTransport(testGateway{}, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "mail@example.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Saved", Body: "Body",
 	}})
@@ -789,7 +789,7 @@ func TestRemovedDraftSaveAndOpenCommands(t *testing.T) {
 // absent, in both JSON and human output.
 func TestDraftsListEmitsSummariesWithoutBodies(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Listed", Body: "Secret body\n",
 	}})
@@ -827,7 +827,7 @@ func TestDraftsListEmitsSummariesWithoutBodies(t *testing.T) {
 func TestDraftInspectReturnsConsumedSendReceipt(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := newTransportTestService(root, &cliMirror{})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Receipt", Body: "private body",
 	}})
@@ -871,7 +871,7 @@ func TestDraftInspectReturnsConsumedSendReceipt(t *testing.T) {
 
 func TestDraftSendWithoutTransportIsJSONFailure(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Send", Body: "Body",
 	}})
@@ -893,7 +893,7 @@ func TestDraftSendWithoutTransportIsJSONFailure(t *testing.T) {
 
 func TestDraftSendMirrorPendingJSONPreservesOutcomeEvidence(t *testing.T) {
 	service := newTransportTestService(filepath.Join(t.TempDir(), "drafts"), mirrorFailure())
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Mirror pending", Body: "Body",
 	}})
@@ -929,7 +929,7 @@ func TestDraftSendMirrorPendingJSONPreservesOutcomeEvidence(t *testing.T) {
 
 func TestDraftReconcileJSONReplaysWithoutSendingAgain(t *testing.T) {
 	service := newTransportTestService(filepath.Join(t.TempDir(), "drafts"), mirrorFailure())
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Reconcile", Body: "Body",
 	}})

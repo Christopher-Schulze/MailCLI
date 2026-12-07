@@ -111,7 +111,7 @@ func runSendSetup(
 	if err != nil || parsed.Address == "" {
 		return failCommand(
 			"send.setup", *jsonOutput,
-			&commandError{code: "invalid_argument", message: "send setup requires a valid --from <email>"},
+			&commandError{code: "invalid_argument", message: "send setup requires a valid --from <email>", flag: "--from"},
 			stdout, stderr,
 		)
 	}
@@ -121,14 +121,14 @@ func runSendSetup(
 	if explicitAccount {
 		ref, err := mailref.DecodeAccount(strings.TrimSpace(*accountRef))
 		if err != nil {
-			return failCommand("send.setup", *jsonOutput, &commandError{code: "invalid_argument", message: "send setup requires a valid --account ref: " + err.Error()}, stdout, stderr)
+			return failCommand("send.setup", *jsonOutput, &commandError{code: "invalid_argument", message: "send setup requires a valid --account ref: " + err.Error(), flag: "--account"}, stdout, stderr)
 		}
 		stableAccountID = ref.AccountID
 	}
 	if hostFlags && stableAccountID == "" {
 		return failCommand(
 			"send.setup", *jsonOutput,
-			&commandError{code: "invalid_argument", message: "explicit binding hosts require --account so the binding carries them"},
+			&commandError{code: "invalid_argument", message: "explicit binding hosts require --account so the binding carries them", flag: "--account"},
 			stdout, stderr,
 		)
 	}
@@ -167,7 +167,7 @@ func runSendSetup(
 	if credentialFlag {
 		credentialParsed, err := stdmail.ParseAddress(strings.TrimSpace(*credentialAccount))
 		if err != nil || credentialParsed.Address == "" {
-			return failCommand("send.setup", *jsonOutput, &commandError{code: "invalid_argument", message: "send setup requires a valid --credential-account <email>"}, stdout, stderr)
+			return failCommand("send.setup", *jsonOutput, &commandError{code: "invalid_argument", message: "send setup requires a valid --credential-account <email>", flag: "--credential-account"}, stdout, stderr)
 		}
 		credential = mail.MailboxAddrSpec(credentialParsed.Address)
 		if !explicitHosts {

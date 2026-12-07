@@ -140,7 +140,7 @@ func runPlatformAccountsSetup(ctx context.Context, _ *mail.Service, args []strin
 		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "existing account setup requires both --account and --expected-revision"}, stdout, stderr)
 	}
 	if *rekey && (*input != "" || hasPassword || *recoverVault) {
-		return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "--rekey-vault changes only the vault unlock settings"}, stdout, stderr)
+		return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "--rekey-vault changes only the vault unlock settings", Flag: "--rekey-vault"}, stdout, stderr)
 	}
 	var retireRevision uint64
 	if retire.set {
@@ -279,7 +279,7 @@ func explicitZeroRevision(flags *flag.FlagSet) bool {
 }
 
 func explicitZeroRevisionError() error {
-	return &commandError{code: "invalid_argument", message: "--expected-revision must be at least 1"}
+	return &commandError{code: "invalid_argument", message: "--expected-revision must be at least 1", flag: "--expected-revision"}
 }
 
 func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []string, stdout, stderr io.Writer) int {
@@ -318,7 +318,7 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 		}
 	}
 	if *unlock != -1 && !linuxServiceVaultAccount(retired) {
-		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "--unlock-fd requires a service vault account"}, stdout, stderr)
+		return failCommand(command, *jsonOutput, &commandError{code: "invalid_argument", message: "--unlock-fd requires a service vault account", flag: "--unlock-fd"}, stdout, stderr)
 	}
 	disabled := before
 	var publicationErr error

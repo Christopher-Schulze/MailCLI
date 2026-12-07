@@ -199,7 +199,7 @@ func (gateway *LinuxReadGateway) readMailboxProfiles(selector, accountRef string
 				return nil, false, err
 			}
 			if required[0].ID != box.AccountID {
-				return nil, false, &mail.ValidationError{Message: "mailbox ref does not belong to --account"}
+				return nil, false, &mail.ValidationError{Message: "mailbox ref does not belong to --account", Flag: "--account"}
 			}
 		}
 		accountRef, err = mailref.EncodeAccount(box.AccountID)
@@ -284,7 +284,7 @@ func (gateway *LinuxReadGateway) listMailboxes(ctx context.Context, snapshot mir
 			}
 			return nil, 0, operationError("not_found", "the selected mailbox is absent from the Linux mirror catalog")
 		}
-		return nil, 0, &mail.ValidationError{Message: "mailbox selection matches more than one account; pass --account"}
+		return nil, 0, &mail.ValidationError{Message: "mailbox selection matches more than one account; pass --account", Flag: "--account"}
 	}
 	return boxes, scoped, nil
 }

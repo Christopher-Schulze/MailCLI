@@ -23,7 +23,7 @@ func runMessagesNew(ctx context.Context, service *mail.Service, args []string, s
 	}
 	if *limit < 1 || *limit > mail.MaximumNewMessagesLimit {
 		return failCommand("messages.new", *jsonOutput, &commandError{
-			code: "invalid_argument", message: "--limit must be between 1 and 50",
+			code: "invalid_argument", message: "--limit must be between 1 and 50", flag: "--limit",
 		}, stdout, stderr)
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, newMessagesTimeout)

@@ -70,7 +70,7 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 			return Draft{}, err
 		}
 		applyForwardInference(&derived, from, account)
-		return s.CreateDraftContext(ctx, CreateDraftRequest{
+		return s.CreateDraft(ctx, CreateDraftRequest{
 			Kind:             DraftKindForward,
 			SourceRef:        request.SourceRef,
 			Input:            derived,
@@ -128,7 +128,7 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 		if err := forwardSource.VerifyIdentity(ctx); err != nil {
 			return Draft{}, classifyDraftContextError(ctx, err, "forward")
 		}
-		return s.CreateDraftContext(ctx, CreateDraftRequest{
+		return s.CreateDraft(ctx, CreateDraftRequest{
 			Kind:             DraftKindForward,
 			SourceRef:        request.SourceRef,
 			Input:            derived,

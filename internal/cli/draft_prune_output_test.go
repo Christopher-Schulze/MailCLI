@@ -35,7 +35,7 @@ func TestDraftPruneJSONIncludesDirectoryStability(t *testing.T) {
 			root := t.TempDir()
 			service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 			request := mail.PruneDraftsRequest{OlderThan: 24 * time.Hour}
-			before, err := service.PruneDraftsContext(context.Background(), request)
+			before, err := service.PruneDrafts(context.Background(), request)
 			if err != nil || before.Revision == "" || before.Stable == nil || !*before.Stable {
 				t.Fatalf("initial dry run = %+v, %v", before, err)
 			}
@@ -51,7 +51,7 @@ func TestDraftPruneJSONIncludesDirectoryStability(t *testing.T) {
 					t.Fatal(err)
 				}
 			}}
-			result, err := service.PruneDraftsContext(ctx, request)
+			result, err := service.PruneDrafts(ctx, request)
 			if err != nil || ctx.checks < 4 || result.Revision != before.Revision || result.Stable == nil || *result.Stable == change {
 				t.Fatalf("reported dry run = %+v, %v after %d checks", result, err, ctx.checks)
 			}
@@ -210,7 +210,7 @@ func TestDraftPruneTemporaryOutputMatchesEligibility(t *testing.T) {
 				service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
 				ref := "draft_123456789012345678901234"
 				if live {
-					draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "ada@example.com"}}, Body: "retained body"}})
+					draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "ada@example.com"}}, Body: "retained body"}})
 					if err != nil {
 						t.Fatal(err)
 					}

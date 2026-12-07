@@ -139,7 +139,7 @@ func TestRequiresMailServiceForDirectReconcile(t *testing.T) {
 		Mirror:      &cliMirror{},
 		Credentials: cliCredentials{},
 	})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		From: "sender@icloud.com", To: []mail.Recipient{{Address: "recipient@example.com"}},
 		Subject: "Direct recovery", Body: "Body",
 	}})

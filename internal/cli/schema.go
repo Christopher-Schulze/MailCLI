@@ -445,7 +445,7 @@ func containsHTMLEscapedString(source []byte) bool {
 func resolveCapabilityCommands(selector string) ([]string, error) {
 	values := strings.Split(selector, ",")
 	if strings.TrimSpace(selector) == "" {
-		return nil, &commandError{code: "invalid_argument", message: "--for requires at least one command ID or family.* wildcard"}
+		return nil, &commandError{code: "invalid_argument", message: "--for requires at least one command ID or family.* wildcard", flag: "--for"}
 	}
 	selected := make(map[string]struct{}, len(values))
 	for _, value := range values {
@@ -455,7 +455,7 @@ func resolveCapabilityCommands(selector string) ([]string, error) {
 		}
 		for _, id := range ids {
 			if _, exists := selected[id]; exists {
-				return nil, &commandError{code: "invalid_argument", message: fmt.Sprintf("--for repeats or overlaps command ID %q", id)}
+				return nil, &commandError{code: "invalid_argument", message: fmt.Sprintf("--for repeats or overlaps command ID %q", id), flag: "--for"}
 			}
 			selected[id] = struct{}{}
 		}
@@ -483,7 +483,7 @@ func publishedCommandID(id string) bool {
 
 func capabilitySelectorIDs(value string) ([]string, error) {
 	if value == "" {
-		return nil, &commandError{code: "invalid_argument", message: "--for cannot contain an empty selector"}
+		return nil, &commandError{code: "invalid_argument", message: "--for cannot contain an empty selector", flag: "--for"}
 	}
 	if !strings.HasSuffix(value, ".*") {
 		if !publishedCommandID(value) {

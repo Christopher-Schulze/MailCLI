@@ -639,7 +639,7 @@ func TestAccessGatePreflightGuidanceProvesNoEffectForMutations(t *testing.T) {
 func TestDraftStateReadPreservesPermissionCause(t *testing.T) {
 	root := t.TempDir()
 	service := NewServiceWithDraftRoot(nil, root)
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 		To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Permission", Body: "Body",
 	}})
 	if err != nil {
@@ -654,7 +654,7 @@ func TestDraftStateReadPreservesPermissionCause(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	_, err = service.GetDraftContext(context.Background(), draft.Ref)
+	_, err = service.GetDraft(context.Background(), draft.Ref)
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("draft permission cause lost: %v", err)
 	}

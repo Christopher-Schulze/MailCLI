@@ -455,3 +455,9 @@ func resolveForwardBoolOption(name string, flagValue, flagSet, jsonValue, jsonSe
 func invalidDraftInput(message string) error {
 	return &commandError{code: "invalid_input", message: message}
 }
+
+// invalidFlagInput is invalidDraftInput for a message that names flag as the
+// one input to change.
+func invalidFlagInput(flag, message string) error {
+	return &commandError{code: "invalid_input", message: message, flag: flag}
+}

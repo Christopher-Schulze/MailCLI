@@ -43,7 +43,7 @@ func TestDraftHandoffOutcomesPreserveLifecycleEvidence(t *testing.T) {
 			if err := os.WriteFile(attachment, []byte("retained evidence"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+			draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 				To: []mail.Recipient{{Address: "review@example.com"}}, Body: "review", Attachments: []string{attachment},
 			}})
 			if err != nil {
@@ -71,7 +71,7 @@ func TestDraftHandoffOutcomesPreserveLifecycleEvidence(t *testing.T) {
 				result.DispatchStarted != test.dispatch || result.Opened != test.result.Opened {
 				t.Fatalf("code=%d envelope=%s stderr=%s", code, stdout.String(), stderr.String())
 			}
-			loaded, err := service.GetDraftContext(context.Background(), draft.Ref)
+			loaded, err := service.GetDraft(context.Background(), draft.Ref)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -97,10 +97,10 @@ func TestDraftHandoffOutcomesPreserveLifecycleEvidence(t *testing.T) {
 				if content, err := os.ReadFile(snapshot); err != nil || string(content) != "retained evidence" {
 					t.Fatalf("snapshot lost: %q, %v", content, err)
 				}
-				if _, err := service.BeginDraftHandoffContext(context.Background(), draft.Ref); errorCode(err) != "handoff_retry_blocked" {
+				if _, err := service.BeginDraftHandoff(context.Background(), draft.Ref); errorCode(err) != "handoff_retry_blocked" {
 					t.Fatalf("uncertain handoff became replayable: %v", err)
 				}
-				if _, err := service.ReconcileDraftHandoffContext(context.Background(), draft.Ref, result.AttemptID, mail.HandoffResolutionFailed); err != nil {
+				if _, err := service.ReconcileDraftHandoff(context.Background(), draft.Ref, result.AttemptID, mail.HandoffResolutionFailed); err != nil {
 					t.Fatal(err)
 				}
 			} else if loaded.HandoffAttempt != nil {

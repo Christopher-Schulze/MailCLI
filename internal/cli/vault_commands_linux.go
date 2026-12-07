@@ -93,7 +93,7 @@ func runLinuxVaultGenerateServiceKey(ctx context.Context, _ *mail.Service, args 
 		return code
 	}
 	if *output == "" {
-		return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "specify a new --output path in an owner-private directory"}, stdout, stderr)
+		return failCommand(command, *jsonOutput, &mail.ValidationError{Message: "specify a new --output path in an owner-private directory", Flag: "--output"}, stdout, stderr)
 	}
 	path, err := filepath.Abs(*output)
 	if err != nil {

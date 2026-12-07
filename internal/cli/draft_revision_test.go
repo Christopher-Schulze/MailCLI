@@ -14,7 +14,7 @@ import (
 
 func TestDraftRevisionRemainsInEveryReviewProjection(t *testing.T) {
 	service := mail.NewServiceWithTransport(nil, t.TempDir(), mail.SendTransport{})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "**Reviewed**", BodyFormat: mail.DraftBodyMarkdown,
 	}})
 	if err != nil {
@@ -86,7 +86,7 @@ func TestDraftRevisionHandshakeIsRequiredByHelpSchemaAndCLI(t *testing.T) {
 func TestDraftEditorConflictPreservesConcurrentUpdateAndCandidate(t *testing.T) {
 	root := t.TempDir()
 	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
-	draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
+	draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{
 		To: []mail.Recipient{{Address: "recipient@example.com"}}, Subject: "Original A", Body: "Original body",
 	}})
 	if err != nil {
@@ -116,7 +116,7 @@ func TestDraftEditorConflictPreservesConcurrentUpdateAndCandidate(t *testing.T) 
 			t.Error(err)
 		}
 	})
-	current, err := service.GetDraftContext(context.Background(), draft.Ref)
+	current, err := service.GetDraft(context.Background(), draft.Ref)
 	if err != nil || current.Subject != "Concurrent B" || current.Body != "Concurrent body" || current.Revision != conflict.CurrentRevision || conflict.ExpectedRevision != draft.Revision {
 		t.Fatalf("concurrent update lost: draft=%+v conflict=%+v error=%v", current, conflict, err)
 	}
@@ -145,7 +145,7 @@ func TestDraftEditorConflictPreservesConcurrentUpdateAndCandidate(t *testing.T) 
 	if code != 0 {
 		t.Fatalf("explicit candidate retry code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
-	merged, err := service.GetDraftContext(context.Background(), draft.Ref)
+	merged, err := service.GetDraft(context.Background(), draft.Ref)
 	if err != nil || merged.Body != candidate.Body || merged.Subject != candidate.Subject || merged.Revision == current.Revision {
 		t.Fatalf("explicit retry=%+v error=%v", merged, err)
 	}
@@ -162,7 +162,7 @@ func TestDraftRevisionEditorProcess(t *testing.T) {
 		os.Exit(2)
 	}
 	service := mail.NewServiceWithTransport(nil, root, mail.SendTransport{})
-	_, err = service.UpdateDraftContext(context.Background(), mail.UpdateDraftRequest{
+	_, err = service.UpdateDraft(context.Background(), mail.UpdateDraftRequest{
 		Ref: os.Getenv("MAILCLI_REVISION_EDITOR_REF"), ExpectedRevision: os.Getenv("MAILCLI_REVISION_EDITOR_EXPECTED"),
 		Input: mail.DraftInput{To: candidate.To, Subject: "Concurrent B", Body: "Concurrent body"},
 	})

@@ -91,6 +91,14 @@ type Service struct {
 type ValidationError struct {
 	Code    string
 	Message string
+	// Flag names the one command-line flag the caller has to change, with its
+	// leading dashes; empty when the error does not identify exactly one.
+	Flag string
+}
+
+// FailingFlag reports the flag the caller has to change, or "".
+func (e *ValidationError) FailingFlag() string {
+	return e.Flag
 }
 
 type OperationError struct {
@@ -99,6 +107,13 @@ type OperationError struct {
 	DraftRef       string
 	UnclaimedSpool *UnclaimedSpoolObservation
 	Err            error
+	// Flag has the meaning of ValidationError.Flag.
+	Flag string
+}
+
+// FailingFlag reports the flag the caller has to change, or "".
+func (e *OperationError) FailingFlag() string {
+	return e.Flag
 }
 
 // UnclaimedSpoolObservation records no-follow metadata for an unclaimed send spool.

@@ -277,18 +277,27 @@ func TestOpenSearchCandidateRejectsStaleStoreIdentity(t *testing.T) {
 	tests := []struct {
 		name   string
 		update string
+		want   string
 	}{
 		{
 			name:   "message identity replaced",
 			update: `UPDATE messages SET message_id = 9001 WHERE ROWID = 101`,
+			want:   "stale_reference",
 		},
 		{
 			name:   "mailbox moved",
 			update: `UPDATE messages SET mailbox = 1 WHERE ROWID = 101`,
+			want:   "stale_reference",
 		},
 		{
 			name:   "subject replaced",
 			update: `UPDATE subjects SET subject = 'Replaced' WHERE ROWID = 1`,
+			want:   "stale_reference",
+		},
+		{
+			name:   "message deleted",
+			update: `UPDATE messages SET deleted = 1 WHERE ROWID = 101`,
+			want:   "not_found",
 		},
 	}
 	for _, test := range tests {
@@ -317,8 +326,8 @@ func TestOpenSearchCandidateRejectsStaleStoreIdentity(t *testing.T) {
 			if unavailable.missing {
 				t.Fatal("openSearchCandidate() marked stale identity as missing source")
 			}
-			if errorCodeForTest(err) != "stale_reference" {
-				t.Fatalf("openSearchCandidate() error = %v, want stale_reference", err)
+			if errorCodeForTest(err) != test.want {
+				t.Fatalf("openSearchCandidate() error = %v, want %s", err, test.want)
 			}
 		})
 	}

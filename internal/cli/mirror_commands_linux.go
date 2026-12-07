@@ -114,7 +114,7 @@ func openMirrorCommand(ctx context.Context, accountRef string, options mirrorCom
 	}
 	if options.unlockFD != -1 {
 		if !linuxServiceVaultAccount(command.profiles[0]) {
-			return command, &commandError{code: "invalid_argument", message: "--unlock-fd requires a service vault account"}
+			return command, &commandError{code: "invalid_argument", message: "--unlock-fd requires a service vault account", flag: "--unlock-fd"}
 		}
 	}
 	command.paths = paths
@@ -186,7 +186,7 @@ func linuxMirrorIMAPConfig(ctx context.Context, paths statepaths.Paths, profile 
 				return transport.ImapConfig{}, linuxAccountFailure(err)
 			}
 			config.AccessToken, config.OAuthRevision, config.OAuthExpiry = access.Token, access.Revision, access.Expiry
-			config.OAuthRenewer = &linuxOAuthRenewer{paths: paths, profile: profile, protocol: credentials.IMAP, provider: provider}
+			config.OAuthRenewer = newLinuxOAuthRenewer(paths, profile, credentials.IMAP, provider, backend)
 			return config, nil
 		}
 		return transport.ImapConfig{}, &commandError{code: mailoauth.CodeInvalidBinding, message: "the configured IMAP endpoint does not accept a registered OAuth grant"}
@@ -238,14 +238,17 @@ var (
 // server rejected: the first call drops that token from the credential store
 // and the invocation cache and refreshes once; every later call returns the
 // same token or error, so a second rejection is reported instead of looping.
-// It opens a non-interactive credential backend, so no prompt runs during a
-// transfer; one-shot inputs such as --unlock-fd cannot be read again, and
-// renewal then reports that the store is locked.
+// A vault the invocation already unlocked, whatever unlocked it, is reused
+// as backend: a vault holds no connection, so it stays usable after
+// closeLinuxCredentialBackend, and a one-shot --unlock-fd is never read
+// again. Any other backend is opened non-interactively for the renewal and
+// closed after it, so no prompt runs during a transfer.
 type linuxOAuthRenewer struct {
 	paths    statepaths.Paths
 	profile  accounts.Account
 	protocol credentials.Protocol
 	provider mailoauth.Provider
+	vault    *credentials.Vault
 
 	mu    sync.Mutex
 	done  bool
@@ -258,22 +261,33 @@ func (renewer *linuxOAuthRenewer) Renew(ctx context.Context, rejected string) (s
 	defer renewer.mu.Unlock()
 	if !renewer.done {
 		renewer.done = true
-		renewer.token, renewer.err = renewLinuxOAuthAccess(ctx, renewer.paths, renewer.profile, renewer.protocol, renewer.provider, rejected)
+		renewer.token, renewer.err = renewLinuxOAuthAccess(ctx, renewer, rejected)
 	}
 	return renewer.token, renewer.err
 }
 
-func renewLinuxOAuthAccess(ctx context.Context, paths statepaths.Paths, profile accounts.Account, protocol credentials.Protocol,
-	provider mailoauth.Provider, rejected string) (_ string, resultErr error) {
-	backend, err := linuxOpenReadBackend(ctx, paths, profile, -1, false, false)
-	if err != nil {
-		return "", linuxAccountFailure(err)
-	}
-	defer func() {
-		if err := closeLinuxCredentialBackend(backend); err != nil && resultErr == nil {
-			resultErr = linuxAccountFailure(err)
+// newLinuxOAuthRenewer keeps backend for the renewal only when it is a vault.
+func newLinuxOAuthRenewer(paths statepaths.Paths, profile accounts.Account, protocol credentials.Protocol,
+	provider mailoauth.Provider, backend credentials.Store) *linuxOAuthRenewer {
+	vault, _ := backend.(*credentials.Vault)
+	return &linuxOAuthRenewer{paths: paths, profile: profile, protocol: protocol, provider: provider, vault: vault}
+}
+
+func renewLinuxOAuthAccess(ctx context.Context, renewer *linuxOAuthRenewer, rejected string) (_ string, resultErr error) {
+	paths, profile, protocol, provider := renewer.paths, renewer.profile, renewer.protocol, renewer.provider
+	var backend credentials.Store = renewer.vault
+	if renewer.vault == nil {
+		opened, err := linuxOpenReadBackend(ctx, paths, profile, -1, false, false)
+		if err != nil {
+			return "", linuxAccountFailure(err)
 		}
-	}()
+		defer func() {
+			if err := closeLinuxCredentialBackend(opened); err != nil && resultErr == nil {
+				resultErr = linuxAccountFailure(err)
+			}
+		}()
+		backend = opened
+	}
 	if err := credentials.DiscardOAuthAccess(ctx, paths, backend, profile, protocol, rejected); err != nil {
 		return "", linuxAccountFailure(err)
 	}
@@ -313,7 +327,7 @@ func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, jso
 		}
 	}
 	if access.unlock != -1 && (offline || access.unlock < 3) {
-		return ctx, failCommand(id, *jsonOutput, &mail.ValidationError{Message: "--unlock-fd requires online access and a descriptor of at least 3"}, stdout, stderr)
+		return ctx, failCommand(id, *jsonOutput, &mail.ValidationError{Message: "--unlock-fd requires online access and a descriptor of at least 3", Flag: "--unlock-fd"}, stdout, stderr)
 	}
 	if offline {
 		return mail.WithOfflineRead(ctx), -1
@@ -339,7 +353,7 @@ func ConfigureLinuxReadTransport(ctx context.Context, paths statepaths.Paths, pr
 		return transport.ImapConfig{}, err
 	}
 	if access.unlock != -1 && !linuxServiceVaultAccount(profile) {
-		return transport.ImapConfig{}, &mail.ValidationError{Message: "--unlock-fd requires a service vault account"}
+		return transport.ImapConfig{}, &mail.ValidationError{Message: "--unlock-fd requires a service vault account", Flag: "--unlock-fd"}
 	}
 	oauth := profile.IMAP != nil && profile.IMAP.AuthMethod == accounts.AuthOAuth
 	entry := &linuxReadCredential{ready: make(chan struct{})}

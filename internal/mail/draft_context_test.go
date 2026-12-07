@@ -17,7 +17,7 @@ func TestDraftValidationUnderLeaseStopsAtTheOperationDeadline(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	service := NewServiceWithDraftRoot(nil, root)
 	body := strings.Repeat(`<p>Rich <b>content</b> <a href="https://example.com/x">link</a></p>`+"\n", 2048)
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Rich", Body: body, BodyFormat: DraftBodyHTML,
 	}})
@@ -44,7 +44,7 @@ func TestDraftValidationUnderLeaseStopsAtTheOperationDeadline(t *testing.T) {
 	}
 	// The lease is free again: the next update proceeds without waiting.
 	started := time.Now()
-	updated, err := service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
+	updated, err := service.UpdateDraft(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
 		From: "sender@example.com", To: []Recipient{{Address: "recipient@example.com"}},
 		Subject: "Rich updated", Body: body, BodyFormat: DraftBodyHTML,
 	}})

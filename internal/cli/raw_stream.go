@@ -14,9 +14,14 @@ import (
 )
 
 const (
-	// rawSpoolMemoryBytes keeps smaller raw sources in memory; a larger source
-	// spills to an unlinked temporary file and streams into the response.
-	rawSpoolMemoryBytes = 64 << 10
+	// rawSpoolMemoryCeiling bounds the raw source a spool keeps in memory. A
+	// spool keeps at most min(--max-bytes, this ceiling); a larger source that
+	// still fits the output limit spills to an unlinked temporary file and
+	// streams into the response, and a source past the limit is only counted.
+	rawSpoolMemoryCeiling = 1 << 20
+	// rawBufferedSourceBytes is the largest source answered through the
+	// buffered projection path; a larger one streams from memory or the file.
+	rawBufferedSourceBytes = 64 << 10
 	// rawStreamChunkBytes is the spool read and write unit and bounds each
 	// escaping step, so the escaped buffer stays below six times this size.
 	rawStreamChunkBytes = 32 << 10
@@ -79,10 +84,15 @@ func streamToDestination(stdout io.Writer) {
 
 // rawSourceSpool holds one raw source, read exactly once. While the source is
 // written it checks UTF-8 and counts the escaped JSON string content, so every
-// refusal is decided before the first response byte.
+// refusal is decided before the first response byte. Once the escaped content
+// alone exceeds the output limit the response cannot carry the source, so the
+// spool drops what it holds and only keeps counting and validating.
 type rawSourceSpool struct {
 	memory        bytes.Buffer
 	file          *os.File
+	limit         int64
+	memoryBound   int64
+	counting      bool
 	size          int64
 	escapedBytes  int64
 	invalidUTF8   bool
@@ -91,8 +101,13 @@ type rawSourceSpool struct {
 	chunk         []byte
 }
 
-func spoolRawSource(ctx context.Context, service *mail.Service, ref string) (*rawSourceSpool, error) {
-	spool := &rawSourceSpool{}
+// createRawSpoolFile creates the spool's temporary file; tests count calls.
+var createRawSpoolFile = func() (*os.File, error) {
+	return os.CreateTemp("", "mailcli-raw-*")
+}
+
+func spoolRawSource(ctx context.Context, service *mail.Service, ref string, limit int64) (*rawSourceSpool, error) {
+	spool := &rawSourceSpool{limit: limit, memoryBound: min(limit, rawSpoolMemoryCeiling)}
 	err := service.WriteRawSource(ctx, ref, spool)
 	if err == nil && spool.writeErr != nil {
 		err = spool.writeErr
@@ -110,30 +125,49 @@ func (spool *rawSourceSpool) Write(payload []byte) (int, error) {
 	if spool.writeErr != nil {
 		return 0, spool.writeErr
 	}
-	if spool.file == nil && spool.memory.Len()+len(payload) > rawSpoolMemoryBytes {
-		if err := spool.spill(); err != nil {
-			spool.writeErr = err
-			return 0, err
-		}
-	}
-	written := len(payload)
-	if spool.file != nil {
-		var err error
-		if written, err = spool.file.Write(payload); err != nil {
-			spool.writeErr = fmt.Errorf("write raw source spool: %w", err)
-		}
-	} else {
-		spool.memory.Write(payload)
-	}
-	for chunk := payload[:written]; len(chunk) > 0; {
+	for chunk := payload; len(chunk) > 0; {
 		step := chunk[:min(len(chunk), rawStreamChunkBytes)]
 		escaped, valid := spool.contentStream.write(step)
 		spool.escapedBytes += int64(len(escaped))
 		spool.invalidUTF8 = spool.invalidUTF8 || !valid
 		chunk = chunk[len(step):]
 	}
-	spool.size += int64(written)
+	spool.size += int64(len(payload))
+	if !spool.counting && spool.escapedBytes > spool.limit {
+		spool.startCounting()
+	}
+	if spool.counting {
+		return len(payload), spool.writeErr
+	}
+	if spool.file == nil && int64(spool.memory.Len()+len(payload)) > spool.memoryBound {
+		if err := spool.spill(); err != nil {
+			spool.writeErr = err
+			return 0, err
+		}
+	}
+	if spool.file == nil {
+		spool.memory.Write(payload)
+		return len(payload), nil
+	}
+	written, err := spool.file.Write(payload)
+	if err != nil {
+		spool.writeErr = fmt.Errorf("write raw source spool: %w", err)
+	}
 	return written, spool.writeErr
+}
+
+// startCounting drops the stored source once the response can no longer
+// carry it; the frame adds bytes, so escaped content above the limit already
+// proves the refusal.
+func (spool *rawSourceSpool) startCounting() {
+	spool.counting = true
+	spool.memory = bytes.Buffer{}
+	if spool.file != nil {
+		if err := spool.file.Close(); err != nil {
+			spool.writeErr = fmt.Errorf("close raw source spool: %w", err)
+		}
+		spool.file = nil
+	}
 }
 
 // WriteString spools a source that a gateway holds as one string through a
@@ -158,7 +192,7 @@ func (spool *rawSourceSpool) WriteString(value string) (int, error) {
 // unlinked before any message byte is written, so only its descriptor can
 // reach the source and no exit path leaves mail behind.
 func (spool *rawSourceSpool) spill() error {
-	file, err := os.CreateTemp("", "mailcli-raw-*")
+	file, err := createRawSpoolFile()
 	if err != nil {
 		return fmt.Errorf("create raw source spool: %w", err)
 	}
@@ -180,15 +214,16 @@ func (spool *rawSourceSpool) Close() error {
 }
 
 // writeSpooledRawSource answers messages raw --json from a complete spool:
-// invalid UTF-8 is refused, a source kept in memory takes the buffered
-// projection path, and a spilled source streams.
+// invalid UTF-8 is refused, a small source takes the buffered projection
+// path, and every other source takes the streamed path, which refuses a
+// counted source for its exact size.
 func writeSpooledRawSource(ctx context.Context, stdout, stderr io.Writer, spool *rawSourceSpool, options outputOptions) int {
 	if spool.invalidUTF8 {
 		return failProjectedEmpty("messages.raw", true, options, &commandError{
 			code: "raw_source_invalid_utf8", message: "raw source is not valid UTF-8; stream with messages raw --ref REF --human or use --export /absolute/new/path --json to preserve its exact bytes",
 		}, stdout, stderr)
 	}
-	if spool.file == nil {
+	if spool.file == nil && !spool.counting && spool.size <= rawBufferedSourceBytes {
 		raw := spool.memory.String()
 		return writeProjectedSuccess(stdout, "messages.raw", responseData{RawSource: &raw}, options)
 	}
@@ -196,7 +231,8 @@ func writeSpooledRawSource(ctx context.Context, stdout, stderr io.Writer, spool 
 }
 
 // writeStreamedRawSuccess writes the messages raw success envelope of a
-// spilled source straight to the invocation's destination. The frame, the
+// spooled source, from memory or its spilled file, straight to the
+// invocation's destination. The frame, the
 // --max-bytes check and its refusal are those of the buffered path; the
 // source is escaped chunk by chunk between the frame halves. A failure after
 // the first byte cannot become an envelope: it is reported on stderr, exits
@@ -231,12 +267,19 @@ func writeStreamedRawSuccess(
 		limitErr.allowExport, limitErr.recoveryRoute = options.allowExport, options.recoveryRoute
 		return writeProjectedFailure(stdout, command, data, options, limitErr, false)
 	}
-	if _, err := spool.file.Seek(0, io.SeekStart); err != nil {
-		return failProjectedEmpty(command, true, options, fmt.Errorf("rewind raw source spool: %w", err), stdout, stderr)
+	if spool.counting {
+		return failProjectedEmpty(command, true, options, errors.New("raw source spool holds no content"), stdout, stderr)
+	}
+	var source io.Reader = bytes.NewReader(spool.memory.Bytes())
+	if spool.file != nil {
+		if _, err := spool.file.Seek(0, io.SeekStart); err != nil {
+			return failProjectedEmpty(command, true, options, fmt.Errorf("rewind raw source spool: %w", err), stdout, stderr)
+		}
+		source = spool.file
 	}
 	streamToDestination(stdout)
 	destination := &countingWriter{writer: stdout}
-	if err := streamRawEnvelope(ctx, destination, frame[:closingQuote], frame[closingQuote:], spool.file); err != nil {
+	if err := streamRawEnvelope(ctx, destination, frame[:closingQuote], frame[closingQuote:], source); err != nil {
 		writeFormat(stderr, "%s: JSON output stopped after %d of %d bytes: %v\n", command, destination.written, required, err)
 		return 1
 	}

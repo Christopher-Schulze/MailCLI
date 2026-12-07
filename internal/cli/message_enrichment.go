@@ -24,7 +24,7 @@ const excerptLengthContract = "maximum excerpt runes (1-1000); takes effect only
 
 func validateMessageEnrichment(request mail.MessageEnrichmentRequest) error {
 	if request.ExcerptLength < 1 || request.ExcerptLength > mail.MaximumExcerptLength {
-		return &commandError{code: "invalid_argument", message: "--excerpt-length must be between 1 and 1000"}
+		return &commandError{code: "invalid_argument", message: "--excerpt-length must be between 1 and 1000", flag: "--excerpt-length"}
 	}
 	return nil
 }

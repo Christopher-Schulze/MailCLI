@@ -398,7 +398,7 @@ func linuxDoctorProbeAccount(ctx context.Context, paths statepaths.Paths, profil
 		return []mail.Check{linuxLiveCheck(prefix+"live", err)}
 	}
 	if unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
-		return []mail.Check{linuxLiveCheck(prefix+"live", &mail.ValidationError{Message: "only service vault accounts accept --unlock-fd"})}
+		return []mail.Check{linuxLiveCheck(prefix+"live", &mail.ValidationError{Message: "only service vault accounts accept --unlock-fd", Flag: "--unlock-fd"})}
 	}
 	var checks []mail.Check
 	backend, err := openLinuxCredentialBackend(ctx, paths, profile, unlock, interactive, false)

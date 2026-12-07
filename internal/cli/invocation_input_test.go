@@ -44,7 +44,7 @@ func TestInvocationInputCancellationBeforeDispatch(t *testing.T) {
 			payload := `{"to":[{"address":"recipient@example.com"}],"body":"Body"}`
 			switch mode {
 			case "update":
-				draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Before"}})
+				draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Input: mail.DraftInput{To: []mail.Recipient{{Address: "recipient@example.com"}}, Body: "Before"}})
 				if err != nil {
 					t.Fatal(err)
 				}

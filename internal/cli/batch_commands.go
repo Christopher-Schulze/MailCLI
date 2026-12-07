@@ -187,14 +187,14 @@ func runBatch(
 		return failCommand("batch", *jsonOutput, err, stdout, stderr)
 	}
 	if !input.set || input.value == "" {
-		return failCommand("batch", *jsonOutput, invalidDraftInput("missing required --input"), stdout, stderr)
+		return failCommand("batch", *jsonOutput, invalidFlagInput("--input", "missing required --input"), stdout, stderr)
 	}
 	request, err := readBatchInput(ctx, input.value)
 	if err != nil {
 		return failCommand("batch", *jsonOutput, err, stdout, stderr)
 	}
 	if mail.OfflineRead(ctx) && request.Operation != mail.BatchOperationRead && request.Operation != mail.BatchOperationAttachmentSave {
-		return failCommand("batch", *jsonOutput, &mail.ValidationError{Message: "--offline applies only to read and attachment_save"}, stdout, stderr)
+		return failCommand("batch", *jsonOutput, &mail.ValidationError{Message: "--offline applies only to read and attachment_save", Flag: "--offline"}, stdout, stderr)
 	}
 	if err := prepareBatchReadProjection(&request, *maxBytes); err != nil {
 		return failCommand("batch", *jsonOutput, err, stdout, stderr)
@@ -205,7 +205,7 @@ func runBatch(
 	if request.Operation != mail.BatchOperationDelete && *confirm {
 		return failCommand(
 			"batch", *jsonOutput,
-			&commandError{code: "invalid_argument", message: "--confirm applies only to the delete operation"},
+			&commandError{code: "invalid_argument", message: "--confirm applies only to the delete operation", flag: "--confirm"},
 			stdout, stderr,
 		)
 	}

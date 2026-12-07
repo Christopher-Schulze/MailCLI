@@ -313,7 +313,7 @@ func TestCreateRichDraftCancellationPreventsPersistence(t *testing.T) {
 			defer cancel()
 			service.contentObserver = cancelOnRenderObserver{cancel: cancel}
 			t.Cleanup(func() { service.contentObserver = nil })
-			draft, err := service.CreateDraftContext(base, CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraft(base, CreateDraftRequest{Input: DraftInput{
 				To: []Recipient{{Address: "recipient@example.com"}}, BodyFormat: format,
 				Body: strings.Repeat("<p>Content</p>\n\n**Content**\n\n", 20000),
 			}})
@@ -338,7 +338,7 @@ func TestUpdateRichDraftCancellationPreservesReviewedFile(t *testing.T) {
 		t.Run(string(format), func(t *testing.T) {
 			root := t.TempDir()
 			service := NewServiceWithDraftRoot(nil, root)
-			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 				To: []Recipient{{Address: "recipient@example.com"}}, BodyFormat: DraftBodyHTML, Body: "<p>Reviewed</p>",
 			}})
 			if err != nil {
@@ -353,7 +353,7 @@ func TestUpdateRichDraftCancellationPreservesReviewedFile(t *testing.T) {
 			defer cancel()
 			service.contentObserver = cancelOnRenderObserver{cancel: cancel}
 			t.Cleanup(func() { service.contentObserver = nil })
-			replacement, err := service.UpdateDraftContext(base, UpdateDraftRequest{
+			replacement, err := service.UpdateDraft(base, UpdateDraftRequest{
 				Ref: draft.Ref, ExpectedRevision: draft.Revision,
 				Input: DraftInput{To: draft.To, BodyFormat: format, Body: strings.Repeat("<p>Replacement</p>\n\n**Replacement**\n\n", 20000)},
 			})

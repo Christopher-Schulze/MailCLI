@@ -352,7 +352,7 @@ func linuxAutoconfigEndpoints(servers []linuxAutoconfigServer, address linuxDisc
 func reportLinuxDiscovery(ctx context.Context, sender, lookup string, jsonOutput bool, stdout, stderr io.Writer) int {
 	const command = "accounts.setup"
 	if lookup != "" && lookup != thunderbirdLookup {
-		return failCommand(command, jsonOutput, &commandError{code: "invalid_argument", message: "--provider-lookup must be thunderbird when selected"}, stdout, stderr)
+		return failCommand(command, jsonOutput, &commandError{code: "invalid_argument", message: "--provider-lookup must be thunderbird when selected", flag: "--provider-lookup"}, stdout, stderr)
 	}
 	address, err := parseLinuxDiscoveryAddress(sender)
 	if err != nil {

@@ -24,7 +24,7 @@ func BenchmarkDraftInspectRead(b *testing.B) {
 		b.Run(fixture.name, func(b *testing.B) {
 			root := filepath.Join(b.TempDir(), "drafts")
 			service := NewServiceWithDraftRoot(nil, root)
-			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 				To: []Recipient{{Address: "recipient@example.com"}}, Subject: "Inspect", Body: strings.Repeat("x", fixture.size),
 			}})
 			if err != nil {
@@ -33,7 +33,7 @@ func BenchmarkDraftInspectRead(b *testing.B) {
 			ctx := context.Background()
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := service.GetDraftContext(ctx, draft.Ref); err != nil {
+				if _, err := service.GetDraft(ctx, draft.Ref); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -101,7 +101,7 @@ func TestDraftRevisionReadIgnoresPersistedRevisionAndOperationalMetadata(t *test
 		t.Run(string(format), func(t *testing.T) {
 			root := t.TempDir()
 			service := NewServiceWithDraftRoot(nil, root)
-			draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+			draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 				To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body", BodyFormat: format,
 			}})
 			if err != nil || draft.Revision == "" {
@@ -122,7 +122,7 @@ func TestDraftRevisionReadIgnoresPersistedRevisionAndOperationalMetadata(t *test
 			}); err != nil {
 				t.Fatal(err)
 			}
-			loaded, err := service.GetDraftContext(context.Background(), draft.Ref)
+			loaded, err := service.GetDraft(context.Background(), draft.Ref)
 			if err != nil || loaded.Revision != reviewed || loaded.SendAttempt == nil {
 				t.Fatalf("read revision = %q, want %q, error = %v", loaded.Revision, reviewed, err)
 			}
@@ -135,7 +135,7 @@ func TestReviewedDraftUpdateAndSendRejectStaleContent(t *testing.T) {
 	submitter, mirror := sendTransportStubs()
 	service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
 	original := createTransportDraft(t, service)
-	updated, err := service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: original.Ref, ExpectedRevision: original.Revision, Input: DraftInput{
+	updated, err := service.UpdateDraft(context.Background(), UpdateDraftRequest{Ref: original.Ref, ExpectedRevision: original.Revision, Input: DraftInput{
 		From: original.From, To: []Recipient{{Address: "changed@example.com"}}, Subject: "Reviewed B", Body: "Changed body",
 	}})
 	if err != nil || updated.Revision == original.Revision {
@@ -144,7 +144,7 @@ func TestReviewedDraftUpdateAndSendRejectStaleContent(t *testing.T) {
 	path := filepath.Join(root, original.Ref+".json")
 	before := readRevisionTestFile(t, path)
 	for _, expected := range []string{"", original.Revision} {
-		_, updateErr := service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: original.Ref, ExpectedRevision: expected, Input: DraftInput{
+		_, updateErr := service.UpdateDraft(context.Background(), UpdateDraftRequest{Ref: original.Ref, ExpectedRevision: expected, Input: DraftInput{
 			To: original.To, Body: "Must not overwrite B", Attachments: []string{"/missing-attachment"},
 		}})
 		_, sendErr := service.SendDraft(context.Background(), SendDraftRequest{Ref: original.Ref, ExpectedRevision: expected})
@@ -297,7 +297,7 @@ func TestReviewedSendAndUpdateMakeOneLockedDecision(t *testing.T) {
 			updates, sends := make(chan error, 1), make(chan error, 1)
 			update := func() {
 				defer workers.Done()
-				_, err := editor.UpdateDraftContext(ctx, UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
+				_, err := editor.UpdateDraft(ctx, UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: DraftInput{
 					From: draft.From, To: draft.To, Body: "Updated under lease",
 				}})
 				updates <- err
@@ -327,7 +327,7 @@ func TestReviewedSendAndUpdateMakeOneLockedDecision(t *testing.T) {
 			close(release)
 			workers.Wait()
 			updateErr, sendErr := <-updates, <-sends
-			current, err := sender.GetDraftContext(context.Background(), draft.Ref)
+			current, err := sender.GetDraft(context.Background(), draft.Ref)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -371,14 +371,14 @@ func TestReviewedAttachmentUpdateInvalidatesSend(t *testing.T) {
 	submitter, mirror := sendTransportStubs()
 	service := newTransportService(root, submitter, mirror, &stubCredentials{password: "secret"})
 	input := DraftInput{From: "sender@icloud.com", To: []Recipient{{Address: "recipient@example.com"}}, Body: "Body", Attachments: []string{path}}
-	draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: input})
+	draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: input})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("other bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := service.UpdateDraftContext(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: input})
+	updated, err := service.UpdateDraft(context.Background(), UpdateDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision, Input: input})
 	if err != nil || updated.Revision == draft.Revision || updated.Attachments[0].SHA256 == draft.Attachments[0].SHA256 {
 		t.Fatalf("attachment update = %+v, error = %v", updated, err)
 	}

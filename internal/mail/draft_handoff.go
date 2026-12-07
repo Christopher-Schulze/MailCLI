@@ -331,7 +331,7 @@ func handoffRetryBlockedError(attemptID string) error {
 	}
 }
 
-func (s *Service) BeginDraftHandoffContext(ctx context.Context, ref string) (session *DraftHandoffSession, resultErr error) {
+func (s *Service) BeginDraftHandoff(ctx context.Context, ref string) (session *DraftHandoffSession, resultErr error) {
 	if err := draftContextError(ctx, "handoff"); err != nil {
 		return nil, err
 	}
@@ -553,7 +553,7 @@ func (s *DraftHandoffSession) Close(ctx context.Context) error {
 	return s.CancelBeforeDispatch(ctx)
 }
 
-func (s *Service) ReconcileDraftHandoffContext(
+func (s *Service) ReconcileDraftHandoff(
 	ctx context.Context,
 	ref string,
 	attemptID string,

@@ -89,7 +89,7 @@ func (s *Store) ListMessages(ctx context.Context, request mail.ListMessagesReque
 			return mail.MessagePage{}, err
 		}
 		if !strings.EqualFold(accountID, mailbox.AccountID) {
-			return mail.MessagePage{}, operationError("invalid_argument", "mailbox ref does not belong to --account")
+			return mail.MessagePage{}, &Error{Code: "invalid_argument", Message: "mailbox ref does not belong to --account", Flag: "--account"}
 		}
 	}
 	cursor, err := decodeListCursor(request.Cursor, request.MailboxRef, s.storeUUID)
@@ -344,8 +344,22 @@ func encodeMessageReference(
 	mailboxPath []string,
 	storeUUID string,
 ) (string, error) {
+	ref, err := messageReference(item, accountID, mailboxPath, storeUUID)
+	if err != nil {
+		return "", err
+	}
+	return mailref.EncodeMessage(ref)
+}
+
+// messageReference builds the store-bound reference of a loaded message row.
+func messageReference(
+	item messageRecord,
+	accountID string,
+	mailboxPath []string,
+	storeUUID string,
+) (mailref.Message, error) {
 	if item.RemoteID < 0 || item.RemoteID > int64(^uint32(0)) || item.RemoteMailboxID < 0 {
-		return "", operationError("unsupported_mail_store_schema", "message has an invalid IMAP server identity")
+		return mailref.Message{}, operationError("unsupported_mail_store_schema", "message has an invalid IMAP server identity")
 	}
 	ref := mailref.Message{
 		AccountID: accountID, MailboxPath: mailboxPath, LibraryID: strconv.FormatInt(item.RowID, 10),
@@ -358,7 +372,7 @@ func encodeMessageReference(
 		ref.ExpectedIMAPUID = uint32(item.RemoteID)
 		ref.ExpectedIMAPMailboxID = item.RemoteMailboxID
 	}
-	return mailref.EncodeMessage(ref)
+	return ref, nil
 }
 
 // formatSender builds an exact, parseable address. net/mail encodes every

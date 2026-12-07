@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/mailstore"
 	"mailcli/internal/transport"
 )
 
@@ -210,16 +211,21 @@ func TestUnknownFlagNamesTheValidFlags(t *testing.T) {
 func TestNextActionWhyNamesTheConcreteFix(t *testing.T) {
 	long := strings.Repeat("value ", 60)
 	for _, test := range []struct {
-		name, command, code, message, want string
+		name, command, code, message, flag, want string
 	}{
-		{"input names the flag without repeating the message", "messages.get", "invalid_argument", "missing required --ref or REF", "Fix --ref; error.message has the detail."},
-		{"input without a flag stays generic", "messages.get", "invalid_argument", "REF is malformed", "Fix the input."},
-		{"long input stays compact", "messages.get", "invalid_argument", long, "Fix the input."},
-		{"terminal outcome", "messages.delete", "message_already_trashed", "already in trash", "The message is already in Trash; nothing to do."},
-		{"terminal default names the message", "update", "update_signature_invalid", "SHA256SUMS signature is invalid", "Stop: SHA256SUMS signature is invalid"},
+		{"input names the typed flag without repeating the message", "messages.get", "invalid_argument", "missing required --ref or REF", "--ref", "Fix --ref; error.message has the detail."},
+		{"typed flag wins over the flags in the message", "sync", "invalid_argument", "--observe requires online access; --unlock-fd requires --observe", "--observe", "Fix --observe; error.message has the detail."},
+		{"input without a flag stays generic", "messages.get", "invalid_argument", "REF is malformed", "", "Fix the input."},
+		{"a flag in the message alone is never named", "messages.get", "invalid_argument", "missing required --ref or REF", "", "Fix the input."},
+		{"several flags without a typed flag stay generic", "sync", "invalid_argument", "--observe requires online access; --unlock-fd requires --observe", "", "Fix the input."},
+		{"a flag of another command stays generic", "accounts.setup", "invalid_argument", "OAuth setup accepts no provider password descriptor, --previous-unlock-fd, --rekey-vault or --recover-vault", "", "Fix the input."},
+		{"a missing companion flag stays generic", "doctor", "invalid_argument", "--unlock-fd requires --live, an explicit account and a descriptor of at least 3", "", "Fix the input."},
+		{"long input stays compact", "messages.get", "invalid_argument", long, "", "Fix the input."},
+		{"terminal outcome", "messages.delete", "message_already_trashed", "already in trash", "", "The message is already in Trash; nothing to do."},
+		{"terminal default names the message", "update", "update_signature_invalid", "SHA256SUMS signature is invalid", "", "Stop: SHA256SUMS signature is invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			failure := newErrorData(test.command, responseData{}, &mail.OperationError{Code: test.code, Message: test.message})
+			failure := newErrorData(test.command, responseData{}, &mail.OperationError{Code: test.code, Message: test.message, Flag: test.flag})
 			if next := failureNextAction(failure, nil); next.Why != test.want {
 				t.Fatalf("why = %q, want %q", next.Why, test.want)
 			}
@@ -232,6 +238,48 @@ func TestNextActionWhyNamesTheConcreteFix(t *testing.T) {
 	why := failureNextAction(failure, nil).Why
 	if utf8.RuneCountInString(why) != 120 || !strings.HasSuffix(why, "…") || !strings.HasPrefix(why, "Stop: value") {
 		t.Fatalf("long why = %q (%d runes)", why, utf8.RuneCountInString(why))
+	}
+}
+
+// TestNextActionReadsTheTypedFlagOfEveryInputErrorType proves that each error
+// type that can carry a failing flag hands it to next.why, also when wrapped,
+// and that a real command failure names its flag through that field.
+func TestNextActionReadsTheTypedFlagOfEveryInputErrorType(t *testing.T) {
+	const want = "Fix --account; error.message has the detail."
+	for _, test := range []struct {
+		name string
+		err  error
+	}{
+		{"validation error", &mail.ValidationError{Message: "mailbox ref does not belong to --account", Flag: "--account"}},
+		{"command error", &commandError{code: "invalid_argument", message: "missing required --account", flag: "--account"}},
+		{"wrapped store error", fmt.Errorf("list: %w", &mailstore.Error{Code: "invalid_argument", Message: "mailbox ref does not belong to --account", Flag: "--account"})},
+		{"account binding error", &mail.AccountBindingError{Code: "account_binding_ambiguous", Message: "sender belongs to multiple accounts; provide an explicit --account ref", Flag: "--account"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failure := newErrorData("messages.list", responseData{}, test.err)
+			failure.Guidance = &mail.OperationGuidance{
+				Phase: mail.OperationPhaseValidation, EffectCertainty: mail.EffectNone, Retryability: mail.RetryUserInputRequired,
+			}
+			if why := failureNextAction(failure, nil).Why; why != want {
+				t.Fatalf("why = %q, want %q", why, want)
+			}
+		})
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), newTestService(), []string{"messages", "get", "--json"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("Run() code = %d, stdout = %s", code, stdout.String())
+	}
+	var response struct {
+		Next struct {
+			Do  string `json:"do"`
+			Why string `json:"why"`
+		} `json:"next"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
+		t.Fatalf("decode failure envelope: %v: %s", err, stdout.String())
+	}
+	if response.Next.Do != "fix_input" || response.Next.Why != "Fix --ref; error.message has the detail." {
+		t.Fatalf("next = %+v", response.Next)
 	}
 }
 

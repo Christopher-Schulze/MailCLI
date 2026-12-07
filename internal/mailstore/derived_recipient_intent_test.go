@@ -78,7 +78,7 @@ func TestDerivedRecipientsValidateOnlyRequiredSourceAddresses(t *testing.T) {
 				t.Fatal(err)
 			}
 			service := mail.NewServiceWithTransport(client, t.TempDir(), mail.SendTransport{})
-			draft, err := service.CreateDraftContext(context.Background(), mail.CreateDraftRequest{Kind: kind, SourceRef: ref, ReplyAll: test.all, Input: input, SourceMessageID: parent, SourceReferences: chain})
+			draft, err := service.CreateDraft(context.Background(), mail.CreateDraftRequest{Kind: kind, SourceRef: ref, ReplyAll: test.all, Input: input, SourceMessageID: parent, SourceReferences: chain})
 			if err != nil {
 				t.Fatal(err)
 			}

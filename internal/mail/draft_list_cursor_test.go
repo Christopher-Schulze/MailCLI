@@ -97,14 +97,14 @@ func TestDraftListCursorSurvivesUnrelatedChanges(t *testing.T) {
 	}
 	created := make([]string, 0, 3)
 	for range 3 {
-		draft, err := service.CreateDraftContext(context.Background(), CreateDraftRequest{Input: DraftInput{
+		draft, err := service.CreateDraft(context.Background(), CreateDraftRequest{Input: DraftInput{
 			To: []Recipient{{Address: "other@example.com"}}, Body: "added during paging"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		created = append(created, draft.Ref)
 	}
-	if err := service.DiscardDraftContext(context.Background(), created[0]); err != nil {
+	if err := service.DiscardDraft(context.Background(), created[0]); err != nil {
 		t.Fatal(err)
 	}
 	removed := ""
@@ -114,7 +114,7 @@ func TestDraftListCursorSurvivesUnrelatedChanges(t *testing.T) {
 			break
 		}
 	}
-	if err := service.DiscardDraftContext(context.Background(), removed); err != nil {
+	if err := service.DiscardDraft(context.Background(), removed); err != nil {
 		t.Fatal(err)
 	}
 	cursor := first.Pagination.NextCursor
