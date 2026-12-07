@@ -107,7 +107,7 @@ func (store *LinuxMirror) RefreshSearchIndex(ctx context.Context, paths statepat
 	var indexed int
 	var pending bool
 	err := paths.WithAccountOwner(ctx, profile.ID, func() error {
-		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+		if err := verifyMirrorProfile(ctx, paths, &store.catalog, profile); err != nil {
 			return err
 		}
 		if rebuild {

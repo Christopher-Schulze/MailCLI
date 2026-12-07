@@ -48,7 +48,7 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 		if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
 			return err
 		}
-		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+		if err := verifyMirrorProfile(ctx, paths, &store.catalog, profile); err != nil {
 			return err
 		}
 		if err := verifyMirrorCatalogScope(ctx, store.database, profile); err != nil {
@@ -64,7 +64,7 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 		if err != nil {
 			return err
 		}
-		if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+		if err := verifyMirrorProfile(ctx, paths, &store.catalog, profile); err != nil {
 			return err
 		}
 		if err := store.writeMirrorCatalog(ctx, profile, catalog, time.Now().Unix()); err != nil {
@@ -95,8 +95,11 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 	return report, err
 }
 
-func verifyMirrorProfile(ctx context.Context, paths statepaths.Paths, expected accounts.Account) error {
-	catalog, err := accounts.NewStore(paths).Load(ctx)
+// verifyMirrorProfile rereads the account catalog on every call, so a change
+// during the invocation is still seen, but decodes and validates it only when
+// its bytes differ from the snapshot the caller's handle shares.
+func verifyMirrorProfile(ctx context.Context, paths statepaths.Paths, snapshot *accounts.CatalogSnapshot, expected accounts.Account) error {
+	catalog, err := accounts.NewStore(paths).LoadShared(ctx, snapshot)
 	if err != nil {
 		return err
 	}
@@ -227,7 +230,7 @@ func (store *LinuxMirror) syncInventoryGroup(ctx context.Context, paths statepat
 			current.AccountID, current.ServerName, current.DisplayPath = profile.ID, entry.ServerName, entry.DisplayPath
 			current.Delimiter, current.Roles, current.Selectable = entry.Delimiter, entry.Roles, true
 			current.ObjectID, current.UIDValidity, current.ObservedAt = selection.MailboxID, selection.UIDValidity, &now
-			if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+			if err := verifyMirrorProfile(ctx, paths, &store.catalog, profile); err != nil {
 				return err
 			}
 			mailbox, err = store.ObserveMailbox(ctx, current)
@@ -270,7 +273,7 @@ func (store *LinuxMirror) syncInventoryGroup(ctx context.Context, paths statepat
 			}
 			for window := firstWindow; window < endWindow; window++ {
 				if window > firstWindow {
-					if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+					if err := verifyMirrorProfile(ctx, paths, &store.catalog, profile); err != nil {
 						return err
 					}
 				}
@@ -401,7 +404,7 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 				if remote.Selection().UIDValidity != mailbox.UIDValidity {
 					return ErrLinuxMirrorStale
 				}
-				if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+				if err := verifyMirrorProfile(ctx, paths, &store.catalog, profile); err != nil {
 					return err
 				}
 				var err error

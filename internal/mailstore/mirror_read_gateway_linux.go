@@ -36,6 +36,10 @@ type LinuxReadGateway struct {
 	client            *imapclient.Client
 	configure         func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)
 
+	// catalog shares the decoded account catalog between the gateway's load
+	// and its profile verifications.
+	catalog accounts.CatalogSnapshot
+
 	effectStoreMu sync.Mutex
 	effectStore   *LinuxMirror
 
@@ -80,7 +84,7 @@ func (gateway *LinuxReadGateway) open(ctx context.Context) (resultErr error) {
 	if err != nil {
 		return operationErrorWithCause("account_configuration_failed", "resolve private Linux mail paths", err)
 	}
-	profiles, err := accounts.NewStore(paths).Load(ctx)
+	profiles, err := accounts.NewStore(paths).LoadShared(ctx, &gateway.catalog)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -271,7 +275,7 @@ func (gateway *LinuxReadGateway) remoteReadConfig(ctx context.Context, target mi
 			return transport.ImapConfig{}, errMirrorReceivingScope
 		}
 	}
-	if err := verifyMirrorProfile(ctx, gateway.paths, target.profile); err != nil {
+	if err := verifyMirrorProfile(ctx, gateway.paths, &gateway.catalog, target.profile); err != nil {
 		return transport.ImapConfig{}, mirrorProfileError(err)
 	}
 	return gateway.configure(ctx, gateway.paths, target.profile)

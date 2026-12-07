@@ -94,7 +94,7 @@ func (gateway *LinuxReadGateway) MailboxEffect(ctx context.Context, request mail
 func (gateway *LinuxReadGateway) withMirrorEffectStore(ctx context.Context, profile accounts.Account,
 	apply func(*LinuxMirror) error) error {
 	return gateway.paths.WithAccountOwner(ctx, profile.ID, func() error {
-		if err := verifyMirrorProfile(ctx, gateway.paths, profile); err != nil {
+		if err := verifyMirrorProfile(ctx, gateway.paths, &gateway.catalog, profile); err != nil {
 			return mirrorProfileError(err)
 		}
 		if err := gateway.paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {

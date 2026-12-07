@@ -202,7 +202,7 @@ func (gateway *LinuxReadGateway) applyMirrorMutation(ctx context.Context, store 
 	if err := prepareMirrorMutation(ctx, store, client, config, current, &effect, allowDraft); err != nil {
 		return record, err
 	}
-	if err := verifyMirrorProfile(ctx, gateway.paths, current.profile); err != nil {
+	if err := verifyMirrorProfile(ctx, gateway.paths, &gateway.catalog, current.profile); err != nil {
 		return record, mirrorProfileError(err)
 	}
 	effect.Server = transport.MutationEvidence{

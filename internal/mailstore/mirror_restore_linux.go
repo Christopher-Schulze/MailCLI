@@ -18,7 +18,7 @@ func (store *LinuxMirror) CommitRestoredAccount(ctx context.Context, paths state
 	if store.restoreEpoch == "" {
 		return statepaths.ErrRestoreMarker
 	}
-	if err := verifyMirrorProfile(ctx, paths, profile); err != nil {
+	if err := verifyMirrorProfile(ctx, paths, &store.catalog, profile); err != nil {
 		return err
 	}
 	if err := store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {

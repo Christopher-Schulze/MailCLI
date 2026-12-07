@@ -82,6 +82,15 @@ type CatalogSnapshot struct {
 	mu      sync.Mutex
 	payload []byte
 	catalog Catalog
+	decodes int
+}
+
+// DecodeCount reports how many catalog documents this snapshot decoded and
+// validated.
+func (snapshot *CatalogSnapshot) DecodeCount() int {
+	snapshot.mu.Lock()
+	defer snapshot.mu.Unlock()
+	return snapshot.decodes
 }
 
 // LoadShared reads the catalog document on every call and decodes and
@@ -111,6 +120,7 @@ func (s *Store) LoadShared(ctx context.Context, snapshot *CatalogSnapshot) (Cata
 	}
 	snapshot.mu.Lock()
 	snapshot.payload, snapshot.catalog = payload, catalog
+	snapshot.decodes++
 	snapshot.mu.Unlock()
 	catalog.Accounts = slices.Clone(catalog.Accounts)
 	return catalog, nil

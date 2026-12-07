@@ -16,6 +16,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"golang.org/x/sys/unix"
 
+	"mailcli/internal/accounts"
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 )
@@ -61,6 +62,9 @@ type LinuxMirror struct {
 	hasSearchDocuments bool
 	storeID            string
 	restoreEpoch       string
+	// catalog shares the decoded account catalog between the profile
+	// verifications of this handle.
+	catalog accounts.CatalogSnapshot
 }
 
 // OpenLinuxMirror opens only this installation's Linux-owned mutable store.

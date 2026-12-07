@@ -69,7 +69,7 @@ func (gateway *LinuxReadGateway) OpenDraftWithIntent(ctx context.Context, ref st
 	if selected == "" || selected != target.wire {
 		return mail.Message{}, mirrorInvalidReference("the local message does not belong to the account's Drafts mailbox")
 	}
-	if err := verifyMirrorProfile(ctx, gateway.paths, target.profile); err != nil {
+	if err := verifyMirrorProfile(ctx, gateway.paths, &gateway.catalog, target.profile); err != nil {
 		return mail.Message{}, mirrorProfileError(err)
 	}
 	return gateway.readMessage(ctx, target, intent)
@@ -597,7 +597,7 @@ func (gateway *LinuxReadGateway) openReadSource(ctx context.Context, target mirr
 
 func (gateway *LinuxReadGateway) confirmReadTarget(ctx context.Context, target mirrorReadTarget, remote bool) error {
 	if remote {
-		if err := verifyMirrorProfile(ctx, gateway.paths, target.profile); err != nil {
+		if err := verifyMirrorProfile(ctx, gateway.paths, &gateway.catalog, target.profile); err != nil {
 			return mirrorProfileError(err)
 		}
 	}
