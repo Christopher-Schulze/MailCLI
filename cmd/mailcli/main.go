@@ -23,6 +23,7 @@ import (
 )
 
 func main() {
+	applyDefaultGCPercent(os.LookupEnv)
 	os.Exit(run())
 }
 

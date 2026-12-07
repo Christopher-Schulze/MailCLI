@@ -351,6 +351,7 @@ A partial batch returns `ok:false`, `error.code:"batch_partial"` and exit `1` wh
 Output mode is resolved before initialization: explicit global `--json` or `--human` overrides `MAILCLI_OUTPUT=json|human`; otherwise pipes and files receive JSON and terminals receive human text.
 Global flags work before or after command words and options; option values and operands after `--` remain data.
 Boolean `=false` selects the opposite mode, repeated matching modes are accepted, and conflicting modes or a nonempty invalid environment value return `invalid_argument` with exit `2` (conflicts in a JSON envelope, other mode errors in the selected mode).
+Each invocation runs the Go garbage collector at `GOGC=200`, which made one-shot body search measurably faster for a few MiB more peak memory; a `GOGC` environment variable, including `off`, replaces that default.
 Help (`help`, `-h`, `--help`) stays human text with aligned long options, semantic placeholders and readable defaults.
 
 Each single-reference command accepts canonical `--ref REF` or one positional `REF` before or after options.
