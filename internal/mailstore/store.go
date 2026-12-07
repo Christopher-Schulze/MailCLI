@@ -51,6 +51,18 @@ type Store struct {
 
 	// readMetrics is enabled only by tests that measure message-read work.
 	readMetrics *readMetrics
+
+	// mailboxCacheMemo keeps each account's parsed .mboxCache.plist with the
+	// identity of the file it came from; mailboxCacheParses counts parses for
+	// tests.
+	mailboxCacheMemoMu sync.Mutex
+	mailboxCacheMemo   map[string]mailboxCacheMemoEntry
+	mailboxCacheParses int
+}
+
+type mailboxCacheMemoEntry struct {
+	cache mailboxCache
+	info  os.FileInfo
 }
 
 func Open(ctx context.Context, config Config) (*Store, error) {

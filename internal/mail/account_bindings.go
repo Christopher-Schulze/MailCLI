@@ -480,6 +480,41 @@ func FindAccountBinding(
 type fileAccountBindingStore struct {
 	path            string
 	publicationHook func(accountBindingPublicationBoundary) error
+
+	// memo keeps the last decoded document with the identity of the file it
+	// came from, so repeated loads of an unchanged file skip the read and
+	// decode. Each load still checks the file with one lstat.
+	memoMu sync.Mutex
+	memo   *accountBindingMemo
+	// decodes counts file reads and decodes; tests use it.
+	decodes int
+}
+
+type accountBindingMemo struct {
+	document AccountBindingFile
+	info     os.FileInfo
+}
+
+// sameFileVersion reports whether two observations show the same file with
+// unchanged size, mode and modification time.
+func sameFileVersion(previous os.FileInfo, current os.FileInfo) bool {
+	return os.SameFile(previous, current) && previous.Size() == current.Size() &&
+		previous.Mode() == current.Mode() && previous.ModTime().Equal(current.ModTime())
+}
+
+func cloneAccountBindingFile(document AccountBindingFile) AccountBindingFile {
+	clone := AccountBindingFile{Version: document.Version, Bindings: make([]AccountBinding, len(document.Bindings))}
+	for index, binding := range document.Bindings {
+		binding.SenderAliases = append([]string(nil), binding.SenderAliases...)
+		clone.Bindings[index] = binding
+	}
+	return clone
+}
+
+func (s *fileAccountBindingStore) dropMemo() {
+	s.memoMu.Lock()
+	s.memo = nil
+	s.memoMu.Unlock()
 }
 
 type accountBindingPublicationBoundary uint8
@@ -526,9 +561,22 @@ func (s *fileAccountBindingStore) LoadAccountBindings() (AccountBindingFile, err
 		return AccountBindingFile{}, err
 	}
 	storage := &draftStorage{rootName: filepath.Dir(path)}
+	name := filepath.Base(path)
+	s.memoMu.Lock()
+	defer s.memoMu.Unlock()
+	if s.memo != nil {
+		if info, err := storage.lstat(name); err == nil && sameFileVersion(s.memo.info, info) {
+			return cloneAccountBindingFile(s.memo.document), nil
+		}
+		s.memo = nil
+	}
 	// AccountBindingStore.LoadAccountBindings has no context parameter yet
 	// (TASK 1100); the read is one bounded regular file.
-	document, _, err := loadAccountBindingsFromStorage(context.Background(), storage, filepath.Base(path))
+	document, info, err := loadAccountBindingsFromStorage(context.Background(), storage, name)
+	s.decodes++
+	if err == nil && info != nil {
+		s.memo = &accountBindingMemo{document: cloneAccountBindingFile(document), info: info}
+	}
 	return document, err
 }
 
@@ -602,6 +650,9 @@ func (s *fileAccountBindingStore) UpdateAccountBindings(ctx context.Context, upd
 	defer func() {
 		result = finishAccountBindingUpdate(result, lease.release())
 	}()
+	// The update replaces the file; the next load must read it again even if
+	// its identity looked unchanged.
+	defer s.dropMemo()
 	return updateAccountBindingsLocked(ctx, lease.draftLease, filepath.Base(path), update, s.publicationHook)
 }
 

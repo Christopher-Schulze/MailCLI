@@ -17,11 +17,22 @@ const (
 	maxMailboxCacheDepth     = 32
 )
 
+// loadMailboxCache returns the account's parsed mailbox cache. A file whose
+// identity, size, mode and modification time are unchanged since the last
+// parse is served from the store's memo; callers must not modify the result.
 func (s *Store) loadMailboxCache(ctx context.Context, accountID string) (mailboxCache, error) {
 	if err := ctx.Err(); err != nil {
 		return mailboxCache{}, err
 	}
 	path := filepath.Join(s.versionRoot, accountID, ".mboxCache.plist")
+	s.mailboxCacheMemoMu.Lock()
+	defer s.mailboxCacheMemoMu.Unlock()
+	if entry, ok := s.mailboxCacheMemo[accountID]; ok {
+		if info, err := os.Lstat(path); err == nil && sameMailboxCacheVersion(entry.info, info) {
+			return entry.cache, nil
+		}
+		delete(s.mailboxCacheMemo, accountID)
+	}
 	file, info, err := openRegularPath(s.versionDirectory, s.versionRoot, path)
 	if err != nil {
 		return mailboxCache{}, fmt.Errorf("open mailbox cache: %w", err)
@@ -31,7 +42,23 @@ func (s *Store) loadMailboxCache(ctx context.Context, accountID string) (mailbox
 		joinCloseError(&resultErr, file, "mailbox cache")
 		return mailboxCache{}, resultErr
 	}
-	return readMailboxCache(ctx, file, info)
+	cache, err := readMailboxCache(ctx, file, info)
+	s.mailboxCacheParses++
+	if err != nil {
+		return mailboxCache{}, err
+	}
+	if s.mailboxCacheMemo == nil {
+		s.mailboxCacheMemo = make(map[string]mailboxCacheMemoEntry)
+	}
+	s.mailboxCacheMemo[accountID] = mailboxCacheMemoEntry{cache: cache, info: info}
+	return cache, nil
+}
+
+// sameMailboxCacheVersion reports whether two observations show the same file
+// with unchanged size, mode and modification time.
+func sameMailboxCacheVersion(previous os.FileInfo, current os.FileInfo) bool {
+	return os.SameFile(previous, current) && previous.Size() == current.Size() &&
+		previous.Mode() == current.Mode() && previous.ModTime().Equal(current.ModTime())
 }
 
 func readMailboxCache(
