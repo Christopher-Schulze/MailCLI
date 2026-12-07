@@ -128,7 +128,20 @@ func (mailbox *MirrorMailbox) Inventory(ctx context.Context, before, after uint3
 	return MirrorInventoryBatch{Entries: entries, ReachedBase: first == low}, nil
 }
 
+// lastSequenceBefore returns the highest sequence number up to maximum whose
+// UID is below boundary. UIDs ascend with sequence numbers, so with ESEARCH
+// the count of UIDs below boundary is that sequence in one round trip;
+// without it a binary search issues one single-message FETCH per step.
 func (mailbox *MirrorMailbox) lastSequenceBefore(ctx context.Context, boundary uint64, maximum uint32) (uint32, error) {
+	if mailbox.session.esearch {
+		sequence, err := mailbox.countUIDsBefore(ctx, boundary, maximum)
+		if !errors.Is(err, errESearchRejected) {
+			return sequence, err
+		}
+		// A server that advertises ESEARCH but refuses this form keeps the
+		// binary search for the rest of the session.
+		mailbox.session.esearch = false
+	}
 	left, right := uint64(0), uint64(maximum)+1
 	for right-left > 1 {
 		probe := left + (right-left)/2
@@ -143,6 +156,63 @@ func (mailbox *MirrorMailbox) lastSequenceBefore(ctx context.Context, boundary u
 		}
 	}
 	return uint32(left), nil
+}
+
+// errESearchRejected marks a tagged NO or BAD to the ESEARCH form.
+var errESearchRejected = errors.New("IMAP server rejected UID SEARCH RETURN (COUNT)")
+
+func (mailbox *MirrorMailbox) countUIDsBefore(ctx context.Context, boundary uint64, maximum uint32) (uint32, error) {
+	if boundary <= 1 || maximum == 0 {
+		return 0, nil
+	}
+	sess := mailbox.session
+	c := mailbox.client
+	tag := sess.nextTag()
+	if err := c.setDeadline(ctx, sess); err != nil {
+		return 0, wrapIOError(ctx, err, transport.CodeIMAPTimeout, "IMAP inventory SEARCH deadline")
+	}
+	if err := c.writeLine(sess, fmt.Sprintf("%s UID SEARCH RETURN (COUNT) UID 1:%d", tag, boundary-1)); err != nil {
+		return 0, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP inventory SEARCH write")
+	}
+	var count uint32
+	found := false
+	budget := responseBudget{}
+	for range maxRecentUnsolicitedResponses + 1 {
+		line, wireBytes, err := c.readLineWithWireByteCount(sess)
+		if err != nil {
+			return 0, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP inventory SEARCH read")
+		}
+		if err := budget.consume(sess, wireBytes, false); err != nil {
+			return 0, err
+		}
+		if line == tag || strings.HasPrefix(line, tag+" ") {
+			status, err := parseTaggedCompletionStatus(line, tag)
+			if err != nil {
+				return 0, malformedTaggedCommandResponse(sess, "SEARCH", err)
+			}
+			if status != "OK" {
+				return 0, errESearchRejected
+			}
+			if !found || count > mailbox.selection.Exists {
+				return 0, mirrorResponseMalformed(sess, errors.New("IMAP inventory SEARCH returned no usable COUNT"))
+			}
+			return min(count, maximum), nil
+		}
+		if err := mailbox.verifyWindowUpdate(line); err != nil {
+			return 0, err
+		}
+		parsed, matched, err := parseESearchCount(line, tag)
+		if err != nil {
+			return 0, mirrorResponseMalformed(sess, err)
+		}
+		if matched {
+			if found {
+				return 0, mirrorResponseMalformed(sess, errors.New("IMAP inventory SEARCH returned two ESEARCH responses"))
+			}
+			count, found = parsed, true
+		}
+	}
+	return 0, completionResponseLimitExceeded(sess, "IMAP inventory SEARCH lines", int64(maxRecentUnsolicitedResponses+1))
 }
 
 func (mailbox *MirrorMailbox) fetchWindow(ctx context.Context, first, last uint32, mode MirrorInventoryMode) ([]MirrorInventoryEntry, error) {

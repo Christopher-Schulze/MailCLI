@@ -269,6 +269,7 @@ type session struct {
 	qresyncAttempted  bool
 	qresyncEnabled    bool
 	objectID          bool
+	esearch           bool
 	loginDisabled     bool
 	plainAuth         bool
 	xoauth2           bool
@@ -300,7 +301,7 @@ func (sess *session) readStatusCapabilities(line, tag, command string) error {
 
 func (sess *session) observeCapabilities(tokens []string) bool {
 	rev1, rev2, move, utf8Accept, utf8Only, startTLS := false, false, false, false, false, false
-	condstore, qresync, objectID, idle := false, false, false, false
+	condstore, qresync, objectID, idle, esearch := false, false, false, false, false
 	xoauth2, saslInitial := false, false
 	loginDisabled, plainAuth := false, false
 	for _, token := range tokens {
@@ -324,6 +325,8 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 			qresync = true
 		case "OBJECTID":
 			objectID = true
+		case "ESEARCH":
+			esearch = true
 		case "LOGINDISABLED":
 			loginDisabled = true
 		case "AUTH=PLAIN":
@@ -345,6 +348,7 @@ func (sess *session) observeCapabilities(tokens []string) bool {
 	sess.utf8Accept, sess.utf8Only = utf8Accept, utf8Only
 	sess.startTLSSupported = startTLS
 	sess.condstore, sess.qresync, sess.objectID = condstore || qresync, qresync, objectID
+	sess.esearch = esearch
 	sess.idle = idle
 	sess.loginDisabled, sess.plainAuth = loginDisabled, plainAuth
 	sess.xoauth2, sess.saslInitial = xoauth2, saslInitial
