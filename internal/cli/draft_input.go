@@ -314,18 +314,20 @@ func decodeDraftInputPayload(payload []byte, requireBody bool) (mailmodel.DraftI
 	if len(payload) > maximumDraftInputBytes {
 		return mailmodel.DraftInput{}, invalidDraftInput("draft input exceeds 16 MiB")
 	}
-	fields, err := validateInputJSON(payload, inputJSONDraft)
+	fields, err := checkInputJSON(payload, inputJSONDraft)
 	if err != nil {
 		return mailmodel.DraftInput{}, err
 	}
 	if requireBody && !fields["body"] {
 		return mailmodel.DraftInput{}, invalidDraftInput("draft input requires an explicit body field")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
 	var input mailmodel.DraftInput
-	if err := decoder.Decode(&input); err != nil {
-		return mailmodel.DraftInput{}, inputJSONDecodeError(err)
+	if !decodeInputJSONFast(payload, &input, true) {
+		decoder := json.NewDecoder(bytes.NewReader(payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
+			return mailmodel.DraftInput{}, inputJSONDecodeError(err)
+		}
 	}
 	input.AccountRefSet = fields["account_ref"]
 	input.FromSet = fields["from"]
@@ -358,18 +360,20 @@ func decodeDraftCreateInputPayload(payload []byte) (mailmodel.DraftInput, bool, 
 	if len(payload) > maximumDraftInputBytes {
 		return mailmodel.DraftInput{}, false, invalidDraftInput("draft input exceeds 16 MiB")
 	}
-	fields, err := validateInputJSON(payload, inputJSONDraftCreate)
+	fields, err := checkInputJSON(payload, inputJSONDraftCreate)
 	if err != nil {
 		return mailmodel.DraftInput{}, false, err
 	}
 	if !fields["body"] {
 		return mailmodel.DraftInput{}, false, invalidDraftInput("draft input requires an explicit body field")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
 	var input draftCreateJSONInput
-	if err := decoder.Decode(&input); err != nil {
-		return mailmodel.DraftInput{}, false, inputJSONDecodeError(err)
+	if !decodeInputJSONFast(payload, &input, true) {
+		decoder := json.NewDecoder(bytes.NewReader(payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
+			return mailmodel.DraftInput{}, false, inputJSONDecodeError(err)
+		}
 	}
 	input.AccountRefSet = fields["account_ref"]
 	input.FromSet = fields["from"]
@@ -402,18 +406,20 @@ func decodeDraftForwardCreateInputPayload(payload []byte) (mailmodel.DraftInput,
 	if len(payload) > maximumDraftInputBytes {
 		return mailmodel.DraftInput{}, forwardInputOptions{}, invalidDraftInput("draft input exceeds 16 MiB")
 	}
-	fields, err := validateInputJSON(payload, inputJSONForwardCreate)
+	fields, err := checkInputJSON(payload, inputJSONForwardCreate)
 	if err != nil {
 		return mailmodel.DraftInput{}, forwardInputOptions{}, err
 	}
 	if !fields["body"] {
 		return mailmodel.DraftInput{}, forwardInputOptions{}, invalidDraftInput("draft input requires an explicit body field")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
 	var input draftForwardJSONInput
-	if err := decoder.Decode(&input); err != nil {
-		return mailmodel.DraftInput{}, forwardInputOptions{}, inputJSONDecodeError(err)
+	if !decodeInputJSONFast(payload, &input, true) {
+		decoder := json.NewDecoder(bytes.NewReader(payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
+			return mailmodel.DraftInput{}, forwardInputOptions{}, inputJSONDecodeError(err)
+		}
 	}
 	input.AccountRefSet = fields["account_ref"]
 	input.FromSet = fields["from"]

@@ -242,7 +242,7 @@ func readSignatureSetInput(ctx context.Context, path string) (signatureSetJSONIn
 	if len(payload) > maximumDraftInputBytes {
 		return signatureSetJSONInput{}, invalidDraftInput("signature input exceeds 16 MiB")
 	}
-	fields, err := validateInputJSON(payload, inputJSONSignatureSet)
+	fields, err := checkInputJSON(payload, inputJSONSignatureSet)
 	if err != nil {
 		return signatureSetJSONInput{}, err
 	}
@@ -252,8 +252,10 @@ func readSignatureSetInput(ctx context.Context, path string) (signatureSetJSONIn
 		}
 	}
 	var input signatureSetJSONInput
-	if err := json.Unmarshal(payload, &input); err != nil {
-		return signatureSetJSONInput{}, invalidDraftInput("invalid signature JSON: " + err.Error())
+	if !decodeInputJSONFast(payload, &input, false) {
+		if err := json.Unmarshal(payload, &input); err != nil {
+			return signatureSetJSONInput{}, invalidDraftInput("invalid signature JSON: " + err.Error())
+		}
 	}
 	return input, nil
 }

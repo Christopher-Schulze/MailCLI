@@ -507,14 +507,16 @@ func readBatchInput(ctx context.Context, path string) (mail.BatchRequest, error)
 	if len(payload) > mail.MaximumBatchInputBytes {
 		return mail.BatchRequest{}, invalidDraftInput("batch input exceeds 16 MiB")
 	}
-	if _, err := validateInputJSON(payload, inputJSONBatch); err != nil {
+	if _, err := checkInputJSON(payload, inputJSONBatch); err != nil {
 		return mail.BatchRequest{}, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
 	var request mail.BatchRequest
-	if err := decoder.Decode(&request); err != nil {
-		return mail.BatchRequest{}, inputJSONDecodeError(err)
+	if !decodeInputJSONFast(payload, &request, true) {
+		decoder := json.NewDecoder(bytes.NewReader(payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil {
+			return mail.BatchRequest{}, inputJSONDecodeError(err)
+		}
 	}
 	return request, nil
 }

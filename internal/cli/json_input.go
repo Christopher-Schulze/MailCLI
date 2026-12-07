@@ -3,8 +3,13 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"reflect"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -96,6 +101,122 @@ func inputJSONFields(shape inputJSONShape) []inputJSONField {
 	default:
 		return nil
 	}
+}
+
+// checkInputJSON returns the root field set of a payload that validateInputJSON
+// accepts. The common accepted input takes one jsontext pass; any input the
+// fast pass does not accept is validated again by validateInputJSON, so every
+// rejection keeps its exact message and position.
+func checkInputJSON(payload []byte, shape inputJSONShape) (map[string]bool, error) {
+	if fields, ok := scanInputJSON(payload, shape); ok {
+		return fields, nil
+	}
+	return validateInputJSON(payload, shape)
+}
+
+// decodeInputJSONFast decodes a checked payload into target with one json/v2
+// pass under v1 semantics and reports whether it succeeded. On failure target
+// is reset to its zero value, and the caller decodes with its v1 decoder to
+// keep the exact v1 result or error.
+func decodeInputJSONFast(payload []byte, target any, rejectUnknown bool) bool {
+	if jsonv2.Unmarshal(payload, target, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(rejectUnknown)) == nil {
+		return true
+	}
+	reflect.ValueOf(target).Elem().SetZero()
+	return false
+}
+
+// scanInputJSON is validateInputJSON's accepting fast path: one jsontext pass
+// that checks UTF-8, surrogate escapes, syntax, duplicate and unknown names
+// and value shapes without allocating string values. It reports false for
+// every input it does not accept, never for one it accepts wrongly.
+func scanInputJSON(payload []byte, shape inputJSONShape) (map[string]bool, bool) {
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(payload))
+	token, err := decoder.ReadToken()
+	if err != nil || token.Kind() != '{' {
+		return nil, false
+	}
+	fields, ok := scanInputJSONObject(decoder, shape)
+	if !ok {
+		return nil, false
+	}
+	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return fields, true
+}
+
+func scanInputJSONObject(decoder *jsontext.Decoder, shape inputJSONShape) (map[string]bool, bool) {
+	fields := inputJSONFields(shape)
+	seen := make(map[string]bool, len(fields))
+	for decoder.PeekKind() != '}' {
+		token, err := decoder.ReadToken()
+		if err != nil || token.Kind() != '"' {
+			return nil, false
+		}
+		name := token.String()
+		index := slices.IndexFunc(fields, func(field inputJSONField) bool { return field.name == name })
+		if index < 0 || seen[name] {
+			return nil, false
+		}
+		seen[name] = true
+		if !scanInputJSONValue(decoder, fields[index]) {
+			return nil, false
+		}
+	}
+	if _, err := decoder.ReadToken(); err != nil {
+		return nil, false
+	}
+	return seen, true
+}
+
+func scanInputJSONValue(decoder *jsontext.Decoder, field inputJSONField) bool {
+	token, err := decoder.ReadToken()
+	if err != nil {
+		return false
+	}
+	switch token.Kind() {
+	case 'n':
+		return !field.nonnull
+	case '"':
+		return field.shape == inputJSONString
+	case '0':
+		return field.shape == inputJSONNumber
+	case 't', 'f':
+		return field.shape == inputJSONBoolean
+	case '{':
+		switch field.shape {
+		case inputJSONRecipient, inputJSONBatchDefaults, inputJSONBatchItem:
+			_, ok := scanInputJSONObject(decoder, field.shape)
+			return ok
+		}
+	case '[':
+		switch field.shape {
+		case inputJSONRecipients, inputJSONAttachments, inputJSONBatchItems, inputJSONStringList:
+			return scanInputJSONArray(decoder, field.shape)
+		}
+	}
+	return false
+}
+
+func scanInputJSONArray(decoder *jsontext.Decoder, shape inputJSONShape) bool {
+	element := inputJSONField{shape: inputJSONString}
+	switch shape {
+	case inputJSONRecipients:
+		element.shape = inputJSONRecipient
+	case inputJSONBatchItems:
+		element.shape = inputJSONBatchItem
+	}
+	for index := 0; decoder.PeekKind() != ']'; index++ {
+		if shape == inputJSONBatchItems && index == mail.MaximumBatchItems {
+			return false
+		}
+		if !scanInputJSONValue(decoder, element) {
+			return false
+		}
+	}
+	_, err := decoder.ReadToken()
+	return err == nil
 }
 
 // validateInputJSON walks the already byte-bounded payload without retaining
