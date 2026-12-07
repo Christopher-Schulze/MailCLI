@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"mailcli/internal/accounts"
 	"mailcli/internal/credentials"
 	"mailcli/internal/mail"
@@ -334,10 +332,6 @@ const (
 	// probe of each account, so one unreachable server cannot consume the
 	// budget of the accounts after it.
 	linuxDoctorBudget = 30 * time.Second
-	// linuxDoctorProbeLimit is the number of accounts probed at once in JSON
-	// mode. Human mode probes one account at a time because a credential
-	// store may prompt on the terminal.
-	linuxDoctorProbeLimit = 3
 )
 
 func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []accounts.Account, unlock int, interactive bool) (checks []mail.Check) {
@@ -358,11 +352,7 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 		checks = append(checks, linuxSecretServiceCollectionCheck(credentials.InspectSecretServiceCollection(collectionCtx)))
 		cancelCollection()
 	}
-	limit := linuxDoctorProbeLimit
-	if interactive {
-		limit = 1
-	}
-	results := probeLinuxDoctorAccounts(ctx, len(profiles), limit, linuxDoctorBudget, func(accountCtx context.Context, index int) []mail.Check {
+	results := probeLinuxDoctorAccounts(ctx, len(profiles), linuxAccountLimit(interactive), linuxDoctorBudget, func(accountCtx context.Context, index int) []mail.Check {
 		return linuxDoctorProbeAccount(accountCtx, paths, profiles[index], unlock, interactive, imap, smtp)
 	})
 	for _, result := range results {
@@ -377,17 +367,11 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 func probeLinuxDoctorAccounts(ctx context.Context, count, limit int, budget time.Duration,
 	probe func(context.Context, int) []mail.Check) [][]mail.Check {
 	results := make([][]mail.Check, count)
-	var group errgroup.Group
-	group.SetLimit(limit)
-	for index := range count {
-		group.Go(func() error {
-			accountCtx, cancel := context.WithTimeout(ctx, budget)
-			defer cancel()
-			results[index] = probe(accountCtx, index)
-			return nil
-		})
-	}
-	_ = group.Wait()
+	forEachLinuxAccount(count, limit, func(index int) {
+		accountCtx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		results[index] = probe(accountCtx, index)
+	})
 	return results
 }
 

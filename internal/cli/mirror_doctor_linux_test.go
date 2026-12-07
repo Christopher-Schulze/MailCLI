@@ -174,7 +174,7 @@ func TestLinuxDoctorAccountsHaveOwnBudgets(t *testing.T) {
 	const budget = 400 * time.Millisecond
 	const healthyProbe = 200 * time.Millisecond
 	started := time.Now()
-	results := probeLinuxDoctorAccounts(t.Context(), 3, linuxDoctorProbeLimit, budget, func(ctx context.Context, index int) []mail.Check {
+	results := probeLinuxDoctorAccounts(t.Context(), 3, linuxAccountLimit(false), budget, func(ctx context.Context, index int) []mail.Check {
 		name := fmt.Sprintf("account/%d/imap", index)
 		if index == 0 {
 			<-ctx.Done()

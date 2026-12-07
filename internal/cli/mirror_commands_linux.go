@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"mailcli/internal/accounts"
 	"mailcli/internal/credentials"
 	"mailcli/internal/mail"
@@ -372,12 +374,17 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 		}
 		return result, nil
 	}
-	deadline := time.Now().Add(time.Duration(options.maxSeconds) * time.Second)
-	for _, profile := range command.profiles {
-		accountRef, err := mailref.EncodeAccount(profile.ID)
-		if err != nil {
+	accountRefs := make([]string, len(command.profiles))
+	for index, profile := range command.profiles {
+		if accountRefs[index], err = mailref.EncodeAccount(profile.ID); err != nil {
 			return result, errors.Join(resultErr, err)
 		}
+	}
+	deadline := time.Now().Add(time.Duration(options.maxSeconds) * time.Second)
+	reports := make([]mail.LinuxSyncAccountReport, len(command.profiles))
+	failures := make([]error, len(command.profiles))
+	forEachLinuxAccount(len(command.profiles), linuxAccountLimit(options.interactive), func(index int) {
+		profile := command.profiles[index]
 		// One configuration serves every round: a credential input such as
 		// --unlock-fd is read once.
 		report := mail.LinuxSyncAccountReport{Mailboxes: []mail.LinuxSyncMailboxReport{}}
@@ -388,15 +395,18 @@ func platformSync(ctx context.Context, _ *mail.Service, ref string, options mirr
 					return command.store.SyncAccount(ctx, command.paths, command.client, profile, config, mail.LinuxSyncRefresh)
 				})
 		}
-		report.AccountID, report.AccountRef = profile.ID, accountRef
+		if err != nil {
+			failures[index] = linuxSyncCommandError(err, command.binding.errorCode)
+			report.FailureCode = errorCode(failures[index])
+		}
+		reports[index] = report
+	})
+	for index, report := range reports {
+		report.AccountID, report.AccountRef = command.profiles[index].ID, accountRefs[index]
 		if report.Mailboxes == nil {
 			report.Mailboxes = []mail.LinuxSyncMailboxReport{}
 		}
-		if err != nil {
-			failure := linuxSyncCommandError(err, command.binding.errorCode)
-			report.FailureCode = errorCode(failure)
-			resultErr = errors.Join(resultErr, failure)
-		}
+		resultErr = errors.Join(resultErr, failures[index])
 		result.Linux = append(result.Linux, report)
 		result.Triggered = result.Triggered || report.CatalogKnown
 	}
@@ -570,7 +580,7 @@ func platformNewMessages(ctx context.Context, _ *mail.Service, request mail.NewM
 		return mail.NewMessagesResult{}, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, command.close()) }()
-	return collectLinuxNewMessages(ctx, command.profiles, request, func(ctx context.Context, profile accounts.Account) (mail.NewMailbox, error) {
+	return collectLinuxNewMessages(ctx, command.profiles, request, linuxAccountLimit(options.interactive), func(ctx context.Context, profile accounts.Account) (mail.NewMailbox, error) {
 		config, err := command.configure(ctx, profile)
 		if err != nil {
 			return mail.NewMailbox{}, err
@@ -579,19 +589,58 @@ func platformNewMessages(ctx context.Context, _ *mail.Service, request mail.NewM
 	}, command.binding.errorCode)
 }
 
-// collectLinuxNewMessages observes each profile in turn. Caller
-// cancellation stops before the next profile's credential lookup and
-// returns the collected rows with operation_canceled; an elapsed deadline
-// while the caller is live stays a per-account failure.
-func collectLinuxNewMessages(ctx context.Context, profiles []accounts.Account, request mail.NewMessagesRequest,
+// linuxAccountLimit is the number of accounts a command works on at once.
+// Human mode handles one account at a time because a credential store may
+// prompt on the terminal.
+func linuxAccountLimit(interactive bool) int {
+	if interactive {
+		return 1
+	}
+	return mail.AccountConcurrency
+}
+
+// forEachLinuxAccount runs work for every account index, at most limit at a
+// time, and returns once all have finished. Work stores its own result by
+// index, so the caller aggregates in catalog order.
+func forEachLinuxAccount(count, limit int, work func(index int)) {
+	var group errgroup.Group
+	group.SetLimit(limit)
+	for index := range count {
+		group.Go(func() error {
+			work(index)
+			return nil
+		})
+	}
+	_ = group.Wait()
+}
+
+// collectLinuxNewMessages observes the profiles, at most limit at a time,
+// and aggregates them in catalog order. Caller cancellation starts no
+// further profile, so no later credential lookup happens, and returns the
+// rows before the first account it stopped with operation_canceled; an
+// elapsed deadline while the caller is live stays a per-account failure.
+func collectLinuxNewMessages(ctx context.Context, profiles []accounts.Account, request mail.NewMessagesRequest, limit int,
 	observe func(context.Context, accounts.Account) (mail.NewMailbox, error), classify func(error) string) (mail.NewMessagesResult, error) {
 	result := mail.NewMessagesResult{Mailboxes: []mail.NewMailbox{}, Skipped: []mail.SyncCheckSkip{}, Failures: []mail.NewMessagesFailure{}}
-	var lastFailure error
-	for _, profile := range profiles {
-		if canceled := linuxCallerCanceled(ctx, nil, "new-message discovery"); canceled != nil {
-			return result, canceled
+	type observation struct {
+		started bool
+		row     mail.NewMailbox
+		err     error
+	}
+	observations := make([]observation, len(profiles))
+	forEachLinuxAccount(len(profiles), limit, func(index int) {
+		if linuxCallerCanceled(ctx, nil, "new-message discovery") != nil {
+			return
 		}
-		row, err := observe(ctx, profile)
+		observations[index].started = true
+		observations[index].row, observations[index].err = observe(ctx, profiles[index])
+	})
+	var lastFailure error
+	for index, profile := range profiles {
+		if !observations[index].started {
+			return result, linuxCallerCanceled(ctx, nil, "new-message discovery")
+		}
+		row, err := observations[index].row, observations[index].err
 		if err != nil {
 			if canceled := linuxCallerCanceled(ctx, err, "new-message discovery"); canceled != nil {
 				return result, canceled

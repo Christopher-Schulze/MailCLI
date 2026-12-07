@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mailcli/internal/accounts"
@@ -59,7 +62,9 @@ func TestLinuxNewMessagesStopsOnCallerCancellation(t *testing.T) {
 			operation, stop := context.WithTimeout(parent, time.Minute)
 			defer stop()
 			var observed []string
-			result, err := collectLinuxNewMessages(operation, newMessagesCancelProfiles, mail.NewMessagesRequest{Limit: 5},
+			// One account at a time, as in human mode, makes "no account
+			// started after the cancellation" observable.
+			result, err := collectLinuxNewMessages(operation, newMessagesCancelProfiles, mail.NewMessagesRequest{Limit: 5}, 1,
 				func(ctx context.Context, profile accounts.Account) (mail.NewMailbox, error) {
 					observed = append(observed, profile.ID)
 					return test.observe(t, len(observed)-1, func() { cancel(stopped) })
@@ -112,21 +117,77 @@ func TestLinuxSyncCheckStopsOnCallerCancellation(t *testing.T) {
 	}
 }
 
+// Three accounts whose servers each take 200 ms are observed at once: the
+// command takes one server delay, not three, and lists the accounts in
+// catalog order although they finish in reverse. A failing account is listed
+// under that account only. The synctest bubble also proves that no worker
+// outlives the call.
+func TestLinuxNewMessagesObservesAccountsConcurrently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		result, err := collectLinuxNewMessages(t.Context(), newMessagesCancelProfiles, mail.NewMessagesRequest{Limit: 5}, mail.AccountConcurrency,
+			func(ctx context.Context, profile accounts.Account) (mail.NewMailbox, error) {
+				index := slices.IndexFunc(newMessagesCancelProfiles, func(candidate accounts.Account) bool { return candidate.ID == profile.ID })
+				time.Sleep(200*time.Millisecond - time.Duration(index)*time.Millisecond)
+				if index == 1 {
+					return mail.NewMailbox{}, errors.New("IMAP connection closed")
+				}
+				return checkedNewMailbox(t, profile), nil
+			}, func(error) string { return "" })
+		if elapsed := time.Since(started); elapsed >= 450*time.Millisecond {
+			t.Fatalf("three 200 ms accounts took %v", elapsed)
+		}
+		if err != nil || len(result.Mailboxes) != 2 || len(result.Failures) != 1 || result.Complete || result.NewCount != 2 {
+			t.Fatalf("result = %+v, error = %v; want two mailboxes and one failure", result, err)
+		}
+		for position, index := range []int{0, 2} {
+			want, _ := mailref.EncodeAccount(newMessagesCancelProfiles[index].ID)
+			if result.Mailboxes[position].AccountRef != want {
+				t.Fatalf("mailbox %d belongs to %s, want catalog order %s", position, result.Mailboxes[position].AccountRef, want)
+			}
+		}
+		if failed, _ := mailref.EncodeAccount(newMessagesCancelProfiles[1].ID); result.Failures[0].Account != failed {
+			t.Fatalf("failure %+v is not listed under the failing account %s", result.Failures[0], failed)
+		}
+	})
+}
+
+// A caller cancellation while all accounts are in flight returns as soon as
+// the observations end and leaves no worker behind.
+func TestLinuxNewMessagesConcurrentCancellationReturnsPromptly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var inFlight atomic.Int32
+		go func() {
+			synctest.Wait()
+			cancel()
+		}()
+		result, err := collectLinuxNewMessages(ctx, newMessagesCancelProfiles, mail.NewMessagesRequest{Limit: 5}, mail.AccountConcurrency,
+			func(ctx context.Context, profile accounts.Account) (mail.NewMailbox, error) {
+				inFlight.Add(1)
+				<-ctx.Done()
+				return mail.NewMailbox{}, ctx.Err()
+			}, func(error) string { return "" })
+		if errorCode(err) != "operation_canceled" || len(result.Mailboxes) != 0 || inFlight.Load() != 3 {
+			t.Fatalf("result = %+v, error = %v, in flight %d; want operation_canceled after three concurrent starts", result, err, inFlight.Load())
+		}
+	})
+}
+
 func TestLinuxNewMessagesKeepsPartialResultOnDeadline(t *testing.T) {
 	operation, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer stop()
-	calls := 0
-	result, err := collectLinuxNewMessages(operation, newMessagesCancelProfiles, mail.NewMessagesRequest{Limit: 5},
+	var calls atomic.Int32
+	result, err := collectLinuxNewMessages(operation, newMessagesCancelProfiles, mail.NewMessagesRequest{Limit: 5}, mail.AccountConcurrency,
 		func(ctx context.Context, profile accounts.Account) (mail.NewMailbox, error) {
-			calls++
-			if calls == 1 {
+			if calls.Add(1) == 1 {
 				return checkedNewMailbox(t, profile), nil
 			}
 			<-ctx.Done()
 			return mail.NewMailbox{}, ctx.Err()
 		}, func(error) string { return "" })
-	if err != nil || len(result.Mailboxes) != 1 || len(result.Failures) != 2 || result.Complete || calls != 3 {
-		t.Fatalf("deadline result = %+v, error = %v, calls = %d; want a partial result with two failures", result, err, calls)
+	if err != nil || len(result.Mailboxes) != 1 || len(result.Failures) != 2 || result.Complete || calls.Load() != 3 {
+		t.Fatalf("deadline result = %+v, error = %v, calls = %d; want a partial result with two failures", result, err, calls.Load())
 	}
 	for _, failure := range result.Failures {
 		if failure.Code != "operation_timeout" {

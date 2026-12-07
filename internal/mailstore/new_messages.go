@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
 	"mailcli/internal/transport"
@@ -90,12 +92,38 @@ func (c *Client) NewMessages(ctx context.Context, request mail.NewMessagesReques
 	if selector == "" {
 		selector = "inbox"
 	}
-	for _, account := range targets {
-		if err := newMessagesCancellation(ctx, nil); err != nil {
-			return result, err
+	// Accounts are observed at most mail.AccountConcurrency at a time, each
+	// into its own result; aggregation keeps catalog order and stops at the
+	// first account a cancellation ended or never started.
+	type observation struct {
+		started bool
+		result  mail.NewMessagesResult
+		err     error
+	}
+	observations := make([]observation, len(targets))
+	var group errgroup.Group
+	group.SetLimit(mail.AccountConcurrency)
+	for index, account := range targets {
+		group.Go(func() error {
+			if newMessagesCancellation(ctx, nil) != nil {
+				return nil
+			}
+			observations[index].started = true
+			observations[index].err = c.newMessagesForAccount(ctx, lister, account, selector, bindings, request.Limit, &observations[index].result)
+			return nil
+		})
+	}
+	_ = group.Wait()
+	for _, observation := range observations {
+		if !observation.started {
+			return result, newMessagesCancellation(ctx, nil)
 		}
-		if err := c.newMessagesForAccount(ctx, lister, account, selector, bindings, request.Limit, &result); err != nil {
-			return result, err
+		result.Mailboxes = append(result.Mailboxes, observation.result.Mailboxes...)
+		result.Failures = append(result.Failures, observation.result.Failures...)
+		result.Skipped = append(result.Skipped, observation.result.Skipped...)
+		result.NewCount += observation.result.NewCount
+		if observation.err != nil {
+			return result, observation.err
 		}
 	}
 	if err := newMessagesCancellation(ctx, nil); err != nil {

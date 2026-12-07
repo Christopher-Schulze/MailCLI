@@ -998,6 +998,11 @@ type SyncResult struct {
 	MaxSeconds  int  `json:"-"`
 }
 
+// AccountConcurrency is the number of accounts a cross-account command
+// (`messages new`, `sync`, `doctor --live`) works on at once; results keep
+// the catalog order.
+const AccountConcurrency = 3
+
 type LinuxWatchAccount struct {
 	WaitMode        string `json:"wait_mode,omitempty"`
 	WaitReason      string `json:"wait_reason,omitempty"`
