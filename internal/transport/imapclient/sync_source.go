@@ -76,7 +76,7 @@ func (mailbox *MirrorMailbox) fetchSourceChunk(ctx context.Context, uid uint32, 
 		return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP source chunk write")
 	}
 	section := fmt.Sprintf("BODY[]<%d>", offset)
-	source, err := client.readFetchSourceWithBuffer(ctx, sess, tag, uid, mailbox.selection.UIDValidity, count, false, section, reuse)
+	source, err := client.readFetchSourceWithBuffer(ctx, sess, tag, uid, mailbox.selection.UIDValidity, count, false, section, reuse, nil)
 	if err != nil {
 		return nil, err
 	}

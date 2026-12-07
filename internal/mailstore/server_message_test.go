@@ -112,7 +112,7 @@ func TestServerRefFailedIdentityResolutionKeepsUnverifiedContent(t *testing.T) {
 	client.send.Credentials = strictCredentials{}
 	message := client.finishServerMessage(context.Background(), serverRefFor(t, 5003), mail.Message{
 		Headers: serverMessageRaw, Content: "already fetched", ContentComplete: true,
-	})
+	}, fetchedServerFlags{})
 	if message.Summary.FlagsState != "unverified" || message.Content != "already fetched" ||
 		!message.ContentComplete || operator.fetchFlagsCalls != 0 {
 		t.Fatalf("failed optional resolution lost evidence: %+v, calls=%d", message, operator.fetchFlagsCalls)
@@ -511,5 +511,55 @@ func TestOptionalServerFlagTimeoutDoesNotCancelLiveCaller(t *testing.T) {
 				t.Fatalf("optional timeout became caller failure: message=%+v flags=%d error=%v", message, operator.fetchFlagsCalls, err)
 			}
 		})
+	}
+}
+
+// flaggedSourceOperator returns the stub's source together with scripted
+// flags, as one FETCH (FLAGS BODY.PEEK[]) would.
+type flaggedSourceOperator struct {
+	*stubImapOperator
+	flags    []string
+	observed bool
+	calls    int
+	uid      uint32
+}
+
+func (o *flaggedSourceOperator) FetchMessageReaderWithFlags(ctx context.Context, cfg transport.ImapConfig, mailbox string, uid, validity uint32, maxBytes int64) (transport.FlaggedSource, error) {
+	o.calls++
+	o.uid = uid
+	raw, err := o.FetchMessage(ctx, cfg, mailbox, uid, validity, maxBytes)
+	if err != nil {
+		return transport.FlaggedSource{}, err
+	}
+	return transport.FlaggedSource{Source: byteHydrationSource{bytes.NewReader(raw)}, Size: int64(len(raw)), Flags: o.flags, FlagsObserved: o.observed}, nil
+}
+
+func TestServerRefSourceFetchCarriesItsFlags(t *testing.T) {
+	for _, intent := range []mail.MessageReadIntent{mail.MessageReadIntentFull, mail.MessageReadIntentAttachments} {
+		for _, observed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/observed=%t", intent, observed), func(t *testing.T) {
+				client, operator := serverReadFixture(t, "srv-flagged@gmail.com")
+				flagged := &flaggedSourceOperator{stubImapOperator: operator, observed: observed}
+				if observed {
+					flagged.flags = []string{`\Flagged`}
+				}
+				client.send.Imap = flagged
+				message, err := client.GetMessageWithIntent(context.Background(), serverRefFor(t, 5003), intent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if flagged.calls != 1 || flagged.uid != 5003 || operator.fetchFlagsCalls != 0 {
+					t.Fatalf("source reads=%d uid=%d separate flag reads=%d, want one combined read", flagged.calls, flagged.uid, operator.fetchFlagsCalls)
+				}
+				summary := message.Summary
+				if observed {
+					if summary.FlagsState != mail.MessageServerStateObserved || summary.Read || !summary.Flagged || summary.Deleted || summary.StalenessNote != serverRefStalenessNote {
+						t.Fatalf("summary = %+v", summary)
+					}
+				} else if summary.FlagsState != mail.MessageServerStateUnverified || summary.Read || summary.Flagged {
+					t.Fatalf("summary without returned flags = %+v", summary)
+				}
+			})
+		}
 	}
 }

@@ -24,25 +24,49 @@ func hydrationFetchContext(ctx context.Context, maximum int64) (context.Context,
 	return context.WithTimeout(ctx, transport.TransferCommandBudget+transport.TransferBudgetForSize(maximum))
 }
 
+// fetchedServerFlags records whether the source FETCH also asked for the
+// message's flags and what it observed.
+type fetchedServerFlags struct {
+	requested bool
+	observed  bool
+	flags     []string
+}
+
 func (c *Client) hydrateMessageSource(ctx context.Context, messageRef string) (io.ReadSeekCloser, int64, mail.MessageSummary, error) {
+	source, size, summary, _, err := c.hydrateSource(ctx, messageRef, false)
+	return source, size, summary, err
+}
+
+// hydrateSource fetches the bounded source of a message; withFlags asks for
+// its flags in the same FETCH when the operator supports that.
+func (c *Client) hydrateSource(ctx context.Context, messageRef string, withFlags bool) (io.ReadSeekCloser, int64, mail.MessageSummary, fetchedServerFlags, error) {
+	var fetched fetchedServerFlags
 	resolveCtx, cancelResolve := localReadOrResolveContext(ctx)
 	target, err := c.resolveReadTarget(resolveCtx, messageRef)
 	cancelResolve()
 	if err != nil {
-		return nil, 0, mail.MessageSummary{}, typedHydrationFailure(err)
+		return nil, 0, mail.MessageSummary{}, fetched, typedHydrationFailure(err)
 	}
 	operator := c.send.ImapClient()
 	if operator == nil {
-		return nil, 0, target.summary, &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Message: "IMAP operator is not configured"}
+		return nil, 0, target.summary, fetched, &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Message: "IMAP operator is not configured"}
 	}
 	bound := rawFetchBound()
 	fetchCtx, cancelFetch := hydrationFetchContext(ctx, bound)
 	defer cancelFetch()
 	var source io.ReadSeekCloser
 	var size int64
-	if streaming, ok := operator.(transport.StreamingFetcher); ok {
+	flagged, flaggedSupported := operator.(transport.FlaggedStreamingFetcher)
+	streaming, streamingSupported := operator.(transport.StreamingFetcher)
+	switch {
+	case withFlags && flaggedSupported:
+		var result transport.FlaggedSource
+		result, err = flagged.FetchMessageReaderWithFlags(fetchCtx, target.cfg, target.imapMailbox, target.uid, target.uidvalidity, bound)
+		source, size = result.Source, result.Size
+		fetched = fetchedServerFlags{requested: true, observed: result.FlagsObserved, flags: result.Flags}
+	case streamingSupported:
 		source, size, err = streaming.FetchMessageReader(fetchCtx, target.cfg, target.imapMailbox, target.uid, target.uidvalidity, bound)
-	} else {
+	default:
 		var raw []byte
 		raw, err = operator.FetchMessage(fetchCtx, target.cfg, target.imapMailbox, target.uid, target.uidvalidity, bound)
 		source, size = byteHydrationSource{bytes.NewReader(raw)}, int64(len(raw))
@@ -55,9 +79,9 @@ func (c *Client) hydrateMessageSource(ctx context.Context, messageRef string) (i
 		if source != nil {
 			err = errors.Join(err, source.Close())
 		}
-		return nil, 0, target.summary, err
+		return nil, 0, target.summary, fetchedServerFlags{}, err
 	}
-	return source, size, target.summary, nil
+	return source, size, target.summary, fetched, nil
 }
 
 func copyHydratedSource(ctx context.Context, writer io.Writer, source io.Reader, size int64) error {

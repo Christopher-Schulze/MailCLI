@@ -25,6 +25,18 @@ func (c *Client) FetchMessageReader(ctx context.Context, cfg transport.ImapConfi
 	return source, source.size, nil
 }
 
+// FetchMessageReaderWithFlags is FetchMessageReader with the message's FLAGS
+// requested in the same UID FETCH. The last FLAGS item returned for the
+// requested UID before the tagged completion wins.
+func (c *Client) FetchMessageReaderWithFlags(ctx context.Context, cfg transport.ImapConfig, mailbox string, uid uint32, expectedUIDValidity uint32, maxBytes int64) (transport.FlaggedSource, error) {
+	var flags fetchedFlags
+	source, err := c.fetchMessageSection(ctx, cfg, mailbox, uid, expectedUIDValidity, maxBytes, true, "BODY.PEEK[]", &flags)
+	if err != nil {
+		return transport.FlaggedSource{}, err
+	}
+	return transport.FlaggedSource{Source: source, Size: source.size, Flags: flags.values, FlagsObserved: flags.observed}, nil
+}
+
 type fetchSource struct {
 	io.ReadSeeker
 	data      []byte

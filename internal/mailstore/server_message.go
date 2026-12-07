@@ -79,7 +79,7 @@ func (c *Client) getServerMessageWithIntent(ctx context.Context, ref string, int
 		if err != nil {
 			return mail.Message{}, err
 		}
-		message := c.finishServerMessage(ctx, ref, messageFromHeaders(mail.Message{}, summary, headers))
+		message := c.finishServerMessage(ctx, ref, messageFromHeaders(mail.Message{}, summary, headers), fetchedServerFlags{})
 		return message, ctx.Err()
 	default:
 		return mail.Message{}, &mail.ValidationError{
@@ -89,7 +89,7 @@ func (c *Client) getServerMessageWithIntent(ctx context.Context, ref string, int
 }
 
 func (c *Client) parseServerSource(ctx context.Context, ref string, intent mail.MessageReadIntent) (mail.Message, error) {
-	source, size, summary, err := c.hydrateMessageSource(ctx, ref)
+	source, size, summary, fetched, err := c.hydrateSource(ctx, ref, true)
 	if err != nil {
 		return mail.Message{}, err
 	}
@@ -109,7 +109,7 @@ func (c *Client) parseServerSource(ctx context.Context, ref string, intent mail.
 	if err := errors.Join(parseErr, source.Close()); err != nil {
 		return mail.Message{}, err
 	}
-	message = c.finishServerMessage(ctx, ref, message)
+	message = c.finishServerMessage(ctx, ref, message, fetched)
 	if intent == mail.MessageReadIntentAttachments {
 		message.Headers = ""
 	}
@@ -122,32 +122,42 @@ func serverMessageNotFound() error {
 
 // finishServerMessage completes the summary a raw source cannot give: the
 // decoded subject, sender and date from the headers, the server's read
-// state, and the local ref when Mail.app already holds the message.
-func (c *Client) finishServerMessage(ctx context.Context, ref string, message mail.Message) mail.Message {
+// state, and the local ref when Mail.app already holds the message. Flags
+// that the source FETCH already requested are used as they are; only an
+// operator without that capability gets a separate flag read.
+func (c *Client) finishServerMessage(ctx context.Context, ref string, message mail.Message, fetched fetchedServerFlags) mail.Message {
 	row := mail.NewMessageFromHeader(ref, []byte(message.Headers), true)
 	message.Summary.Ref = ref
 	message.Summary.DateSent = row.DateSent
 	completeServerHeaderSummary(&message.Summary, message.Headers)
 	message.Summary.FlagsState = mail.MessageServerStateUnverified
 	message.Summary.LocalRef = c.localRefForServerRef(ctx, ref, []byte(message.Headers))
-	if target, err := c.resolveServerTarget(ctx, ref); err == nil {
+	if fetched.requested {
+		if fetched.observed {
+			return observedServerFlags(message, fetched.flags)
+		}
+	} else if target, err := c.resolveServerTarget(ctx, ref); err == nil {
 		if reader, supported := c.send.ImapClient().(transport.FlagStateReader); supported {
 			state, flagErr := reader.FetchFlags(ctx, target.cfg, target.imapMailbox, target.uid, target.uidvalidity)
 			if flagErr == nil && state.UIDValidity == target.uidvalidity {
 				if state.Missing {
 					message.Summary.FlagsState = mail.MessageServerStateMissing
 				} else {
-					message.Summary.FlagsState = mail.MessageServerStateObserved
-					message.Summary.Read = hasServerFlag(state.Flags, `\Seen`)
-					message.Summary.Flagged = hasServerFlag(state.Flags, `\Flagged`)
-					message.Summary.Deleted = hasServerFlag(state.Flags, `\Deleted`)
-					message.Summary.StalenessNote = serverRefStalenessNote
-					return message
+					return observedServerFlags(message, state.Flags)
 				}
 			}
 		}
 	}
 	message.Summary.StalenessNote = "server read state unavailable; read is not verified"
+	return message
+}
+
+func observedServerFlags(message mail.Message, flags []string) mail.Message {
+	message.Summary.FlagsState = mail.MessageServerStateObserved
+	message.Summary.Read = hasServerFlag(flags, `\Seen`)
+	message.Summary.Flagged = hasServerFlag(flags, `\Flagged`)
+	message.Summary.Deleted = hasServerFlag(flags, `\Deleted`)
+	message.Summary.StalenessNote = serverRefStalenessNote
 	return message
 }
 

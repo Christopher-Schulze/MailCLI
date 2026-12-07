@@ -30,7 +30,7 @@ func (c *Client) FetchMessageHeaders(
 	expectedUIDValidity uint32,
 	maxBytes int64,
 ) ([]byte, error) {
-	source, err := c.fetchMessageSection(ctx, cfg, mailbox, uid, expectedUIDValidity, maxBytes, false, "BODY.PEEK[HEADER]")
+	source, err := c.fetchMessageSection(ctx, cfg, mailbox, uid, expectedUIDValidity, maxBytes, false, "BODY.PEEK[HEADER]", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -38,9 +38,18 @@ func (c *Client) FetchMessageHeaders(
 }
 
 func (c *Client) fetchMessage(ctx context.Context, cfg transport.ImapConfig, mailbox string, uid uint32, expectedUIDValidity uint32, maxBytes int64, spool bool) (*fetchSource, error) {
-	return c.fetchMessageSection(ctx, cfg, mailbox, uid, expectedUIDValidity, maxBytes, spool, "BODY.PEEK[]")
+	return c.fetchMessageSection(ctx, cfg, mailbox, uid, expectedUIDValidity, maxBytes, spool, "BODY.PEEK[]", nil)
 }
 
+// fetchedFlags receives the FLAGS item of the requested UID from a FETCH
+// that also asked for FLAGS.
+type fetchedFlags struct {
+	values   []string
+	observed bool
+}
+
+// fetchMessageSection fetches one body section; a non-nil flags also
+// requests FLAGS in the same command and receives them.
 func (c *Client) fetchMessageSection(
 	ctx context.Context,
 	cfg transport.ImapConfig,
@@ -50,6 +59,7 @@ func (c *Client) fetchMessageSection(
 	maxBytes int64,
 	spool bool,
 	bodySection string,
+	flags *fetchedFlags,
 ) (*fetchSource, error) {
 	if err := validateFetchLimit(maxBytes); err != nil {
 		return nil, err
@@ -72,7 +82,11 @@ func (c *Client) fetchMessageSection(
 	}
 
 	tag := ps.sess.nextTag()
-	cmd := fmt.Sprintf("%s UID FETCH %d (%s)", tag, uid, bodySection)
+	items := bodySection
+	if flags != nil {
+		items = "FLAGS " + bodySection
+	}
+	cmd := fmt.Sprintf("%s UID FETCH %d (%s)", tag, uid, items)
 	if err := c.setTransferDeadline(ctx, ps.sess, maxBytes); err != nil {
 		return nil, wrapIOError(ctx, err, transport.CodeIMAPTimeout, "IMAP FETCH deadline")
 	}
@@ -80,7 +94,7 @@ func (c *Client) fetchMessageSection(
 		return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP FETCH write")
 	}
 
-	payload, err := c.readFetchSource(ctx, ps.sess, tag, uid, expectedUIDValidity, maxBytes, spool, bodySection)
+	payload, err := c.readFetchSourceWithBuffer(ctx, ps.sess, tag, uid, expectedUIDValidity, maxBytes, spool, bodySection, nil, flags)
 	if err != nil {
 		return nil, err
 	}
@@ -139,10 +153,12 @@ func (c *Client) readFetchLiteral(ctx context.Context, sess *session, tag string
 }
 
 func (c *Client) readFetchSource(ctx context.Context, sess *session, tag string, requestedUID, expectedUIDValidity uint32, maxBytes int64, spool bool, bodySection string) (*fetchSource, error) {
-	return c.readFetchSourceWithBuffer(ctx, sess, tag, requestedUID, expectedUIDValidity, maxBytes, spool, bodySection, nil)
+	return c.readFetchSourceWithBuffer(ctx, sess, tag, requestedUID, expectedUIDValidity, maxBytes, spool, bodySection, nil, nil)
 }
 
-func (c *Client) readFetchSourceWithBuffer(ctx context.Context, sess *session, tag string, requestedUID, expectedUIDValidity uint32, maxBytes int64, spool bool, bodySection string, reuse *[]byte) (result *fetchSource, resultErr error) {
+// readFetchSourceWithBuffer reads one FETCH command's responses; a non-nil
+// flags receives the last FLAGS item returned for the requested UID.
+func (c *Client) readFetchSourceWithBuffer(ctx context.Context, sess *session, tag string, requestedUID, expectedUIDValidity uint32, maxBytes int64, spool bool, bodySection string, reuse *[]byte, flags *fetchedFlags) (result *fetchSource, resultErr error) {
 	if err := validateFetchLimit(maxBytes); err != nil {
 		return nil, err
 	}
@@ -256,6 +272,9 @@ func (c *Client) readFetchSourceWithBuffer(ctx context.Context, sess *session, t
 				Message: "IMAP FETCH response malformed",
 				Err:     err,
 			}
+		}
+		if flags != nil && parsed.flagsPresent && parsed.uidPresent && parsed.uid == requestedUID {
+			flags.values, flags.observed = append([]string{}, parsed.flags...), true
 		}
 		if !parsed.bodyPresent {
 			continue

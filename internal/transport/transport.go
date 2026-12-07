@@ -202,6 +202,23 @@ type StreamingFetcher interface {
 	FetchMessageReader(ctx context.Context, cfg ImapConfig, mailbox string, uid uint32, expectedUIDValidity uint32, maxBytes int64) (io.ReadSeekCloser, int64, error)
 }
 
+// FlaggedSource is a message source with the server flags that the same
+// FETCH returned. FlagsObserved is false when the response carried no FLAGS
+// for the message; Flags is then nil.
+type FlaggedSource struct {
+	Source        io.ReadSeekCloser
+	Size          int64
+	Flags         []string
+	FlagsObserved bool
+}
+
+// FlaggedStreamingFetcher optionally reads a message source and its flags
+// with one UID FETCH (FLAGS BODY.PEEK[]), with the guarantees of
+// StreamingFetcher. The caller must close Source.
+type FlaggedStreamingFetcher interface {
+	FetchMessageReaderWithFlags(ctx context.Context, cfg ImapConfig, mailbox string, uid uint32, expectedUIDValidity uint32, maxBytes int64) (FlaggedSource, error)
+}
+
 // MessageHeaderFetcher optionally fetches only a message's RFC header block.
 // maxBytes bounds the returned BODY.PEEK[HEADER] literal.
 type MessageHeaderFetcher interface {

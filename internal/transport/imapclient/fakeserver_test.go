@@ -140,6 +140,7 @@ type fakeServer struct {
 	activeConnections    int
 	maxConnections       int
 	commands             []string
+	uidFetchArguments    []string
 	searchStartedOnce    sync.Once
 }
 
@@ -231,6 +232,13 @@ func (s *fakeServer) Commands() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.commands...)
+}
+
+// UIDFetchArguments returns the argument text of every UID FETCH received.
+func (s *fakeServer) UIDFetchArguments() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.uidFetchArguments...)
 }
 
 func (s *fakeServer) recordCommand(command string) {
@@ -853,6 +861,7 @@ func (s *fakeServer) handle(conn net.Conn) {
 			case "FETCH":
 				s.mu.Lock()
 				postStore := s.storeCalls > 0
+				s.uidFetchArguments = append(s.uidFetchArguments, strings.Join(args[1:], " "))
 				s.mu.Unlock()
 				inject := !s.config.fetchAfterStore || postStore
 				if postStore && s.config.dropAfterStore {
