@@ -234,7 +234,7 @@ func TestDraftListCustomFieldsPreserveReviewAndCursorState(t *testing.T) {
 			t.Fatalf("projection lost page metadata or refs: %s", stdout.String())
 		}
 		var pagination mail.DraftPagination
-		if err := json.Unmarshal(*response.Data.Page, &pagination); err != nil || pagination.Limit != 2 || pagination.Revision == "" {
+		if err := json.Unmarshal(encodedPage(t, response.Data.Page), &pagination); err != nil || pagination.Limit != 2 || pagination.Revision == "" {
 			t.Fatalf("invalid projected pagination: %v %+v", err, pagination)
 		}
 		if pageNumber == 0 {
@@ -292,7 +292,7 @@ func TestDraftListBudgetPreservesDefaultPayloadAndExactBoundary(t *testing.T) {
 	}
 	entries := []draftListEntry{{DraftSummary: page.Drafts[0], AgeDays: (*response.Data.Drafts)[0].AgeDays}}
 	want := &bytes.Buffer{}
-	if code := writeSuccess(want, "drafts.list", responseData{Drafts: &entries, Page: rawResponsePage(page.Pagination)}); code != 0 || !bytes.Equal(stdout.Bytes(), want.Bytes()) {
+	if code := writeSuccess(want, "drafts.list", responseData{Drafts: &entries, Page: page.Pagination}); code != 0 || !bytes.Equal(stdout.Bytes(), want.Bytes()) {
 		t.Fatalf("default JSON payload changed:\ngot  %s\nwant %s", stdout.String(), want.String())
 	}
 

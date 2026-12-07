@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,7 +98,7 @@ type responseData struct {
 	IdentityCoverageComplete *bool                        `json:"identity_coverage_complete,omitempty"`
 	Mailboxes                *[]mail.Mailbox              `json:"mailboxes,omitempty"`
 	Mailbox                  *mail.Mailbox                `json:"mailbox,omitempty"`
-	Page                     *json.RawMessage             `json:"page,omitempty"`
+	Page                     any                          `json:"page,omitempty"` // encoded in place; outputPageType publishes its shape
 	Message                  *mail.Message                `json:"message,omitempty"`
 	MessageState             *mail.MessageSummary         `json:"message_state,omitempty"`
 	MailboxEffect            *mail.MailboxEffect          `json:"mailbox_effect,omitempty"`
@@ -145,22 +146,6 @@ type responseData struct {
 	readRecoveryArgs         []string                     `json:"-"`
 	draftListRecovery        *mail.RecoveryGuidance       `json:"-"`
 	listRecovery             *mail.RecoveryGuidance       `json:"-"`
-}
-
-func rawResponsePage(value any) *json.RawMessage {
-	payload, err := marshalCLIJSON(value)
-	if err == nil {
-		return (*json.RawMessage)(&payload)
-	}
-	return nil
-}
-
-func messageResponsePage(page *mail.MessagePage) *json.RawMessage {
-	return rawResponsePage(page)
-}
-
-func searchResponsePage(page *mail.SearchPage) *json.RawMessage {
-	return rawResponsePage(page)
 }
 
 type errorData struct {
@@ -606,42 +591,56 @@ func FinalizeJSON(writer io.Writer, args []string, payload []byte, code int, cle
 		}
 		return code
 	}
-	var value envelope
-	if err := json.Unmarshal(payload, &value); err != nil || value.SchemaVersion <= 0 {
-		failureCode := serializationFailureCode
-		message := "invalid JSON"
-		if cleanupErr != nil {
-			failureCode = finalizationFailureCode
-			message = "JSON cleanup: " + cleanupErr.Error()
-		}
-		WriteFailureEnvelope(writer, command, failureCode, message)
-		return 1
-	}
-	if cleanupErr != nil {
-		failureErr := &commandError{code: finalizationFailureCode, message: "close Mail: " + cleanupErr.Error()}
-		failure := newErrorData(command, value.Data, failureErr)
-		value.Data.Finalization = &finalizationData{State: "failed", Error: failure}
-		if value.OK || value.Error == nil {
-			value.OK = false
-			value.Error = failure
-		}
-		finalized, err := marshalFinalizedEnvelope(payload, value)
-		if err != nil {
-			WriteFailureEnvelope(writer, command, serializationFailureCode, err.Error())
+	if cleanupErr == nil {
+		if !isSingleEncodedEnvelope(payload) {
+			WriteFailureEnvelope(writer, command, serializationFailureCode, "invalid JSON")
 			return 1
 		}
-		if writeEnvelopeBytes(writer, finalized) != 0 {
-			return 1
-		}
-		if code == 0 || code == 3 {
+		if writeEnvelopeBytes(writer, payload) != 0 {
 			return 1
 		}
 		return code
 	}
-	if writeEnvelopeBytes(writer, payload) != 0 {
+	// Only a teardown failure rewrites the envelope, so only it decodes one.
+	var value envelope
+	if err := json.Unmarshal(payload, &value); err != nil || value.SchemaVersion <= 0 {
+		WriteFailureEnvelope(writer, command, finalizationFailureCode, "JSON cleanup: "+cleanupErr.Error())
+		return 1
+	}
+	failureErr := &commandError{code: finalizationFailureCode, message: "close Mail: " + cleanupErr.Error()}
+	failure := newErrorData(command, value.Data, failureErr)
+	value.Data.Finalization = &finalizationData{State: "failed", Error: failure}
+	if value.OK || value.Error == nil {
+		value.OK = false
+		value.Error = failure
+	}
+	finalized, err := marshalFinalizedEnvelope(payload, value)
+	if err != nil {
+		WriteFailureEnvelope(writer, command, serializationFailureCode, err.Error())
+		return 1
+	}
+	if writeEnvelopeBytes(writer, finalized) != 0 {
+		return 1
+	}
+	if code == 0 || code == 3 {
 		return 1
 	}
 	return code
+}
+
+// isSingleEncodedEnvelope recognizes the one envelope marshalEnvelope writes
+// without decoding it: a positive schema version opens the object, the object
+// closes at the only newline, and the encoder escapes every newline inside
+// strings, so concatenated or truncated output fails the check.
+func isSingleEncodedEnvelope(payload []byte) bool {
+	const prefix = `{"schema_version":`
+	if !bytes.HasPrefix(payload, []byte(prefix)) || !bytes.HasSuffix(payload, []byte("}\n")) {
+		return false
+	}
+	if version := payload[len(prefix)]; version < '1' || version > '9' {
+		return false
+	}
+	return bytes.IndexByte(payload, '\n') == len(payload)-1
 }
 
 func marshalFinalizedEnvelope(payload []byte, value envelope) ([]byte, error) {

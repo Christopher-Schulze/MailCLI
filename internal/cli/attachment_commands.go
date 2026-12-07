@@ -75,7 +75,7 @@ func runAttachmentsList(
 		data := responseData{
 			Attachments: &attachments, ContentSource: message.ContentSource,
 			ContentComplete: &complete, MissingParts: &missing,
-			Page:         rawResponsePage(catalogPageMetadata{Limit: *limit, NextCursor: nextCursor}),
+			Page:         catalogPageMetadata{Limit: *limit, NextCursor: nextCursor},
 			listRecovery: &recovery,
 		}
 		if readErr != nil {

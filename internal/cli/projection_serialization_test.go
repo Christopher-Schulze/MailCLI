@@ -26,7 +26,7 @@ func TestTypedResponseSerializationPreservesProjectedValues(t *testing.T) {
 			t.Run(string(target)+"/"+view, func(t *testing.T) {
 				options := outputOptions{target: target, view: view, fieldsProvided: view == "empty-fields"}
 				data := dataForProjection(input, options, false)
-				got, err := data.MarshalJSON()
+				got, err := marshalCLIJSON(data)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -193,7 +193,7 @@ func TestJSONOutputPagesUseSharedEscapingPolicy(t *testing.T) {
 	page := &mail.MessagePage{Messages: []mail.MessageSummary{{Subject: "<>&"}}}
 	payload, err := marshalEnvelope(envelope{
 		SchemaVersion: schemaVersion, OK: true, Command: "messages.list",
-		Data: responseData{Page: messageResponsePage(page)},
+		Data: responseData{Page: page},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -504,7 +504,7 @@ func encodedRegistryFixture(target projectionTarget, message mail.Message, optio
 	case projectionTargetRaw:
 		raw := "raw bytes"
 		data := projectedRawData(responseData{RawSource: &raw}, options, false)
-		return data.MarshalJSON()
+		return marshalCLIJSON(data)
 	case projectionTargetDraftList:
 		entry := draftListEntry{
 			Ref: "draft", AccountRef: "account", Subject: "subject", From: "sender", SendAttempt: &mail.DraftSendAttemptSummary{},
@@ -532,7 +532,7 @@ func serializedPageRegistryFixture(t *testing.T, target projectionTarget, summar
 		var value struct {
 			Messages []map[string]json.RawMessage `json:"messages"`
 		}
-		if err := json.Unmarshal(*page, &value); err != nil {
+		if err := json.Unmarshal(encodedPage(t, page), &value); err != nil {
 			t.Fatal(err)
 		}
 		return value.Messages[0]
@@ -544,7 +544,7 @@ func serializedPageRegistryFixture(t *testing.T, target projectionTarget, summar
 			Snippet json.RawMessage            `json:"snippet"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(*page, &value); err != nil {
+	if err := json.Unmarshal(encodedPage(t, page), &value); err != nil {
 		t.Fatal(err)
 	}
 	result := value.Messages[0].Summary

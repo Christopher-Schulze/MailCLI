@@ -35,6 +35,31 @@ func BenchmarkFinalizeJSON(b *testing.B) {
 	}
 }
 
+// BenchmarkWriteMessagePageSuccess measures encoding a messages list page of
+// about 1 MiB into its success envelope.
+func BenchmarkWriteMessagePageSuccess(b *testing.B) {
+	page := mail.MessagePage{Messages: make([]mail.MessageSummary, 2500), NextCursor: "cursor_0123456789abcdef"}
+	for index := range page.Messages {
+		page.Messages[index] = mail.MessageSummary{
+			Ref: fmt.Sprintf("msg_%024x", index), MailboxRef: "mbx_00000000000000000000000a",
+			MessageID: fmt.Sprintf("<message-%d@example.com>", index),
+			Subject:   fmt.Sprintf("Quarterly planning notes and follow-up items, part %d", index),
+			Sender:    "Example Sender <sender@example.com>", DateReceived: "2026-12-06T10:15:00Z",
+			DateSent: "2026-12-06T10:14:30Z", Read: index%2 == 0, Size: int64(4096 + index),
+			From: mail.Recipient{Name: "Example Sender", Address: "sender@example.com"}, ThreadingRequested: true,
+		}
+	}
+	var output bytes.Buffer
+	b.ReportAllocs()
+	for b.Loop() {
+		output.Reset()
+		if code := writeSuccess(&output, "messages.list", responseData{Page: &page}); code != 0 {
+			b.Fatalf("writeSuccess() = %d", code)
+		}
+	}
+	b.SetBytes(int64(output.Len()))
+}
+
 // messagesListEnvelope encodes a messages list page that just reaches size
 // bytes; the summaries carry realistic header-sized fields.
 func messagesListEnvelope(b *testing.B, size int) []byte {
@@ -58,7 +83,7 @@ func messagesListEnvelope(b *testing.B, size int) []byte {
 			}
 		}
 		var output bytes.Buffer
-		if code := writeSuccess(&output, "messages.list", responseData{Page: messageResponsePage(&page)}); code != 0 {
+		if code := writeSuccess(&output, "messages.list", responseData{Page: &page}); code != 0 {
 			b.Fatalf("writeSuccess() = %d", code)
 		}
 		return output.Bytes()

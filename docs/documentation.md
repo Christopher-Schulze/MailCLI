@@ -401,7 +401,7 @@ Human draft opening keeps the full read, and every draft-open projection continu
 `--max-bytes` defaults to 1 MiB and accepts values through the 64 MiB maximum published in capability JSON.
 MailCLI measures the complete encoded envelope before writing it; an oversized response returns exit `1` with `error.code:"output_too_large"` and never truncates content.
 The same budget applies to list pages, `drafts list`, `drafts preview` and to `batch --input FILE --json` as a whole envelope.
-Every `output_too_large` envelope carries `data.required_bytes`, `data.limit_bytes` and `data.measured`: `exact` is the complete requested envelope length including its newline, while early batch-read overflow reports `lower_bound`.
+Every `output_too_large` envelope carries `data.required_bytes`, `data.limit_bytes` and `data.measured`: `exact` is the complete requested envelope length including its newline, while early batch-read overflow reports `lower_bound`. Message list, search, filter and thread pages whose encoded row refs alone exceed the limit, and draft previews whose encoded body alone exceeds it, fail before the response is encoded and also report `lower_bound`.
 An oversized list page returns byte evidence and correction guidance without rows or a continuation cursor; an oversized draft list offers a page at half the requested limit that keeps the cursor, fields and any explicit byte budget (at limit 1 no smaller page is offered); an oversized preview offers `drafts preview --ref REF --preview-format VIEW --export /absolute/new/path --json` for its selected view.
 JSON output uses one encoder with HTML escaping disabled; JSON control characters stay escaped.
 The budget applies to JSON only, not human summaries, and is not a whole-process memory limit.

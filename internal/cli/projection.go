@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -287,8 +289,12 @@ func (e *outputTooLargeError) Error() string {
 		requiredBytes = int64(e.actual)
 	}
 	if e.measured == outputSizeLowerBound {
-		return fmt.Sprintf("%s requires at least %d encoded JSON bytes, above the --max-bytes limit of %d",
+		message := fmt.Sprintf("%s requires at least %d encoded JSON bytes, above the --max-bytes limit of %d",
 			e.target, requiredBytes, e.limit)
+		if e.recoveryRoute != "" {
+			return message + "; " + e.recoveryRoute
+		}
+		return message
 	}
 	message := fmt.Sprintf(
 		"%s JSON output is %d bytes, above the %d-byte limit",
@@ -727,9 +733,9 @@ func projectionOptionalFieldNames(target projectionTarget) []string {
 	return slices.Clone(projectionRegistry(target).optional)
 }
 
-func projectMessageListPage(page mail.MessagePage, fields map[string]struct{}) *json.RawMessage {
+func projectMessageListPage(page mail.MessagePage, fields map[string]struct{}) any {
 	if _, all := fields["all"]; all {
-		return messageResponsePage(&page)
+		return &page
 	}
 	var messages []messagePageItemProjection
 	if page.Messages != nil {
@@ -738,14 +744,14 @@ func projectMessageListPage(page mail.MessagePage, fields map[string]struct{}) *
 			messages[index] = projectMessageSummary(message, fields)
 		}
 	}
-	return rawResponsePage(messageListPageProjection{
+	return messageListPageProjection{
 		Messages: messages, NextCursor: page.NextCursor, LocalCoverage: page.LocalCoverage, EnrichmentMissing: page.EnrichmentMissing,
-	})
+	}
 }
 
-func projectSearchPage(page mail.SearchPage, fields map[string]struct{}) *json.RawMessage {
+func projectSearchPage(page mail.SearchPage, fields map[string]struct{}) any {
 	if _, all := fields["all"]; all {
-		return searchResponsePage(&page)
+		return &page
 	}
 	var messages []searchPageMessageProjection
 	if page.Messages != nil {
@@ -759,9 +765,9 @@ func projectSearchPage(page mail.SearchPage, fields map[string]struct{}) *json.R
 			messages[index] = projected
 		}
 	}
-	return rawResponsePage(searchPageProjection{
+	return searchPageProjection{
 		Messages: messages, NextCursor: page.NextCursor, Coverage: page.Coverage, EnrichmentMissing: page.EnrichmentMissing,
-	})
+	}
 }
 
 func projectMessageSummary(message mail.MessageSummary, fields map[string]struct{}) messagePageItemProjection {
@@ -1588,12 +1594,15 @@ func writeEnvelopeBytes(writer io.Writer, payload []byte) int {
 	return 0
 }
 
-func (data responseData) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo encodes the data object straight into the envelope encoder
+// with its options, so the envelope does not copy and re-validate a separately
+// encoded data object.
+func (data responseData) MarshalJSONTo(encoder *jsontext.Encoder) error {
 	type responseDataAlias responseData
 	copy := responseDataAlias(data)
 	projection := data.serialization
 	if projection == nil {
-		return marshalCLIJSON(copy)
+		return jsonv2.MarshalEncode(encoder, copy)
 	}
 	if projection.hideRaw {
 		copy.RawSource = nil
@@ -1602,46 +1611,46 @@ func (data responseData) MarshalJSON() ([]byte, error) {
 	// typed view so encoding visits body strings once, without RawMessage copies.
 	switch {
 	case data.Message != nil && projection.message != nil:
-		return marshalCLIJSON(struct {
+		return jsonv2.MarshalEncode(encoder, struct {
 			*responseDataAlias
 			Message *messageProjection `json:"message,omitempty"`
 		}{&copy, projection.message})
 	case data.Draft != nil && projection.draft != nil:
-		return marshalCLIJSON(struct {
+		return jsonv2.MarshalEncode(encoder, struct {
 			*responseDataAlias
 			Draft *draftProjection `json:"draft,omitempty"`
 		}{&copy, projection.draft})
 	case data.Attachments != nil && projection.attachments != nil:
-		return marshalCLIJSON(struct {
+		return jsonv2.MarshalEncode(encoder, struct {
 			*responseDataAlias
 			Attachments *[]attachmentProjection `json:"attachments,omitempty"`
 		}{&copy, projection.attachments})
 	case data.Drafts != nil && projection.drafts != nil:
-		return marshalCLIJSON(struct {
+		return jsonv2.MarshalEncode(encoder, struct {
 			*responseDataAlias
 			Drafts *[]draftListEntryProjection `json:"drafts,omitempty"`
 		}{&copy, projection.drafts})
 	case data.Signature != nil && projection.signature != nil:
-		return marshalCLIJSON(struct {
+		return jsonv2.MarshalEncode(encoder, struct {
 			*responseDataAlias
 			Signature *signatureProjection `json:"signature,omitempty"`
 		}{&copy, projection.signature})
 	case data.Signatures != nil && projection.signatures != nil:
-		return marshalCLIJSON(struct {
+		return jsonv2.MarshalEncode(encoder, struct {
 			*responseDataAlias
 			Signatures *[]signatureProjection `json:"signatures,omitempty"`
 		}{&copy, projection.signatures})
 	case data.BatchResult != nil && projection.batch != nil:
-		return marshalCLIJSON(struct {
+		return jsonv2.MarshalEncode(encoder, struct {
 			*responseDataAlias
 			BatchResult *batchResultProjection `json:"batch_result,omitempty"`
 		}{&copy, projection.batch})
 	case data.Thread != nil && projection.thread != nil:
-		return marshalCLIJSON(struct {
+		return jsonv2.MarshalEncode(encoder, struct {
 			*responseDataAlias
 			Thread *messageThreadProjection `json:"thread,omitempty"`
 		}{&copy, projection.thread})
 	default:
-		return marshalCLIJSON(copy)
+		return jsonv2.MarshalEncode(encoder, copy)
 	}
 }

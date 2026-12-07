@@ -58,7 +58,7 @@ func TestLinuxMirrorWatchOwnsAccountAndRecoversIdleHints(t *testing.T) {
 	awaitLinuxWatchFixture(t, first, idle.idleReady)
 	pageData := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
 	var page mail.MessagePage
-	if pageData == nil || json.Unmarshal(*pageData, &page) != nil || len(page.Messages) != 9 {
+	if pageData == nil || json.Unmarshal(encodedPage(t, pageData), &page) != nil || len(page.Messages) != 9 {
 		t.Fatal("IDLE hint did not cause the normal inventory to publish the new UID")
 	}
 	completed := stopLinuxFixtureWatch(t, first)
@@ -97,7 +97,7 @@ func TestLinuxMirrorWatchEarlyIdleCompletionAndFailedTeardown(t *testing.T) {
 			awaitLinuxWatchFixture(t, watch, idle.idleReady)
 			raw := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
 			var page mail.MessagePage
-			if raw == nil || json.Unmarshal(*raw, &page) != nil || len(page.Messages) != 9 {
+			if raw == nil || json.Unmarshal(encodedPage(t, raw), &page) != nil || len(page.Messages) != 9 {
 				t.Fatal("teardown failure lost inventory hint")
 			}
 			got := stopLinuxFixtureWatch(t, watch).Data.SyncResult
@@ -195,7 +195,7 @@ func TestLinuxMirrorWatchReconcilesWithoutAnIdleHint(t *testing.T) {
 	}
 	pageData := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
 	var page mail.MessagePage
-	if pageData == nil || json.Unmarshal(*pageData, &page) != nil || len(page.Messages) != 9 {
+	if pageData == nil || json.Unmarshal(encodedPage(t, pageData), &page) != nil || len(page.Messages) != 9 {
 		t.Fatal("the fallback inventory did not publish new mail")
 	}
 	result := stopLinuxFixtureWatch(t, watch)
@@ -538,7 +538,7 @@ func TestLinuxMirrorWatchCancelsRawTransferAndKeepsCheckpoint(t *testing.T) {
 	}
 	pageData := run(0, nil, "messages", "list", "--offline", "--mailbox", "inbox").Data.Page
 	var page mail.MessagePage
-	if pageData == nil || json.Unmarshal(*pageData, &page) != nil || len(page.Messages) != 9 {
+	if pageData == nil || json.Unmarshal(encodedPage(t, pageData), &page) != nil || len(page.Messages) != 9 {
 		t.Fatal("restarted sync did not recover the pending message")
 	}
 	for _, row := range page.Messages {

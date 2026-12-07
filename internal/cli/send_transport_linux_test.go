@@ -135,7 +135,7 @@ func TestLinuxMirrorReviewedSubmissionUsesExactSentBytes(t *testing.T) {
 	}
 	pageData := run(0, nil, "messages", "list", "--offline", "--mailbox", sentRef).Data.Page
 	var page mail.MessagePage
-	if pageData == nil || json.Unmarshal(*pageData, &page) != nil || len(page.Messages) != 1 ||
+	if pageData == nil || json.Unmarshal(encodedPage(t, pageData), &page) != nil || len(page.Messages) != 1 ||
 		page.Messages[0].MessageID != header.Get("Message-ID") {
 		t.Fatal("offline Sent projection did not observe the exact accepted message")
 	}
@@ -474,7 +474,7 @@ func TestLinuxMirrorAdoptsDraftsAndSendsThreadedReplies(t *testing.T) {
 		}
 		response := run(0, nil, "messages", "list", "--offline", "--mailbox", box)
 		var page mail.MessagePage
-		if response.Data.Page == nil || json.Unmarshal(*response.Data.Page, &page) != nil || len(page.Messages) != count {
+		if response.Data.Page == nil || json.Unmarshal(encodedPage(t, response.Data.Page), &page) != nil || len(page.Messages) != count {
 			t.Fatalf("fixture did not synchronize %d members of %s", count, mailbox)
 		}
 		refs := make(map[uint32]string, count)

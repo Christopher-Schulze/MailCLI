@@ -323,7 +323,7 @@ func runDraftList(ctx context.Context, service *mail.Service, args []string, std
 			recovery.Instruction = "The minimum page size is already selected; review optional fields or choose an explicit --max-bytes budget based on data.required_bytes and data.limit_bytes."
 		}
 		data := responseData{
-			Drafts: &entries, Page: rawResponsePage(page.Pagination), draftListRecovery: &recovery,
+			Drafts: &entries, Page: page.Pagination, draftListRecovery: &recovery,
 		}
 		if data.StoreProfile == nil && invocationStoreProfile != nil {
 			data.StoreProfile = invocationStoreProfile

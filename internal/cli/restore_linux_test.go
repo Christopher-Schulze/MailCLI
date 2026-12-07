@@ -567,7 +567,7 @@ func restoreFixtureDigest(t *testing.T, path string) [32]byte {
 func restoreFixtureMessageRef(t *testing.T, response envelope, uid uint32) string {
 	t.Helper()
 	var page mail.MessagePage
-	if response.Data.Page == nil || json.Unmarshal(*response.Data.Page, &page) != nil {
+	if response.Data.Page == nil || json.Unmarshal(encodedPage(t, response.Data.Page), &page) != nil {
 		t.Fatal("missing offline restored messages")
 	}
 	for _, entry := range page.Messages {

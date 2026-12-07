@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -38,12 +40,12 @@ type draftPreview struct {
 	export *mail.ContentExport
 }
 
-func (preview draftPreview) MarshalJSON() ([]byte, error) {
+func (preview draftPreview) MarshalJSONTo(encoder *jsontext.Encoder) error {
 	type fields draftPreview
 	if preview.export == nil {
-		return marshalCLIJSON(fields(preview))
+		return jsonv2.MarshalEncode(encoder, fields(preview))
 	}
-	return marshalCLIJSON(struct {
+	return jsonv2.MarshalEncode(encoder, struct {
 		fields
 		Body *string `json:"body,omitempty"`
 	}{fields: fields(preview)})
@@ -231,13 +233,23 @@ func runDraftPreview(ctx context.Context, service *mail.Service, args []string, 
 }
 
 func writeBoundedDraftPreview(stdout io.Writer, stderr io.Writer, preview draftPreview, maxBytes int64) int {
-	var buffer bytes.Buffer
-	if code := writeSuccess(&buffer, "drafts.preview", responseData{DraftPreview: &preview, ContentExport: preview.export}); code != 0 {
-		return code
+	// Without an export the encoded body alone is a lower bound of the
+	// response, so a body above the limit fails before the full encoding.
+	requiredBytes, measured := int64(0), outputSizeExact
+	if preview.export == nil {
+		requiredBytes, measured = jsonStringOutputBytes(preview.Body), outputSizeLowerBound
 	}
-	payload := buffer.Bytes()
-	if int64(len(payload)) > maxBytes {
-		limitErr := newOutputTooLargeError(int64(len(payload)), maxBytes, outputSizeExact, "draft preview")
+	var payload []byte
+	if requiredBytes <= maxBytes {
+		var buffer bytes.Buffer
+		if code := writeSuccess(&buffer, "drafts.preview", responseData{DraftPreview: &preview, ContentExport: preview.export}); code != 0 {
+			return code
+		}
+		payload = buffer.Bytes()
+		requiredBytes, measured = int64(len(payload)), outputSizeExact
+	}
+	if requiredBytes > maxBytes {
+		limitErr := newOutputTooLargeError(requiredBytes, maxBytes, measured, "draft preview")
 		if preview.export != nil {
 			// The export already completed; report its evidence instead of a
 			// route that repeats it.

@@ -109,12 +109,12 @@ func invokeGoldenWorkflow(t *testing.T, service *mail.Service, wantCode int, arg
 func goldenMessagePage(t *testing.T, result envelope) mail.MessagePage {
 	t.Helper()
 	var page mail.MessagePage
-	if result.Data.Page == nil || json.Unmarshal(*result.Data.Page, &page) != nil {
+	if result.Data.Page == nil || json.Unmarshal(encodedPage(t, result.Data.Page), &page) != nil {
 		t.Fatalf("missing message page: %+v", result)
 	}
 	if result.Command == "messages.search" || result.Command == "messages.filter" {
 		var search mail.SearchPage
-		if err := json.Unmarshal(*result.Data.Page, &search); err != nil || search.Coverage.PartialSources != 0 || search.Coverage.MissingSources != 0 || (search.NextCursor == "" && !search.Coverage.Complete) {
+		if err := json.Unmarshal(encodedPage(t, result.Data.Page), &search); err != nil || search.Coverage.PartialSources != 0 || search.Coverage.MissingSources != 0 || (search.NextCursor == "" && !search.Coverage.Complete) {
 			t.Fatalf("incomplete source or terminal search/filter coverage: %v %+v", err, search.Coverage)
 		}
 		page.Messages = nil

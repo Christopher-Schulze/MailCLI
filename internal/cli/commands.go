@@ -83,7 +83,7 @@ func runAccountsList(ctx context.Context, service *mail.Service, args []string, 
 		return writeBoundedListSuccess(stdout, "accounts.list", responseData{
 			Accounts: &accounts, Complete: &complete,
 			IdentityCoverageComplete: &identityCoverageComplete,
-			Page:                     rawResponsePage(catalogPageMetadata{Limit: *limit, NextCursor: nextCursor}),
+			Page:                     catalogPageMetadata{Limit: *limit, NextCursor: nextCursor},
 		}, *maxBytes, listOutputRecovery("accounts.list"))
 	}
 	rows := make([][]string, 0, len(accounts))
@@ -258,7 +258,7 @@ func runMailboxesList(ctx context.Context, service *mail.Service, args []string,
 	if *jsonOutput {
 		return writeBoundedListSuccess(stdout, "mailboxes.list", responseData{
 			Mailboxes: &mailboxes,
-			Page:      rawResponsePage(catalogPageMetadata{Limit: *limit, NextCursor: nextCursor}),
+			Page:      catalogPageMetadata{Limit: *limit, NextCursor: nextCursor},
 		}, *maxBytes, listOutputRecovery("mailboxes.list"))
 	}
 	rows := make([][]string, 0, len(mailboxes))
@@ -387,7 +387,7 @@ func runMessagesList(ctx context.Context, service *mail.Service, args []string, 
 	}
 	if *jsonOutput {
 		return writeBoundedListSuccess(stdout, "messages.list", responseData{
-			Page: messageResponsePage(&page), enrichmentMissing: page.EnrichmentMissing,
+			Page: &page, enrichmentMissing: page.EnrichmentMissing,
 		}, *maxBytes, listOutputRecovery("messages.list"))
 	}
 	return writeMessagePage(stdout, "messages.list", page, *jsonOutput)
@@ -1050,7 +1050,7 @@ func writeSuccess(stdout io.Writer, command string, data responseData) int {
 
 func writeMessagePage(stdout io.Writer, command string, page mail.MessagePage, jsonOutput bool) int {
 	if jsonOutput {
-		return writeSuccess(stdout, command, responseData{Page: messageResponsePage(&page)})
+		return writeSuccess(stdout, command, responseData{Page: &page})
 	}
 	if coverage := page.LocalCoverage; coverage != nil {
 		writeFormat(stdout, "local_coverage\t%s\tcomplete_inventories=%d/%d", coverage.State, coverage.CompleteInventories, coverage.ScopedInventories)

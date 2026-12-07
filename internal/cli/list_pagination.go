@@ -189,6 +189,16 @@ func writeBoundedListSuccess(
 	maxBytes int64,
 	recovery mail.RecoveryGuidance,
 ) int {
+	fail := func(requiredBytes int64, measured outputSizeMeasurement) int {
+		limitErr := newOutputTooLargeError(requiredBytes, maxBytes, measured, command)
+		limitErr.recoveryRoute = "reduce --limit or raise --max-bytes"
+		recovery.Command = command
+		fallback := responseData{listRecovery: &recovery}
+		return failCommandWithData(command, true, fallback, limitErr, stdout, io.Discard)
+	}
+	if lowerBound := listRowsOutputLowerBound(data); lowerBound > maxBytes {
+		return fail(lowerBound, outputSizeLowerBound)
+	}
 	if data.StoreProfile == nil && invocationStoreProfile != nil {
 		data.StoreProfile = invocationStoreProfile
 	}
@@ -199,13 +209,48 @@ func writeBoundedListSuccess(
 		return 1
 	}
 	if int64(len(payload)) > maxBytes {
-		limitErr := newOutputTooLargeError(int64(len(payload)), maxBytes, outputSizeExact, command)
-		limitErr.recoveryRoute = "reduce --limit or raise --max-bytes"
-		recovery.Command = command
-		fallback := responseData{listRecovery: &recovery}
-		return failCommandWithData(command, true, fallback, limitErr, stdout, io.Discard)
+		return fail(int64(len(payload)), outputSizeExact)
 	}
 	return writeEnvelopeBytes(stdout, payload)
+}
+
+// listRowsOutputLowerBound counts the bytes every encoding of a message page or
+// thread contains, each row's `{"ref":...}` and the commas between rows, from
+// the refs alone, so a page far above --max-bytes fails before its rows are
+// encoded. Other lists return 0 and are measured exactly.
+func listRowsOutputLowerBound(data responseData) int64 {
+	var total, rows int64
+	add := func(ref string) {
+		total += int64(len(`{"ref":}`)) + jsonStringOutputBytes(ref)
+		rows++
+	}
+	switch page := data.Page.(type) {
+	case *mail.MessagePage:
+		for _, message := range page.Messages {
+			add(message.Ref)
+		}
+	case messageListPageProjection:
+		for _, message := range page.Messages {
+			add(message.Ref)
+		}
+	case *mail.SearchPage:
+		for _, message := range page.Messages {
+			add(message.Summary.Ref)
+		}
+	case searchPageProjection:
+		for _, message := range page.Messages {
+			add(message.Summary.Ref)
+		}
+	}
+	if data.Thread != nil {
+		for _, message := range data.Thread.Messages {
+			add(message.Ref)
+		}
+	}
+	if rows > 1 {
+		total += rows - 1
+	}
+	return total
 }
 
 func listCursorScope(values ...string) string {

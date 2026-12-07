@@ -33,8 +33,8 @@ func TestProjectedPagesExposeOnlyAvailableContinuation(t *testing.T) {
 		for _, selector := range []string{"subject", "all"} {
 			fields := map[string]struct{}{selector: {}}
 			pages := []json.RawMessage{
-				*projectMessageListPage(mail.MessagePage{NextCursor: cursor}, fields),
-				*projectSearchPage(mail.SearchPage{NextCursor: cursor}, fields),
+				encodedPage(t, projectMessageListPage(mail.MessagePage{NextCursor: cursor}, fields)),
+				encodedPage(t, projectSearchPage(mail.SearchPage{NextCursor: cursor}, fields)),
 			}
 			for index, page := range pages {
 				var result map[string]json.RawMessage

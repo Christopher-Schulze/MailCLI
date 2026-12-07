@@ -439,7 +439,7 @@ func TestLinuxMirrorMutationsSerializeWithSyncAcrossProcesses(t *testing.T) {
 	otherInvoke("sync", "--account", otherAccount)
 	list := otherInvoke("messages", "list", "--offline", "--account", otherAccount, "--mailbox", "inbox")
 	var secondPage mail.MessagePage
-	if list.Data.Page == nil || json.Unmarshal(*list.Data.Page, &secondPage) != nil || len(secondPage.Messages) != 1 {
+	if list.Data.Page == nil || json.Unmarshal(encodedPage(t, list.Data.Page), &secondPage) != nil || len(secondPage.Messages) != 1 {
 		t.Fatal("secondary account did not synchronize its independent identity")
 	}
 	value, err := mailref.DecodeMessage(refs[1])
@@ -496,7 +496,7 @@ func TestLinuxMirrorMutationsSerializeWithSyncAcrossProcesses(t *testing.T) {
 	invoke(0, nil, "sync", "--account", account)
 	listed := invoke(0, nil, "messages", "list", "--offline", "--mailbox", sent)
 	var page mail.MessagePage
-	if listed.Data.Page == nil || json.Unmarshal(*listed.Data.Page, &page) != nil || len(page.Messages) != 3 ||
+	if listed.Data.Page == nil || json.Unmarshal(encodedPage(t, listed.Data.Page), &page) != nil || len(page.Messages) != 3 ||
 		len(fixture.snapshot("Sent").messages) != 3 {
 		t.Fatal("the post-effect sync and independent server state disagree")
 	}
@@ -537,7 +537,7 @@ func linuxMutationFixture(t *testing.T) (string, *linuxMirrorFixture, func(int, 
 	invoke(0, nil, "sync", "--account", account)
 	list := invoke(0, nil, "messages", "list", "--offline")
 	var page mail.MessagePage
-	if list.Data.Page == nil || json.Unmarshal(*list.Data.Page, &page) != nil {
+	if list.Data.Page == nil || json.Unmarshal(encodedPage(t, list.Data.Page), &page) != nil {
 		t.Fatal("missing fixture message references")
 	}
 	refs := make(map[uint32]string, 8)

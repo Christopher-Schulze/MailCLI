@@ -148,7 +148,7 @@ func responsePage(t *testing.T, response envelope) catalogPageMetadata {
 		t.Fatal("list response omitted data.page")
 	}
 	var page catalogPageMetadata
-	if err := json.Unmarshal(*response.Data.Page, &page); err != nil {
+	if err := json.Unmarshal(encodedPage(t, response.Data.Page), &page); err != nil {
 		t.Fatalf("decode data.page: %v", err)
 	}
 	return page
@@ -469,8 +469,14 @@ func TestListOutputOverflowReturnsNoRowsOrContinuation(t *testing.T) {
 					t.Fatal("overflow returned thread rows")
 				}
 			}
+			// Message rows are refused from their refs before encoding; catalog
+			// lists are measured from the complete envelope.
+			measured := outputSizeExact
+			if test.name == "messages" || test.name == "thread" || test.name == "filter" || test.name == "search" {
+				measured = outputSizeLowerBound
+			}
 			if response.Data.RequiredBytes == nil || *response.Data.RequiredBytes <= 1 ||
-				response.Data.LimitBytes == nil || *response.Data.LimitBytes != 1 || response.Data.Measured != string(outputSizeExact) {
+				response.Data.LimitBytes == nil || *response.Data.LimitBytes != 1 || response.Data.Measured != string(measured) {
 				t.Fatalf("overflow size evidence = %+v", response.Data)
 			}
 		})

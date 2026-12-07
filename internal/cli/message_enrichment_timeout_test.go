@@ -91,7 +91,7 @@ func TestEnrichmentDeadlinePreservesPageProjectionAndBudget(t *testing.T) {
 					t.Fatalf("successful base page discarded: %v", err)
 				}
 				selected := map[string]struct{}{fields: {}}
-				var page *json.RawMessage
+				var page any
 				if command == "messages.list" {
 					page = projectMessageListPage(list, selected)
 				} else {

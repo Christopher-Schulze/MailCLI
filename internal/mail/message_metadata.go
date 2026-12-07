@@ -1,9 +1,9 @@
 package mail
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"strings"
 	"unicode"
@@ -108,9 +108,11 @@ func applyEnrichment(summary *MessageSummary, metadata MessageSummary, request M
 	summary.EnrichmentError = metadata.EnrichmentError
 }
 
-// MarshalJSON normalizes only new fields; historical values and omission
-// rules remain those of MessageSummary's original JSON tags.
-func (summary MessageSummary) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo normalizes only new fields; historical values and omission
+// rules remain those of MessageSummary's original JSON tags. It encodes into
+// the caller's encoder with the caller's options, so a page of summaries is
+// encoded once instead of once per summary and again by the page encoder.
+func (summary MessageSummary) MarshalJSONTo(encoder *jsontext.Encoder) error {
 	type encodedSummary MessageSummary
 	// The outer fields shadow the embedded ones of the same JSON name; a nil
 	// pointer omits the key.
@@ -145,13 +147,7 @@ func (summary MessageSummary) MarshalJSON() ([]byte, error) {
 		}
 		lean.Excerpt, lean.ExcerptComplete, lean.ExcerptSource = &summary.Excerpt, &summary.ExcerptComplete, &summary.ExcerptSource
 	}
-	var output bytes.Buffer
-	encoder := json.NewEncoder(&output)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(lean); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(output.Bytes(), []byte{'\n'}), nil
+	return jsonv2.MarshalEncode(encoder, lean)
 }
 
 // ParseHeaderFields retains duplicates and original field spelling. Invalid

@@ -30,13 +30,13 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	fixture, port, ca := newLinuxMirrorFixture(t, root, false)
 	empty := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list")
 	var page mail.MessagePage
-	if empty.Data.Page == nil || json.Unmarshal(*empty.Data.Page, &page) != nil || page.LocalCoverage == nil ||
+	if empty.Data.Page == nil || json.Unmarshal(encodedPage(t, empty.Data.Page), &page) != nil || page.LocalCoverage == nil ||
 		page.LocalCoverage.Reason != "account_setup_required" || page.LocalCoverage.SuggestedCommand != "mailcli accounts setup" || page.LocalCoverage.State != "unobserved" || page.LocalCoverage.AgeSeconds != nil || len(page.Messages) != 0 {
 		t.Fatalf("empty mirror must identify unobserved local coverage: %+v", page)
 	}
 	initialSearch := offlineLinuxJSON(t, root, ca, 0, true, "messages", "search", "--query", "initial")
 	var emptySearch mail.SearchPage
-	if initialSearch.Data.Page == nil || json.Unmarshal(*initialSearch.Data.Page, &emptySearch) != nil ||
+	if initialSearch.Data.Page == nil || json.Unmarshal(encodedPage(t, initialSearch.Data.Page), &emptySearch) != nil ||
 		emptySearch.Coverage.Reason != "account_setup_required" || emptySearch.Coverage.SuggestedCommand != "mailcli accounts setup" {
 		t.Fatalf("fresh offline search lost setup guidance: %+v", emptySearch.Coverage)
 	}
@@ -124,7 +124,7 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 		excerpts := runLinuxFixtureProcess(t, "TestMirrorCLIProcess", root, ca, nil, nil, 0, time.Minute, nil,
 			"messages", "list", "--account", account, "--limit", "3", "--with-excerpt", "--json")
 		var excerptPage mail.MessagePage
-		if excerpts.Data.Page == nil || json.Unmarshal(*excerpts.Data.Page, &excerptPage) != nil || len(excerptPage.Messages) != 3 {
+		if excerpts.Data.Page == nil || json.Unmarshal(encodedPage(t, excerpts.Data.Page), &excerptPage) != nil || len(excerptPage.Messages) != 3 {
 			t.Fatalf("missing partially synchronized rows for excerpt hydration: %+v", excerpts.Data.Page)
 		}
 		fixture.mu.Lock()
@@ -150,7 +150,7 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 
 	counts := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list", "--limit", "40", "--fields", "attachment_count")
 	var countsPage mail.MessagePage
-	if counts.Data.Page == nil || json.Unmarshal(*counts.Data.Page, &countsPage) != nil || len(countsPage.Messages) != 25 {
+	if counts.Data.Page == nil || json.Unmarshal(encodedPage(t, counts.Data.Page), &countsPage) != nil || len(countsPage.Messages) != 25 {
 		t.Fatal("missing projected inbox counts")
 	}
 	for i, row := range countsPage.Messages {
@@ -165,7 +165,7 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	}
 	listing := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list")
 	page = mail.MessagePage{}
-	if listing.Data.Page == nil || json.Unmarshal(*listing.Data.Page, &page) != nil || len(page.Messages) != 20 || page.NextCursor == "" {
+	if listing.Data.Page == nil || json.Unmarshal(encodedPage(t, listing.Data.Page), &page) != nil || len(page.Messages) != 20 || page.NextCursor == "" {
 		t.Fatalf("metadata listing did not return the default page of 20: %+v", listing.Data.Page)
 	}
 	if coverage := page.LocalCoverage; coverage == nil || coverage.State != "fresh" || coverage.ScopedInventories != 1 ||
@@ -183,14 +183,14 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	}
 	stale := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list", "--fields", "subject")
 	var projected mail.MessagePage
-	if stale.Data.Page == nil || json.Unmarshal(*stale.Data.Page, &projected) != nil || projected.LocalCoverage == nil ||
+	if stale.Data.Page == nil || json.Unmarshal(encodedPage(t, stale.Data.Page), &projected) != nil || projected.LocalCoverage == nil ||
 		projected.LocalCoverage.State != "stale" || projected.LocalCoverage.OldestObservedAt != time.Unix(observed, 0).UTC().Format(time.RFC3339) ||
 		projected.LocalCoverage.AgeSeconds == nil || *projected.LocalCoverage.AgeSeconds < int64((48*time.Hour)/time.Second) {
 		t.Fatalf("the projected list did not retain stale local coverage: %+v", projected.LocalCoverage)
 	}
 	more := offlineLinuxJSON(t, root, ca, 0, true, "messages", "list", "--cursor", page.NextCursor)
 	page = mail.MessagePage{}
-	if more.Data.Page == nil || json.Unmarshal(*more.Data.Page, &page) != nil || len(page.Messages) != 5 || page.NextCursor != "" {
+	if more.Data.Page == nil || json.Unmarshal(encodedPage(t, more.Data.Page), &page) != nil || len(page.Messages) != 5 || page.NextCursor != "" {
 		t.Fatalf("metadata continuation did not return the final five rows: %+v", more.Data.Page)
 	}
 	var localRef string
@@ -204,7 +204,7 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	}
 	indexedSearch := offlineLinuxJSON(t, root, ca, 0, true, "messages", "search", "--mailbox", "inbox", "--query", "mirror fixture.bin", "--exact-count")
 	var search mail.SearchPage
-	if indexedSearch.Data.Page == nil || json.Unmarshal(*indexedSearch.Data.Page, &search) != nil || len(search.Messages) != 1 ||
+	if indexedSearch.Data.Page == nil || json.Unmarshal(encodedPage(t, indexedSearch.Data.Page), &search) != nil || len(search.Messages) != 1 ||
 		search.Messages[0].Summary.Ref != localRef || !search.Coverage.Complete || search.Coverage.Backend != "linux_fts5" ||
 		search.Coverage.ScannedBytes != 0 || search.Coverage.CandidateMessages != 25 {
 		t.Fatalf("indexed offline search did not return the exact local MIME evidence: %+v", search)
@@ -212,13 +212,13 @@ func TestLinuxMirrorReadsWithoutNetworkOrCredentials(t *testing.T) {
 	filtered := offlineLinuxJSON(t, root, ca, 0, true, "messages", "filter", "--subject", "GRÜSSE", "--sender", "René",
 		"--attachment", "true", "--mailbox", "inbox")
 	search = mail.SearchPage{}
-	if filtered.Data.Page == nil || json.Unmarshal(*filtered.Data.Page, &search) != nil || len(search.Messages) != 0 || !search.Coverage.Complete {
+	if filtered.Data.Page == nil || json.Unmarshal(encodedPage(t, filtered.Data.Page), &search) != nil || len(search.Messages) != 0 || !search.Coverage.Complete {
 		t.Fatalf("Linux filter changed the simple Unicode lowercasing rule: %+v", search)
 	}
 	filtered = offlineLinuxJSON(t, root, ca, 0, true, "messages", "filter", "--subject", "GRÜẞE", "--sender", "René",
 		"--attachment", "true", "--mailbox", "inbox")
 	search = mail.SearchPage{}
-	if filtered.Data.Page == nil || json.Unmarshal(*filtered.Data.Page, &search) != nil || len(search.Messages) != 1 ||
+	if filtered.Data.Page == nil || json.Unmarshal(encodedPage(t, filtered.Data.Page), &search) != nil || len(search.Messages) != 1 ||
 		search.Messages[0].Summary.Ref != localRef || search.Coverage.CatalogProvenMessages != 1 || search.Coverage.ScannedBytes != 0 {
 		t.Fatalf("attachment filter did not use local attachment evidence: %+v", search)
 	}

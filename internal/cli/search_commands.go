@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -92,11 +91,9 @@ func runMessagesQuery(
 	}
 	page.EnrichmentMissing = countEnrichmentMissing(summaries)
 	if *jsonOutput {
-		var pageData *json.RawMessage
+		var pageData any = &page
 		if projection != nil {
 			pageData = projectSearchPage(page, pageFields)
-		} else {
-			pageData = searchResponsePage(&page)
 		}
 		return writeBoundedListSuccess(stdout, command, responseData{Page: pageData, Projection: projection, enrichmentMissing: page.EnrichmentMissing},
 			*maxOutputBytes, listOutputRecovery(command))

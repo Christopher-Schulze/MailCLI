@@ -89,7 +89,7 @@ func TestSearchAndFilterRecoveryResumeRealSourceScan(t *testing.T) {
 					!page.Messages[0].ThreadingComplete || page.Messages[0].ExcerptSource != mail.ExcerptSourceLocal ||
 					page.Messages[0].Excerpt == "" || utf8.RuneCountInString(page.Messages[0].Excerpt) > 7 ||
 					resumed.Data.Projection == nil || !reflect.DeepEqual(resumed.Data.Projection.Fields, []string{"sender", "snippet"}) ||
-					bytes.Contains(*resumed.Data.Page, []byte(`"subject"`)) {
+					bytes.Contains(encodedPage(t, resumed.Data.Page), []byte(`"subject"`)) {
 					t.Fatalf("recovered page lost cursor/enrichment/projection: size=%d page=%+v projection=%+v", size, page, resumed.Data.Projection)
 				}
 			})
