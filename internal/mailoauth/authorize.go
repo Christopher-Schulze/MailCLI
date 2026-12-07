@@ -167,10 +167,14 @@ func (provider Provider) authorizeLoopback(ctx context.Context, request Authoriz
 		}
 		return nil, &Error{Code: CodeUnavailable, Message: "the Linux OAuth callback stopped before authorization"}
 	case result := <-results:
+		// The handler answered the browser before sending the result. A
+		// graceful shutdown only flushes; it can outlast its budget when the
+		// browser opened a second socket without a request, so a late close
+		// never discards the received result: the listener is force-closed.
 		closeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer stop()
 		if err := server.Shutdown(closeCtx); err != nil {
-			return nil, &Error{Code: CodeUnavailable, Message: "could not close the local OAuth callback"}
+			_ = server.Close()
 		}
 		if result.denied {
 			return nil, &Error{Code: CodeDenied, Message: "OAuth authorization was denied"}

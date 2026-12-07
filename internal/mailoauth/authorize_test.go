@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,6 +86,53 @@ func TestGoogleOAuthLoopbackBindsStateIssuerAndPKCE(t *testing.T) {
 	}
 	if err := fixtureOAuthCallback(callback, url.Values{}, 0); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestOAuthCallbackSurvivesIdleExtraConnection covers a browser that opened a
+// second callback socket without sending a request: the server cannot close
+// gracefully within its budget, and the received code must still be exchanged.
+func TestOAuthCallbackSurvivesIdleExtraConnection(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		fixtureOAuthToken(t, writer)
+	}))
+	t.Cleanup(server.Close)
+	provider := fixtureGoogleOAuth(t, server)
+	var idle net.Conn
+	defer func() {
+		if idle != nil {
+			_ = idle.Close()
+		}
+	}()
+	var browserResult chan error
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	token, err := provider.Authorize(ctx, AuthorizationRequest{LoginHint: "reader@example.invalid"}, func(action Challenge) error {
+		authorization, err := url.Parse(action.URL)
+		if err != nil {
+			return err
+		}
+		values := authorization.Query()
+		callback := values.Get("redirect_uri")
+		idle, err = net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(action.CallbackPort)))
+		if err != nil {
+			return err
+		}
+		browserResult = make(chan error, 1)
+		go func() {
+			browserResult <- fixtureOAuthCallback(callback, url.Values{"state": {values.Get("state")}, "iss": {provider.Issuer()}, "code": {"valid-one-time-code"}}, http.StatusOK)
+		}()
+		return nil
+	})
+	if browserResult != nil {
+		if callbackErr := <-browserResult; callbackErr != nil {
+			t.Fatal(callbackErr)
+		}
+	}
+	if err != nil || token == nil || token.AccessToken != "fixture-access-token" || requests.Load() != 1 {
+		t.Fatalf("Authorize() with an idle extra socket = %v, %v, exchanges=%d; want one successful exchange", token, err, requests.Load())
 	}
 }
 
