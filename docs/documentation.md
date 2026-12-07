@@ -510,6 +510,7 @@ Each invocation owns its direct transport graph; the IMAP pool closes after exec
 If teardown fails, `data.finalization` reports `state:"failed"` with `finalization_failed`: a successful command becomes `ok:false` with exit `1`, while an existing command failure stays the top-level error and operation evidence stays in `data`.
 Finalization retains every original data value and projection omission; it adds cleanup evidence without rebuilding projected messages, drafts, batches or lists. Typed payload validation still runs before finalization.
 Human mode writes cleanup failures to stderr.
+`messages raw --ref REF --json` with a source above 64 KiB is the one exception: the source is read once into a private, already unlinked temporary file while its UTF-8 validity and encoded length are checked, so reference, read, `raw_source_invalid_utf8` and `--max-bytes` failures still produce a normal failure envelope; the success envelope then streams to stdout before teardown. A teardown failure after it, or a write or cancellation failure while it streams, writes the error to stderr and exits `1`; output that stopped mid-stream is not a valid JSON document.
 stdout write failures stay exit `1` and never fabricate success; an invalid payload is replaced with `serialization_failed`.
 
 ## Errors and recovery

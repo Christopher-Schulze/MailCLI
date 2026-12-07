@@ -1,10 +1,13 @@
 package cli
 
 import (
-	"bytes"
+	"context"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
+
+	"mailcli/internal/mail"
 )
 
 func BenchmarkProjectedRawOutput(b *testing.B) {
@@ -21,17 +24,17 @@ func BenchmarkProjectedRawOutput(b *testing.B) {
 	} {
 		b.Run(fixture.name, func(b *testing.B) {
 			body := strings.Repeat("x", fixture.size)
-			data := responseData{RawSource: &body}
-			options := outputOptions{target: projectionTargetRaw, view: outputViewFull, maxBytes: fixture.limit}
+			service := mail.NewService(&projectionGateway{raw: body})
+			args := []string{"messages", "raw", "--ref", "msg_ref", "--max-bytes", strconv.FormatInt(fixture.limit, 10), "--json"}
 			b.ReportAllocs()
 			b.SetBytes(int64(len(body)))
 			b.ResetTimer()
 			for b.Loop() {
-				var output bytes.Buffer
-				tracker := &errorTrackingWriter{writer: &output}
-				counter := &countingWriter{writer: tracker}
-				code := writeProjectedSuccess(counter, "messages.raw", data, options)
-				if tracker.err != nil || counter.written != int64(output.Len()) || code != fixture.want || FinalizeJSON(io.Discard, []string{"messages", "raw", "--json"}, output.Bytes(), code, nil) != fixture.want {
+				// The process path: Run writes into a JSONOutput that buffers
+				// small envelopes and lets a large raw source stream through.
+				output := NewJSONOutput(io.Discard)
+				code := output.Finalize(args, Run(context.Background(), service, args, output, io.Discard), nil, io.Discard)
+				if code != fixture.want {
 					b.Fatal("unexpected output status", code)
 				}
 			}

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"mailcli/internal/mail"
 	"mailcli/internal/privatefile"
@@ -680,16 +679,16 @@ func runMessagesRaw(ctx context.Context, service *mail.Service, args []string, s
 		return 0
 	}
 	if *jsonOutput {
-		raw, err := service.GetRawSource(operationCtx, *ref)
+		spool, err := spoolRawSource(operationCtx, service, *ref)
 		if err != nil {
 			return failProjectedEmpty("messages.raw", true, output, err, stdout, stderr)
 		}
-		if !utf8.ValidString(raw) {
-			return failProjectedEmpty("messages.raw", true, output, &commandError{
-				code: "raw_source_invalid_utf8", message: "raw source is not valid UTF-8; stream with messages raw --ref REF --human or use --export /absolute/new/path --json to preserve its exact bytes",
-			}, stdout, stderr)
+		code := writeSpooledRawSource(operationCtx, stdout, stderr, spool, output)
+		if closeErr := spool.Close(); closeErr != nil && code == 0 {
+			writeLine(stderr, "messages.raw: close raw source spool:", closeErr)
+			return 1
 		}
-		return writeProjectedSuccess(stdout, "messages.raw", responseData{RawSource: &raw}, output)
+		return code
 	}
 	if err := service.WriteRawSource(operationCtx, *ref, stdout); err != nil {
 		return failCommand("messages.raw", false, err, stdout, stderr)

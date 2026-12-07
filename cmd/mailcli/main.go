@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -120,10 +119,10 @@ func runInvocation(
 	if store != nil {
 		ctx = store.WithAccountBindingSnapshot(ctx)
 	}
-	var stdout bytes.Buffer
+	jsonBuffer := cli.NewJSONOutput(os.Stdout)
 	output := io.Writer(os.Stdout)
 	if jsonOutput {
-		output = &stdout
+		output = jsonBuffer
 	}
 	code := cli.Run(ctx, mailService, args, output, os.Stderr)
 	cleanupErr := transport.Close()
@@ -131,7 +130,7 @@ func runInvocation(
 		cleanupErr = errors.Join(cleanupErr, store.Close())
 	}
 	if jsonOutput {
-		return cli.FinalizeJSON(os.Stdout, args, stdout.Bytes(), code, cleanupErr)
+		return jsonBuffer.Finalize(args, code, cleanupErr, os.Stderr)
 	}
 	if cleanupErr != nil {
 		label := "close Mail transport:"
