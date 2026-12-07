@@ -643,7 +643,7 @@ The `acct_`, `mbx_`, `msg_` and `cur_` reference prefixes and the `lcur_` store 
 
 Mailbox paths are account-relative arrays internally and escaped display strings externally, which keeps Gmail labels, iCloud folders and identically named nested mailboxes apart.
 
-Message-list cursors remain store/mailbox-bound, filter and search cursors remain store/query-bound, draft cursors remain directory-revision-bound, and thread cursors retain their conversation binding under `data.thread`.
+Message-list cursors remain store/mailbox-bound, filter and search cursors remain store/query-bound, draft cursors remain bound to the draft directory's identity, and thread cursors retain their conversation binding under `data.thread`.
 The account, mailbox, and attachment catalog cursors are versioned and bind the command, scope, and ordered stable identities.
 Human account and mailbox lists show available continuation as `Next cursor:` in terminal tables or a `next_cursor` tab-separated line in pipes; use its exact value with `--cursor`. Terminal pages omit it.
 List and search cursors bind the store UUID, query or mailbox fingerprint, sort anchor, row ID and nullable received-date state; page size is excluded, so a continuation may use a different `--limit`.
@@ -1005,7 +1005,7 @@ Successful updates remove the temporary directory; never blindly replay the edit
 JSON keeps summaries at `data.drafts` and exposes `limit`, `revision` and optional `next_cursor` at `data.page`; records use ascending reference order, and `--limit 0` is invalid.
 Summaries hold ref, subject, recipients, timestamps, format, attachment count, age in days, whether a send attempt was recorded, and redacted send, save and handoff attempt metadata, never bodies, HTML, raw MIME or attachment bytes.
 A corrupt draft appears as a minimal `state_error` entry; each file is bounded to 128 MiB and retained summary metadata to 1 MiB; a valid draft whose metadata exceeds that summary budget (for example a very large display name) is listed from its full bounded record instead. Draft JSON is written without HTML escaping (`&`, `<`, `>` stay one byte); the bound is derived from the product limits (five body representations at 4 MiB, at most 6x JSON expansion, plus 8 MiB metadata), so every draft that passes input validation can be stored. Older escaped files read unchanged.
-The listing revision binds the root, directory identity and modification time; changes during or between pages return `invalid_cursor`, requiring a restart without `--cursor`.
+The listing revision binds the root path and the directory's device and inode; a cursor resumes strictly after the last returned ref, so drafts created, updated or discarded during paging keep it valid: a draft created meanwhile may or may not appear, a draft removed meanwhile is skipped, and no draft is returned twice. A replaced or different draft directory, or a cursor of the earlier format, returns `invalid_cursor`, requiring a restart without `--cursor`.
 It is change detection, not a content copy, and it never authorizes update or send.
 `drafts inspect` fails closed on structurally invalid state with the file and remediation, and `drafts preview` renders plain, source or sanitized HTML without fetching remote resources or truncating bodies.
 

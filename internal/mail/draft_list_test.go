@@ -174,8 +174,8 @@ func TestDraftListRejectsInvalidRequestsBeforeCreatingStorage(t *testing.T) {
 		{"excessive limit", ListDraftsRequest{Limit: 201}, "invalid_argument"},
 		{"malformed cursor", ListDraftsRequest{Cursor: "wrong cursor"}, "invalid_cursor"},
 		{"oversized cursor", ListDraftsRequest{Cursor: strings.Repeat("x", 513)}, "invalid_cursor"},
-		{"wrong version", ListDraftsRequest{Cursor: base64.RawURLEncoding.EncodeToString([]byte("dl2\n" + strings.Repeat("a", 64) + "\ndraft_test"))}, "invalid_cursor"},
-		{"path cursor", ListDraftsRequest{Cursor: base64.RawURLEncoding.EncodeToString([]byte("dl1\n" + strings.Repeat("a", 64) + "\ndraft_../test"))}, "invalid_cursor"},
+		{"wrong version", ListDraftsRequest{Cursor: base64.RawURLEncoding.EncodeToString([]byte("dl3\n" + strings.Repeat("a", 64) + "\ndraft_test"))}, "invalid_cursor"},
+		{"path cursor", ListDraftsRequest{Cursor: base64.RawURLEncoding.EncodeToString([]byte("dl2\n" + strings.Repeat("a", 64) + "\ndraft_../test"))}, "invalid_cursor"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "absent")
@@ -191,7 +191,7 @@ func TestDraftListRejectsInvalidRequestsBeforeCreatingStorage(t *testing.T) {
 	}
 }
 
-func TestDraftListCursorRejectsCollectionChanges(t *testing.T) {
+func TestDraftListCursorAcrossCollectionChanges(t *testing.T) {
 	for _, mutation := range []string{"create", "update", "discard", "claim", "root replacement", "other root"} {
 		t.Run(mutation, func(t *testing.T) {
 			service, refs := createDraftListFixture(t, 3, 32)
@@ -231,8 +231,14 @@ func TestDraftListCursorRejectsCollectionChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			page, err := service.ListDrafts(context.Background(), ListDraftsRequest{Cursor: first.Pagination.NextCursor})
-			if errorCode(err) != "invalid_cursor" || len(page.Drafts) != 0 || page.Pagination.NextCursor != "" {
-				t.Fatalf("changed collection accepted: page=%+v, error=%v", page, err)
+			if mutation == "root replacement" || mutation == "other root" {
+				if errorCode(err) != "invalid_cursor" || len(page.Drafts) != 0 || page.Pagination.NextCursor != "" {
+					t.Fatalf("changed directory accepted: page=%+v, error=%v", page, err)
+				}
+				return
+			}
+			if err != nil || len(page.Drafts) == 0 || page.Drafts[0].Ref <= first.Drafts[0].Ref {
+				t.Fatalf("membership change rejected the cursor: page=%+v, error=%v", page, err)
 			}
 		})
 	}
@@ -260,7 +266,7 @@ func (c *draftListBoundaryContext) Err() error {
 	return c.Context.Err()
 }
 
-func TestDraftListCancelsAndRejectsConcurrentChanges(t *testing.T) {
+func TestDraftListCancelsAndSkipsConcurrentRemovals(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		trigger int
@@ -298,12 +304,18 @@ func TestDraftListCancelsAndRejectsConcurrentChanges(t *testing.T) {
 			if !strings.HasSuffix(ctx.caller, phase) {
 				t.Fatalf("trigger %d interrupted %s, expected %s", test.trigger, ctx.caller, phase)
 			}
-			wantCode := "draft_operation_canceled"
 			if test.change {
-				wantCode = "invalid_cursor"
-			}
-			if ctx.checks < test.trigger || errorCode(err) != wantCode || len(page.Drafts) != 0 {
-				t.Fatalf("checks=%d, page=%+v, error=%v, want %s", ctx.checks, page, err, wantCode)
+				// A draft removed during the pass is skipped; the page succeeds.
+				if ctx.checks < test.trigger || err != nil || len(page.Drafts) == 0 {
+					t.Fatalf("checks=%d, page=%+v, error=%v, want a page without the removed draft", ctx.checks, page, err)
+				}
+				for _, draft := range page.Drafts {
+					if draft.Ref == refs[0] || draft.StateError != "" {
+						t.Fatalf("removed draft reported: %+v", draft)
+					}
+				}
+			} else if ctx.checks < test.trigger || errorCode(err) != "draft_operation_canceled" || len(page.Drafts) != 0 {
+				t.Fatalf("checks=%d, page=%+v, error=%v, want draft_operation_canceled", ctx.checks, page, err)
 			}
 			if elapsed := time.Since(started); elapsed > time.Second {
 				t.Fatalf("bounded interrupted page took %s", elapsed)

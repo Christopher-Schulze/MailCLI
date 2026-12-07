@@ -35,10 +35,12 @@ type DraftPage struct {
 }
 
 // ListDrafts returns one reference-ordered page. Continuation is bound to the
-// directory identity and modification time, covering atomic draft/claim
-// publication and membership changes. Each request traverses the directory
-// once in bounded chunks, retains only its page references and decodes those
-// records. Later page requests traverse again; no immutable snapshot is retained.
+// draft directory's identity (path, device and inode) and resumes strictly
+// after the last returned reference, so drafts changing in parallel never
+// invalidate it: a draft created during paging may or may not appear, a draft
+// removed during paging is skipped, and none is returned twice. Each request
+// traverses the directory once in bounded chunks, retains only its page
+// references and decodes those records; no snapshot is retained.
 func (s *Service) ListDrafts(ctx context.Context, request ListDraftsRequest) (result DraftPage, resultErr error) {
 	if err := draftContextError(ctx, "list"); err != nil {
 		return DraftPage{}, err
@@ -85,14 +87,14 @@ func readDraftPage(ctx context.Context, state *draftStorage, limit int, revision
 	if err != nil {
 		return DraftPage{}, fmt.Errorf("inspect draft directory: %w", err)
 	}
-	currentRevision, err := draftListRevision(state.rootName, identity)
+	currentRevision, err := draftListIdentity(state.rootName, identity)
 	if err != nil {
 		return DraftPage{}, err
 	}
 	if revision != "" && revision != currentRevision {
 		return DraftPage{}, draftListChangedError()
 	}
-	if err := verifyDraftListDirectory(state, identity); err != nil {
+	if err := verifyDraftListRoot(state, identity); err != nil {
 		return DraftPage{}, err
 	}
 	refs, err := selectDraftListRefs(ctx, state.root, state.directory, after, limit+1)
@@ -102,7 +104,7 @@ func readDraftPage(ctx context.Context, state *draftStorage, limit int, revision
 	page := DraftPage{Drafts: make([]DraftSummary, 0, min(limit, len(refs))), Pagination: DraftPagination{Limit: limit, Revision: currentRevision}}
 	if len(refs) > limit {
 		refs = refs[:limit]
-		page.Pagination.NextCursor = base64.RawURLEncoding.EncodeToString([]byte("dl1\n" + currentRevision + "\n" + refs[len(refs)-1]))
+		page.Pagination.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(draftListCursorVersion + currentRevision + "\n" + refs[len(refs)-1]))
 	}
 	for _, ref := range refs {
 		if err := ctx.Err(); err != nil {
@@ -110,6 +112,9 @@ func readDraftPage(ctx context.Context, state *draftStorage, limit int, revision
 		}
 		draft, err := readDraftSummary(ctx, ref, state)
 		if err != nil {
+			if _, statErr := state.lstat(ref + ".json"); os.IsNotExist(statErr) {
+				continue // Removed during paging.
+			}
 			draft = DraftSummary{Ref: ref, StateError: err.Error()}
 		}
 		page.Drafts = append(page.Drafts, draft)
@@ -117,7 +122,7 @@ func readDraftPage(ctx context.Context, state *draftStorage, limit int, revision
 	if err := ctx.Err(); err != nil {
 		return DraftPage{}, err
 	}
-	if err := verifyDraftListDirectory(state, identity); err != nil {
+	if err := verifyDraftListRoot(state, identity); err != nil {
 		return DraftPage{}, err
 	}
 	return page, nil
@@ -171,7 +176,33 @@ func draftListRevision(root string, identity os.FileInfo) (string, error) {
 	return fmt.Sprintf("%x", digest), nil
 }
 
-func verifyDraftListDirectory(state *draftStorage, expected os.FileInfo) error {
+// draftListCursorVersion prefixes every draft list cursor. Cursors of the
+// earlier mtime-bound format (dl1) are rejected as invalid.
+const draftListCursorVersion = "dl2\n"
+
+// draftListIdentity binds draft list pagination to the directory's path,
+// device and inode. Unlike draftListRevision it ignores the modification time,
+// so membership changes keep a cursor valid while a replaced or different
+// directory still rejects it.
+func draftListIdentity(root string, identity os.FileInfo) (string, error) {
+	stat, ok := identity.Sys().(*syscall.Stat_t)
+	if !ok || !identity.IsDir() {
+		return "", errors.New("draft directory identity is unavailable")
+	}
+	digest := sha256.Sum256(fmt.Appendf(nil, "draft-list-v2\x00%s\x00%d:%d", root, stat.Dev, stat.Ino))
+	return fmt.Sprintf("%x", digest), nil
+}
+
+// verifyDraftListRoot requires that the pinned directory is still the one the
+// configured path names; membership changes inside it are allowed.
+func verifyDraftListRoot(state *draftStorage, expected os.FileInfo) error {
+	return verifyDraftDirectory(state, expected, false)
+}
+
+// verifyDraftDirectory requires that the pinned directory is still the one the
+// configured path names and, when unchanged is set, that its modification time
+// is unchanged, proving that one pass saw a single directory state.
+func verifyDraftDirectory(state *draftStorage, expected os.FileInfo, unchanged bool) error {
 	for _, path := range []string{"", state.rootName} {
 		var current os.FileInfo
 		var err error
@@ -180,7 +211,7 @@ func verifyDraftListDirectory(state *draftStorage, expected os.FileInfo) error {
 		} else {
 			current, err = os.Stat(path)
 		}
-		if err != nil || !os.SameFile(expected, current) || !expected.ModTime().Equal(current.ModTime()) {
+		if err != nil || !os.SameFile(expected, current) || unchanged && !expected.ModTime().Equal(current.ModTime()) {
 			return draftListChangedError()
 		}
 	}
@@ -196,10 +227,10 @@ func decodeDraftListCursor(cursor string) (string, string, error) {
 		return "", "", invalid
 	}
 	payload, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
-	if err != nil || !strings.HasPrefix(string(payload), "dl1\n") {
+	if err != nil || !strings.HasPrefix(string(payload), draftListCursorVersion) {
 		return "", "", invalid
 	}
-	revision, after, ok := strings.Cut(string(payload[4:]), "\n")
+	revision, after, ok := strings.Cut(string(payload[len(draftListCursorVersion):]), "\n")
 	if !ok || len(revision) != 64 || strings.Trim(revision, "0123456789abcdef") != "" ||
 		!strings.HasPrefix(after, "draft_") || len(after) > 250 || strings.ContainsAny(after, "/\\\x00") {
 		return "", "", invalid

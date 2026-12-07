@@ -62,7 +62,7 @@ func readDraftSourceDependencies(ctx context.Context, directory string) (_ Draft
 	state := &draftStorage{rootName: directory, root: root, directory: pinned}
 	// A directory change makes the scan incomplete, not the store unreadable.
 	changed := func(cause error) error {
-		if err := verifyDraftListDirectory(state, identity); err != nil {
+		if err := verifyDraftDirectory(state, identity, true); err != nil {
 			return errors.Join(privatefile.ErrChanged, err, cause)
 		}
 		return cause

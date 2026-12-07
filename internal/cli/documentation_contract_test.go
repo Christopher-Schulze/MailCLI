@@ -58,7 +58,7 @@ func TestCatalogCursorDocumentationMatchesRuntimeContract(t *testing.T) {
 	for _, claim := range []string{
 		"Message-list cursors remain store/mailbox-bound",
 		"filter and search cursors remain store/query-bound",
-		"draft cursors remain directory-revision-bound",
+		"draft cursors remain bound to the draft directory's identity",
 		"thread cursors retain their conversation binding under `data.thread`",
 		"account, mailbox, and attachment catalog cursors are versioned and bind the command, scope, and ordered stable identities",
 	} {

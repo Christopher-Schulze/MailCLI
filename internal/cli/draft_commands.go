@@ -257,7 +257,7 @@ func (entry draftListEntry) MarshalJSON() ([]byte, error) {
 func runDraftList(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("drafts list", stderr)
 	limit := flags.Int("limit", mail.DefaultDraftListLimit, "maximum drafts per page (1-200)")
-	cursor := flags.String("cursor", "", "continuation cursor from an unchanged draft directory")
+	cursor := flags.String("cursor", "", "continuation cursor from the same draft directory")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	fieldsValue := flags.String("fields", "", "comma-separated JSON fields; draft identity, review and attempt state remain present")
 	maxBytes := flags.Int64("max-bytes", defaultJSONOutputBytes, "maximum JSON response bytes")

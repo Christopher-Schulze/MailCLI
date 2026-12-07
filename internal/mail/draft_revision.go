@@ -3,8 +3,9 @@ package mail
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 )
@@ -102,9 +103,27 @@ func refreshDraftRevision(draft *Draft) error {
 		}
 	}
 	hash := sha256.New()
-	if err := json.NewEncoder(hash).Encode(parts); err != nil {
+	if err := writeDraftRevisionParts(hash, parts); err != nil {
 		return fmt.Errorf("encode draft revision: %w", err)
 	}
 	draft.Revision = "draft-review-v1:" + hex.EncodeToString(hash.Sum(nil))
 	return nil
+}
+
+// writeDraftRevisionParts streams parts into w as the exact bytes of
+// encoding/json's Encoder: one array of strings with HTML and JavaScript line
+// separators escaped, invalid UTF-8 replaced, and a trailing newline. The
+// encoder flushes in bounded chunks instead of buffering the whole form.
+func writeDraftRevisionParts(w io.Writer, parts []string) error {
+	encoder := jsontext.NewEncoder(w,
+		jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true), jsontext.AllowInvalidUTF8(true))
+	if err := encoder.WriteToken(jsontext.BeginArray); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		if err := encoder.WriteToken(jsontext.String(part)); err != nil {
+			return err
+		}
+	}
+	return encoder.WriteToken(jsontext.EndArray)
 }
