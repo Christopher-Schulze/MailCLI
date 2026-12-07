@@ -589,7 +589,7 @@ func (s *Service) resolveSignatureIdentity(ctx context.Context, accountRef, from
 	}
 	// Try local account bindings first (macOS send bindings) with zero Mail.app/Keychain access.
 	if s != nil && s.send.AccountBindings != nil {
-		bindings, err := s.send.AccountBindings.LoadAccountBindings()
+		bindings, err := s.send.AccountBindings.LoadAccountBindings(ctx)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			var bindingErr *AccountBindingError
 			if !errors.As(err, &bindingErr) || bindingErr.Code != "account_binding_missing" {

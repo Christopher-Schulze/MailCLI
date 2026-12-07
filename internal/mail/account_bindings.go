@@ -69,7 +69,7 @@ const (
 
 // AccountBindingStore persists explicit account identity bindings.
 type AccountBindingStore interface {
-	LoadAccountBindings() (AccountBindingFile, error)
+	LoadAccountBindings(context.Context) (AccountBindingFile, error)
 	UpdateAccountBindings(context.Context, AccountBindingUpdate) error
 	// UpsertAccountBinding replaces one account binding through the same serialized update.
 	UpsertAccountBinding(AccountBinding) error
@@ -555,7 +555,10 @@ func (s *fileAccountBindingStore) bindingPath(create bool) (string, error) {
 	return path, nil
 }
 
-func (s *fileAccountBindingStore) LoadAccountBindings() (AccountBindingFile, error) {
+func (s *fileAccountBindingStore) LoadAccountBindings(ctx context.Context) (AccountBindingFile, error) {
+	if err := ctx.Err(); err != nil {
+		return AccountBindingFile{}, err
+	}
 	path, err := s.bindingPath(false)
 	if err != nil {
 		return AccountBindingFile{}, err
@@ -570,9 +573,7 @@ func (s *fileAccountBindingStore) LoadAccountBindings() (AccountBindingFile, err
 		}
 		s.memo = nil
 	}
-	// AccountBindingStore.LoadAccountBindings has no context parameter yet
-	// (TASK 1100); the read is one bounded regular file.
-	document, info, err := loadAccountBindingsFromStorage(context.Background(), storage, name)
+	document, info, err := loadAccountBindingsFromStorage(ctx, storage, name)
 	s.decodes++
 	if err == nil && info != nil {
 		s.memo = &accountBindingMemo{document: cloneAccountBindingFile(document), info: info}

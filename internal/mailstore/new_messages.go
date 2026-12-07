@@ -81,7 +81,7 @@ func (c *Client) NewMessages(ctx context.Context, request mail.NewMessagesReques
 			return result, operationError("account_not_found", "account ref not found for selected account ID: "+selectedAccountID)
 		}
 	}
-	bindings, err := c.loadAccountBindings()
+	bindings, err := c.loadAccountBindings(ctx)
 	if err != nil {
 		if canceled := newMessagesCancellation(ctx, err); canceled != nil {
 			return result, canceled
@@ -138,7 +138,7 @@ func (c *Client) NewMessages(ctx context.Context, request mail.NewMessagesReques
 	return result, nil
 }
 
-func (c *Client) loadAccountBindings() (mail.AccountBindingFile, error) {
+func (c *Client) loadAccountBindings(ctx context.Context) (mail.AccountBindingFile, error) {
 	bindings := mail.AccountBindingFile{Version: mail.AccountBindingVersion, Bindings: []mail.AccountBinding{}}
 	store := c.send.AccountBindings
 	if store == nil && c.store != nil {
@@ -147,7 +147,7 @@ func (c *Client) loadAccountBindings() (mail.AccountBindingFile, error) {
 	if store == nil {
 		return bindings, nil
 	}
-	return store.LoadAccountBindings()
+	return store.LoadAccountBindings(ctx)
 }
 
 func (c *Client) newMessagesForAccount(

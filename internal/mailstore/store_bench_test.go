@@ -1154,9 +1154,9 @@ type countedMutationBindings struct {
 	loadCalls atomic.Int64
 }
 
-func (store *countedMutationBindings) LoadAccountBindings() (mail.AccountBindingFile, error) {
+func (store *countedMutationBindings) LoadAccountBindings(ctx context.Context) (mail.AccountBindingFile, error) {
 	store.loadCalls.Add(1)
-	return store.AccountBindingStore.LoadAccountBindings()
+	return store.AccountBindingStore.LoadAccountBindings(ctx)
 }
 
 type countedMutationCredentials struct {

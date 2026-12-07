@@ -174,6 +174,26 @@ func TestResolveAccountIdentityBindingPreservesDegradedAccountState(t *testing.T
 	}
 }
 
+func TestAccountBindingSnapshotKeepsNoCanceledLoad(t *testing.T) {
+	fixture := newMutationIdentityFixture(t)
+	_, client, bindings, _ := openMutationIdentityClient(t, fixture)
+	invocation := client.WithAccountBindingSnapshot(t.Context())
+	canceled, cancel := context.WithCancel(invocation)
+	cancel()
+	if _, err := client.accountBindingsForResolution(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled snapshot load error = %v, want context.Canceled", err)
+	}
+	for range 2 {
+		document, err := client.accountBindingsForResolution(invocation)
+		if err != nil || len(document.Bindings) == 0 {
+			t.Fatalf("snapshot load after a canceled reader = %+v, %v", document, err)
+		}
+	}
+	if calls := bindings.loadCalls.Load(); calls != 2 {
+		t.Fatalf("binding loads = %d, want 2 (the canceled one and one kept for the invocation)", calls)
+	}
+}
+
 func TestMutationAccountResolutionLoadsOnlyTargetAccount(t *testing.T) {
 	fixture := newMutationIdentityFixture(t)
 	store, client, bindings, credentials := openMutationIdentityClient(t, fixture)
@@ -370,7 +390,7 @@ func TestMutationAccountResolutionPreservesSentSenderEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAccounts() for Sent evidence: %v", err)
 	}
-	bindingFile, err := emptyBindings.LoadAccountBindings()
+	bindingFile, err := emptyBindings.LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() for Sent evidence: %v", err)
 	}

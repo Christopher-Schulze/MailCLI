@@ -122,7 +122,7 @@ func TestQuotedMailboxSenderBindingsRoundTrip(t *testing.T) {
 			if err := store.UpsertAccountBinding(AccountBinding{AccountID: "quoted", SenderAliases: []string{address}, CredentialAccount: address}); err != nil {
 				t.Fatal(err)
 			}
-			document, err := store.LoadAccountBindings()
+			document, err := store.LoadAccountBindings(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}

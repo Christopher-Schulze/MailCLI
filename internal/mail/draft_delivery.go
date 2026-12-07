@@ -158,7 +158,7 @@ func DeliverViaTransport(ctx context.Context, send SendTransport, draft Draft) (
 	if err != nil {
 		return TransportEvidence{}, err
 	}
-	identity, err := resolveTransportIdentity(send, draft)
+	identity, err := resolveTransportIdentity(ctx, send, draft)
 	if err != nil {
 		return TransportEvidence{}, err
 	}

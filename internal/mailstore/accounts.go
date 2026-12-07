@@ -138,7 +138,7 @@ func (s *Store) listAccountCatalog(ctx context.Context, skipBoundIdentityScan bo
 		}
 		return mail.AccountCatalog{}, accountCatalogError("", err)
 	}
-	bindings, err := s.loadAccountBindings()
+	bindings, err := s.loadAccountBindings(ctx)
 	if err != nil {
 		return mail.AccountCatalog{}, err
 	}
@@ -205,11 +205,11 @@ func (s *Store) listAccountsWithBindings(
 	return catalog.Accounts, err
 }
 
-func (s *Store) loadAccountBindings() (mail.AccountBindingFile, error) {
+func (s *Store) loadAccountBindings(ctx context.Context) (mail.AccountBindingFile, error) {
 	if s.accountBindings == nil {
 		return mail.AccountBindingFile{Version: mail.AccountBindingVersion, Bindings: []mail.AccountBinding{}}, nil
 	}
-	return s.accountBindings.LoadAccountBindings()
+	return s.accountBindings.LoadAccountBindings(ctx)
 }
 
 func (s *Store) loadAccountWithBindings(

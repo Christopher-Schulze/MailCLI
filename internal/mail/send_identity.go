@@ -187,7 +187,7 @@ func (s *Service) resolveSendRecoveryTarget(ctx context.Context, draft Draft, at
 	return identity, transport.ImapConfig{Host: host, Port: port, Username: identity.Credential}, nil
 }
 
-func resolveTransportIdentity(send SendTransport, draft Draft) (resolvedSendIdentity, error) {
+func resolveTransportIdentity(ctx context.Context, send SendTransport, draft Draft) (resolvedSendIdentity, error) {
 	sender, err := sendSender(draft.From)
 	if err != nil {
 		return resolvedSendIdentity{}, err
@@ -202,7 +202,7 @@ func resolveTransportIdentity(send SendTransport, draft Draft) (resolvedSendIden
 		}
 		return resolvedSendIdentity{Sender: sender, Credential: sender}, nil
 	}
-	document, err := send.AccountBindings.LoadAccountBindings()
+	document, err := send.AccountBindings.LoadAccountBindings(ctx)
 	if err != nil {
 		return resolvedSendIdentity{}, err
 	}
@@ -243,7 +243,7 @@ func accountBindingMissingError(sender, accountID string) error {
 }
 
 func (s *Service) resolveSendIdentity(ctx context.Context, draft Draft) (resolvedSendIdentity, error) {
-	identity, err := resolveTransportIdentity(s.send, draft)
+	identity, err := resolveTransportIdentity(ctx, s.send, draft)
 	if err != nil {
 		return resolvedSendIdentity{}, err
 	}

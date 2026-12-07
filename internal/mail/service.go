@@ -29,8 +29,9 @@ type SendTransport struct {
 // InvalidateCredentials advances the IMAP pool generation for account after
 // its credential store has successfully changed it. Pooled sessions may be
 // keyed by a provider-table endpoint or by an explicit binding host, so every
-// resolvable identity is invalidated.
-func (t SendTransport) InvalidateCredentials(account string) {
+// resolvable identity is invalidated. The credential change is already
+// committed, so the binding read ignores the caller's cancellation.
+func (t SendTransport) InvalidateCredentials(ctx context.Context, account string) {
 	invalidator, ok := t.ImapClient().(transport.CredentialInvalidator)
 	if !ok {
 		return
@@ -40,7 +41,7 @@ func (t SendTransport) InvalidateCredentials(account string) {
 		configs[transport.ImapConfig{Host: imapHost, Port: imapPort, Username: account}] = struct{}{}
 	}
 	if t.AccountBindings != nil {
-		if document, err := t.AccountBindings.LoadAccountBindings(); err == nil {
+		if document, err := t.AccountBindings.LoadAccountBindings(context.WithoutCancel(ctx)); err == nil {
 			for _, binding := range document.Bindings {
 				if binding.IMAPHost == "" || !strings.EqualFold(binding.CredentialAccount, account) {
 					continue
@@ -122,8 +123,8 @@ func NewServiceWithReadTransport(reads ReadGateway, send SendTransport) *Service
 
 // InvalidateCredentials propagates a successful credential change to the
 // configured direct-send transport.
-func (s *Service) InvalidateCredentials(account string) {
-	s.send.InvalidateCredentials(account)
+func (s *Service) InvalidateCredentials(ctx context.Context, account string) {
+	s.send.InvalidateCredentials(ctx, account)
 }
 
 // AccountBindingStore exposes the configured private account identity store
@@ -231,7 +232,9 @@ func (s *Service) ListAccountCatalog(ctx context.Context) (AccountCatalog, error
 		catalog = AccountCatalog{Accounts: accounts, Complete: true}
 	}
 	if s.gateway != nil {
-		s.annotateDirectOpsSupport(catalog.Accounts)
+		if err := s.annotateDirectOpsSupport(ctx, catalog.Accounts); err != nil {
+			return AccountCatalog{}, err
+		}
 	}
 	return catalog, nil
 }
@@ -241,17 +244,21 @@ func (s *Service) ListAccountCatalog(ctx context.Context) (AccountCatalog, error
 // mutation and send paths use. Bindings apply to IMAP accounts only,
 // mirroring catalog assembly. A binding-load failure means every direct
 // operation fails the same lookup, so all accounts report
-// unsupported_provider in that case.
-func (s *Service) annotateDirectOpsSupport(accounts []Account) {
+// unsupported_provider in that case. Only the caller's cancellation is
+// returned.
+func (s *Service) annotateDirectOpsSupport(ctx context.Context, accounts []Account) error {
 	var document AccountBindingFile
 	if s.send.AccountBindings != nil {
-		loaded, err := s.send.AccountBindings.LoadAccountBindings()
+		loaded, err := s.send.AccountBindings.LoadAccountBindings(ctx)
 		if err != nil {
+			if contextErr := ctx.Err(); contextErr != nil {
+				return contextErr
+			}
 			for index := range accounts {
 				accounts[index].DirectOpsSupported = false
 				accounts[index].DirectOpsReason = DirectOpsReasonUnsupportedProvider
 			}
-			return
+			return nil
 		}
 		document = loaded
 	}
@@ -267,6 +274,7 @@ func (s *Service) annotateDirectOpsSupport(accounts []Account) {
 		accounts[index].DirectOpsSupported, accounts[index].DirectOpsReason =
 			AccountDirectOpsSupport(accounts[index], binding)
 	}
+	return nil
 }
 
 func (s *Service) ListMailboxes(ctx context.Context, request ListMailboxesRequest) ([]Mailbox, error) {

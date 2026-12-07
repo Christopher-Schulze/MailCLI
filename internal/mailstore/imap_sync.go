@@ -341,7 +341,7 @@ func (c *Client) SyncCheck(ctx context.Context, accountRef string) (mail.SyncChe
 		bindingStore = c.store.accountBindings
 	}
 	if bindingStore != nil {
-		bindings, err = bindingStore.LoadAccountBindings()
+		bindings, err = bindingStore.LoadAccountBindings(ctx)
 		if err != nil {
 			return result, err
 		}

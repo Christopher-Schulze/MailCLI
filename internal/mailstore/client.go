@@ -38,8 +38,11 @@ type Client struct {
 type accountBindingSnapshotContextKey struct{}
 
 type accountBindingSnapshot struct {
-	client           *Client
-	once             sync.Once
+	client *Client
+	// bindingsMu guards the lazily loaded document; a load that ended with
+	// its caller's cancellation is not kept, so the next reader loads again.
+	bindingsMu       sync.Mutex
+	bindingsLoaded   bool
 	bindings         mail.AccountBindingFile
 	err              error
 	mailboxRecordsMu sync.Mutex
@@ -62,13 +65,20 @@ func (c *Client) WithAccountBindingSnapshot(ctx context.Context) context.Context
 }
 
 func (c *Client) accountBindingsForResolution(ctx context.Context) (mail.AccountBindingFile, error) {
-	if snapshot, ok := ctx.Value(accountBindingSnapshotContextKey{}).(*accountBindingSnapshot); ok && snapshot.client == c {
-		snapshot.once.Do(func() {
-			snapshot.bindings, snapshot.err = c.loadAccountBindingsForResolution()
-		})
-		return snapshot.bindings, snapshot.err
+	snapshot, ok := ctx.Value(accountBindingSnapshotContextKey{}).(*accountBindingSnapshot)
+	if !ok || snapshot.client != c {
+		return c.loadAccountBindingsForResolution(ctx)
 	}
-	return c.loadAccountBindingsForResolution()
+	snapshot.bindingsMu.Lock()
+	defer snapshot.bindingsMu.Unlock()
+	if !snapshot.bindingsLoaded {
+		bindings, err := c.loadAccountBindingsForResolution(ctx)
+		if err != nil && ctx.Err() != nil {
+			return mail.AccountBindingFile{}, err
+		}
+		snapshot.bindings, snapshot.err, snapshot.bindingsLoaded = bindings, err, true
+	}
+	return snapshot.bindings, snapshot.err
 }
 
 func accountMailboxRecordsCache(ctx context.Context, store *Store) (*accountBindingSnapshot, bool) {
@@ -79,7 +89,7 @@ func accountMailboxRecordsCache(ctx context.Context, store *Store) (*accountBind
 	return snapshot, ok && snapshot.client.store == store
 }
 
-func (c *Client) loadAccountBindingsForResolution() (mail.AccountBindingFile, error) {
+func (c *Client) loadAccountBindingsForResolution(ctx context.Context) (mail.AccountBindingFile, error) {
 	bindingStore := c.send.AccountBindings
 	if bindingStore == nil && c.store != nil {
 		bindingStore = c.store.accountBindings
@@ -87,7 +97,7 @@ func (c *Client) loadAccountBindingsForResolution() (mail.AccountBindingFile, er
 	if bindingStore == nil {
 		return mail.AccountBindingFile{Version: mail.AccountBindingVersion, Bindings: []mail.AccountBinding{}}, nil
 	}
-	return bindingStore.LoadAccountBindings()
+	return bindingStore.LoadAccountBindings(ctx)
 }
 
 func NewClient(ctx context.Context, fallback mail.FallbackGateway, config Config, send mail.SendTransport) *Client {

@@ -235,7 +235,7 @@ func TestSendSetupCancellationAfterStoreRetainsPartialEffect(t *testing.T) {
 	sendSetupStdin = strings.NewReader("secret\n")
 	t.Cleanup(func() { sendSetupCredentials, sendSetupStdin = previousCredentials, previousStdin })
 	var stdout, stderr bytes.Buffer
-	code := runSendSetup(ctx, []string{"--from", "alice@icloud.com", "--account", ref, "--json"}, &stdout, &stderr, func(string) { cancel() }, store, nil)
+	code := runSendSetup(ctx, []string{"--from", "alice@icloud.com", "--account", ref, "--json"}, &stdout, &stderr, func(context.Context, string) { cancel() }, store, nil)
 	var response struct {
 		Data struct {
 			PartialEffects []sendSetupPartialEffect `json:"partial_effects"`
@@ -248,7 +248,7 @@ func TestSendSetupCancellationAfterStoreRetainsPartialEffect(t *testing.T) {
 	if len(response.Data.PartialEffects) != 2 || response.Data.PartialEffects[0].Status != mail.AccountBindingPublicationComplete || response.Data.PartialEffects[1].Status != mail.AccountBindingPublicationNone {
 		t.Fatalf("post-store effects = %+v", response.Data.PartialEffects)
 	}
-	document, err := store.LoadAccountBindings()
+	document, err := store.LoadAccountBindings(context.Background())
 	if err != nil || len(document.Bindings) != 0 {
 		t.Fatalf("canceled binding was published: count=%d, error=%v", len(document.Bindings), err)
 	}

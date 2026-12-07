@@ -14,7 +14,7 @@ func platformAccountCatalog(ctx context.Context, service *mail.Service) (mail.Ac
 }
 
 func runPlatformSendSetup(ctx context.Context, service *mail.Service, args []string, stdout, stderr io.Writer) int {
-	var invalidateCredentials func(string)
+	var invalidateCredentials func(context.Context, string)
 	var bindings mail.AccountBindingStore
 	listAccounts := sendSetupAccounts
 	if service != nil {

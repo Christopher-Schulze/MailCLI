@@ -275,7 +275,7 @@ func TestServicePropagatesCredentialInvalidationWithoutPassword(t *testing.T) {
 	imap := &credentialInvalidatingImapStub{}
 	service := NewServiceWithTransport(nil, "", SendTransport{Imap: imap})
 
-	service.InvalidateCredentials("alice@icloud.com")
+	service.InvalidateCredentials(context.Background(), "alice@icloud.com")
 	if len(imap.configs) != 1 {
 		t.Fatalf("invalidation calls = %d, want 1", len(imap.configs))
 	}

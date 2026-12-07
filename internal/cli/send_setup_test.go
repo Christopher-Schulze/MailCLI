@@ -49,8 +49,8 @@ type setupBindingPublicationFaultStore struct {
 	beforeUpdate func()
 }
 
-func (s *setupBindingPublicationFaultStore) LoadAccountBindings() (mail.AccountBindingFile, error) {
-	return s.store.LoadAccountBindings()
+func (s *setupBindingPublicationFaultStore) LoadAccountBindings(ctx context.Context) (mail.AccountBindingFile, error) {
+	return s.store.LoadAccountBindings(ctx)
 }
 
 func (s *setupBindingPublicationFaultStore) UpdateAccountBindings(
@@ -225,7 +225,7 @@ func TestSendSetupPersistsExplicitAccountBinding(t *testing.T) {
 	if credentials.stored["login@icloud.com"] != "secret" || credentials.stored["alias@icloud.com"] != "" {
 		t.Fatalf("stored credentials = %#v", credentials.stored)
 	}
-	document, err := bindings.LoadAccountBindings()
+	document, err := bindings.LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
@@ -248,7 +248,7 @@ func TestSendSetupWithoutAccountBindsOwningAccount(t *testing.T) {
 	if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), `"account_ref":"`+account.Ref+`"`) {
 		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
-	document, err := bindings.LoadAccountBindings()
+	document, err := bindings.LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
@@ -475,7 +475,7 @@ func assertSendSetupBindingState(
 	if status == mail.AccountBindingPublicationUnknown && bytes.Equal(after, before) {
 		t.Fatal("post-rename failure did not retain the published binding")
 	}
-	document, err := store.LoadAccountBindings()
+	document, err := store.LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
@@ -747,7 +747,7 @@ func TestSendSetupPersistsExplicitBindingHosts(t *testing.T) {
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("code = %d, stderr = %q, stdout = %q", code, stderr.String(), stdout.String())
 	}
-	document, err := bindings.LoadAccountBindings()
+	document, err := bindings.LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
@@ -837,7 +837,7 @@ func TestSendSetupPreservesBindingHostsWithoutFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q, stdout = %q", code, stderr.String(), stdout.String())
 	}
-	document, err := bindings.LoadAccountBindings()
+	document, err := bindings.LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
@@ -940,7 +940,7 @@ func TestSendSetupInvalidatesBeforeBindingPublication(t *testing.T) {
 			t.Cleanup(func() { sendSetupCredentials, sendSetupStdin = previousCredentials, previousStdin })
 			calls := 0
 			var stdout, stderr bytes.Buffer
-			code := runSendWithBindings([]string{"setup", "--from", "alice@icloud.com", "--account", accountRef, "--json"}, &stdout, &stderr, func(account string) {
+			code := runSendWithBindings([]string{"setup", "--from", "alice@icloud.com", "--account", accountRef, "--json"}, &stdout, &stderr, func(_ context.Context, account string) {
 				calls++
 				if account != "login@icloud.com" || credentials.stored[account] != "new-secret" {
 					t.Fatalf("wrong invalidation boundary for %s", account)
@@ -1121,7 +1121,7 @@ func TestSendSetupConcurrentCredentialChangePreservesOtherProcess(t *testing.T) 
 	if err != nil {
 		t.Fatalf("setup process: %v stderr=%s", err, stderr.String())
 	}
-	document, err := store.LoadAccountBindings()
+	document, err := store.LoadAccountBindings(context.Background())
 	if err != nil || document.Bindings[0].CredentialAccount != "new@icloud.com" {
 		t.Fatalf("concurrent binding overwritten: %+v, %v", document, err)
 	}
@@ -1182,7 +1182,7 @@ func TestSendSetupRemoveWithoutAccount(t *testing.T) {
 	var invalidated []string
 	var stdout, stderr bytes.Buffer
 	code := runSendSetup(context.Background(), []string{"--from", "Alice <alice@icloud.com>", "--remove", "--json"},
-		&stdout, &stderr, func(account string) { invalidated = append(invalidated, account) }, setupTestBindings(t), listAccounts)
+		&stdout, &stderr, func(_ context.Context, account string) { invalidated = append(invalidated, account) }, setupTestBindings(t), listAccounts)
 	if code != 0 || reads != 0 {
 		t.Fatalf("code = %d, account reads = %d; stdout %s stderr %s", code, reads, &stdout, &stderr)
 	}

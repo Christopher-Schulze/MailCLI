@@ -84,7 +84,7 @@ func runSendSetup(
 	args []string,
 	stdout io.Writer,
 	stderr io.Writer,
-	invalidateCredentials func(string),
+	invalidateCredentials func(context.Context, string),
 	bindings mail.AccountBindingStore,
 	listAccounts func(context.Context) (mail.AccountCatalog, error),
 ) int {
@@ -149,7 +149,7 @@ func runSendSetup(
 	bindingFound := false
 	if stableAccountID != "" {
 		var err error
-		bindingDocument, existingBinding, bindingFound, err = loadSendBinding(bindings, stableAccountID)
+		bindingDocument, existingBinding, bindingFound, err = loadSendBinding(ctx, bindings, stableAccountID)
 		if err != nil {
 			return failCommand("send.setup", *jsonOutput, err, stdout, stderr)
 		}
@@ -205,7 +205,7 @@ func runSendSetup(
 			return failCommand("send.setup", *jsonOutput, err, stdout, stderr)
 		}
 		if invalidateCredentials != nil {
-			invalidateCredentials(credential)
+			invalidateCredentials(ctx, credential)
 		}
 		return writeSendSetupResult(stdout, "send.setup", *jsonOutput, sendSetupResult{
 			Account: account, AccountRef: *accountRef, CredentialAccount: credential, Action: "removed",
@@ -229,7 +229,7 @@ func runSendSetup(
 		return failCommand("send.setup", *jsonOutput, err, stdout, stderr)
 	}
 	if invalidateCredentials != nil {
-		invalidateCredentials(credential)
+		invalidateCredentials(ctx, credential)
 	}
 	if stableAccountID != "" {
 		if err := ctx.Err(); err != nil {
@@ -437,11 +437,11 @@ func failSendSetupBindingUpdate(
 	return commandExitCodeFor("send.setup", err, true)
 }
 
-func loadSendBinding(store mail.AccountBindingStore, accountID string) (mail.AccountBindingFile, mail.AccountBinding, bool, error) {
+func loadSendBinding(ctx context.Context, store mail.AccountBindingStore, accountID string) (mail.AccountBindingFile, mail.AccountBinding, bool, error) {
 	if store == nil {
 		return mail.AccountBindingFile{}, mail.AccountBinding{}, false, &commandError{code: "account_binding_unavailable", message: "account binding store is unavailable"}
 	}
-	document, err := store.LoadAccountBindings()
+	document, err := store.LoadAccountBindings(ctx)
 	if err != nil {
 		return mail.AccountBindingFile{}, mail.AccountBinding{}, false, err
 	}

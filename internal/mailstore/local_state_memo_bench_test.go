@@ -25,7 +25,7 @@ func BenchmarkRepeatedLocalStateLoads(b *testing.B) {
 			if _, err := store.loadMailboxCache(context.Background(), testAccountID); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := bindings.LoadAccountBindings(); err != nil {
+			if _, err := bindings.LoadAccountBindings(context.Background()); err != nil {
 				b.Fatal(err)
 			}
 		}

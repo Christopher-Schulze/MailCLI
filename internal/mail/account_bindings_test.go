@@ -29,7 +29,7 @@ func TestAccountBindingStoreRoundTripNormalizesAndProtectsFile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertAccountBinding() error = %v", err)
 	}
-	document, err := store.LoadAccountBindings()
+	document, err := store.LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
@@ -153,7 +153,7 @@ func assertAccountBindingPublicationState(
 	if wantStatus == AccountBindingPublicationUnknown && bytes.Equal(after, before) {
 		t.Fatal("post-rename failure did not publish the updated file")
 	}
-	document, err := store.LoadAccountBindings()
+	document, err := store.LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
@@ -187,7 +187,7 @@ func TestAccountBindingReadDoesNotRepairPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := NewAccountBindingStore(path).LoadAccountBindings(); err != nil {
+	if _, err := NewAccountBindingStore(path).LoadAccountBindings(context.Background()); err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
 	directoryInfo, err := os.Stat(directory)
@@ -619,7 +619,7 @@ func runSerializedAccountBindingWriterModes(t *testing.T, path string, test acco
 
 func assertAccountBindingWriterResult(t *testing.T, path string, test accountBindingWriterCase) {
 	t.Helper()
-	document, err := NewAccountBindingStore(path).LoadAccountBindings()
+	document, err := NewAccountBindingStore(path).LoadAccountBindings(context.Background())
 	if err != nil {
 		t.Fatalf("LoadAccountBindings() error = %v", err)
 	}
@@ -1084,7 +1084,7 @@ func TestAccountBindingReleaseFailureRetainsPublishedStatus(t *testing.T) {
 	if !errors.As(err, &release) || !release.BindingLockReleaseFailed() || !strings.Contains(err.Error(), "warning:") {
 		t.Fatalf("missing release warning: %v", err)
 	}
-	document, err := NewAccountBindingStore(path).LoadAccountBindings()
+	document, err := NewAccountBindingStore(path).LoadAccountBindings(context.Background())
 	if err != nil || len(document.Bindings) != 1 || document.Bindings[0].AccountID != "ACCOUNT-A" {
 		t.Fatalf("published binding lost: %+v, %v", document, err)
 	}
@@ -1423,7 +1423,10 @@ type memoryAccountBindingStore struct {
 	document AccountBindingFile
 }
 
-func (s *memoryAccountBindingStore) LoadAccountBindings() (AccountBindingFile, error) {
+func (s *memoryAccountBindingStore) LoadAccountBindings(ctx context.Context) (AccountBindingFile, error) {
+	if err := ctx.Err(); err != nil {
+		return AccountBindingFile{}, err
+	}
 	return s.document, nil
 }
 

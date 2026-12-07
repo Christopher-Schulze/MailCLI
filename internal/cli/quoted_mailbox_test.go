@@ -90,7 +90,7 @@ func TestQuotedMailboxSetupUsesStableCredentialIdentity(t *testing.T) {
 				}
 				var stdout, stderr bytes.Buffer
 				invalidated := ""
-				code := runSendWithBindings(args, &stdout, &stderr, func(value string) { invalidated = value }, bindings)
+				code := runSendWithBindings(args, &stdout, &stderr, func(_ context.Context, value string) { invalidated = value }, bindings)
 				if code != 0 || stderr.Len() != 0 || invalidated != credential {
 					t.Fatalf("%s: code=%d output=%s error=%s invalidated=%q", action, code, stdout.String(), stderr.String(), invalidated)
 				}
@@ -103,7 +103,7 @@ func TestQuotedMailboxSetupUsesStableCredentialIdentity(t *testing.T) {
 				if len(credentials.stored) != 1 || credentials.stored[credential] != "test-secret" {
 					t.Fatal("setup used a different credential identity")
 				}
-				document, err := bindings.LoadAccountBindings()
+				document, err := bindings.LoadAccountBindings(context.Background())
 				if err != nil {
 					t.Fatal(err)
 				}
