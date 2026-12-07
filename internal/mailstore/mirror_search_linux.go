@@ -589,10 +589,11 @@ func (gateway *LinuxReadGateway) scanMirrorSearchSource(ctx context.Context, que
 		if document.bodyStart < 0 || document.bodyStart > len(document.text) {
 			return candidateScan{missing: true, processed: true}, nil
 		}
-		representations := newSearchTextRepresentations(document.text)
 		var firstTerm string
-		scan.match, firstTerm = containsAllFoldedSearchTerms(representations.folded, terms)
+		scan.match, firstTerm = containsAllSearchTerms(document.text, terms)
 		if scan.match {
+			// Only a match pays for the full folded copy its snippet maps from.
+			representations := newSearchTextRepresentations(document.text)
 			body := strings.TrimPrefix(document.text[document.bodyStart:], " ")
 			if !norm.NFC.IsNormalString(body) {
 				// Removing invisible formatting after NFC can join previously

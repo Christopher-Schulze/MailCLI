@@ -507,12 +507,15 @@ func scanCandidate(
 	}
 	snippet := ""
 	if match {
-		representations := buildSearchTextRepresentations(item, document)
+		text, bodyStart := buildSearchTextWithBody(item, document)
 		firstTerm := ""
 		if len(terms) > 0 {
-			match, firstTerm = containsAllFoldedSearchTerms(representations.folded, terms)
+			match, firstTerm = containsAllSearchTerms(text, terms)
 		}
 		if match {
+			// Only a match pays for the full folded copy its snippet maps from.
+			representations := newSearchTextRepresentations(text)
+			representations.bodyStart = bodyStart
 			snippet = snippetForMatch(&representations, firstTerm)
 		}
 	}

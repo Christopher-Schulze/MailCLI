@@ -1,6 +1,7 @@
 package mailstore
 
 import (
+	"bytes"
 	"slices"
 	"sort"
 	"strings"
@@ -52,29 +53,116 @@ func foldSearchText(value string) string {
 	return strings.ToLower(value)
 }
 
+// foldUnicodeSearchText normalizes the text once: norm.NFC.String returns its
+// input itself when it is already NFC. Lowercasing copies only from the first
+// rune that changes; U+FFFD takes the copying path because it cannot be told
+// apart from an invalid byte, which lowercasing replaces.
 func foldUnicodeSearchText(value string) string {
-	if unicodeFoldUnchanged(value) {
-		return value
-	}
 	value = norm.NFC.String(value)
-	var folded strings.Builder
-	folded.Grow(len(value))
-	for _, r := range value {
-		folded.WriteRune(unicode.ToLower(r))
-	}
-	return folded.String()
-}
-
-// unicodeFoldUnchanged reports valid NFC text whose every rune is already
-// lowercase, which folding would return byte-identical. U+FFFD is excluded
-// because it cannot be told apart from an invalid byte here.
-func unicodeFoldUnchanged(value string) bool {
-	for _, r := range value {
+	for index, r := range value {
 		if r == utf8.RuneError || unicode.ToLower(r) != r {
-			return false
+			var folded strings.Builder
+			folded.Grow(len(value))
+			folded.WriteString(value[:index])
+			for _, r := range value[index:] {
+				folded.WriteRune(unicode.ToLower(r))
+			}
+			return folded.String()
 		}
 	}
-	return norm.NFC.IsNormalString(value)
+	return value
+}
+
+// searchFoldWindowBytes bounds the folded text a body-search match holds: a
+// longer candidate is folded window by window, so it never keeps a full folded
+// copy next to its collapsed text.
+const searchFoldWindowBytes = 32 << 10
+
+// containsAllSearchTerms reports whether the folded form of text contains
+// every folded term and returns the first term, exactly as
+// containsAllFoldedSearchTerms does on foldSearchText(text).
+func containsAllSearchTerms(text string, terms []string) (bool, string) {
+	return containsAllSearchTermsInWindows(text, terms, searchFoldWindowBytes)
+}
+
+func containsAllSearchTermsInWindows(text string, terms []string, windowBytes int) (bool, string) {
+	if len(terms) == 0 {
+		return false, ""
+	}
+	if len(text) <= windowBytes {
+		return containsAllFoldedSearchTerms(foldSearchText(text), terms)
+	}
+	overlap := 0
+	termBytes := make([][]byte, len(terms))
+	for index, term := range terms {
+		termBytes[index] = []byte(term)
+		overlap = max(overlap, len(term)-1)
+	}
+	found := make([]bool, len(terms))
+	remaining := len(terms)
+	// A window rarely exceeds its nominal size: only a run without ASCII
+	// extends it, and only NFC or lowercasing growth lengthens its fold.
+	window := make([]byte, 0, 2*windowBytes+overlap)
+	var normalized []byte
+	for start := 0; start < len(text); {
+		end := searchFoldWindowEnd(text, start+windowBytes)
+		// The kept tail lets a term that straddles two windows match whole.
+		window = append(window[:0], window[len(window)-min(overlap, len(window)):]...)
+		window, normalized = appendFoldedSearchText(window, normalized, text[start:end])
+		for index, term := range termBytes {
+			if !found[index] && bytes.Contains(window, term) {
+				found[index] = true
+				remaining--
+			}
+		}
+		if remaining == 0 {
+			return true, terms[0]
+		}
+		start = end
+	}
+	return false, ""
+}
+
+// searchFoldWindowEnd moves a window end forward to the next ASCII byte. An
+// ASCII character is a starter that never composes with what precedes it, so
+// NFC and simple lowercasing of the pieces concatenate to those of the whole.
+func searchFoldWindowEnd(text string, end int) int {
+	if end >= len(text) {
+		return len(text)
+	}
+	for end < len(text) && text[end] >= utf8.RuneSelf {
+		end++
+	}
+	return end
+}
+
+// appendFoldedSearchText appends foldSearchText(piece) to window; scratch is
+// reused for the NFC form of a non-ASCII piece.
+func appendFoldedSearchText(window, scratch []byte, piece string) ([]byte, []byte) {
+	ascii := true
+	for index := range len(piece) {
+		if piece[index] >= utf8.RuneSelf {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		for index := range len(piece) {
+			character := piece[index]
+			if 'A' <= character && character <= 'Z' {
+				character += 'a' - 'A'
+			}
+			window = append(window, character)
+		}
+		return window, scratch
+	}
+	scratch = norm.NFC.AppendString(scratch[:0], piece)
+	for index := 0; index < len(scratch); {
+		r, size := utf8.DecodeRune(scratch[index:])
+		index += size
+		window = utf8.AppendRune(window, unicode.ToLower(r))
+	}
+	return window, scratch
 }
 
 type searchTextRepresentations struct {
@@ -84,13 +172,6 @@ type searchTextRepresentations struct {
 	// A nil map means folded and original text share rune boundaries. The map
 	// is populated lazily when normalization changes those boundaries.
 	foldedRuneBoundaries []int
-}
-
-func buildSearchTextRepresentations(item messageRecord, document mimeDocument) searchTextRepresentations {
-	original, bodyStart := buildSearchTextWithBody(item, document)
-	text := newSearchTextRepresentations(original)
-	text.bodyStart = bodyStart
-	return text
 }
 
 func newSearchTextRepresentations(original string) searchTextRepresentations {

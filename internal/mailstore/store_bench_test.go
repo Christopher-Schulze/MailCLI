@@ -949,6 +949,7 @@ func BenchmarkSearchTextRepresentations(b *testing.B) {
 		wantMatch bool
 	}{
 		{name: "ascii_nonmatch_1MiB", value: strings.Repeat("a", 1<<20), term: "needle"},
+		{name: "ascii_mixed_case_nonmatch_1MiB", value: strings.Repeat("Hello World ", 87381), term: "needle"},
 		{name: "ascii_early_match_1MiB", value: "needle " + strings.Repeat("a", 1<<20), term: "needle", wantMatch: true},
 		{name: "ascii_late_match_1MiB", value: strings.Repeat("a", 1<<20) + " needle", term: "needle", wantMatch: true},
 		{name: "normalization_heavy_nonmatch", value: normalizationHeavy, term: "needle"},
@@ -959,12 +960,15 @@ func BenchmarkSearchTextRepresentations(b *testing.B) {
 			terms := normalizedSearchTerms(benchmark.term)
 			b.ReportAllocs()
 			for b.Loop() {
-				representations := newSearchTextRepresentations(benchmark.value)
-				matched, firstTerm := containsAllFoldedSearchTerms(representations.folded, terms)
+				matched, firstTerm := containsAllSearchTerms(benchmark.value, terms)
 				if matched != benchmark.wantMatch {
 					b.Fatalf("search match = %t, want %t", matched, benchmark.wantMatch)
 				}
-				if matched && snippetForSearchText(&representations, firstTerm) == "" {
+				if !matched {
+					continue
+				}
+				representations := newSearchTextRepresentations(benchmark.value)
+				if snippetForSearchText(&representations, firstTerm) == "" {
 					b.Fatal("matched search text produced an empty snippet")
 				}
 			}
