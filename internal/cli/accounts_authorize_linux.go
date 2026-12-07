@@ -109,8 +109,13 @@ func authorizeLinuxAccount(ctx context.Context, command string, paths statepaths
 	}
 	if !options.recoverVault && usesLegacyLinuxPassphraseVault(before) {
 		if err := verifyLinuxSetupSource(ctx, backend, before, interactive, false); err != nil {
-			return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
+			return failCommand(command, options.jsonOutput, linuxAccountFailure(errors.Join(err, closeLinuxCredentialBackend(backend))), stdout, stderr)
 		}
+	}
+	// Hold no credential store connection through the browser authorization;
+	// the publication below reconnects on its first read.
+	if err := closeLinuxCredentialBackend(backend); err != nil {
+		return failCommand(command, options.jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
 	login := profile.PrimarySender
 	if imap {
@@ -128,6 +133,7 @@ func authorizeLinuxAccount(ctx context.Context, command string, paths statepaths
 	grant := credentials.OAuthGrant{Provider: string(provider.Name()), Issuer: provider.Issuer(), ClientID: provider.ClientID(),
 		RefreshToken: token.RefreshToken, Scopes: provider.Scopes()}
 	outcome, err := publishLinuxOAuthAccount(ctx, paths, backend, before, profile, grant, token.AccessToken, imap, smtp, interactive, options.recoverVault)
+	err = errors.Join(err, closeLinuxCredentialBackend(backend))
 	return writeLinuxAccountChange(command, "authorized", options.jsonOutput, outcome, err, stdout, stderr)
 }
 

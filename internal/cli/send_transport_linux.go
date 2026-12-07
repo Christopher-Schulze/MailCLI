@@ -45,7 +45,7 @@ func NewLinuxSendTransport() (mail.SendTransport, func() error) {
 }
 
 func resolveLinuxSendProfile(ctx context.Context, paths statepaths.Paths, client *imapclient.Client,
-	draft mail.Draft, previous *mail.SendRecoveryIdentity) (mail.ProfileSendRoute, error) {
+	draft mail.Draft, previous *mail.SendRecoveryIdentity) (_ mail.ProfileSendRoute, resultErr error) {
 	access, ok := ctx.Value(linuxReadAccessKey{}).(*linuxReadAccess)
 	if !ok || mail.OfflineRead(ctx) {
 		return mail.ProfileSendRoute{}, &mail.ValidationError{Message: "Linux submission and Sent recovery require online access"}
@@ -134,6 +134,7 @@ func resolveLinuxSendProfile(ctx context.Context, paths statepaths.Paths, client
 	if err != nil {
 		return mail.ProfileSendRoute{}, linuxAccountFailure(err)
 	}
+	defer func() { resultErr = errors.Join(resultErr, closeLinuxCredentialBackend(backend)) }()
 	imap, err := linuxMirrorIMAPConfig(ctx, paths, profile, backend, access.interactive)
 	if err != nil {
 		return mail.ProfileSendRoute{}, err

@@ -64,6 +64,12 @@ func inspectBusSocket(address string, uid int) error {
 }
 
 func connectLocalBus(ctx context.Context) (*localBus, error) {
+	return dialLocalBus(ctx, ctx)
+}
+
+// dialLocalBus connects within ctx and binds the connection to lifetime, so a
+// connection shared beyond one call outlives the call's own context.
+func dialLocalBus(ctx, lifetime context.Context) (*localBus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -98,7 +104,7 @@ func connectLocalBus(ctx context.Context) (*localBus, error) {
 	if err := unixSocket.SetDeadline(deadline); err != nil {
 		return nil, errors.Join(ErrServiceConnection, unixSocket.Close())
 	}
-	conn, err := dbus.ConnectUnix(unixSocket, dbus.WithContext(ctx), dbus.WithAuth(dbus.AuthExternal(strconv.Itoa(uid))))
+	conn, err := dbus.ConnectUnix(unixSocket, dbus.WithContext(lifetime), dbus.WithAuth(dbus.AuthExternal(strconv.Itoa(uid))))
 	if err != nil {
 		// ConnectUnix closes the socket if authentication or Hello fails.
 		if dialCtx.Err() != nil {

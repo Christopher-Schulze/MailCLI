@@ -253,6 +253,60 @@ func TestSecretServiceNativeRoundTrip(t *testing.T) {
 	}
 }
 
+// Three reads of one backend share one connection and one encrypted session; a
+// connection dropped between reads is reopened once and the read succeeds;
+// Close ends the connection and the next read opens a fresh one.
+func TestSecretServiceNativeSharedReads(t *testing.T) {
+	data := os.Getenv("MAILCLI_TEST_KEYRING_DATA")
+	if data == "" {
+		t.Skip("run the explicit isolated Secret Service integration test")
+	}
+	if !filepath.IsAbs(data) || os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		t.Fatal("integration requires the disposable Secret Service session")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	writer := NewSecretService(statepaths.Paths{Data: data})
+	slot := keyringFixtureSlot(t)
+	created, err := writer.Replace(ctx, slot, 0, Value{Password: testKeyringValue}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := writer.Delete(context.Background(), slot, created.Revision, false); err != nil {
+			t.Error(err)
+		}
+	})
+	reader := NewSecretService(statepaths.Paths{Data: data})
+	for range 3 {
+		record, err := reader.Read(ctx, slot, false)
+		if err != nil || record.Value.Password != testKeyringValue {
+			t.Fatalf("shared read: %v", err)
+		}
+	}
+	if reader.readConnects != 1 || reader.readSessions != 1 {
+		t.Fatalf("three reads opened %d connections and %d sessions, want 1 and 1", reader.readConnects, reader.readSessions)
+	}
+	if err := reader.readBus.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := reader.Read(ctx, slot, false); err != nil || record.Value.Password != testKeyringValue {
+		t.Fatalf("read after a dropped connection: %v", err)
+	}
+	if reader.readConnects != 2 || reader.readSessions != 2 {
+		t.Fatalf("the dropped connection reopened %d connections and %d sessions in total, want 2 and 2", reader.readConnects, reader.readSessions)
+	}
+	if err := reader.Close(); err != nil || reader.readBus != nil || reader.readSession != nil {
+		t.Fatalf("Close() = %v, connection kept: %t", err, reader.readBus != nil)
+	}
+	if _, err := reader.Read(ctx, slot, false); err != nil || reader.readConnects != 3 {
+		t.Fatalf("read after Close: %v, %d connections", err, reader.readConnects)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSecretServiceNativeReopenProcess(t *testing.T) {
 	if os.Getenv("MAILCLI_TEST_KEYRING_REOPEN") != "1" {
 		return

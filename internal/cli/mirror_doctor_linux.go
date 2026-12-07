@@ -442,6 +442,9 @@ func linuxDoctorProbeAccount(ctx context.Context, paths statepaths.Paths, profil
 		}
 		checks = append(checks, linuxLiveCheck(prefix+"smtp", err))
 	}
+	if err := closeLinuxCredentialBackend(backend); err != nil {
+		checks = append(checks, mail.Check{Name: prefix + "live_cleanup", Status: "warn", Detail: "The credential store connection did not close cleanly."})
+	}
 	return checks
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -77,6 +78,16 @@ func (input linuxCredentialInput) validate() error {
 			return &commandError{code: "invalid_argument", message: "each credential and unlock descriptor must be distinct and at least 3"}
 		}
 		seen[descriptor] = true
+	}
+	return nil
+}
+
+// closeLinuxCredentialBackend ends the shared read connection a Secret Service
+// backend keeps between its reads; a vault backend holds no connection. Every
+// caller of openLinuxCredentialBackend closes the backend once done with it.
+func closeLinuxCredentialBackend(backend credentials.Store) error {
+	if closer, ok := backend.(io.Closer); ok {
+		return closer.Close()
 	}
 	return nil
 }

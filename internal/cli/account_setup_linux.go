@@ -38,7 +38,7 @@ type linuxSetupOutcome struct {
 }
 
 func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before accounts.Account,
-	document linuxSetupDocument, options linuxSetupOptions) (linuxSetupOutcome, error) {
+	document linuxSetupDocument, options linuxSetupOptions) (_ linuxSetupOutcome, resultErr error) {
 	shared := document.SharedCredential || options.input.shared != -1
 	profile, err := linuxSetupProfile(document, before)
 	if err != nil {
@@ -93,7 +93,10 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 			return linuxSetupOutcome{}, err
 		}
 	}
-	var priorBackend credentials.Store
+	var priorBackend, backend credentials.Store
+	defer func() {
+		resultErr = errors.Join(resultErr, closeLinuxCredentialBackend(priorBackend), closeLinuxCredentialBackend(backend))
+	}()
 	if !sameBackend && before.Enabled && before.CredentialBackend != "" && !options.recoverVault {
 		if options.interactive && before.CredentialBackend == accounts.CredentialVault &&
 			(before.Vault == nil || before.Vault.Mode == accounts.VaultInteractive) {
@@ -119,7 +122,6 @@ func configureLinuxAccount(ctx context.Context, paths statepaths.Paths, before a
 			return linuxSetupOutcome{}, err
 		}
 	}
-	var backend credentials.Store
 	needsPassword := slices.ContainsFunc(legs, func(leg linuxSetupLeg) bool { return leg.endpoint != nil && !leg.preserve })
 	if !sameBackend || needsPassword || options.input.unlock != -1 || linuxCredentialRetirement(before, profile) != nil {
 		backend, err = prepareLinuxCredentialBackend(ctx, paths, &profile, options.input.unlock, options.interactive, !sameBackend)

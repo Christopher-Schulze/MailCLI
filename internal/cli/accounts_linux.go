@@ -340,7 +340,8 @@ func runPlatformAccountsRemove(ctx context.Context, _ *mail.Service, args []stri
 		outcome.retirement = err
 		if err == nil {
 			before.Enabled = true
-			outcome.retirement = retireLinuxCredentialSlots(ctx, backend, before, !*jsonOutput)
+			outcome.retirement = errors.Join(retireLinuxCredentialSlots(ctx, backend, before, !*jsonOutput),
+				closeLinuxCredentialBackend(backend))
 		}
 	} else {
 		outcome.retirement = retryLinuxCredentialRetirement(ctx, paths, &outcome.profile, retireRevision, *unlock, !*jsonOutput)
@@ -369,7 +370,8 @@ func retryLinuxCredentialRetirement(ctx context.Context, paths statepaths.Paths,
 	if err != nil {
 		return err
 	}
-	return completeLinuxRetirement(ctx, paths, profile, revision, backend, interactive)
+	return errors.Join(completeLinuxRetirement(ctx, paths, profile, revision, backend, interactive),
+		closeLinuxCredentialBackend(backend))
 }
 
 func writeLinuxAccountChange(command, state string, jsonOutput bool, outcome linuxSetupOutcome, err error, stdout, stderr io.Writer) int {

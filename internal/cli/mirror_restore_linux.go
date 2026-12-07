@@ -71,6 +71,9 @@ func platformResumeRestoredAccount(ctx context.Context, paths statepaths.Paths, 
 			readiness.SMTP, smtpErr = linuxTransportReadiness(err), err
 			readiness.ObservedAt = readiness.SMTP.ObservedAt
 		}
+		if err := closeLinuxCredentialBackend(backend); err != nil {
+			return linuxAccountFailure(err)
+		}
 		outcome.profile = profile
 		outcome.profile.Readiness = &readiness
 		if err := errors.Join(imapErr, smtpErr); err != nil {

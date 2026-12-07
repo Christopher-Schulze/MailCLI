@@ -154,7 +154,14 @@ func (command linuxMirrorCommand) configure(ctx context.Context, profile account
 	if err != nil {
 		return transport.ImapConfig{}, linuxAccountFailure(err)
 	}
-	return linuxMirrorIMAPConfig(ctx, command.paths, profile, backend, command.options.interactive)
+	// Each configuration, and so each watch cycle, opens and closes its own
+	// credential store connection: a keyring restart or a profile revision
+	// change never meets a connection from an earlier cycle.
+	config, err := linuxMirrorIMAPConfig(ctx, command.paths, profile, backend, command.options.interactive)
+	if closeErr := closeLinuxCredentialBackend(backend); closeErr != nil && err == nil {
+		return transport.ImapConfig{}, linuxAccountFailure(closeErr)
+	}
+	return config, err
 }
 
 func linuxMirrorIMAPConfig(ctx context.Context, paths statepaths.Paths, profile accounts.Account, backend credentials.Store, interactive bool) (transport.ImapConfig, error) {

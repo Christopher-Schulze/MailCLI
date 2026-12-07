@@ -46,6 +46,7 @@ func platformSyncWatch(ctx context.Context, accountRef string, options mirrorCom
 		if err != nil {
 			return mail.SyncResult{}, linuxAccountFailure(err)
 		}
+		defer func() { resultErr = errors.Join(resultErr, closeLinuxCredentialBackend(inherited)) }()
 	}
 	results := make([]mail.LinuxWatchAccount, len(command.profiles))
 	failures := make([]error, len(command.profiles))

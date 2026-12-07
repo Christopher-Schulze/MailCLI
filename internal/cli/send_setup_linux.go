@@ -131,7 +131,7 @@ func linuxSendSetupDocument(ctx context.Context, before accounts.Account, sender
 }
 
 func forgetLinuxSMTPCredential(ctx context.Context, paths statepaths.Paths, before accounts.Account, unlock int,
-	interactive bool) (linuxSetupOutcome, error) {
+	interactive bool) (_ linuxSetupOutcome, resultErr error) {
 	if before.ID == "" || !before.Enabled || before.SMTP == nil {
 		return linuxSetupOutcome{}, accounts.ErrProfileNotFound
 	}
@@ -139,6 +139,7 @@ func forgetLinuxSMTPCredential(ctx context.Context, paths statepaths.Paths, befo
 	if err != nil {
 		return linuxSetupOutcome{}, err
 	}
+	defer func() { resultErr = errors.Join(resultErr, closeLinuxCredentialBackend(backend)) }()
 	if usesLegacyLinuxPassphraseVault(before) {
 		if err := verifyLinuxSetupSource(ctx, backend, before, interactive, false); err != nil {
 			return linuxSetupOutcome{}, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -24,8 +25,19 @@ var (
 	ErrKeyringUnavailable  = errors.New("secret service has no default keyring")
 )
 
+// SecretService reads through one connection and one encrypted session that
+// it opens on the first read and keeps until Close or a failed read, so the
+// credential reads of one command share a socket, authentication and key
+// exchange. Writes and deletes keep a dedicated connection each: a write that
+// fails on a reused connection cannot be retried safely.
 type SecretService struct {
 	lockRoot string
+
+	readMu       sync.Mutex
+	readBus      *localBus
+	readSession  *secretSession
+	readConnects int
+	readSessions int
 }
 
 var _ Store = (*SecretService)(nil)
@@ -59,27 +71,77 @@ func InspectSecretServiceCollection(ctx context.Context) (resultErr error) {
 	return err
 }
 
-func (*SecretService) Read(ctx context.Context, slot Slot, interactive bool) (record Record, resultErr error) {
+func (s *SecretService) Read(ctx context.Context, slot Slot, interactive bool) (Record, error) {
 	if len(slot.endpoints) == 0 {
 		return Record{}, ErrBinding
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	bus, err := connectLocalBus(ctx)
-	if err != nil {
-		return Record{}, err
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	reused := s.readBus != nil
+	record, err := s.readShared(ctx, slot, interactive)
+	if err == nil || !reused || ctx.Err() != nil || !errors.Is(err, ErrServiceConnection) {
+		return record, err
 	}
+	// A reused connection may have been dropped by a restarted service:
+	// reconnect once. A failed retry reports the original failure.
+	if retried, retryErr := s.readShared(ctx, slot, interactive); retryErr == nil {
+		return retried, nil
+	}
+	return Record{}, err
+}
+
+// readShared reads through the shared connection and session, opening them
+// when absent. Any failure drops both, so the next read starts fresh.
+func (s *SecretService) readShared(ctx context.Context, slot Slot, interactive bool) (record Record, resultErr error) {
 	defer func() {
-		resultErr = errors.Join(resultErr, bus.conn.Close())
 		if resultErr != nil {
 			record = Record{}
+			resultErr = errors.Join(resultErr, s.dropRead())
 		}
 	}()
-	item, err := bus.findItem(ctx, slot, interactive)
+	if s.readBus == nil {
+		bus, err := dialLocalBus(ctx, context.WithoutCancel(ctx))
+		if err != nil {
+			return Record{}, err
+		}
+		s.readBus = bus
+		s.readConnects++
+	}
+	item, err := s.readBus.findItem(ctx, slot, interactive)
 	if err != nil {
 		return Record{}, err
 	}
-	return bus.readItem(ctx, slot, item)
+	if s.readSession == nil {
+		session, err := s.readBus.openSecretSession(ctx)
+		if err != nil {
+			return Record{}, err
+		}
+		s.readSession = session
+		s.readSessions++
+	}
+	return s.readBus.readItem(ctx, s.readSession, slot, item)
+}
+
+// Close ends the shared read connection and its encrypted session.
+func (s *SecretService) Close() error {
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	return s.dropRead()
+}
+
+func (s *SecretService) dropRead() error {
+	if s.readBus == nil {
+		return nil
+	}
+	var err error
+	if s.readSession != nil {
+		err = s.readSession.close()
+	}
+	err = errors.Join(err, s.readBus.conn.Close())
+	s.readBus, s.readSession = nil, nil
+	return err
 }
 
 func (s *SecretService) Replace(ctx context.Context, slot Slot, expectedRevision uint64, value Value, interactive bool) (Record, error) {
@@ -145,8 +207,12 @@ func (bus *localBus) changeLocked(ctx context.Context, slot Slot, collection dbu
 	if err != nil {
 		return err
 	}
-	current, err := bus.readItem(ctx, slot, item)
+	session, err := bus.openSecretSession(ctx)
 	if err != nil {
+		return err
+	}
+	current, err := bus.readItem(ctx, session, slot, item)
+	if err = errors.Join(err, session.close()); err != nil {
 		return err
 	}
 	if current.Revision != expectedRevision {
@@ -236,19 +302,9 @@ func (bus *localBus) defaultCollection(ctx context.Context, interactive bool) (d
 	return collection, nil
 }
 
-func (bus *localBus) readItem(ctx context.Context, slot Slot, item dbus.ObjectPath) (record Record, resultErr error) {
-	session, err := bus.openSecretSession(ctx)
-	if err != nil {
-		return Record{}, err
-	}
-	defer func() {
-		resultErr = errors.Join(resultErr, session.close())
-		if resultErr != nil {
-			record = Record{}
-		}
-	}()
+func (bus *localBus) readItem(ctx context.Context, session *secretSession, slot Slot, item dbus.ObjectPath) (Record, error) {
 	var secret busSecret
-	err = bus.conn.Object(bus.owner, item).CallWithContext(ctx, secretItemInterface+".GetSecret", 0, session.path).Store(&secret)
+	err := bus.conn.Object(bus.owner, item).CallWithContext(ctx, secretItemInterface+".GetSecret", 0, session.path).Store(&secret)
 	if err != nil {
 		return Record{}, bus.operationError(ctx, err)
 	}
