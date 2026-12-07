@@ -32,6 +32,7 @@ func (b *syncBuffer) String() string {
 }
 
 func TestPhaseNoticesOnlyForTerminalStderr(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		terminal bool

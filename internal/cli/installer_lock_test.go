@@ -323,6 +323,7 @@ func TestInstallerRejectsUnsafeLockFiles(t *testing.T) {
 }
 
 func TestInstallerRecoversKilledOwnerAndPreservesReplacements(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"binary", "skill"} {
 		for _, replacement := range []string{"none", "destination", "backup"} {
 			t.Run(phase+"/"+replacement, func(t *testing.T) {
@@ -566,6 +567,7 @@ rm() {
 }
 
 func TestInstallerRecoveryAtStagingAndCleanupBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{
 		"binary-allocation", "binary-journal", "skill-allocation", "skill-journal",
 		"committed-binary-snapshot", "committed-skill-snapshot", "committed-manifest",
@@ -623,6 +625,7 @@ func TestInstallerRecoveryAtStagingAndCleanupBoundaries(t *testing.T) {
 }
 
 func TestInstallerPreparedStageReplacementEvidence(t *testing.T) {
+	t.Parallel()
 	for _, component := range []string{"binary", "skill"} {
 		for _, recorded := range []bool{false, true} {
 			for _, symlink := range []bool{false, true} {
@@ -717,6 +720,7 @@ func TestInstallerPreparedStageReplacementEvidence(t *testing.T) {
 }
 
 func TestInstallerRetainsCleanupFailuresForRetry(t *testing.T) {
+	t.Parallel()
 	for _, suffix := range []string{"binary.snapshot", "skill.snapshot", "bin/mailcli.mailcli-backup", "skills/mailcli.mailcli-backup"} {
 		t.Run(suffix, func(t *testing.T) {
 			t.Parallel()
