@@ -159,6 +159,7 @@ if [[ "${MAILCLI_TEST_ALPINE_ROOTFS:-0}" == 1 ]]; then
   printf 'protected fixture\n' >"${ROOTFS}/home/shared/keep"
   HOST_USER="$(id -u):$(id -g)"
   ALPINE_MISSING_SSL_STATUS=0
+  # shellcheck disable=SC2024 # The calling user writes the captured output; only the chroot runs privileged.
   sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -c \
     "HOME=/home/operator /bin/sh /verify-install-linux.sh --json /assets '${PACKAGE_NAME}.tar.gz'" \
     >"${WORK}/alpine-verify-missing-ssl.json" || ALPINE_MISSING_SSL_STATUS=$?
@@ -167,12 +168,14 @@ if [[ "${MAILCLI_TEST_ALPINE_ROOTFS:-0}" == 1 ]]; then
     '.schema_version == 1 and .command == "install" and .ok == false and .data.arch == $arch and .data.release_version == $version and .data.missing_tools == ["openssl"] and (.data | has("binary_path") | not) and .error.code == "needs_dependencies" and (.error.message | contains("OpenSSL 3"))' \
     "${WORK}/alpine-verify-missing-ssl.json"
   ALPINE_BAD_ARGS_STATUS=0
+  # shellcheck disable=SC2024 # The calling user writes the captured output; only the chroot runs privileged.
   sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -c \
     'HOME=/home/operator /bin/sh /verify-install-linux.sh --json --unknown' \
     >"${WORK}/alpine-verify-bad-args.json" || ALPINE_BAD_ARGS_STATUS=$?
   [[ "${ALPINE_BAD_ARGS_STATUS}" == 2 ]]
   jq -e '.schema_version == 1 and .command == "install" and .ok == false and (.data | length == 0) and .error.code == "invalid_arguments"' \
     "${WORK}/alpine-verify-bad-args.json"
+  # shellcheck disable=SC2024 # The calling user writes the captured output; only the chroot runs privileged.
   sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -ec '
     test ! -d /proc/1 && test ! -d /run/systemd/system
     test ! -e /usr/bin/sqlite3 && test ! -e /usr/bin/go && test ! -e /bin/bash && test ! -e /usr/bin/openssl
@@ -189,6 +192,7 @@ if [[ "${MAILCLI_TEST_ALPINE_ROOTFS:-0}" == 1 ]]; then
   head -n 3 "${WORK}/alpine-version.out"
   tail -n 1 "${WORK}/alpine-version.out" | jq -e --arg arch "${ARCH}" '.ok and .data.capabilities.limits.architecture == $arch'
   STATUS=0
+  # shellcheck disable=SC2024 # The calling user writes the captured output; only the chroot runs privileged.
   sudo -n chroot --userspec="${HOST_USER}" "${ROOTFS}" /bin/sh -c \
     'HOME=/home/operator PATH=/absent /home/operator/.local/bin/mailcli doctor --json' >"${WORK}/alpine-doctor.json" || STATUS=$?
   [[ "${STATUS}" == 1 ]]
@@ -290,7 +294,19 @@ SCRIPTS_TREE="$(printf '040000 tree %s\tbuild\n' "${BUILD_TREE}" | git --git-dir
 ROOT_TREE="$(printf '040000 tree %s\tscripts\n' "${SCRIPTS_TREE}" | git --git-dir="${VERIFIER_TEST}/fixture.git" mktree)"
 FIXTURE_COMMIT="$(GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com \
   git --git-dir="${VERIFIER_TEST}/fixture.git" commit-tree "${ROOT_TREE}" -m "Fixture source commit")"
-git --git-dir="${VERIFIER_TEST}/fixture.git" update-ref refs/heads/main "${FIXTURE_COMMIT}"
+git --git-dir="${VERIFIER_TEST}/fixture.git" update-ref "refs/tags/v${VERSION}" "${FIXTURE_COMMIT}"
+# main moves past the release tag; the source fallback must still build the tag.
+printf '#!/bin/sh\nprintf "built unreleased main\\n" >&2\nexit 1\n' >"${VERIFIER_TEST}/main-install-local.sh"
+MAIN_BLOB="$(git --git-dir="${VERIFIER_TEST}/fixture.git" hash-object -w "${VERIFIER_TEST}/main-install-local.sh")"
+MAIN_BUILD_TREE="$(printf '100755 blob %s\tinstall-local.sh\n' "${MAIN_BLOB}" | git --git-dir="${VERIFIER_TEST}/fixture.git" mktree)"
+MAIN_SCRIPTS_TREE="$(printf '040000 tree %s\tbuild\n' "${MAIN_BUILD_TREE}" | git --git-dir="${VERIFIER_TEST}/fixture.git" mktree)"
+MAIN_ROOT_TREE="$(printf '040000 tree %s\tscripts\n' "${MAIN_SCRIPTS_TREE}" | git --git-dir="${VERIFIER_TEST}/fixture.git" mktree)"
+MAIN_COMMIT="$(GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com \
+  git --git-dir="${VERIFIER_TEST}/fixture.git" commit-tree "${MAIN_ROOT_TREE}" -p "${FIXTURE_COMMIT}" -m "Unreleased main commit")"
+git --git-dir="${VERIFIER_TEST}/fixture.git" update-ref refs/heads/main "${MAIN_COMMIT}"
+# A repository whose main holds the release commit but has no release tag.
+git clone --quiet --bare --no-tags "${VERIFIER_TEST}/fixture.git" "${VERIFIER_TEST}/untagged.git"
+git --git-dir="${VERIFIER_TEST}/untagged.git" update-ref refs/heads/main "${FIXTURE_COMMIT}"
 
 # Helper to build a controlled PATH containing selected source tools + recording git stub.
 make_verifier_path() {
@@ -308,11 +324,15 @@ make_verifier_path() {
 #!/bin/sh
 set -eu
 printf 'called %s\n' "\$*" >>"\${TEST_GIT_LOG}"
-if [ "\${1:-}" = clone ]; then
-  dest=''
-  for arg in "\$@"; do dest="\$arg"; done
-  exec "${real_git}" clone --quiet --depth 1 --branch main --single-branch --no-tags -- "${VERIFIER_TEST}/fixture.git" "\$dest"
-fi
+# Pass every argument through and serve the GitHub repository from the
+# local fixture (TEST_GIT_REMOTE selects another one).
+for arg do
+  shift
+  case "\$arg" in
+    https://github.com/Christopher-Schulze/MailCLI.git) set -- "\$@" "file://\${TEST_GIT_REMOTE:-${VERIFIER_TEST}/fixture.git}" ;;
+    *) set -- "\$@" "\$arg" ;;
+  esac
+done
 exec "${real_git}" "\$@"
 EOF
         chmod 0755 "${dir}/git"
@@ -388,7 +408,7 @@ env -i HOME="${VERIFIER_TEST}/home-binary-only" PATH="${VERIFIER_TEST}/p-all" GO
   >"${VERIFIER_TEST}/out-binary-only.log" 2>&1 || BINARY_ONLY_STATUS=$?
 [[ "${BINARY_ONLY_STATUS}" == 1 ]]
 grep -Fq 'The signed manifest does not list the native archive (--binary-only)' "${VERIFIER_TEST}/out-binary-only.log"
-! grep -Fq 'source build prerequisites' "${VERIFIER_TEST}/out-binary-only.log"
+if grep -Fq 'source build prerequisites' "${VERIFIER_TEST}/out-binary-only.log"; then exit 1; fi
 test ! -e "${VERIFIER_TEST}/git-binary-only.log"
 [[ -z "$(find "${VERIFIER_TEST}/home-binary-only" -mindepth 1 -print -quit)" ]]
 BINARY_ONLY_STATUS=0
@@ -425,9 +445,37 @@ env -i HOME="${VERIFIER_TEST}/home-wrapper" PATH="${VERIFIER_TEST}/p-all" GOCACH
   CC="${VERIFIER_TEST}/cc-wrapper ${REAL_CC}" \
   sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest >"${VERIFIER_TEST}/out-wrapper.log" 2>&1
 test -s "${VERIFIER_TEST}/cc-wrapper.log"
-grep -Fq "Building source commit ${FIXTURE_COMMIT} (main branch; release tag v${VERSION} has no signed Linux ${ARCH} archive)." "${VERIFIER_TEST}/out-wrapper.log"
-grep -Fq "Installed MailCLI from source commit ${FIXTURE_COMMIT} (main branch via GitHub HTTPS; not authenticated by the v${VERSION} release signature)." "${VERIFIER_TEST}/out-wrapper.log"
+grep -Fq "Building source commit ${FIXTURE_COMMIT} (release tag v${VERSION} has no signed Linux ${ARCH} archive)." "${VERIFIER_TEST}/out-wrapper.log"
+grep -Fq "Installed MailCLI from source commit ${FIXTURE_COMMIT} (release tag v${VERSION} via GitHub HTTPS; not authenticated by the release signature)." "${VERIFIER_TEST}/out-wrapper.log"
+grep -Fq -- "--branch v${VERSION} " "${VERIFIER_TEST}/git-wrapper.log"
+if grep -Fq 'built unreleased main' "${VERIFIER_TEST}/out-wrapper.log"; then exit 1; fi
 test -x "${VERIFIER_TEST}/home-wrapper/.local/bin/mailcli"
+
+# A release without its tag in the repository aborts before any build and
+# never falls back to main.
+mkdir -m 0700 "${VERIFIER_TEST}/home-untagged"
+UNTAGGED_STATUS=0
+env -i HOME="${VERIFIER_TEST}/home-untagged" PATH="${VERIFIER_TEST}/p-all" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" \
+  TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-missing" \
+  TEST_GIT_LOG="${VERIFIER_TEST}/git-untagged.log" TEST_GIT_REMOTE="${VERIFIER_TEST}/untagged.git" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest >"${VERIFIER_TEST}/out-untagged.log" 2>&1 || UNTAGGED_STATUS=$?
+test "${UNTAGGED_STATUS}" = 1
+grep -Fq "Could not clone the MailCLI release tag v${VERSION} over GitHub HTTPS" "${VERIFIER_TEST}/out-untagged.log"
+test "$(grep -c ' clone ' "${VERIFIER_TEST}/git-untagged.log")" = 1
+test ! -e "${VERIFIER_TEST}/home-untagged/.local/bin/mailcli"
+
+# A release version with shell metacharacters is refused before git runs.
+mkdir -m 0700 "${VERIFIER_TEST}/home-metachar"
+METACHAR_STATUS=0
+env -i HOME="${VERIFIER_TEST}/home-metachar" PATH="${VERIFIER_TEST}/p-all" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" \
+  TEST_RELEASE_VERSION="${VERSION};touch\${IFS}${VERIFIER_TEST}/metachar-ran" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-missing" \
+  TEST_GIT_LOG="${VERIFIER_TEST}/git-metachar.log" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --latest >"${VERIFIER_TEST}/out-metachar.log" 2>&1 || METACHAR_STATUS=$?
+test "${METACHAR_STATUS}" = 1
+grep -Fq 'Latest release did not resolve to a valid MailCLI version' "${VERIFIER_TEST}/out-metachar.log"
+test ! -e "${VERIFIER_TEST}/git-metachar.log"
+test ! -e "${VERIFIER_TEST}/metachar-ran"
+test ! -e "${VERIFIER_TEST}/home-metachar/.local/bin/mailcli"
 
 env -i HOME="${VERIFIER_TEST}/home-quoted" PATH="${VERIFIER_TEST}/p-all" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" \
   TEST_RELEASE_VERSION="${VERSION}" TEST_ASSET_DIR="${VERIFIER_TEST}/latest-missing" \
@@ -780,6 +828,7 @@ crash_install() {
   cp -a "${VERIFIER_827}/path-sleep/." "${path}/"
   real="$(readlink "${VERIFIER_827}/path-sleep/${tool}")"
   rm -f "${path}/${tool}"
+  # shellcheck disable=SC2016 # The stub expands its variables when it runs.
   printf '#!/bin/sh\nfor last do :; done\nif [ "$last" = %s ]; then kill -9 "$PPID"; exit 1; fi\nexec %s "$@"\n' \
     "'${target}'" "'${real}'" >"${path}/${tool}"
   chmod 0755 "${path}/${tool}"
@@ -944,15 +993,72 @@ test ! -s "${VERIFIER_827}/json-quoted-ok.err"
 jq -e --arg bin "${QUOTED_PREFIX}/bin/mailcli" '.ok == true and .data.binary_path == $bin' "${VERIFIER_827}/json-quoted-ok.out"
 cmp "${BIN}" "${QUOTED_PREFIX}/bin/mailcli"
 
-OCCUPIED_STATUS=0
+# A second run on the complete installation reports it as installed and
+# leaves it untouched.
 env -i HOME="${VERIFIER_827}/home-json-quoted" PATH="${VERIFIER_827}/path-sleep" \
   sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --prefix "${QUOTED_PREFIX}" \
-  >"${VERIFIER_827}/json-quoted-fail.out" 2>"${VERIFIER_827}/json-quoted-fail.err" || OCCUPIED_STATUS=$?
-[[ "${OCCUPIED_STATUS}" == 1 ]]
-test ! -s "${VERIFIER_827}/json-quoted-fail.err"
+  >"${VERIFIER_827}/json-quoted-again.out" 2>"${VERIFIER_827}/json-quoted-again.err"
+test ! -s "${VERIFIER_827}/json-quoted-again.err"
+jq -e --arg bin "${QUOTED_PREFIX}/bin/mailcli" --arg version "${VERSION}" \
+  '.ok == true and .error == null and .data.route == "package" and .data.install_status == "already_installed" and .data.binary_path == $bin and .data.version == $version' \
+  "${VERIFIER_827}/json-quoted-again.out"
+cmp "${BIN}" "${QUOTED_PREFIX}/bin/mailcli"
+env -i HOME="${VERIFIER_827}/home-json-quoted" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --prefix "${QUOTED_PREFIX}" \
+  >"${VERIFIER_827}/human-quoted-again.out" 2>&1
+grep -Fxq "MailCLI ${VERSION} is already installed at ${QUOTED_PREFIX}/bin/mailcli; run mailcli update to update it" "${VERIFIER_827}/human-quoted-again.out"
+# An installation of different bytes is recognized but never replaced.
+cp "${QUOTED_PREFIX}/bin/mailcli" "${VERIFIER_827}/quoted-installed-binary"
+printf '#!/bin/sh\necho "mailcli 0.0.1"\n' >"${QUOTED_PREFIX}/bin/mailcli"
+OLDER_STATUS=0
+env -i HOME="${VERIFIER_827}/home-json-quoted" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --prefix "${QUOTED_PREFIX}" \
+  >"${VERIFIER_827}/json-quoted-older.out" 2>"${VERIFIER_827}/json-quoted-older.err" || OLDER_STATUS=$?
+[[ "${OLDER_STATUS}" == 1 ]]
 jq -e --arg path "${QUOTED_PREFIX}/bin/mailcli" \
-  '.ok == false and .data.route == "package" and (.data | has("binary_path") | not) and .error.code == "install_failed" and (.error.message | contains($path))' \
-  "${VERIFIER_827}/json-quoted-fail.out"
+  '.ok == false and .error.code == "install_failed" and (.error.message == "MailCLI 0.0.1 is installed at " + $path + "; run mailcli update to replace it")' \
+  "${VERIFIER_827}/json-quoted-older.out"
+grep -Fxq 'echo "mailcli 0.0.1"' "${QUOTED_PREFIX}/bin/mailcli"
+cp "${VERIFIER_827}/quoted-installed-binary" "${QUOTED_PREFIX}/bin/mailcli"
+printf 'installer_rerun_installed=passed\n'
+
+# A binary-only installation does not satisfy a later default run that
+# wants the skill.
+mkdir -m 0700 "${VERIFIER_827}/home-rerun-optout"
+env -i HOME="${VERIFIER_827}/home-rerun-optout" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --no-skill \
+  >/dev/null 2>&1
+OPTOUT_STATUS=0
+env -i HOME="${VERIFIER_827}/home-rerun-optout" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+  >"${VERIFIER_827}/rerun-optout.out" 2>"${VERIFIER_827}/rerun-optout.err" || OPTOUT_STATUS=$?
+[[ "${OPTOUT_STATUS}" == 1 ]]
+jq -e '.ok == false and .error.code == "install_failed" and (.error.message | contains("without the skill; add the skill with --skill-only"))' \
+  "${VERIFIER_827}/rerun-optout.out"
+test ! -e "${VERIFIER_827}/home-rerun-optout/.agents"
+
+# A foreign file at the destination without a MailCLI receipt keeps the
+# cautious occupied message and stays untouched.
+mkdir -m 0700 "${VERIFIER_827}/home-rerun-foreign"
+mkdir -p "${VERIFIER_827}/home-rerun-foreign/.local/bin"
+printf '#!/bin/sh\necho foreign\n' >"${VERIFIER_827}/home-rerun-foreign/.local/bin/mailcli"
+chmod 0755 "${VERIFIER_827}/home-rerun-foreign/.local/bin/mailcli"
+FOREIGN_STATUS=0
+env -i HOME="${VERIFIER_827}/home-rerun-foreign" PATH="${VERIFIER_827}/path-sleep" \
+  sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" \
+  >"${VERIFIER_827}/rerun-foreign.out" 2>"${VERIFIER_827}/rerun-foreign.err" || FOREIGN_STATUS=$?
+[[ "${FOREIGN_STATUS}" == 1 ]]
+jq -e --arg path "${VERIFIER_827}/home-rerun-foreign/.local/bin/mailcli" \
+  '.ok == false and (.data | has("binary_path") | not) and (.data | has("install_status") | not) and .error.code == "install_failed" and (.error.message | contains("Binary destination is occupied (" + $path))' \
+  "${VERIFIER_827}/rerun-foreign.out"
+grep -Fxq 'echo foreign' "${VERIFIER_827}/home-rerun-foreign/.local/bin/mailcli"
+
+# install.sh --prefix without a value prints the usage line.
+PREFIX_USAGE_STATUS=0
+sh "${PACKAGE}/install.sh" --prefix >"${VERIFIER_827}/prefix-usage.out" 2>"${VERIFIER_827}/prefix-usage.err" || PREFIX_USAGE_STATUS=$?
+[[ "${PREFIX_USAGE_STATUS}" == 2 ]]
+test ! -s "${VERIFIER_827}/prefix-usage.out"
+grep -Fxq 'Usage: install.sh [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]' "${VERIFIER_827}/prefix-usage.err"
 
 # JSON mode: source fallback with distinct native version (9.8.7) vs release_version.
 mkdir -m 0700 "${VERIFIER_827}/home-json-source"
@@ -1074,6 +1180,7 @@ EOF
     dep_assets="${VERIFIER_TEST}/latest-signed"
     command=(sh -c "${DEP_INSTALLER}" mailcli-install --public-key "${PUBLIC_KEY}" --latest)
     mkdir -m 0700 "${dep_home}"
+    # shellcheck disable=SC2016 # The inner shells expand their arguments.
     case "${dep_case}" in
       no|empty|eof) dep_mode="dependency-${dep_case}" ;;
       json) dep_mode=none; command+=(--json) ;;

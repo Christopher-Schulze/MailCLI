@@ -33,6 +33,7 @@ DATA_SOURCE_COMMIT=''
 DATA_BINARY_PATH=''
 DATA_SKILL_PATH=''
 DATA_SKILL_STATUS=''
+DATA_INSTALL_STATUS=''
 DATA_MISSING_TOOLS=''
 DATA_SUGGESTED_COMMAND=''
 
@@ -62,6 +63,7 @@ stop_spinner() {
 
 # cleanup_all also guarantees the single JSON answer for an exit that no
 # handled path reported, such as a command stopped by set -e.
+# shellcheck disable=SC2329 # The EXIT trap below invokes it.
 cleanup_all() {
   _exit_status=$?
   _failed_step="$CURRENT_STEP"
@@ -71,6 +73,7 @@ cleanup_all() {
   fi
   [ -z "${WORK:-}" ] || rm -rf -- "$WORK"
 }
+# shellcheck disable=SC2329 # The INT, TERM and HUP traps below invoke it.
 on_signal() {
   _signal_step="$CURRENT_STEP"
   step_fail
@@ -165,6 +168,7 @@ emit_json() {
   MAILCLI_J_BIN="$DATA_BINARY_PATH" \
   MAILCLI_J_SKILL="$DATA_SKILL_PATH" \
   MAILCLI_J_SKILL_ST="$DATA_SKILL_STATUS" \
+  MAILCLI_J_INSTALL_ST="$DATA_INSTALL_STATUS" \
   MAILCLI_J_MISSING="$DATA_MISSING_TOOLS" \
   MAILCLI_J_SUGGESTED="$DATA_SUGGESTED_COMMAND" \
   awk '
@@ -230,6 +234,7 @@ emit_json() {
       add_field("binary_path", ENVIRON["MAILCLI_J_BIN"])
       add_field("skill_path", ENVIRON["MAILCLI_J_SKILL"])
       add_field("skill_status", ENVIRON["MAILCLI_J_SKILL_ST"])
+      add_field("install_status", ENVIRON["MAILCLI_J_INSTALL_ST"])
       add_list("missing_tools", ENVIRON["MAILCLI_J_MISSING"])
       add_list("suggested_command", ENVIRON["MAILCLI_J_SUGGESTED"])
       ok = ENVIRON["MAILCLI_J_OK"]
@@ -678,7 +683,7 @@ preflight_source_build() {
     fi
   fi
   if [ -n "$missing" ]; then
-    fail_install "Release v$VERSION has no signed Linux $ARCH archive, and the GitHub main source fallback cannot start before cloning; missing or unavailable: $missing"
+    fail_install "Release v$VERSION has no signed Linux $ARCH archive, and the source fallback from tag v$VERSION cannot start before cloning; missing or unavailable: $missing"
   fi
 }
 
@@ -717,89 +722,117 @@ parse_install_paths() {
   fi
 }
 
+# already_installed_line OUTPUT reads the package installer's report of a
+# complete earlier installation and records its version and binary path.
+already_installed_line() {
+  while IFS= read -r _line; do
+    case "$_line" in
+      'MailCLI '*' is already installed at '*'; run mailcli update to update it')
+        _rest="${_line#'MailCLI '}"
+        DATA_VERSION="${_rest%%' '*}"
+        _rest="${_rest#*' is already installed at '}"
+        DATA_BINARY_PATH="${_rest%'; run mailcli update to update it'}"
+        DATA_INSTALL_STATUS=already_installed
+        return 0
+        ;;
+    esac
+  done <"$1"
+  return 1
+}
+
 sha256_string() {
   printf '%s' "$1" | sha256sum | awk '{print $1}'
 }
 
-resolve_trusted_path() {
-  _target="$1"
-  _create="$2"
-  _owner="$(id -u)"
-  case "$_target" in
+# walk_private_parent PATH MODE resolves the parent directory of the absolute
+# PATH through symbolic links owned by root or the caller. Every directory on
+# the way must belong to root or the caller and must not be writable by
+# others unless a private ancestor or the sticky bit protects it; the final
+# one must be the caller's own and not writable by others. MODE create makes
+# missing directories with mode 0700. It sets walk_dir and walk_name.
+# scripts/release/install-linux.sh and scripts/release/verify-install-linux.sh
+# carry byte-identical copies (scripts/tests/test-linux-installer-json.sh).
+walk_private_parent() {
+  walk_owner="$(id -u)" || return 1
+  case "$1" in
     /*) ;;
     *) return 1 ;;
   esac
-  case "$_target" in
+  case "$1" in
     *[[:cntrl:]]*|*//*|*/./*|*/../*|*/.|*/..|*/) return 1 ;;
   esac
-  _name="${_target##*/}"
-  _parent="${_target%/*}"
-  _remaining="${_parent#/}"
-  _current=''
-  _writable=0
-  _protected=0
-  _followed=0
-  _mode=755
-  _dir_owner=0
-  while [ -n "$_remaining" ]; do
-    _part="${_remaining%%/*}"
-    case "$_remaining" in
-      */*) _remaining="${_remaining#*/}" ;;
-      *) _remaining='' ;;
+  walk_name="${1##*/}"
+  walk_remaining="${1%/*}"
+  walk_remaining="${walk_remaining#/}"
+  walk_dir=''
+  walk_writable=0
+  walk_protected=0
+  walk_followed=0
+  walk_mode=755
+  walk_dir_owner=0
+  while [ -n "$walk_remaining" ]; do
+    walk_part="${walk_remaining%%/*}"
+    case "$walk_remaining" in
+      */*) walk_remaining="${walk_remaining#*/}" ;;
+      *) walk_remaining='' ;;
     esac
-    case "$_part" in
+    case "$walk_part" in
       '') return 1 ;;
       .) continue ;;
       ..)
-        _remaining="${_current%/*}${_remaining:+/$_remaining}"
-        _remaining="${_remaining#/}"
-        _current=''; _writable=0; _protected=0; _mode=755; _dir_owner=0
+        walk_remaining="${walk_dir%/*}${walk_remaining:+/$walk_remaining}"
+        walk_remaining="${walk_remaining#/}"
+        walk_dir=''; walk_writable=0; walk_protected=0; walk_mode=755; walk_dir_owner=0
         continue
         ;;
     esac
-    _next="$_current/$_part"
-    if [ -L "$_next" ]; then
-      _lo="$(stat -c '%u' -- "$_next")" || return 1
-      [ "$_lo" = 0 ] || [ "$_lo" = "$_owner" ] || return 1
-      _followed=$((_followed + 1))
-      [ "$_followed" -le 40 ] || return 1
-      _link="$(readlink -- "$_next")" || return 1
-      case "$_link" in ''|*[[:cntrl:]]*|*//*) return 1 ;; esac
-      case "$_link" in
-        /*) _current=''; _writable=0; _protected=0; _mode=755; _dir_owner=0; _link="${_link#/}" ;;
-        ./*) _link="${_link#./}" ;;
+    walk_next="$walk_dir/$walk_part"
+    if [ -L "$walk_next" ]; then
+      walk_link_owner="$(stat -c '%u' -- "$walk_next")" || return 1
+      [ "$walk_link_owner" = 0 ] || [ "$walk_link_owner" = "$walk_owner" ] || return 1
+      walk_followed=$((walk_followed + 1))
+      [ "$walk_followed" -le 40 ] || return 1
+      walk_link="$(readlink -- "$walk_next")" || return 1
+      case "$walk_link" in ''|*[[:cntrl:]]*|*//*) return 1 ;; esac
+      case "$walk_link" in
+        /*) walk_dir=''; walk_writable=0; walk_protected=0; walk_mode=755; walk_dir_owner=0; walk_link="${walk_link#/}" ;;
+        ./*) walk_link="${walk_link#./}" ;;
       esac
-      _remaining="${_link%/}${_remaining:+/$_remaining}"
-      _remaining="${_remaining#/}"
+      walk_remaining="${walk_link%/}${walk_remaining:+/$walk_remaining}"
+      walk_remaining="${walk_remaining#/}"
       continue
     fi
-    if [ ! -e "$_next" ]; then
-      case "/$_remaining/" in */../*) return 1 ;; esac
-      [ "$_writable" -eq 0 ] || [ "$_protected" -eq 1 ] || return 1
-      if [ "$_create" = create ]; then
-        mkdir -m 0700 -- "$_next" || return 1
+    if [ ! -e "$walk_next" ]; then
+      case "/$walk_remaining/" in */../*) return 1 ;; esac
+      [ "$walk_writable" -eq 0 ] || [ "$walk_protected" -eq 1 ] || return 1
+      if [ "$2" = create ]; then
+        mkdir -m 0700 -- "$walk_next" || return 1
       fi
-      _mode=700
-      _dir_owner="$_owner"
+      walk_mode=700
+      walk_dir_owner="$walk_owner"
     else
-      [ -d "$_next" ] || return 1
-      _meta="$(stat -c '%u:%a' -- "$_next")" || return 1
-      _dir_owner="${_meta%:*}"
-      _mode="${_meta#*:}"
+      [ -d "$walk_next" ] || return 1
+      walk_metadata="$(stat -c '%u:%a' -- "$walk_next")" || return 1
+      walk_dir_owner="${walk_metadata%:*}"
+      walk_mode="${walk_metadata#*:}"
     fi
-    [ "$_dir_owner" = 0 ] || [ "$_dir_owner" = "$_owner" ] || return 1
-    _writable=$((0$_mode & 022))
-    if [ "$_writable" -ne 0 ] && [ "$_protected" -eq 0 ] && [ $((0$_mode & 01000)) -eq 0 ]; then
+    [ "$walk_dir_owner" = 0 ] || [ "$walk_dir_owner" = "$walk_owner" ] || return 1
+    walk_writable=$((0$walk_mode & 022))
+    if [ "$walk_writable" -ne 0 ] && [ "$walk_protected" -eq 0 ] && [ $((0$walk_mode & 01000)) -eq 0 ]; then
       return 1
     fi
-    if [ "$_dir_owner" = "$_owner" ] && [ $((0$_mode & 077)) -eq 0 ]; then
-      _protected=1
+    if [ "$walk_dir_owner" = "$walk_owner" ] && [ $((0$walk_mode & 077)) -eq 0 ]; then
+      walk_protected=1
     fi
-    _current="$_next"
+    walk_dir="$walk_next"
   done
-  [ "$_dir_owner" = "$_owner" ] && [ "$_writable" -eq 0 ] || return 1
-  [ -n "$_current" ] || return 1
-  RESOLVED_PATH="$_current/$_name"
+  [ "$walk_dir_owner" = "$walk_owner" ] && [ "$walk_writable" -eq 0 ] || return 1
+  [ -n "$walk_dir" ]
+}
+
+resolve_trusted_path() {
+  walk_private_parent "$1" "$2" || return 1
+  RESOLVED_PATH="$walk_dir/$walk_name"
 }
 
 legacy_state_dir() {
@@ -962,13 +995,17 @@ if [ -z "$DIGEST" ]; then
   step_done "Verified source build prerequisites ($ARCH)"
   if [ "$JSON_MODE" -eq 0 ]; then
     printf 'Release v%s has no signed Linux %s archive in its Ed25519-verified manifest.\n' "$VERSION" "$ARCH" >&2
-    printf 'Building MailCLI from GitHub main over GitHub HTTPS (the v%s release signature verifies the manifest only, not the source checkout or build output).\n' "$VERSION" >&2
+    printf 'Building MailCLI from release tag v%s over GitHub HTTPS (the release signature verifies the manifest only, not the source checkout or build output).\n' "$VERSION" >&2
   fi
-  step_begin 'Cloning MailCLI main branch over GitHub HTTPS'
-  git clone --quiet --depth 1 --branch main --single-branch --no-tags -- "$REPOSITORY.git" "$WORK/source" >/dev/null 2>"$WORK/clone.err" ||
-    fail_install 'Could not clone the MailCLI main branch over GitHub HTTPS'
+  step_begin "Cloning MailCLI release tag v$VERSION over GitHub HTTPS"
+  # VERSION matched ^[0-9]+\.[0-9]+\.[0-9]+$ above; the clone never falls
+  # back to another ref.
+  git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$VERSION" --single-branch --no-tags -- "$REPOSITORY.git" "$WORK/source" >/dev/null 2>"$WORK/clone.err" ||
+    fail_install "Could not clone the MailCLI release tag v$VERSION over GitHub HTTPS"
   SOURCE_COMMIT="$(git -C "$WORK/source" rev-parse --verify HEAD 2>/dev/null)" ||
     fail_install 'Could not resolve the exact source commit of the cloned checkout'
+  TAG_COMMIT="$(git -C "$WORK/source" rev-parse --verify --quiet "refs/tags/v$VERSION^{commit}" 2>/dev/null)" && [ "$TAG_COMMIT" = "$SOURCE_COMMIT" ] ||
+    fail_install "The cloned checkout is not the commit of release tag v$VERSION"
   case "$SOURCE_COMMIT" in
     ''|*[!0-9a-f]*) fail_install 'Cloned checkout returned an invalid source commit identifier' ;;
   esac
@@ -981,7 +1018,7 @@ if [ -z "$DIGEST" ]; then
   DATA_SOURCE_COMMIT="$SOURCE_COMMIT"
   step_done "Checked out source commit $SOURCE_COMMIT"
   if [ "$JSON_MODE" -eq 0 ]; then
-    printf 'Building source commit %s (main branch; release tag v%s has no signed Linux %s archive).\n' \
+    printf 'Building source commit %s (release tag v%s has no signed Linux %s archive).\n' \
       "$SOURCE_COMMIT" "$VERSION" "$ARCH" >&2
   fi
   step_begin "Building and installing from source commit $SOURCE_COMMIT"
@@ -997,6 +1034,15 @@ if [ -z "$DIGEST" ]; then
   if ! bash "$WORK/source/scripts/build/install-local.sh" "$@" >"$WORK/source.out" 2>"$WORK/source.err"; then
     _detail="$(last_diagnostic_line "$WORK/source.err")"
     fail_install "${_detail:-Source build or installation failed}"
+  fi
+  if already_installed_line "$WORK/source.out"; then
+    step_done "MailCLI $DATA_VERSION is already installed"
+    if [ "$JSON_MODE" -eq 1 ]; then
+      emit_json true
+      exit 0
+    fi
+    printf 'MailCLI %s is already installed at %s; run mailcli update to update it\n' "$DATA_VERSION" "$DATA_BINARY_PATH"
+    exit 0
   fi
   _want_src_skill=1
   [ "$OPT_NO_SKILL" -eq 0 ] || _want_src_skill=0
@@ -1031,7 +1077,7 @@ if [ -z "$DIGEST" ]; then
     emit_json true
     exit 0
   fi
-  printf 'Installed MailCLI from source commit %s (main branch via GitHub HTTPS; not authenticated by the v%s release signature).\n' \
+  printf 'Installed MailCLI from source commit %s (release tag v%s via GitHub HTTPS; not authenticated by the release signature).\n' \
     "$SOURCE_COMMIT" "$VERSION" >&2
   emit_human_summary
   exit 0
@@ -1120,6 +1166,15 @@ fi
 if ! sh "$WORK/package/$ROOT/install.sh" "$@" >"$WORK/install.out" 2>"$WORK/install.err"; then
   _detail="$(last_diagnostic_line "$WORK/install.err")"
   fail_install "${_detail:-Installation failed}"
+fi
+if already_installed_line "$WORK/install.out"; then
+  step_done "MailCLI $DATA_VERSION is already installed"
+  if [ "$JSON_MODE" -eq 1 ]; then
+    emit_json true
+    exit 0
+  fi
+  printf 'MailCLI %s is already installed at %s; run mailcli update to update it\n' "$DATA_VERSION" "$DATA_BINARY_PATH"
+  exit 0
 fi
 parse_install_paths "$WORK/install.out" "$_want_bin" "$_want_skill"
 if [ "$_want_bin" -eq 1 ] && [ -z "$DATA_BINARY_PATH" ]; then

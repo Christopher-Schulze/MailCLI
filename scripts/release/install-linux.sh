@@ -3,7 +3,7 @@ set -eu
 umask 077
 export LC_ALL=C
 
-PACKAGE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+PACKAGE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 PREFIX="${HOME}/.local"
 PREFIX_SET=0
 SKILL="${MAILCLI_SKILL_DESTINATION:-${HOME}/.agents/skills/mailcli}"
@@ -12,13 +12,17 @@ INSTALL_SKILL=1
 OPT_OUT_SKILL=0
 EXPLICIT_WITH_SKILL=0
 EXPLICIT_SKILL_ONLY=0
+usage() {
+  printf 'Usage: install.sh [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]\n' >&2
+  exit 2
+}
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --prefix) [ "$#" -ge 2 ] || exit 2; PREFIX="$2"; PREFIX_SET=1; shift ;;
+    --prefix) [ "$#" -ge 2 ] || usage; PREFIX="$2"; PREFIX_SET=1; shift ;;
     --with-skill) EXPLICIT_WITH_SKILL=1 ;;
     --no-skill) OPT_OUT_SKILL=1; INSTALL_SKILL=0 ;;
     --skill-only) EXPLICIT_SKILL_ONLY=1; INSTALL_SKILL=1; INSTALL_BINARY=0 ;;
-    *) printf 'Usage: install.sh [--prefix ABSOLUTE_PATH] [--with-skill|--no-skill|--skill-only]\n' >&2; exit 2 ;;
+    *) usage ;;
   esac
   shift
 done
@@ -43,7 +47,7 @@ case "${MACHINE}" in
 esac
 PACKAGE_NAME="${PACKAGE##*/}"
 VERSION="${PACKAGE_NAME#mailcli_}"
-VERSION="${VERSION%_linux_$ARCH}"
+VERSION="${VERSION%_linux_"$ARCH"}"
 if [ "$(uname -s)" != Linux ] || [ "${PACKAGE_NAME}" != "mailcli_${VERSION}_linux_${ARCH}" ] ||
   ! printf '%s\n' "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   printf 'Extract the verified package for the current Linux architecture before installation\n' >&2
@@ -52,83 +56,95 @@ fi
 BINARY="${MAILCLI_BINARY_DESTINATION:-${PREFIX}/bin/mailcli}"
 OWNER="$(id -u)"
 
-prepare_destination() {
-  target="$1"
-  case "$target" in
+# walk_private_parent PATH MODE resolves the parent directory of the absolute
+# PATH through symbolic links owned by root or the caller. Every directory on
+# the way must belong to root or the caller and must not be writable by
+# others unless a private ancestor or the sticky bit protects it; the final
+# one must be the caller's own and not writable by others. MODE create makes
+# missing directories with mode 0700. It sets walk_dir and walk_name.
+# scripts/release/install-linux.sh and scripts/release/verify-install-linux.sh
+# carry byte-identical copies (scripts/tests/test-linux-installer-json.sh).
+walk_private_parent() {
+  walk_owner="$(id -u)" || return 1
+  case "$1" in
     /*) ;;
     *) return 1 ;;
   esac
-  case "$target" in
+  case "$1" in
     *[[:cntrl:]]*|*//*|*/./*|*/../*|*/.|*/..|*/) return 1 ;;
   esac
-  name="${target##*/}"
-  parent="${target%/*}"
-  remaining="${parent#/}"
-  current=''
-  writable=0
-  protected=0
-  followed=0
-  mode=755
-  owner=0
-  while [ -n "$remaining" ]; do
-    part="${remaining%%/*}"
-    case "$remaining" in
-      */*) remaining="${remaining#*/}" ;;
-      *) remaining='' ;;
+  walk_name="${1##*/}"
+  walk_remaining="${1%/*}"
+  walk_remaining="${walk_remaining#/}"
+  walk_dir=''
+  walk_writable=0
+  walk_protected=0
+  walk_followed=0
+  walk_mode=755
+  walk_dir_owner=0
+  while [ -n "$walk_remaining" ]; do
+    walk_part="${walk_remaining%%/*}"
+    case "$walk_remaining" in
+      */*) walk_remaining="${walk_remaining#*/}" ;;
+      *) walk_remaining='' ;;
     esac
-    case "$part" in
+    case "$walk_part" in
       '') return 1 ;;
       .) continue ;;
       ..)
-        remaining="${current%/*}${remaining:+/$remaining}"
-        remaining="${remaining#/}"
-        current=''; writable=0; protected=0; mode=755; owner=0
+        walk_remaining="${walk_dir%/*}${walk_remaining:+/$walk_remaining}"
+        walk_remaining="${walk_remaining#/}"
+        walk_dir=''; walk_writable=0; walk_protected=0; walk_mode=755; walk_dir_owner=0
         continue
         ;;
     esac
-    next="$current/$part"
-    if [ -L "$next" ]; then
-      link_owner="$(stat -c '%u' -- "$next")" || return 1
-      [ "$link_owner" = 0 ] || [ "$link_owner" = "$OWNER" ] || return 1
-      followed=$((followed + 1))
-      [ "$followed" -le 40 ] || return 1
-      link="$(readlink -- "$next")" || return 1
-      case "$link" in ''|*[[:cntrl:]]*|*//*) return 1 ;; esac
-      case "$link" in
-        /*) current=''; writable=0; protected=0; mode=755; owner=0; link="${link#/}" ;;
-        ./*) link="${link#./}" ;;
+    walk_next="$walk_dir/$walk_part"
+    if [ -L "$walk_next" ]; then
+      walk_link_owner="$(stat -c '%u' -- "$walk_next")" || return 1
+      [ "$walk_link_owner" = 0 ] || [ "$walk_link_owner" = "$walk_owner" ] || return 1
+      walk_followed=$((walk_followed + 1))
+      [ "$walk_followed" -le 40 ] || return 1
+      walk_link="$(readlink -- "$walk_next")" || return 1
+      case "$walk_link" in ''|*[[:cntrl:]]*|*//*) return 1 ;; esac
+      case "$walk_link" in
+        /*) walk_dir=''; walk_writable=0; walk_protected=0; walk_mode=755; walk_dir_owner=0; walk_link="${walk_link#/}" ;;
+        ./*) walk_link="${walk_link#./}" ;;
       esac
-      remaining="${link%/}${remaining:+/$remaining}"
-      remaining="${remaining#/}"
+      walk_remaining="${walk_link%/}${walk_remaining:+/$walk_remaining}"
+      walk_remaining="${walk_remaining#/}"
       continue
     fi
-    if [ ! -e "$next" ]; then
-      case "/$remaining/" in */../*) return 1 ;; esac
-      [ "$writable" -eq 0 ] || [ "$protected" -eq 1 ] || return 1
+    if [ ! -e "$walk_next" ]; then
+      case "/$walk_remaining/" in */../*) return 1 ;; esac
+      [ "$walk_writable" -eq 0 ] || [ "$walk_protected" -eq 1 ] || return 1
       if [ "$2" = create ]; then
-        mkdir -m 0700 -- "$next" || return 1
+        mkdir -m 0700 -- "$walk_next" || return 1
       fi
-      mode=700
-      owner="$OWNER"
+      walk_mode=700
+      walk_dir_owner="$walk_owner"
     else
-      [ -d "$next" ] || return 1
-      metadata="$(stat -c '%u:%a' -- "$next")" || return 1
-      owner="${metadata%:*}"
-      mode="${metadata#*:}"
+      [ -d "$walk_next" ] || return 1
+      walk_metadata="$(stat -c '%u:%a' -- "$walk_next")" || return 1
+      walk_dir_owner="${walk_metadata%:*}"
+      walk_mode="${walk_metadata#*:}"
     fi
-    [ "$owner" = 0 ] || [ "$owner" = "$OWNER" ] || return 1
-    writable=$((0$mode & 022))
-    if [ "$writable" -ne 0 ] && [ "$protected" -eq 0 ] && [ $((0$mode & 01000)) -eq 0 ]; then
+    [ "$walk_dir_owner" = 0 ] || [ "$walk_dir_owner" = "$walk_owner" ] || return 1
+    walk_writable=$((0$walk_mode & 022))
+    if [ "$walk_writable" -ne 0 ] && [ "$walk_protected" -eq 0 ] && [ $((0$walk_mode & 01000)) -eq 0 ]; then
       return 1
     fi
-    if [ "$owner" = "$OWNER" ] && [ $((0$mode & 077)) -eq 0 ]; then
-      protected=1
+    if [ "$walk_dir_owner" = "$walk_owner" ] && [ $((0$walk_mode & 077)) -eq 0 ]; then
+      walk_protected=1
     fi
-    current="$next"
+    walk_dir="$walk_next"
   done
-  [ "$owner" = "$OWNER" ] && [ "$writable" -eq 0 ] || return 1
-  [ -n "$current" ] || return 1
-  resolved="$current/$name"
+  [ "$walk_dir_owner" = "$walk_owner" ] && [ "$walk_writable" -eq 0 ] || return 1
+  [ -n "$walk_dir" ]
+}
+
+prepare_destination() {
+  walk_private_parent "$1" "$2" || return 1
+  resolved="$walk_dir/$walk_name"
   case "${3:-absent}" in
     absent)
       [ ! -e "$resolved" ] && [ ! -L "$resolved" ]
@@ -285,6 +301,34 @@ recover_interrupted_install() {
   printf 'Removed the leftovers of an interrupted MailCLI installation (claim %s)\n' "$_claim" >&2
 }
 
+# installed_version BINARY prints the version of a complete earlier
+# installation at the resolved BINARY: its receipt names BINARY, no skill
+# update is pending, and the executable reports a MailCLI release version.
+# The caller counts it as this package's installation only when the bytes
+# match, so a newer local build is never skipped.
+# It prints "VERSION POLICY", POLICY being the receipt's skill policy
+# (managed or opt_out).
+installed_version() {
+  _installed="$1"
+  prepare_destination "$state_base/mailcli/journal" check allow_any || return 1
+  _state="${resolved%/*}"
+  _key="$(sha256_string "$_installed")" || return 1
+  _receipt="$_state/linux-update-skill-$_key"
+  [ ! -e "$_receipt-pending" ] && [ ! -L "$_receipt-pending" ] || return 1
+  [ -f "$_receipt" ] && [ ! -L "$_receipt" ] || return 1
+  _meta="$(stat -c '%u:%a:%h:%s' -- "$_receipt")" || return 1
+  [ "${_meta%:*}" = "$OWNER:600:1" ] && [ "${_meta##*:}" -le 16384 ] || return 1
+  _policy="$(MAILCLI_BINARY="$_installed" awk '
+    NR == 1 { v = $0 }
+    NR == 2 { m = $0 }
+    NR == 3 { b = $0 }
+    END { if (NR == 5 && v == "2" && (m == "managed" || m == "opt_out") && b == ENVIRON["MAILCLI_BINARY"]) print m; else exit 1 }
+  ' "$_receipt")" || return 1
+  _reported="$(MAILCLI_OUTPUT=human "$_installed" version 2>/dev/null)" || return 1
+  printf '%s\n' "$_reported" | grep -Eqx 'mailcli [0-9]+\.[0-9]+\.[0-9]+' || return 1
+  printf '%s %s\n' "${_reported#mailcli }" "$_policy"
+}
+
 BINARY_STAGE=''
 SKILL_STAGE=''
 RECEIPT_STAGE=''
@@ -331,6 +375,20 @@ recover_interrupted_install
 if [ "$INSTALL_BINARY" -eq 1 ]; then
   if ! prepare_destination "$BINARY" check absent; then
     if [ -e "$BINARY" ] || [ -L "$BINARY" ]; then
+      if prepare_destination "$BINARY" check allow_existing_file &&
+        installed="$resolved" && existing="$(installed_version "$installed")"; then
+        if ! cmp -s -- "$PACKAGE/bin/mailcli" "$installed"; then
+          printf 'MailCLI %s is installed at %s; run mailcli update to replace it\n' "${existing% *}" "$installed" >&2
+          exit 1
+        fi
+        if [ "$INSTALL_SKILL" -eq 1 ] && [ "${existing#* }" = opt_out ]; then
+          printf 'MailCLI %s is already installed at %s without the skill; add the skill with --skill-only\n' "${existing% *}" "$installed" >&2
+          exit 1
+        fi
+        # The requested end state exists: report it and succeed.
+        printf 'MailCLI %s is already installed at %s; run mailcli update to update it\n' "${existing% *}" "$installed"
+        exit 0
+      fi
       if prepare_destination "$BINARY" check allow_existing_file; then
         printf 'Binary destination is occupied (%s); choose a different destination, or if no installer is running and this is leftover from an interrupted MailCLI installation, inspect the file and %s, remove only verified leftovers, then retry\n' "$BINARY" "$STATE_HINT" >&2
       else

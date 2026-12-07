@@ -24,7 +24,9 @@ fail() {
 make_shims() {
   local dir="$1"
   mkdir -p "${dir}"
+  # shellcheck disable=SC2016 # The shims expand their arguments when they run.
   printf '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; *) exec /usr/bin/uname "$@" ;; esac\n' >"${dir}/uname"
+  # shellcheck disable=SC2016 # The shims expand their arguments when they run.
   printf '#!/bin/sh\n[ "$1" = version ] && echo "OpenSSL 3.0.13 30 Jan 2024" && exit 0\nexit 1\n' >"${dir}/openssl"
   cat >"${dir}/curl" <<EOF
 #!/bin/sh
@@ -104,3 +106,14 @@ require_one_object "${TEST_ROOT}/term.out" operation_canceled
 # --help prints usage text and exits 0, also with --json.
 help="$(run_verifier "${TEST_ROOT}/prefix" --json --help)" || fail '--help failed'
 [[ "${help}" == Usage:* ]] || fail "unexpected help output: ${help}"
+
+# The verifier and the package installer each embed the path-safety walk;
+# both copies, comment included, must stay byte-identical.
+path_walk() {
+  awk '/^# walk_private_parent PATH MODE/ { copy = 1 } copy { print } copy && /^}$/ { exit }' "$1"
+}
+installer_walk="$(path_walk "${MAILCLI_ROOT}/scripts/release/install-linux.sh")"
+[[ "${installer_walk}" == *"walk_private_parent() {"*"walk_dir=\"\$walk_next\""* ]] ||
+  fail 'the package installer lost its path-safety walk'
+[[ "${installer_walk}" == "$(path_walk "${VERIFIER}")" ]] ||
+  fail 'the path-safety walk differs between install-linux.sh and verify-install-linux.sh'
