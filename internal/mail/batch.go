@@ -49,8 +49,9 @@ type BatchRequest struct {
 	Items                []BatchItem            `json:"items"`
 	Concurrency          int                    `json:"concurrency,omitempty"`
 	ReadContentAdmission BatchReadAdmissionFunc `json:"-"`
-	// ReadResultAdmission runs serially on completed-result snapshots. False
-	// stops only this read batch; the callback must not mutate the snapshot.
+	// ReadResultAdmission runs serially, in completion order, on a snapshot of
+	// the counts that shares the live item slice. False stops only this read
+	// batch; the callback must neither mutate nor retain the items.
 	ReadResultAdmission func(BatchResult, int) bool `json:"-"`
 }
 
@@ -241,9 +242,9 @@ func (run *batchExecution) recordResult(index int, item BatchItemResult) {
 		run.budgetExceeded.Load() || run.ctx.Err() != nil {
 		return
 	}
-	snapshot := summarizeBatchResult(*run.result)
-	snapshot.Items = append([]BatchItemResult(nil), snapshot.Items...)
-	if !run.request.ReadResultAdmission(snapshot, index) {
+	// The snapshot shares the item slice: every item write holds resultMu,
+	// which the callback runs under.
+	if !run.request.ReadResultAdmission(summarizeBatchResult(*run.result), index) {
 		run.stopReadBudget()
 	}
 }

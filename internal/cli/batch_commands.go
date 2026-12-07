@@ -30,9 +30,13 @@ type batchReadContentBudget struct {
 	requiredBytes  int64
 	exceeded       bool
 	itemExtraBytes int64
-	encodedBytes   int64
-	measured       outputSizeMeasurement
-	failure        error
+	// itemSkeletonBytes holds each item's encoded size without message and
+	// error; itemSkeletonTotal is their running sum.
+	itemSkeletonBytes []int64
+	itemSkeletonTotal int64
+	encodedBytes      int64
+	measured          outputSizeMeasurement
+	failure           error
 }
 
 func newBatchReadContentBudget(limit int64) *batchReadContentBudget {
@@ -80,11 +84,11 @@ func (budget *batchReadContentBudget) admitResult(result mail.BatchResult, index
 	if budget.exceeded {
 		return false
 	}
-	extra, err := batchReadItemExtraBytes(result.Items[index], index, request, budget.limit)
+	extra, skeleton, err := batchReadItemBytes(result.Items[index], index, request, budget.limit)
 	if err == nil {
 		budget.itemExtraBytes += extra
 		var size int64
-		size, err = batchReadSkeletonBytes(result, request, budget.limit)
+		size, err = budget.skeletonBytes(result, index, skeleton, request)
 		if err == nil && size+budget.itemExtraBytes > budget.limit {
 			budget.exceeded = true
 			budget.encodedBytes = size + budget.itemExtraBytes
@@ -98,25 +102,61 @@ func (budget *batchReadContentBudget) admitResult(result mail.BatchResult, index
 	return err == nil && !budget.exceeded
 }
 
-func batchReadItemExtraBytes(item mail.BatchItemResult, index int, request mail.BatchRequest, limit int64) (int64, error) {
-	projected, err := projectBatchItem(item, index, mail.BatchOperationRead, request.Items, limit, true, true, true, true)
+// skeletonBytes returns the encoded size of result with every message and item
+// error removed. Compact JSON makes it the envelope with an empty item list
+// plus each item's skeleton and the separating commas, so only the envelope is
+// encoded per admission; the admitted item brings its own skeleton size and
+// the other items keep the size recorded when they were admitted or first seen.
+func (budget *batchReadContentBudget) skeletonBytes(result mail.BatchResult, index int, skeleton int64, request mail.BatchRequest) (int64, error) {
+	if budget.itemSkeletonBytes == nil {
+		budget.itemSkeletonBytes = make([]int64, len(result.Items))
+		for other := range result.Items {
+			if other == index {
+				continue
+			}
+			_, otherSkeleton, err := batchReadItemBytes(result.Items[other], other, request, budget.limit)
+			if err != nil {
+				budget.itemSkeletonBytes, budget.itemSkeletonTotal = nil, 0
+				return 0, err
+			}
+			budget.itemSkeletonBytes[other] = otherSkeleton
+			budget.itemSkeletonTotal += otherSkeleton
+		}
+	}
+	budget.itemSkeletonTotal += skeleton - budget.itemSkeletonBytes[index]
+	budget.itemSkeletonBytes[index] = skeleton
+	envelope, err := batchReadEnvelopeBytes(result, request, budget.limit)
 	if err != nil {
 		return 0, err
+	}
+	separators := int64(max(len(result.Items)-1, 0))
+	return envelope + budget.itemSkeletonTotal + separators, nil
+}
+
+// batchReadItemBytes returns the encoded bytes an item's message and error add
+// and the encoded size of the item without them.
+func batchReadItemBytes(item mail.BatchItemResult, index int, request mail.BatchRequest, limit int64) (extra, skeleton int64, err error) {
+	projected, err := projectBatchItem(item, index, mail.BatchOperationRead, request.Items, limit, true, true, true, true)
+	if err != nil {
+		return 0, 0, err
 	}
 	payload, err := marshalCLIJSON(projected)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	projected.Message, projected.Error = nil, nil
-	skeleton, err := marshalCLIJSON(projected)
-	return int64(len(payload) - len(skeleton)), err
+	encodedSkeleton, err := marshalCLIJSON(projected)
+	if err != nil {
+		return 0, 0, err
+	}
+	return int64(len(payload) - len(encodedSkeleton)), int64(len(encodedSkeleton)), nil
 }
 
-func batchReadSkeletonBytes(result mail.BatchResult, request mail.BatchRequest, limit int64) (int64, error) {
-	result.Items = append([]mail.BatchItemResult(nil), result.Items...)
-	for index := range result.Items {
-		result.Items[index].Message, result.Items[index].Error = nil, nil
-	}
+// batchReadEnvelopeBytes encodes the batch envelope of result with an empty
+// item list; it depends only on the operation, the counts and the invocation.
+func batchReadEnvelopeBytes(result mail.BatchResult, request mail.BatchRequest, limit int64) (int64, error) {
+	result.Items = nil
+	request.Items = nil
 	data, err := batchResponseData(result, request, limit, true, true, true, true)
 	if err != nil {
 		return 0, err
