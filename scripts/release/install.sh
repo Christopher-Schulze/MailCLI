@@ -157,26 +157,50 @@ PUBLISHED_SKILL_DIGESTS=(
 # the Linux installer hash: "d  ./NAME" per directory and "f SHA256  ./NAME" per
 # regular file, in bytewise name order. Any other entry type or name fails; an
 # unreadable file is named on stderr and fails with status 3.
+#
+# All file digests come from one shasum process; its output follows the sorted
+# argument order and omits a file it cannot read, which the walk below names.
 skill_entries() {
   (
     cd "$1" || exit 1
-    find . -mindepth 1 -print | LC_ALL=C sort | while IFS= read -r entry; do
+    listing="$(find . -mindepth 1 -print | LC_ALL=C sort)" || exit 1
+    [[ -n "${listing}" ]] || exit 0
+    entries=()
+    files=()
+    while IFS= read -r entry; do
       case "${entry}" in ./*) ;; *) exit 1 ;; esac
       case "${entry}" in *[!A-Za-z0-9_./-]*) exit 1 ;; esac
       if [[ -L "${entry}" ]]; then
         exit 1
       elif [[ -d "${entry}" ]]; then
-        printf 'd  %s\n' "${entry}"
+        entries+=("d ${entry}")
       elif [[ -f "${entry}" ]]; then
-        digest="$(shasum -a 256 <"${entry}" | awk '{print $1}')"
-        if [[ -z "${digest}" ]]; then
-          printf 'Could not read %s/%s\n' "$1" "${entry#./}" >&2
-          exit 3
-        fi
-        printf 'f %s  %s\n' "${digest}" "${entry}"
+        entries+=("f ${entry}")
+        files+=("${entry}")
       else
         exit 1
       fi
+    done <<<"${listing}"
+    digests=()
+    if ((${#files[@]} > 0)); then
+      while IFS= read -r line; do
+        digests+=("${line}")
+      done < <(shasum -a 256 "${files[@]}")
+    fi
+    index=0
+    for entry in "${entries[@]}"; do
+      name="${entry#? }"
+      if [[ "${entry}" == "d "* ]]; then
+        printf 'd  %s\n' "${name}"
+        continue
+      fi
+      line="${digests[index]:-}"
+      if [[ "${line#*  }" != "${name}" || -z "${line%%  *}" ]]; then
+        printf 'Could not read %s/%s\n' "$1" "${name#./}" >&2
+        exit 3
+      fi
+      printf 'f %s  %s\n' "${line%%  *}" "${name}"
+      index=$((index + 1))
     done
   )
 }
@@ -267,8 +291,7 @@ verify_install_lock() {
     [[ "$(path_identity "${INSTALL_LOCK_ROOT}")" != "${INSTALL_LOCK_ROOT_IDENTITY}" ||
       ! -f "${INSTALL_LOCK_PATH}" || -L "${INSTALL_LOCK_PATH}" ||
       ! -O "${INSTALL_LOCK_PATH}" ||
-      "$(path_identity "${INSTALL_LOCK_PATH}")" != "$(stat -f '%d:%i' <&9)" ||
-      "$(stat -f '%l' <&9)" != 1 ]]; then
+      "$(path_identity "${INSTALL_LOCK_PATH}"):1" != "$(stat -f '%d:%i:%l' <&9)" ]]; then
     printf 'Installer lock identity changed; retaining transaction evidence\n' >&2
     return 1
   fi
@@ -524,7 +547,7 @@ component_matches_snapshot() {
     -n "${SKILL_STAGE_IDENTITY}" &&
     "$(path_identity "${SKILL_DESTINATION}")" == "${SKILL_STAGE_IDENTITY}" &&
     -d "${SKILL_SNAPSHOT}" && ! -L "${SKILL_SNAPSHOT}" ]] || return 1
-  if find "${SKILL_DESTINATION}" -type l -print -quit | grep -q .; then
+  if [[ -n "$(find "${SKILL_DESTINATION}" -type l -print -quit)" ]]; then
     return 1
   fi
   diff -qr "${SKILL_SNAPSHOT}" "${SKILL_DESTINATION}" >/dev/null
@@ -544,7 +567,7 @@ component_stage_matches_snapshot() {
     -n "${SKILL_STAGE_IDENTITY}" &&
     "$(path_identity "${SKILL_STAGE}")" == "${SKILL_STAGE_IDENTITY}" &&
     -d "${SKILL_SNAPSHOT}" && ! -L "${SKILL_SNAPSHOT}" ]] || return 1
-  if find "${SKILL_STAGE}" -type l -print -quit | grep -q .; then
+  if [[ -n "$(find "${SKILL_STAGE}" -type l -print -quit)" ]]; then
     return 1
   fi
   diff -qr "${SKILL_SNAPSHOT}" "${SKILL_STAGE}" >/dev/null
@@ -586,7 +609,7 @@ remove_component_stage() {
         return 0
       fi
       [[ -n "${SKILL_STAGE_IDENTITY}" && "$(path_identity "${stage}")" == "${SKILL_STAGE_IDENTITY}" ]] || return 1
-      if find "${stage}" -type l -print -quit | grep -q .; then
+      if [[ -n "$(find "${stage}" -type l -print -quit)" ]]; then
         return 1
       fi
       rm -rf "${stage}" || return 1
@@ -620,7 +643,7 @@ restore_component_backup() {
   else
     backup="${SKILL_BACKUP}"
     component_original_matches skill "${backup}" || return 1
-    if find "${backup}" -type l -print -quit | grep -q .; then
+    if [[ -n "$(find "${backup}" -type l -print -quit)" ]]; then
       return 1
     fi
     mv "${backup}" "${SKILL_DESTINATION}" || return 1
@@ -675,7 +698,7 @@ cleanup_transaction_directory() {
   fi
   if path_present "${SKILL_SNAPSHOT}"; then
     [[ -d "${SKILL_SNAPSHOT}" && ! -L "${SKILL_SNAPSHOT}" ]] || return 1
-    if find "${SKILL_SNAPSHOT}" -type l -print -quit | grep -q .; then
+    if [[ -n "$(find "${SKILL_SNAPSHOT}" -type l -print -quit)" ]]; then
       return 1
     fi
     rm -rf "${SKILL_SNAPSHOT}" || return 1
@@ -720,7 +743,7 @@ finalize_committed_transaction() {
   fi
   if path_present "${SKILL_BACKUP}"; then
     [[ -d "${SKILL_BACKUP}" && ! -L "${SKILL_BACKUP}" ]] || return 1
-    if find "${SKILL_BACKUP}" -type l -print -quit | grep -q .; then
+    if [[ -n "$(find "${SKILL_BACKUP}" -type l -print -quit)" ]]; then
       return 1
     fi
     rm -rf "${SKILL_BACKUP}" || return 1
@@ -842,7 +865,7 @@ if [[ ! -f "${SOURCE_SKILL}/SKILL.md" || ! -f "${SOURCE_SKILL}/agents/openai.yam
   printf 'Release skill is incomplete: %s\n' "${SOURCE_SKILL}" >&2
   exit 1
 fi
-if find "${SOURCE_SKILL}" -type l -print -quit | grep -q .; then
+if [[ -n "$(find "${SOURCE_SKILL}" -type l -print -quit)" ]]; then
   printf 'Release skill must not contain symbolic links\n' >&2
   exit 1
 fi
@@ -874,7 +897,7 @@ if path_present "${SKILL_DESTINATION}"; then
     printf 'Skill destination must be a directory: %s\n' "${SKILL_DESTINATION}" >&2
     exit 1
   }
-  if find "${SKILL_DESTINATION}" -type l -print -quit | grep -q .; then
+  if [[ -n "$(find "${SKILL_DESTINATION}" -type l -print -quit)" ]]; then
     printf 'Skill destination must not contain symbolic links: %s\n' "${SKILL_DESTINATION}" >&2
     exit 1
   fi
