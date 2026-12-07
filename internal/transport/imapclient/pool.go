@@ -333,9 +333,11 @@ func (c *Client) acquireOperation(
 			Err:     context.Canceled,
 		}
 	}
+	stopNotice := transport.StartPhaseNotice(ctx, "the IMAP server", cfg.Host)
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
+			stopNotice()
 			releaseOperation(weight)
 			c.lifecycle.RUnlock()
 		})

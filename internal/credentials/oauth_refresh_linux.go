@@ -15,6 +15,7 @@ import (
 	"mailcli/internal/mailoauth"
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
 )
 
 type OAuthAccess struct {
@@ -220,7 +221,9 @@ func exchangeOAuthLocked(ctx context.Context, paths statepaths.Paths, backend St
 	if err != nil {
 		return OAuthAccess{}, err
 	}
+	stopNotice := transport.StartPhaseNotice(ctx, "the OAuth token refresh", profile.ID)
 	token, refreshErr := exchange(ctx, grant.RefreshToken)
+	stopNotice()
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	if refreshErr != nil {

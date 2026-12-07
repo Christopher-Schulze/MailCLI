@@ -42,6 +42,12 @@ func (c *Client) Probe(ctx context.Context, cfg transport.SubmitConfig) error {
 func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, requiresUTF8 bool) (
 	client *smtp.Client, conn *replyBudgetConn, closeSession func(), resultErr error,
 ) {
+	stopNotice := transport.StartPhaseNotice(ctx, "the SMTP server", cfg.Host)
+	defer func() {
+		if resultErr != nil {
+			stopNotice()
+		}
+	}()
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	raw, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -176,7 +182,10 @@ func (c *Client) openSession(ctx context.Context, cfg transport.SubmitConfig, re
 		}
 		return nil, nil, nil, failure
 	}
-	return opened, replies, cleanup, nil
+	return opened, replies, func() {
+		stopNotice()
+		cleanup()
+	}, nil
 }
 
 func hasSMTPMechanism(list, mechanism string) bool {

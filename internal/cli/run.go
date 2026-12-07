@@ -515,6 +515,15 @@ type finalizationData struct {
 	Error *errorData `json:"error"`
 }
 
+// withPhaseNotices lets slow network phases name themselves on stderr, but
+// only when stderr is an interactive terminal; agents and pipes see no change.
+func withPhaseNotices(ctx context.Context, stderr io.Writer, terminal bool) context.Context {
+	if !terminal {
+		return ctx
+	}
+	return transport.WithPhaseNotifier(ctx, transport.NewPhaseNotifier(stderr, transport.PhaseNoticeDelay))
+}
+
 func Run(
 	ctx context.Context,
 	mailService *mail.Service,
@@ -523,6 +532,7 @@ func Run(
 	stderr io.Writer,
 ) int {
 	args, jsonOutput := NormalizeGlobalJSON(expandDottedCommand(args))
+	ctx = withPhaseNotices(ctx, stderr, writerIsTerminal(stderr))
 	trackedStdout := &errorTrackingWriter{writer: stdout}
 	trackedStderr := &errorTrackingWriter{writer: stderr}
 	stdout = trackedStdout
