@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -387,7 +388,87 @@ WHERE type = 'index' AND name IN ('mirror_memberships_current_source', 'mirror_m
 'mirror_memberships_deferred_queue', 'mirror_sources_verified_length') ORDER BY name)`).Scan(&indexes); err != nil {
 		t.Fatal(err)
 	}
-	if version != mirrorAccessPathVersion || indexes != "mirror_memberships_deferred_queue,mirror_memberships_raw_queue,mirror_sources_verified_length" {
+	if version != mirrorSchemaVersion || indexes != "mirror_memberships_deferred_queue,mirror_memberships_raw_queue,mirror_sources_verified_length" {
 		t.Fatalf("migrated version %d with indexes %s", version, indexes)
+	}
+}
+
+// A version 10 store loses the 15 global search revision triggers and keeps
+// its per-account revision triggers, search results and search tokens; a
+// fresh store never has the global triggers.
+func TestLinuxMirrorTriggerCleanupMigrationFromVersion10(t *testing.T) {
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	for index, message := range searchCorpus() {
+		commitMirrorSearchFixture(t, store, box, uint32(index+1), message, true)
+	}
+	paths, err := statepaths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.RefreshSearchIndex(t.Context(), paths, profile, false); err != nil {
+		t.Fatal(err)
+	}
+	countTriggers := func(pattern string) int {
+		t.Helper()
+		var count int
+		if err := store.database.QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_schema
+WHERE type = 'trigger' AND name GLOB ?`, pattern).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	const globalTriggers = "mirror_*_search_[IUD]*"
+	pageTriggers := countTriggers("mirror_*_page_*")
+	if count := countTriggers(globalTriggers); count != 0 || pageTriggers == 0 {
+		t.Fatalf("fresh store has %d global and %d page triggers, want 0 and some", count, pageTriggers)
+	}
+	queries := []mail.Query{{Text: "istanbul", ExactCount: true}, {Subject: "Charlie"}, {Text: "oob", ExactCount: true}}
+	before := make([]mail.SearchPage, len(queries))
+	for index, query := range queries {
+		before[index] = runMirrorFixtureSearch(t, reader, query)
+	}
+	// Rebuild the version 10 shape: the schema 4 triggers on five tables.
+	for _, table := range []string{"mirror_memberships", "mirror_mailboxes", "mirror_sync_catalog", "mirror_sources", "mirror_search_documents"} {
+		for _, operation := range []string{"INSERT", "UPDATE", "DELETE"} {
+			if _, err := store.database.ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER %s_search_%s AFTER %s ON %s BEGIN
+UPDATE mirror_identity SET search_revision = search_revision + 1 WHERE singleton = 1; END`, table, operation, operation, table)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := store.database.ExecContext(t.Context(), "PRAGMA user_version = 10"); err != nil {
+		t.Fatal(err)
+	}
+	if count := countTriggers(globalTriggers); count != 15 {
+		t.Fatalf("version 10 fixture has %d global triggers, want 15", count)
+	}
+	migrated, err := OpenLinuxMirror(t.Context(), paths, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := store.database.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != mirrorSchemaVersion {
+		t.Fatalf("migrated version %d, %v; want %d", version, err, mirrorSchemaVersion)
+	}
+	if count := countTriggers(globalTriggers); count != 0 || countTriggers("mirror_*_page_*") != pageTriggers {
+		t.Fatalf("migration left %d global triggers or changed the %d page triggers", count, pageTriggers)
+	}
+	for index, query := range queries {
+		if after := runMirrorFixtureSearch(t, reader, query); !reflect.DeepEqual(before[index], after) {
+			t.Fatalf("search %+v changed across the migration:\nbefore %+v\nafter  %+v", query, before[index], after)
+		}
+	}
+	var global int64
+	if err := store.database.QueryRowContext(t.Context(), "SELECT search_revision FROM mirror_identity WHERE singleton = 1").Scan(&global); err != nil {
+		t.Fatal(err)
+	}
+	commitMirrorSearchFixture(t, store, box, 99, searchCorpus()[0], true)
+	var afterWrite int64
+	if err := store.database.QueryRowContext(t.Context(), "SELECT search_revision FROM mirror_identity WHERE singleton = 1").Scan(&afterWrite); err != nil || afterWrite != global {
+		t.Fatalf("a write after the migration moved the global search revision from %d to %d: %v", global, afterWrite, err)
 	}
 }

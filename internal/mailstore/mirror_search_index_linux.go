@@ -7,7 +7,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	stdmail "net/mail"
 	"os"
 	"strings"
@@ -51,22 +50,9 @@ CREATE TABLE mirror_search_documents (
 CREATE INDEX mirror_memberships_search_source ON mirror_memberships(account_id, source_hash) WHERE present = 1;`
 
 func initializeMirrorSearch(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, mirrorSearchSchema+mirrorSearchFTSSchema); err != nil {
-		return err
-	}
-	// A cursor binds the entire search snapshot. Each trigger runs inside the
-	// same transaction as its input change, including catalog and health updates.
-	for _, table := range []string{"mirror_memberships", "mirror_mailboxes", "mirror_sync_catalog", "mirror_sources", "mirror_search_documents"} {
-		for _, operation := range []string{"INSERT", "UPDATE", "DELETE"} {
-			statement := fmt.Sprintf(`CREATE TRIGGER %s_search_%s AFTER %s ON %s BEGIN
-UPDATE mirror_identity SET search_revision = search_revision + 1 WHERE singleton = 1; END`,
-				table, operation, operation, table)
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return err
-			}
-		}
-	}
-	_, err := tx.ExecContext(ctx, "PRAGMA user_version = 4")
+	// Schema 4 also created global search revision triggers; schema 11 drops
+	// them, and the migration chain always runs to the current version.
+	_, err := tx.ExecContext(ctx, mirrorSearchSchema+mirrorSearchFTSSchema+";\nPRAGMA user_version = 4;")
 	return err
 }
 

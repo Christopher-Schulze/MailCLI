@@ -16,7 +16,8 @@ const (
 	mirrorScopedSearchVersion   = 8
 	mirrorDeferredCursorVersion = 9
 	mirrorAccessPathVersion     = 10
-	mirrorSchemaVersion         = mirrorAccessPathVersion
+	mirrorTriggerCleanupVersion = 11
+	mirrorSchemaVersion         = mirrorTriggerCleanupVersion
 	mirrorApplicationID         = 0x4d434c49
 )
 
@@ -213,6 +214,28 @@ CREATE INDEX mirror_memberships_deferred_queue
 CREATE INDEX mirror_sources_verified_length ON mirror_sources(account_id, octet_length) WHERE health = 'verified';
 PRAGMA user_version = 10;`
 
+// Since schema 8 search tokens and sync --check bind per-account and
+// per-mailbox revisions, so the schema 4 triggers that advance the global
+// mirror_identity.search_revision on every write only cost write time. The
+// column stays for read-only opens of stores below schema 8.
+const mirrorTriggerCleanupSchemaSQL = `
+DROP TRIGGER IF EXISTS mirror_memberships_search_INSERT;
+DROP TRIGGER IF EXISTS mirror_memberships_search_UPDATE;
+DROP TRIGGER IF EXISTS mirror_memberships_search_DELETE;
+DROP TRIGGER IF EXISTS mirror_mailboxes_search_INSERT;
+DROP TRIGGER IF EXISTS mirror_mailboxes_search_UPDATE;
+DROP TRIGGER IF EXISTS mirror_mailboxes_search_DELETE;
+DROP TRIGGER IF EXISTS mirror_sync_catalog_search_INSERT;
+DROP TRIGGER IF EXISTS mirror_sync_catalog_search_UPDATE;
+DROP TRIGGER IF EXISTS mirror_sync_catalog_search_DELETE;
+DROP TRIGGER IF EXISTS mirror_sources_search_INSERT;
+DROP TRIGGER IF EXISTS mirror_sources_search_UPDATE;
+DROP TRIGGER IF EXISTS mirror_sources_search_DELETE;
+DROP TRIGGER IF EXISTS mirror_search_documents_search_INSERT;
+DROP TRIGGER IF EXISTS mirror_search_documents_search_UPDATE;
+DROP TRIGGER IF EXISTS mirror_search_documents_search_DELETE;
+PRAGMA user_version = 11;`
+
 // A renewed file stamp re-proves the same hashed content, so it no longer
 // advances the account's search revision and keeps search cursors valid.
 const mirrorSourceStampTriggerSQL = `
@@ -328,6 +351,12 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 	}
 	if version == mirrorDeferredCursorVersion {
 		if _, err := transaction.ExecContext(ctx, mirrorAccessPathSchemaSQL); err != nil {
+			return err
+		}
+		version = mirrorAccessPathVersion
+	}
+	if version == mirrorAccessPathVersion {
+		if _, err := transaction.ExecContext(ctx, mirrorTriggerCleanupSchemaSQL); err != nil {
 			return err
 		}
 	}
