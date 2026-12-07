@@ -74,6 +74,7 @@ mkdir "${STAGING}/source"
 git -C "${MAILCLI_ROOT}" archive --format=tar "${SOURCE_COMMIT}" | tar -xf - -C "${STAGING}/source"
 PRODUCT_ROOT="${STAGING}/source"
 CC_WRAPPER="${STAGING}/linux-release-cc"
+# shellcheck disable=SC2016 # The wrapper expands its variables when it runs.
 printf '%s\n' '#!/bin/sh' \
   'exec "$MAILCLI_PRODUCER_ZIG" cc -target "$MAILCLI_PRODUCER_TARGET" -mcpu=baseline "-ffile-prefix-map=$MAILCLI_PRODUCER_SOURCE=mailcli" "$@"' >"${CC_WRAPPER}"
 chmod 0755 "${CC_WRAPPER}"

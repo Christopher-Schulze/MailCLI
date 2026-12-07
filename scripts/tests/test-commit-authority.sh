@@ -19,6 +19,7 @@ cleanup_test_root() {
 trap cleanup_test_root EXIT
 
 DETECTION_FIXTURE="${TEST_ROOT}/must-detect.sh"
+# shellcheck disable=SC2016 # Fixture lines are scanned as literal text.
 printf '%s\n' \
   'git add --all' \
   'git -C "${ROOT}" commit -m "TASK"' \
@@ -35,6 +36,7 @@ FAILING_TEST="${TEST_ROOT}/failing-test.sh"
 ORCHESTRATOR="${TEST_ROOT}/orchestrator.sh"
 COMMIT_SENTINEL="${TEST_ROOT}/commit-step-reached"
 printf '%s\n' '#!/usr/bin/env bash' 'exit 23' >"${FAILING_TEST}"
+# shellcheck disable=SC2016 # The orchestrator expands its arguments when it runs.
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'set -euo pipefail' \

@@ -52,7 +52,7 @@ GLOBAL_AFTER_PACKAGE_MISMATCH="$(shasum -a 256 "${GLOBAL_SKILL}/SKILL.md" | awk 
 rm -rf "${PACKAGE_SKILL}"
 cp -R "${REPOSITORY_SKILL}" "${PACKAGE_SKILL}"
 
-if MAILCLI_SKILL_DESTINATION= HOME="${TEST_ROOT}/missing-home" \
+if MAILCLI_SKILL_DESTINATION='' HOME="${TEST_ROOT}/missing-home" \
   "${DRIFT_REPORT}" --repository "${REPOSITORY_SKILL}" >"${TEST_ROOT}/missing.out" 2>&1; then
   printf 'Drift check accepted a missing default installation\n' >&2
   exit 1

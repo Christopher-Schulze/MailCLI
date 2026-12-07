@@ -70,7 +70,7 @@ if [[ ! -d "${REPOSITORY_SKILL}" || -L "${REPOSITORY_SKILL}" ]]; then
     "${REPOSITORY_SKILL}" >&2
   exit 2
 fi
-if find "${REPOSITORY_SKILL}" -type l -print -quit | grep -q .; then
+if [[ -n "$(find "${REPOSITORY_SKILL}" -type l -print -quit)" ]]; then
   printf 'repository_skill=%s\nstatus=invalid\nmessage=Repository skill contains a symbolic link.\n' \
     "${REPOSITORY_SKILL}" >&2
   exit 2
@@ -93,7 +93,7 @@ if [[ ! -d "${INSTALLED_SKILL}" || -L "${INSTALLED_SKILL}" ]]; then
     "reconcile=${RECONCILE}"
   exit 1
 fi
-if find "${INSTALLED_SKILL}" -type l -print -quit | grep -q .; then
+if [[ -n "$(find "${INSTALLED_SKILL}" -type l -print -quit)" ]]; then
   printf '%s\n' \
     'status=mismatch' \
     'message=Installed skill contains a symbolic link.' \

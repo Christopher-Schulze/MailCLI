@@ -258,9 +258,9 @@ run_group \
   5x
 run_group \
   finalize-json \
-  'messages list envelopes of 4 KiB, 256 KiB and 4 MiB from the real success encoder through output finalization' \
+  'messages list envelopes of 4 KiB, 256 KiB and 4 MiB from the real success encoder through output finalization; a 2500-message page written by the success writer' \
   ./internal/cli \
-  '^BenchmarkFinalizeJSON$' \
+  '^Benchmark(FinalizeJSON|WriteMessagePageSuccess)$' \
   20x
 run_group \
   schema-validation \
@@ -301,9 +301,9 @@ if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; t
     5
   run_group \
     draft-maintenance \
-    '10000 generated draft names through the legacy multi-scan and one-pass prune inventories; mutation directory sizing' \
+    '10000 generated draft names through the legacy multi-scan and one-pass prune inventories; mutation directory sizing; one private draft file replacement' \
     ./internal/mail \
-    '^Benchmark(DraftPruneLegacyMultiScan10K|DraftPruneOnePassInventory10K|DraftMutationDirectorySize)$' \
+    '^Benchmark(DraftPruneLegacyMultiScan10K|DraftPruneOnePassInventory10K|DraftMutationDirectorySize|ReplacePrivateDraftFile)$' \
     1x \
     5
   run_group \
@@ -329,16 +329,23 @@ if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; t
     5
   run_group \
     cli-inputs \
-    'reading a 64 KiB regular invocation input file, paginating a 200-entry catalog that fits one page, rejecting a 150000-item batch input, and capabilities for messages.get with schemas or output schema' \
+    'reading a 64 KiB regular invocation input file, paginating a 200-entry catalog that fits one page, rejecting a 150000-item batch input, capabilities for messages.get with schemas or output schema, admitting 100 completed batch read items, and decoding 1 MiB and 15 MiB draft JSON input' \
     ./internal/cli \
-    '^Benchmark(ReadInvocationInput64KiB|PaginateCatalogSinglePage|ReadBatchInputOversized|CapabilitiesForCommand)$' \
+    '^Benchmark(ReadInvocationInput64KiB|PaginateCatalogSinglePage|ReadBatchInputOversized|CapabilitiesForCommand|BatchReadAdmission|DraftInputDecode)$' \
     50x \
     5
   run_group \
     store-parsing \
-    'mailbox cache XML, mailbox URLs, list cursors, sync worker limits, HTML text, MIME aggregate budget, search text representations and the header identity comparison of messages new' \
+    'mailbox cache XML, mailbox URLs, list cursors, sync worker limits, HTML text, MIME aggregate budget, a large HTML alternative, search text representations, message reference encoding, the binary Mail preferences plist and the header identity comparison of messages new' \
     ./internal/mailstore \
-    '^Benchmark(ParseMailboxCacheXML|ParseMailboxURL|ListCursorEncoding|SyncStatusWorkerLimits|HTMLToText|ParseMIMEAggregateBudget|SearchTextRepresentations|MissingByHeaderIdentityOldDate)$' \
+    '^Benchmark(ParseMailboxCacheXML|ParseMailboxURL|ListCursorEncoding|SyncStatusWorkerLimits|HTMLToText|ParseMIMEAggregateBudget|ParseLargeHTMLAlternative|SearchTextRepresentations|MessageReferenceEncoding|LoadActiveAccountURLsBinary|MissingByHeaderIdentityOldDate)$' \
+    5x \
+    5
+  run_group \
+    generated-store-reads \
+    'generated fixture stores: a 100-message list page, an enriched 25-message page and repeated local state loads' \
+    ./internal/mailstore \
+    '^Benchmark(ListMessagesGenerated100|EnrichedPage25|RepeatedLocalStateLoads)$' \
     5x \
     5
   run_group \

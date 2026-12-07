@@ -93,6 +93,7 @@ cp "${ROOT}/scripts/utils/run-linux-test-fixture.sh" "${TRANSFER}/supervisor.sh"
   shasum -a 256 baseline.tar staged.tar changed-paths worker.sh supervisor.sh >archive.sha256
 )
 
+# shellcheck disable=SC2016 # The remote shell expands this script.
 RECEIVE='
 set -euo pipefail
 [[ "$(uname -s)" == Linux ]]

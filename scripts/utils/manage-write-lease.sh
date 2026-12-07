@@ -250,14 +250,14 @@ normalize_task_ids() {
 }
 
 validate_task_group() {
-  local TASK_IDS="$1"
+  local TASK_GROUP="$1"
   local TASK_ID
   local MATCH_COUNT
   local ENTRY_COUNT
   local BOARD_ENTRY
   local DETAIL_PATH
   local BOARD_PATH="${MAILCLI_ROOT}/docs/tasks.md"
-  [[ "${TASK_IDS}" == *,* ]] || return 0
+  [[ "${TASK_GROUP}" == *,* ]] || return 0
   [[ -f "${BOARD_PATH}" && ! -L "${BOARD_PATH}" ]] ||
     fail "A grouped lease requires the local task board"
   while IFS= read -r TASK_ID; do
@@ -275,7 +275,7 @@ validate_task_group() {
       fail "Grouped TASK ${TASK_ID} lacks a regular detail file"
     grep -Eq "^# TASK ${TASK_ID}: .+$" "${DETAIL_PATH}" ||
       fail "Grouped TASK ${TASK_ID} detail has the wrong ID"
-  done < <(printf '%s\n' "${TASK_IDS}" | tr ',' '\n')
+  done < <(printf '%s\n' "${TASK_GROUP}" | tr ',' '\n')
 }
 
 acquire_lease() {

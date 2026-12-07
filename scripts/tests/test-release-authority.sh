@@ -23,6 +23,7 @@ cleanup_test_root() {
 trap cleanup_test_root EXIT
 
 DETECTION_FIXTURE="${TEST_ROOT}/must-fail.sh"
+# shellcheck disable=SC2016 # Fixture lines are scanned as literal text.
 printf '%s\n' \
   'git -C "${ROOT}" push origin main' \
   'git tag -a "${TAG}" -m release' \

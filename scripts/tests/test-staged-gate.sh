@@ -124,7 +124,7 @@ run_gate 0 gate_harness=staged
 [[ "$(grep -c '^invariant-ran$' "${TEST_ROOT}/output")" == 1 ]]
 run_gate 0 gate_tier=targeted --checks scripts/tests/test-invariant.sh
 [[ "$(grep -c '^invariant-ran$' "${TEST_ROOT}/output")" == 1 ]]
-! grep -Fq core-checks "${TEST_ROOT}/output"
+grep -Fq core-checks "${TEST_ROOT}/output" && exit 1
 run_gate 1 'Duplicate selected check' --checks scripts/tests/test-invariant.sh scripts/tests/test-invariant.sh
 run_gate 1 'Unregistered selected check' --checks scripts/tests/test-missing.sh
 sed '/^# MAILCLI_GATE_HARNESS=/d' "${REPOSITORY}/scripts/tests/test.sh" >"${TEST_ROOT}/markerless-orchestrator"
@@ -200,7 +200,7 @@ rm "${REPOSITORY}/scripts/tests/test-invariant.sh"
 git -C "${REPOSITORY}" update-index --force-remove scripts/tests/test-invariant.sh
 # Removing a test together with its registration is one ordinary patch.
 run_gate 0 gate_harness=staged
-! grep -Fq 'invariant-ran' "${TEST_ROOT}/output"
+grep -Fq 'invariant-ran' "${TEST_ROOT}/output" && exit 1
 reset_fixture
 
 printf '#!/usr/bin/env bash\nprintf "weakened\\n"\n' >"${REPOSITORY}/scripts/tests/test-invariant.sh"
@@ -236,6 +236,7 @@ run_gate 0 gate_harness=staged+baseline
 reset_fixture
 
 for MUTATION in tracked index untracked flags refs; do
+  # shellcheck disable=SC2016 # Each action expands its variables inside the fixture test.
   case "${MUTATION}" in
     tracked) ACTION='printf changed >"${MAILCLI_ROOT}/product.txt"' ;;
     index) ACTION='git -C "${MAILCLI_ROOT}" read-tree --empty' ;;
@@ -251,6 +252,7 @@ for MUTATION in tracked index untracked flags refs; do
   run_gate 1 'Isolated gate'
   reset_fixture
 done
+# shellcheck disable=SC2016 # The fixture test expands MAILCLI_ROOT when it runs.
 printf '%s\n' '#!/usr/bin/env bash' \
   'printf output >"${MAILCLI_ROOT}/ignored-output"' \
   >"${REPOSITORY}/scripts/tests/test-output.sh"

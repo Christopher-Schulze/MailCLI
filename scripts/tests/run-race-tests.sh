@@ -13,5 +13,5 @@ else
   PACKAGES=(./...)
 fi
 cd "${MAILCLI_ROOT}"
-MAILCLI_LIVE_TESTS= MAILCLI_KEYCHAIN_LIVE= go test -count=1 -race "${PACKAGES[@]}"
+MAILCLI_LIVE_TESTS='' MAILCLI_KEYCHAIN_LIVE='' go test -count=1 -race "${PACKAGES[@]}"
 printf 'race_tests=passed\n'

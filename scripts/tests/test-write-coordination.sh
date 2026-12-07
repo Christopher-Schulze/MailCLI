@@ -47,6 +47,7 @@ FIXTURE
   chmod 755 "${TEST_REPOSITORY}/scripts/tests/test.sh"
 }
 write_fixture_harness
+# shellcheck disable=SC2016 # The fixture test expands its variables when it runs.
 printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' \
   'test -f "${MAILCLI_ROOT}/tracked.txt"' \
   'if [[ -n "${MAILCLI_TEST_GATE_SIGNAL:-}" ]]; then HELPER_PID="$(ps -o ppid= -p "$PPID" | tr -d "[:space:]")"; kill "-${MAILCLI_TEST_GATE_SIGNAL}" "${HELPER_PID}"; exit 0; fi' \
@@ -161,6 +162,7 @@ prove_guard_failable() {
 mkdir "${TEST_ROOT}/entropy-bin"
 REAL_OD="$(command -v od)"
 export MAILCLI_TEST_REAL_OD="${REAL_OD}" MAILCLI_TEST_ENTROPY_RECEIPT="${TEST_ROOT}/entropy-receipt"
+# shellcheck disable=SC2016 # The od shim expands its variables when it runs.
 printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' \
   '[[ "$*" == "-v -An -N32 -tx1 /dev/urandom" ]]' \
   'printf "32-byte-urandom-read\n" >>"${MAILCLI_TEST_ENTROPY_RECEIPT}"' \
@@ -192,11 +194,11 @@ printf 'cache\n' >"${TEST_REPOSITORY}/graphify-out/cache/entry.json"
 # differently spelled alias path.
 STATUS_OUTPUT="$(MAILCLI_WRITE_ROOT="${TEST_REPOSITORY}" \
   "${LEASE_TOOL}" status)"
-printf '%s\n' "${STATUS_OUTPUT}" | grep -Fq 'write_lease=active' || {
+grep -Fq 'write_lease=active' <<<"${STATUS_OUTPUT}" || {
   printf 'Canonical worktree path did not see the alias-acquired lease\n' >&2
   exit 1
 }
-printf '%s\n' "${STATUS_OUTPUT}" | grep -Fq 'task=174' || {
+grep -Fq 'task=174' <<<"${STATUS_OUTPUT}" || {
   printf 'Canonical worktree path reported the wrong lease task\n' >&2
   exit 1
 }
@@ -422,10 +424,8 @@ rm "${TEST_REPOSITORY}/ignored/nested/keep.txt"
 rmdir "${TEST_REPOSITORY}/ignored/nested"
 CLEANUP_ABORT_OUTPUT="$(MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" \
   "${LEASE_TOOL}" abort "${CLEANUP_TOKEN}")"
-printf '%s\n' "${CLEANUP_ABORT_OUTPUT}" |
-  grep -Fq $'allowed_path_change\tignored/nested\tdirectory\tabsent'
-printf '%s\n' "${CLEANUP_ABORT_OUTPUT}" |
-  grep -Eq $'allowed_path_change\tignored/nested/keep.txt\tfile:[0-9a-f]{64}\tabsent'
+grep -Fq $'allowed_path_change\tignored/nested\tdirectory\tabsent' <<<"${CLEANUP_ABORT_OUTPUT}"
+grep -Eq $'allowed_path_change\tignored/nested/keep.txt\tfile:[0-9a-f]{64}\tabsent' <<<"${CLEANUP_ABORT_OUTPUT}"
 
 HARNESS_ACQUIRE_OUTPUT="$(MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" \
   "${LEASE_TOOL}" acquire 176 harness-writer scripts/tests/test.sh)"
@@ -440,11 +440,11 @@ MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" \
   "${LEASE_TOOL}" review "${HARNESS_TOKEN}" >/dev/null
 GATE_OUTPUT="$(MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" \
   "${LEASE_TOOL}" gate "${HARNESS_TOKEN}" 2>&1)"
-printf '%s\n' "${GATE_OUTPUT}" | grep -Fq 'patched-harness' || {
+grep -Fq 'patched-harness' <<<"${GATE_OUTPUT}" || {
   printf 'Gate did not run the staged harness\n' >&2
   exit 1
 }
-printf '%s\n' "${GATE_OUTPUT}" | grep -Fq 'gate_harness=staged' || {
+grep -Fq 'gate_harness=staged' <<<"${GATE_OUTPUT}" || {
   printf 'Gate did not report staged harness selection\n' >&2
   exit 1
 }
@@ -559,6 +559,7 @@ for BAD_SUBJECT in \
   fi
   [[ "${RELEASE_OUTPUT}" == *'Commit subject must start with TASK 174, 175:'* ]]
   if [[ "${SUBJECT_MUTATION_PROVED}" == false ]]; then
+    # shellcheck disable=SC2016 # The mutation replaces the guard's literal source text.
     prove_guard_failable release "${GROUP_TOKEN}" 'Commit subject must start with TASK 174, 175:' \
       'Commit subject must start with ${SUBJECT_PREFIX}and describe the change'
     SUBJECT_MUTATION_PROVED=true
@@ -637,7 +638,7 @@ MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" review "${LARGE_TO
 [[ "$(wc -c <"${TEST_ROOT}/default-review")" -le 3072 ]]
 grep -Fxq 'reviewed_paths_count=41' "${TEST_ROOT}/default-review"
 grep -Fxq 'reviewed_paths_omitted=33' "${TEST_ROOT}/default-review"
-! grep -Fq '+review-line-' "${TEST_ROOT}/default-review"
+grep -Fq '+review-line-' "${TEST_ROOT}/default-review" && exit 1
 MAILCLI_WRITE_ROOT="${TEST_REPOSITORY_ALIAS}" "${LEASE_TOOL}" review "${LARGE_TOKEN}" --diff \
   >"${TEST_ROOT}/full-review"
 grep -Fxq '+review-line-0001' "${TEST_ROOT}/full-review"

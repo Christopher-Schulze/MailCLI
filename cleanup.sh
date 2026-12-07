@@ -5,7 +5,7 @@ export LC_ALL=C
 fail() { printf 'Cleanup refused: %s\n' "$1" >&2; exit 1; }
 [[ "$#" == 0 ]] || { printf 'Usage: ./cleanup.sh\n' >&2; exit 2; }
 [[ ! -L "${BASH_SOURCE[0]}" ]] || fail 'the script must not be a symbolic link'
-ROOT="$(CDPATH= cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(CDPATH='' cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 for VARIABLE in $(git rev-parse --local-env-vars); do unset "${VARIABLE}"; done
 GIT_ROOT="$(git -C "${ROOT}" rev-parse --show-toplevel)" || fail 'a Git checkout is required'
 [[ "${GIT_ROOT}" -ef "${ROOT}" ]] || fail 'the script must be at the checkout root'

@@ -43,7 +43,7 @@ proof_tool_path() {
 # tags reach the run only through GOFLAGS, which is part of the hashed env.
 build_identity() {
   {
-    git rev-parse HEAD HEAD^{tree} || return 1
+    git rev-parse HEAD 'HEAD^{tree}' || return 1
     git write-tree || return 1
     go version || return 1
     go env -json GOVERSION GOTOOLCHAIN GOOS GOARCH GOARM64 GOAMD64 GOEXPERIMENT CGO_ENABLED GOFLAGS GOWORK \

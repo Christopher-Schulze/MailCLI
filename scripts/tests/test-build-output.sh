@@ -37,7 +37,7 @@ require_no_stage() {
 # binary's build settings.
 build_ignoring_ambient_goflags() {
   GOFLAGS='-gcflags=all=-l' build >"${TEST_ROOT}/ambient.log" 2>&1 || { cat "${TEST_ROOT}/ambient.log" >&2; fail 'the build failed under an ambient GOFLAGS'; }
-  ! go version -m "${OUTPUT}" | grep -q -- '-gcflags' || fail 'the build applied the ambient GOFLAGS'
+  ! grep -q -- '-gcflags' <<<"$(go version -m "${OUTPUT}")" || fail 'the build applied the ambient GOFLAGS'
 }
 
 if [[ "$(uname -s)" == Linux ]]; then

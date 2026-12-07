@@ -209,7 +209,7 @@ MAILCLI_TEST_INTERRUPT_PATH="${BINARY_DESTINATION}" BASH_ENV="${INTERRUPT_ENV}" 
 INTERRUPTION_STATUS=$?
 set -e
 [[ "${INTERRUPTION_STATUS}" -eq 137 ]]
-find "${TRANSACTION_ROOT}" -maxdepth 1 -type d -name 'txn.*' -print -quit | grep -q .
+[[ -n "$(find "${TRANSACTION_ROOT}" -maxdepth 1 -type d -name 'txn.*' -print -quit)" ]]
 install_local "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
 verify_install "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
 
@@ -228,7 +228,7 @@ MAILCLI_TEST_INTERRUPT_PATH="${SKILL_DESTINATION}" BASH_ENV="${INTERRUPT_ENV}" \
 INTERRUPTION_STATUS=$?
 set -e
 [[ "${INTERRUPTION_STATUS}" -eq 137 ]]
-find "${TRANSACTION_ROOT}" -maxdepth 1 -type d -name 'txn.*' -print -quit | grep -q .
+[[ -n "$(find "${TRANSACTION_ROOT}" -maxdepth 1 -type d -name 'txn.*' -print -quit)" ]]
 install_local "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
 verify_install "${BINARY_DESTINATION}" "${SKILL_DESTINATION}"
 

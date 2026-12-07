@@ -3,7 +3,7 @@ set -euo pipefail
 
 PRODUCT_ROOT="${MAILCLI_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/mailcli-cleanup-test.XXXXXX")"
-TEST_ROOT="$(CDPATH= cd -P "${TEST_ROOT}" && pwd)"
+TEST_ROOT="$(CDPATH='' cd -P "${TEST_ROOT}" && pwd)"
 FIXTURE=''
 cleanup_test_root() {
   [[ -z "${FIXTURE}" || ! -d "${FIXTURE}" ]] || chmod u+w "${FIXTURE}"

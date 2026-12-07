@@ -372,7 +372,7 @@ if [[ "${STAGING_READY}" -eq 0 ]]; then
     printf 'Binary version does not match requested release %s\n' "${VERSION}" >&2
     exit 1
   fi
-  if ! file "${BINARY}" | grep -q 'Mach-O 64-bit executable arm64'; then
+  if ! grep -q 'Mach-O 64-bit executable arm64' <<<"$(file "${BINARY}")"; then
     printf 'Release binary is not native darwin/arm64\n' >&2
     exit 1
   fi
@@ -384,7 +384,7 @@ if [[ "${STAGING_READY}" -eq 0 ]]; then
     printf 'Release binary is not ad-hoc signed\n' >&2
     exit 1
   fi
-  if go version -m "${BINARY}" | grep -q $'\tbuild\tvcs='; then
+  if grep -q $'\tbuild\tvcs=' <<<"$(go version -m "${BINARY}")"; then
     printf 'Release binary contains environment-dependent VCS metadata\n' >&2
     exit 1
   fi
@@ -432,9 +432,11 @@ if [[ "${STAGING_READY}" -eq 0 ]]; then
     cd "${STAGING_ROOT}"
     printf 'source_commit %s\ngo_version %s\nbinary_sha256 %s\n' \
       "${SOURCE_COMMIT}" "${GO_VERSION}" "$(shasum -a 256 "${BINARY}" | awk '{ print $1 }')" >"$(basename "${STAGING_MANIFEST}")"
-    shasum -a 256 "${ARCHIVE_NAME}" >>"$(basename "${STAGING_MANIFEST}")"
-    shasum -a 256 "$(basename "${STAGING_CHECKSUM}")" >>"$(basename "${STAGING_MANIFEST}")"
-    shasum -a 256 "$(basename "${STAGING_SIGNATURE}")" >>"$(basename "${STAGING_MANIFEST}")"
+    {
+      shasum -a 256 "${ARCHIVE_NAME}"
+      shasum -a 256 "$(basename "${STAGING_CHECKSUM}")"
+      shasum -a 256 "$(basename "${STAGING_SIGNATURE}")"
+    } >>"$(basename "${STAGING_MANIFEST}")"
   )
   STAGING_SIGN_ARGUMENTS=(
     sign

@@ -79,7 +79,7 @@ fi
 # of its own package, so --complete runs all of them. The declaration pattern
 # accepts any parameter name.
 BENCHMARK_DECLARATION='^func Benchmark[A-Za-z0-9_]*\([A-Za-z0-9_]+ \*testing\.B\)'
-printf 'func BenchmarkFixture(bench *testing.B) {\n' | grep -qE "${BENCHMARK_DECLARATION}" || {
+grep -qE "${BENCHMARK_DECLARATION}" <<<'func BenchmarkFixture(bench *testing.B) {' || {
   printf 'Benchmark declaration pattern misses a parameter named bench\n' >&2
   exit 1
 }

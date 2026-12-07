@@ -107,7 +107,8 @@ attempt_bootstrap() {
   local manifest_path="$2"
   local signature_path="$3"
   local archive_path="$4"
-  local extraction_root="${TEST_ROOT}/extracted-$(basename "${archive_path}" .tar.gz)"
+  local extraction_root
+  extraction_root="${TEST_ROOT}/extracted-$(basename "${archive_path}" .tar.gz)"
   verify_manifest "${public_key_path}" "${manifest_path}" "${signature_path}" || return 1
   verify_archive "${archive_path}" "${manifest_path}" || return 1
   verify_archive_layout "${archive_path}" || return 1
