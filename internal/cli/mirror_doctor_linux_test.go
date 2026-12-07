@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 
@@ -163,6 +164,49 @@ func TestLinuxDoctorLiveInterruptedBeforeAccount(t *testing.T) {
 		if checks[1].Status != "skip" || checks[1].Code != "" {
 			t.Fatalf("disabled live account: %+v", checks[1])
 		}
+	}
+}
+
+// TestLinuxDoctorAccountsHaveOwnBudgets probes three accounts, the first of
+// which hangs: the others still pass within their own budgets, the first
+// times out, the probes overlap and the results keep catalog order.
+func TestLinuxDoctorAccountsHaveOwnBudgets(t *testing.T) {
+	const budget = 400 * time.Millisecond
+	const healthyProbe = 200 * time.Millisecond
+	started := time.Now()
+	results := probeLinuxDoctorAccounts(t.Context(), 3, linuxDoctorProbeLimit, budget, func(ctx context.Context, index int) []mail.Check {
+		name := fmt.Sprintf("account/%d/imap", index)
+		if index == 0 {
+			<-ctx.Done()
+			return []mail.Check{linuxLiveCheck(name, ctx.Err())}
+		}
+		select {
+		case <-ctx.Done():
+			return []mail.Check{linuxLiveCheck(name, ctx.Err())}
+		case <-time.After(healthyProbe):
+			return []mail.Check{linuxLiveCheck(name, nil)}
+		}
+	})
+	elapsed := time.Since(started)
+	if len(results) != 3 {
+		t.Fatalf("results = %+v, want three accounts", results)
+	}
+	for index, result := range results {
+		if len(result) != 1 || result[0].Name != fmt.Sprintf("account/%d/imap", index) {
+			t.Fatalf("result %d = %+v, want catalog order", index, result)
+		}
+	}
+	if results[0][0].Status != "fail" || results[0][0].Code != "operation_timeout" {
+		t.Fatalf("hanging account = %+v, want an operation timeout", results[0][0])
+	}
+	for _, result := range results[1:] {
+		if result[0].Status != "pass" {
+			t.Fatalf("healthy account = %+v, want pass", result[0])
+		}
+	}
+	// Serial probing would take budget plus two healthy probes (800 ms).
+	if elapsed < budget || elapsed >= budget+healthyProbe {
+		t.Fatalf("three accounts took %v, want concurrent probes within %v", elapsed, budget+healthyProbe)
 	}
 }
 

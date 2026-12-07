@@ -10,8 +10,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"mailcli/internal/accounts"
 	"mailcli/internal/credentials"
@@ -20,6 +23,7 @@ import (
 	"mailcli/internal/privatefile"
 	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
+	"mailcli/internal/transport/imapclient"
 	"mailcli/internal/transport/smtpclient"
 )
 
@@ -51,10 +55,10 @@ func runLinuxDoctor(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err := captureLinuxCredentialInputs(ctx, *unlock); err != nil {
 		return failCommand("doctor", *jsonOutput, linuxAccountFailure(err), stdout, stderr)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	localCtx, cancel := context.WithTimeout(ctx, linuxDoctorBudget)
 	defer cancel()
 	started := time.Now()
-	checks, paths, profiles := linuxDoctorLocal(ctx, accountID)
+	checks, paths, profiles := linuxDoctorLocal(localCtx, accountID)
 	var timings []mail.DiagnosticTiming
 	if *diagnostics {
 		timings = append(timings, mail.DiagnosticTiming{Phase: "local", Milliseconds: float64(time.Since(started)) / float64(time.Millisecond)})
@@ -325,6 +329,17 @@ func scanLinuxSendClaims(ctx context.Context, readDir func(int) ([]os.DirEntry, 
 	}
 }
 
+const (
+	// linuxDoctorBudget bounds the local phase and, separately, the live
+	// probe of each account, so one unreachable server cannot consume the
+	// budget of the accounts after it.
+	linuxDoctorBudget = 30 * time.Second
+	// linuxDoctorProbeLimit is the number of accounts probed at once in JSON
+	// mode. Human mode probes one account at a time because a credential
+	// store may prompt on the terminal.
+	linuxDoctorProbeLimit = 3
+)
+
 func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []accounts.Account, unlock int, interactive bool) (checks []mail.Check) {
 	imap, err := newLinuxMirrorClient(paths)
 	if err != nil {
@@ -336,61 +351,96 @@ func linuxDoctorLive(ctx context.Context, paths statepaths.Paths, profiles []acc
 		}
 	}()
 	smtp := smtpclient.New()
-	secretServiceChecked := false
-	for _, profile := range profiles {
-		accountRef, err := mailref.EncodeAccount(profile.ID)
-		if err != nil {
-			checks = append(checks, mail.Check{Name: "accounts", Status: "fail", Code: "account_configuration_failed",
-				Detail: "An account cannot be represented by a valid account reference."})
-			continue
-		}
-		prefix := "account/" + accountRef + "/"
-		if err := ctx.Err(); err != nil && profile.Enabled && (profile.IMAP != nil || profile.SMTP != nil) {
-			checks = append(checks, mail.Check{Name: prefix + "live", Status: "fail", Code: mail.ContextErrorCode(err),
-				Detail: "The live probe was interrupted before this account. Retry doctor to complete it."})
-			continue
-		}
-		if !profile.Enabled || profile.IMAP == nil && profile.SMTP == nil {
-			checks = append(checks, mail.Check{Name: prefix + "live", Status: "skip", Detail: "No enabled endpoint is configured for a live probe."})
-			continue
-		}
-		if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
-			checks = append(checks, linuxLiveCheck(prefix+"live", err))
-			continue
-		}
-		if unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
-			checks = append(checks, linuxLiveCheck(prefix+"live", &mail.ValidationError{Message: "only service vault accounts accept --unlock-fd"}))
-			continue
-		}
-		if profile.CredentialBackend == accounts.CredentialSecretService && !secretServiceChecked {
-			secretServiceChecked = true
-			checks = append(checks, linuxSecretServiceCollectionCheck(credentials.InspectSecretServiceCollection(ctx)))
-		}
-		backend, err := openLinuxCredentialBackend(ctx, paths, profile, unlock, interactive, false)
-		if err != nil {
-			failure := linuxAccountFailure(err)
-			if profile.IMAP != nil {
-				checks = append(checks, linuxLiveCheck(prefix+"imap", failure))
-			}
-			if profile.SMTP != nil {
-				checks = append(checks, linuxLiveCheck(prefix+"smtp", failure))
-			}
-			continue
-		}
+	if ctx.Err() == nil && slices.ContainsFunc(profiles, func(profile accounts.Account) bool {
+		return linuxDoctorProbes(profile) && profile.CredentialBackend == accounts.CredentialSecretService
+	}) {
+		collectionCtx, cancelCollection := context.WithTimeout(ctx, linuxDoctorBudget)
+		checks = append(checks, linuxSecretServiceCollectionCheck(credentials.InspectSecretServiceCollection(collectionCtx)))
+		cancelCollection()
+	}
+	limit := linuxDoctorProbeLimit
+	if interactive {
+		limit = 1
+	}
+	results := probeLinuxDoctorAccounts(ctx, len(profiles), limit, linuxDoctorBudget, func(accountCtx context.Context, index int) []mail.Check {
+		return linuxDoctorProbeAccount(accountCtx, paths, profiles[index], unlock, interactive, imap, smtp)
+	})
+	for _, result := range results {
+		checks = append(checks, result...)
+	}
+	return checks
+}
+
+// probeLinuxDoctorAccounts runs probe for each account index with its own
+// budget, at most limit at a time, and returns the results in index order.
+// A probe reports its failures as checks and never stops the others.
+func probeLinuxDoctorAccounts(ctx context.Context, count, limit int, budget time.Duration,
+	probe func(context.Context, int) []mail.Check) [][]mail.Check {
+	results := make([][]mail.Check, count)
+	var group errgroup.Group
+	group.SetLimit(limit)
+	for index := range count {
+		group.Go(func() error {
+			accountCtx, cancel := context.WithTimeout(ctx, budget)
+			defer cancel()
+			results[index] = probe(accountCtx, index)
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return results
+}
+
+func linuxDoctorProbes(profile accounts.Account) bool {
+	return profile.Enabled && (profile.IMAP != nil || profile.SMTP != nil)
+}
+
+func linuxDoctorProbeAccount(ctx context.Context, paths statepaths.Paths, profile accounts.Account, unlock int, interactive bool,
+	imap *imapclient.Client, smtp *smtpclient.Client) []mail.Check {
+	accountRef, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		return []mail.Check{{Name: "accounts", Status: "fail", Code: "account_configuration_failed",
+			Detail: "An account cannot be represented by a valid account reference."}}
+	}
+	prefix := "account/" + accountRef + "/"
+	if !linuxDoctorProbes(profile) {
+		return []mail.Check{{Name: prefix + "live", Status: "skip", Detail: "No enabled endpoint is configured for a live probe."}}
+	}
+	if err := ctx.Err(); err != nil {
+		return []mail.Check{{Name: prefix + "live", Status: "fail", Code: mail.ContextErrorCode(err),
+			Detail: "The live probe was interrupted before this account. Retry doctor to complete it."}}
+	}
+	if err := paths.RequireRestoredAccount(ctx, profile.ID, profile.CreatedRestoreEpoch); err != nil {
+		return []mail.Check{linuxLiveCheck(prefix+"live", err)}
+	}
+	if unlock != -1 && (profile.CredentialBackend != accounts.CredentialVault || profile.Vault == nil || profile.Vault.Mode != accounts.VaultService) {
+		return []mail.Check{linuxLiveCheck(prefix+"live", &mail.ValidationError{Message: "only service vault accounts accept --unlock-fd"})}
+	}
+	var checks []mail.Check
+	backend, err := openLinuxCredentialBackend(ctx, paths, profile, unlock, interactive, false)
+	if err != nil {
+		failure := linuxAccountFailure(err)
 		if profile.IMAP != nil {
-			config, err := linuxMirrorIMAPConfig(ctx, paths, profile, backend, interactive)
-			if err == nil {
-				err = imap.Probe(ctx, config)
-			}
-			checks = append(checks, linuxLiveCheck(prefix+"imap", err))
+			checks = append(checks, linuxLiveCheck(prefix+"imap", failure))
 		}
 		if profile.SMTP != nil {
-			config, err := linuxSubmissionConfig(ctx, paths, profile, backend, interactive)
-			if err == nil {
-				err = smtp.Probe(ctx, config)
-			}
-			checks = append(checks, linuxLiveCheck(prefix+"smtp", err))
+			checks = append(checks, linuxLiveCheck(prefix+"smtp", failure))
 		}
+		return checks
+	}
+	if profile.IMAP != nil {
+		config, err := linuxMirrorIMAPConfig(ctx, paths, profile, backend, interactive)
+		if err == nil {
+			err = imap.Probe(ctx, config)
+		}
+		checks = append(checks, linuxLiveCheck(prefix+"imap", err))
+	}
+	if profile.SMTP != nil {
+		config, err := linuxSubmissionConfig(ctx, paths, profile, backend, interactive)
+		if err == nil {
+			err = smtp.Probe(ctx, config)
+		}
+		checks = append(checks, linuxLiveCheck(prefix+"smtp", err))
 	}
 	return checks
 }
