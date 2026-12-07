@@ -64,6 +64,7 @@ func TestUnavailableStoreReadRecovery(t *testing.T) {
 			}
 			client := NewClient(ctx, fallback, config, mail.SendTransport{})
 			closeTestResource(t, client, "unavailable store client")
+			client.loadStore()
 			if test.permission {
 				// Inject the OS access-denied boundary without depending on the
 				// test runner's privileges or touching a real Mail store.

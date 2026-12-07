@@ -199,8 +199,8 @@ func writeBoundedListSuccess(
 	if lowerBound := listRowsOutputLowerBound(data); lowerBound > maxBytes {
 		return fail(lowerBound, outputSizeLowerBound)
 	}
-	if data.StoreProfile == nil && invocationStoreProfile != nil {
-		data.StoreProfile = invocationStoreProfile
+	if data.StoreProfile == nil {
+		data.StoreProfile = invocationStoreProfile()
 	}
 	payload, err := marshalEnvelope(envelope{
 		SchemaVersion: schemaVersion, OK: true, Command: command, Data: data,

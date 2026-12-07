@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"mailcli/internal/cli"
 	"mailcli/internal/keychain"
@@ -74,11 +73,9 @@ func runWithConfigFactory(
 			if newFallback != nil {
 				fallback = newFallback()
 			}
-			storeCtx, cancelStoreOpen := context.WithTimeout(ctx, 15*time.Second)
 			transport := newTransport()
 			config.AccountBindings = transport.AccountBindings
-			client := mailstore.NewClient(storeCtx, fallback, config, transport.SendTransport)
-			cancelStoreOpen()
+			client := mailstore.NewClient(ctx, fallback, config, transport.SendTransport)
 			mailService := mail.NewServiceWithTransport(client, "", transport.SendTransport)
 			code = runInvocation(ctx, mailService, args, jsonOutput, transport, client)
 		}

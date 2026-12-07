@@ -154,7 +154,7 @@ func (c *Client) GetMessageWithIntent(
 	if intent == mail.MessageReadIntentFull {
 		return c.readMessage(ctx, ref, false)
 	}
-	if c.store == nil {
+	if c.loadStore() == nil {
 		if err := c.unavailableMessageRefError(ref); err != nil {
 			return mail.Message{}, err
 		}
@@ -162,7 +162,7 @@ func (c *Client) GetMessageWithIntent(
 	}
 	switch intent {
 	case mail.MessageReadIntentIndex:
-		return c.store.GetMessageWithIntent(ctx, ref, intent)
+		return c.loadStore().GetMessageWithIntent(ctx, ref, intent)
 	case mail.MessageReadIntentHeaders:
 		return c.getMessageHeaders(ctx, ref)
 	case mail.MessageReadIntentAttachments:
@@ -183,7 +183,7 @@ func (c *Client) OpenDraftWithIntent(ctx context.Context, ref string, intent mai
 
 func (c *Client) getMessageHeaders(ctx context.Context, ref string) (mail.Message, error) {
 	localCtx, cancelLocal := localReadOrResolveContext(ctx)
-	local, localErr := c.store.GetMessageWithIntent(localCtx, ref, mail.MessageReadIntentHeaders)
+	local, localErr := c.loadStore().GetMessageWithIntent(localCtx, ref, mail.MessageReadIntentHeaders)
 	cancelLocal()
 	if localErr == nil {
 		return local, nil
@@ -255,7 +255,7 @@ func messageFromHeaders(base mail.Message, summary mail.MessageSummary, headers 
 
 func (c *Client) getMessageAttachments(ctx context.Context, ref string) (mail.Message, error) {
 	localCtx, cancelLocal := localReadOrResolveContext(ctx)
-	local, localErr := c.store.GetMessageWithIntent(localCtx, ref, mail.MessageReadIntentAttachments)
+	local, localErr := c.loadStore().GetMessageWithIntent(localCtx, ref, mail.MessageReadIntentAttachments)
 	cancelLocal()
 	hasLocal := localErr == nil
 	if localErr == nil && local.ContentComplete {

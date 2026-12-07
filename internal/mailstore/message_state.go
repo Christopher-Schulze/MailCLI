@@ -17,7 +17,7 @@ const messageStateStalenessNote = "server flags are read over IMAP now; local in
 // path as mutations, then issues one bounded UID FETCH ... FLAGS. Nothing is
 // stored, marked, or expunged.
 func (c *Client) MessageState(ctx context.Context, messageRef string) (mail.MessageState, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		if err := c.unavailableMessageRefError(messageRef); err != nil {
 			return mail.MessageState{}, err
 		}

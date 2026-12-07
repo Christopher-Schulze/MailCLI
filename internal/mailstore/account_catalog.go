@@ -7,10 +7,10 @@ import (
 )
 
 func (c *Client) ListAccountCatalog(ctx context.Context) (mail.AccountCatalog, error) {
-	if c.store != nil {
-		return c.store.ListAccountCatalog(ctx)
+	if c.loadStore() != nil {
+		return c.loadStore().ListAccountCatalog(ctx)
 	}
-	if c.fallback == nil || nestedErrorCode(c.storeErr) == "mail_store_not_initialized" {
+	if c.fallback == nil || nestedErrorCode(c.openError()) == "mail_store_not_initialized" {
 		return mail.AccountCatalog{}, c.readUnavailableError()
 	}
 	complete := true

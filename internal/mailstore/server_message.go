@@ -38,7 +38,7 @@ func (c *Client) resolveServerTarget(ctx context.Context, value string) (imapTar
 	if server.Scope != nil {
 		return imapTarget{}, operationError("stale_reference", "the server ref belongs to a Linux mail store")
 	}
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return imapTarget{}, c.readUnavailableError()
 	}
 	imapOp := c.send.ImapClient()
@@ -202,7 +202,7 @@ func serverHeaderText(value string) string {
 // localRefForServerRef returns the store-bound ref of the same message when
 // the local index already has it, otherwise an empty string.
 func (c *Client) localRefForServerRef(ctx context.Context, value string, headers []byte) string {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return ""
 	}
 	server, err := mailref.DecodeServer(value)
@@ -211,7 +211,7 @@ func (c *Client) localRefForServerRef(ctx context.Context, value string, headers
 	}
 	localCtx, cancel := localReadOrResolveContext(ctx)
 	defer cancel()
-	ref, err := c.store.localRefForServerMessage(localCtx, server, headers)
+	ref, err := c.loadStore().localRefForServerMessage(localCtx, server, headers)
 	if err != nil {
 		return ""
 	}

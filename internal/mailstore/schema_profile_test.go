@@ -121,7 +121,7 @@ func checkUnverifiedProfileReads(t *testing.T, minor, framework string) {
 	}
 	client := NewClient(ctx, nil, Config{MailRoot: fixture.mailRoot, ActiveAccountURLs: fixture.activeAccountURLs}, mail.SendTransport{})
 	closeTestResource(t, client, "compatible profile client")
-	if client.store == nil {
+	if client.loadStore() == nil {
 		t.Fatalf("compatible profile rejected: %v", client.storeErr)
 	}
 	profile, known := client.StoreProfile()
@@ -208,7 +208,7 @@ func TestProfileAttachmentExportFidelity(t *testing.T) {
 				}
 				client := NewClient(ctx, nil, Config{MailRoot: fixture.mailRoot, ActiveAccountURLs: fixture.activeAccountURLs}, mail.SendTransport{})
 				closeTestResource(t, client, "attachment profile client")
-				if client.store == nil {
+				if client.loadStore() == nil {
 					t.Fatalf("profile refused: %v", client.storeErr)
 				}
 				profile, known := client.StoreProfile()

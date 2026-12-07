@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mailcli/internal/mail"
@@ -19,8 +20,13 @@ import (
 )
 
 type Client struct {
-	store    *Store
-	storeErr error
+	// store and storeErr are set once by loadStore; read them only after
+	// loadStore, openError or a true storeOpened.
+	store       *Store
+	storeErr    error
+	openStore   func() (*Store, error)
+	storeOnce   sync.Once
+	storeLoaded atomic.Bool
 	// fallback serves explicitly documented Apple Events operations such as
 	// live diagnostics, draft workflows, sync, and store-unavailable listing.
 	// IMAP mutation target resolution must never consult it.
@@ -91,8 +97,8 @@ func accountMailboxRecordsCache(ctx context.Context, store *Store) (*accountBind
 
 func (c *Client) loadAccountBindingsForResolution(ctx context.Context) (mail.AccountBindingFile, error) {
 	bindingStore := c.send.AccountBindings
-	if bindingStore == nil && c.store != nil {
-		bindingStore = c.store.accountBindings
+	if bindingStore == nil && c.loadStore() != nil {
+		bindingStore = c.loadStore().accountBindings
 	}
 	if bindingStore == nil {
 		return mail.AccountBindingFile{Version: mail.AccountBindingVersion, Bindings: []mail.AccountBinding{}}, nil
@@ -100,22 +106,62 @@ func (c *Client) loadAccountBindingsForResolution(ctx context.Context) (mail.Acc
 	return bindingStore.LoadAccountBindings(ctx)
 }
 
+// storeOpenTimeout bounds the lazy store open of one invocation.
+const storeOpenTimeout = 15 * time.Second
+
+// NewClient prepares a client whose store opens on first use under ctx, so a
+// command that fails argument validation or never reads the store does not pay
+// for generation discovery, the preference read, the SQLite open or the schema
+// check.
 func NewClient(ctx context.Context, fallback mail.FallbackGateway, config Config, send mail.SendTransport) *Client {
-	started := time.Now()
-	if config.AccountBindings == nil && send.AccountBindings != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if config.AccountBindings == nil {
 		config.AccountBindings = send.AccountBindings
 	}
-	store, err := Open(ctx, config)
-	if store != nil && send.AccountBindings == nil {
-		send.AccountBindings = store.accountBindings
+	if config.AccountBindings == nil {
+		config.AccountBindings = mail.DefaultAccountBindingStore()
+	}
+	if send.AccountBindings == nil {
+		send.AccountBindings = config.AccountBindings
 	}
 	return &Client{
-		store: store, storeErr: err, fallback: fallback, send: send,
-		storeOpenDuration: time.Since(started),
-		mailboxCache:      make(map[string]mailboxCacheEntry),
-		copyAttempts:      make(map[string]transport.MutationEvidence),
-		excerpts:          excerptCache{dir: config.ExcerptCacheDirectory},
+		openStore: func() (*Store, error) {
+			openCtx, cancel := context.WithTimeout(ctx, storeOpenTimeout)
+			defer cancel()
+			return Open(openCtx, config)
+		},
+		fallback: fallback, send: send,
+		mailboxCache: make(map[string]mailboxCacheEntry),
+		copyAttempts: make(map[string]transport.MutationEvidence),
+		excerpts:     excerptCache{dir: config.ExcerptCacheDirectory},
 	}
+}
+
+// loadStore opens the store once, on first use, and returns it; nil means the
+// open failed with storeErr. A client built with a store (tests) has no opener.
+func (c *Client) loadStore() *Store {
+	c.storeOnce.Do(func() {
+		if c.openStore != nil {
+			started := time.Now()
+			c.store, c.storeErr = c.openStore()
+			c.storeOpenDuration = time.Since(started)
+		}
+		c.storeLoaded.Store(true)
+	})
+	return c.store
+}
+
+// openError returns the store open failure after opening the store if needed.
+func (c *Client) openError() error {
+	c.loadStore()
+	return c.storeErr
+}
+
+// storeOpened reports whether the store open already ran, without starting it.
+func (c *Client) storeOpened() bool {
+	return c.openStore == nil || c.storeLoaded.Load()
 }
 
 func (c *Client) ComposeWriteSupportError() error {
@@ -128,10 +174,10 @@ func (c *Client) ComposeWriteSupportError() error {
 
 func (c *Client) Close() error {
 	c.invalidateMailboxCache()
-	if c.store == nil {
+	if !c.storeOpened() || c.loadStore() == nil {
 		return nil
 	}
-	return c.store.Close()
+	return c.loadStore().Close()
 }
 
 func (c *Client) Probe(ctx context.Context, live bool) mail.DiagnosticReport {
@@ -143,26 +189,27 @@ func (c *Client) ProbeWithDiagnostics(
 	ctx context.Context,
 	live bool,
 ) (mail.DiagnosticReport, []mail.DiagnosticTiming) {
+	c.loadStore()
 	platformStarted := time.Now()
 	checks := c.platformChecks(ctx, live)
 	timings := []mail.DiagnosticTiming{
 		{Phase: "store_open", Milliseconds: float64(c.storeOpenDuration.Microseconds()) / 1000},
 		{Phase: "platform_probe", Milliseconds: float64(time.Since(platformStarted).Microseconds()) / 1000},
 	}
-	if c.storeErr != nil {
+	if c.openError() != nil {
 		code := "mail_store_unavailable"
 		var typed interface{ ErrorCode() string }
-		if errors.As(c.storeErr, &typed) {
+		if errors.As(c.openError(), &typed) {
 			code = typed.ErrorCode()
 		}
 		checks = append(checks, mail.Check{
-			Name: "mail-store-read", Status: "fail", Code: code, Detail: c.storeErr.Error(),
+			Name: "mail-store-read", Status: "fail", Code: code, Detail: c.openError().Error(),
 		})
 		return mail.DiagnosticReport{Checks: checks}, timings
 	}
 	checks = append(checks, mail.Check{
 		Name: "mail-store-read", Status: "pass",
-		Detail: "strict read-only WAL access; schema " + c.store.SchemaFingerprint(),
+		Detail: "strict read-only WAL access; schema " + c.loadStore().SchemaFingerprint(),
 	})
 	if profile, known := c.StoreProfile(); known {
 		checks = append(checks, mail.Check{
@@ -178,7 +225,7 @@ func (c *Client) ProbeWithDiagnostics(
 // never fails doctor, because reading mail needs no binding.
 func (c *Client) sendBindingCheck(ctx context.Context) mail.Check {
 	check := mail.Check{Name: "send-bindings", Status: "pass"}
-	catalog, err := c.store.ListAccountCatalog(ctx)
+	catalog, err := c.loadStore().ListAccountCatalog(ctx)
 	if err != nil {
 		check.Status, check.Detail = "not-run", "account catalog unavailable: "+err.Error()
 		return check
@@ -210,12 +257,13 @@ func (c *Client) sendBindingCheck(ctx context.Context) mail.Check {
 
 // StoreProfile reports whether the opened Envelope Index carries the exact
 // verified profile or an unverified one whose required capabilities still
-// verify.
+// verify. It never opens the store: before the first store use the profile is
+// unknown.
 func (c *Client) StoreProfile() (mail.StoreProfile, bool) {
-	if c == nil || c.store == nil {
+	if c == nil || !c.storeOpened() || c.loadStore() == nil {
 		return mail.StoreProfile{}, false
 	}
-	capability := c.store.capability
+	capability := c.loadStore().capability
 	profile := mail.StoreProfile{
 		State:                     mail.StoreProfileVerified,
 		MinorVersion:              capability.MinorVersion,
@@ -249,10 +297,10 @@ func (c *Client) platformChecks(ctx context.Context, live bool) []mail.Check {
 }
 
 func (c *Client) ListAccounts(ctx context.Context) ([]mail.Account, error) {
-	if c.store != nil {
-		return c.store.ListAccounts(ctx)
+	if c.loadStore() != nil {
+		return c.loadStore().ListAccounts(ctx)
 	}
-	if c.fallback == nil || nestedErrorCode(c.storeErr) == "mail_store_not_initialized" {
+	if c.fallback == nil || nestedErrorCode(c.openError()) == "mail_store_not_initialized" {
 		return nil, c.readUnavailableError()
 	}
 	return c.fallback.ListAccounts(ctx)
@@ -262,12 +310,12 @@ func (c *Client) ListMailboxes(
 	ctx context.Context,
 	request mail.ListMailboxesRequest,
 ) ([]mail.Mailbox, error) {
-	if c.store != nil {
-		return c.store.ListMailboxes(ctx, request)
+	if c.loadStore() != nil {
+		return c.loadStore().ListMailboxes(ctx, request)
 	}
-	switch nestedErrorCode(c.storeErr) {
+	switch nestedErrorCode(c.openError()) {
 	case "mail_store_not_initialized", "unsupported_mail_store_schema":
-		return nil, c.storeErr
+		return nil, c.openError()
 	}
 	return nil, operationError(
 		"safe_mailbox_listing_unavailable",
@@ -279,15 +327,15 @@ func (c *Client) ListMessages(
 	ctx context.Context,
 	request mail.ListMessagesRequest,
 ) (mail.MessagePage, error) {
-	if c.store != nil {
-		return c.store.ListMessages(ctx, request)
+	if c.loadStore() != nil {
+		return c.loadStore().ListMessages(ctx, request)
 	}
-	if nestedErrorCode(c.storeErr) == "mail_store_not_initialized" {
-		return mail.MessagePage{}, c.storeErr
+	if nestedErrorCode(c.openError()) == "mail_store_not_initialized" {
+		return mail.MessagePage{}, c.openError()
 	}
 	if !strings.HasPrefix(request.MailboxRef, "mbx_") || request.AccountRef != "" {
-		if nestedErrorCode(c.storeErr) == "unsupported_mail_store_schema" {
-			return mail.MessagePage{}, c.storeErr
+		if nestedErrorCode(c.openError()) == "unsupported_mail_store_schema" {
+			return mail.MessagePage{}, c.openError()
 		}
 		return mail.MessagePage{}, operationErrorWithCause("safe_message_listing_unavailable",
 			"unified inbox and mailbox selectors require the supported local Mail store; no Apple Events global scan was attempted", c.readUnavailableError())
@@ -302,17 +350,17 @@ func (c *Client) SearchMessages(
 	ctx context.Context,
 	query mail.PreparedQuery,
 ) (mail.SearchPage, error) {
-	if c.store == nil {
-		switch nestedErrorCode(c.storeErr) {
+	if c.loadStore() == nil {
+		switch nestedErrorCode(c.openError()) {
 		case "mail_store_not_initialized", "unsupported_mail_store_schema":
-			return mail.SearchPage{}, c.storeErr
+			return mail.SearchPage{}, c.openError()
 		}
 		return mail.SearchPage{}, operationError(
 			"safe_search_unavailable",
 			"safe search requires the supported local Mail store; no Apple Events global scan will be attempted: "+c.readUnavailableError().Error(),
 		)
 	}
-	return c.store.SearchMessages(ctx, query)
+	return c.loadStore().SearchMessages(ctx, query)
 }
 
 func (c *Client) GetMessage(ctx context.Context, ref string) (mail.Message, error) {
@@ -338,9 +386,9 @@ func (c *Client) readMessage(ctx context.Context, ref string, openDraft bool) (m
 	var local mail.Message
 	hasLocal := false
 	var localErr error
-	if c.store != nil {
+	if c.loadStore() != nil {
 		localCtx, cancelLocal := localReadOrResolveContext(ctx)
-		local, localErr = c.store.GetMessage(localCtx, ref)
+		local, localErr = c.loadStore().GetMessage(localCtx, ref)
 		cancelLocal()
 		hasLocal = localErr == nil
 		if localErr == nil && local.ContentComplete {
@@ -432,9 +480,9 @@ func (c *Client) GetRawSource(ctx context.Context, ref string) (string, error) {
 		return "", err
 	}
 	var localErr error
-	if c.store != nil {
+	if c.loadStore() != nil {
 		localCtx, cancelLocal := localReadOrResolveContext(ctx)
-		raw, err := c.store.GetRawSource(localCtx, ref)
+		raw, err := c.loadStore().GetRawSource(localCtx, ref)
 		cancelLocal()
 		if err == nil {
 			return raw, nil
@@ -471,9 +519,9 @@ func (c *Client) WriteRawSource(ctx context.Context, ref string, writer io.Write
 		return err
 	}
 	var localErr error
-	if c.store != nil {
+	if c.loadStore() != nil {
 		localCtx, cancelLocal := localReadOrResolveContext(ctx)
-		err := c.store.WriteRawSource(localCtx, ref, writer)
+		err := c.loadStore().WriteRawSource(localCtx, ref, writer)
 		cancelLocal()
 		if err == nil {
 			return nil
@@ -524,9 +572,9 @@ func (c *Client) SaveAttachmentToWithEvidence(
 		return mail.AttachmentEvidence{}, err
 	}
 	var localErr error
-	if c.store != nil {
+	if c.loadStore() != nil {
 		localCtx, cancelLocal := localReadOrResolveContext(ctx)
-		evidence, err := c.store.saveAttachmentToWithEvidence(localCtx, messageRef, attachmentID, outputPath)
+		evidence, err := c.loadStore().saveAttachmentToWithEvidence(localCtx, messageRef, attachmentID, outputPath)
 		if err == nil {
 			cancelLocal()
 			return evidence, nil
@@ -539,7 +587,7 @@ func (c *Client) SaveAttachmentToWithEvidence(
 		// Local materialization beats hydration: if Mail stored the
 		// attachment as an external file, copying it needs no IMAP traffic
 		// even when the .emlx source is partial or missing.
-		evidence, saved, materializedErr := c.store.saveMaterializedAttachmentWithEvidence(
+		evidence, saved, materializedErr := c.loadStore().saveMaterializedAttachmentWithEvidence(
 			localCtx, messageRef, attachmentID, outputPath,
 		)
 		cancelLocal()
@@ -587,14 +635,14 @@ func (c *Client) ReconcileDraftSave(
 	}
 	evidence := mail.DraftSaveEvidence{
 		InvocationStarted: attempt.InvocationStarted, AcceptedByMail: attempt.AcceptedByMail,
-		ObservationBaseline: c.store.exportSendBaseline(baseline),
+		ObservationBaseline: c.loadStore().exportSendBaseline(baseline),
 		Materialized:        cloneSaveMaterialization(attempt.Materialized),
 	}
 	observationDraft, err := c.materializedObservationDraft(ctx, draft, attempt.Materialized)
 	if err != nil {
 		return evidence, err
 	}
-	observed, found, err := c.store.observeMailboxCandidate(ctx, baseline, observationDraft, false)
+	observed, found, err := c.loadStore().observeMailboxCandidate(ctx, baseline, observationDraft, false)
 	if err != nil || !found {
 		return evidence, err
 	}
@@ -608,13 +656,13 @@ func (c *Client) draftSaveBaseline(
 	ctx context.Context,
 	prepared *mail.SendObservationBaseline,
 ) (sendBaseline, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return sendBaseline{}, c.safeWriteUnavailableError()
 	}
 	if prepared != nil {
-		return c.store.importSendBaseline(prepared)
+		return c.loadStore().importSendBaseline(prepared)
 	}
-	return c.store.captureMailboxBaseline(
+	return c.loadStore().captureMailboxBaseline(
 		ctx, mailboxAttributeDrafts, "draft_store_unavailable",
 		"no active Drafts mailbox is available in the local Mail store",
 	)
@@ -645,14 +693,14 @@ func (c *Client) SendDraft(ctx context.Context, draft mail.Draft) (mail.Transpor
 }
 
 func (c *Client) PrepareSend(ctx context.Context, _ mail.Draft) (mail.SendObservationBaseline, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return mail.SendObservationBaseline{}, c.safeWriteUnavailableError()
 	}
-	baseline, err := c.store.captureSendBaseline(ctx)
+	baseline, err := c.loadStore().captureSendBaseline(ctx)
 	if err != nil {
 		return mail.SendObservationBaseline{}, err
 	}
-	return *c.store.exportSendBaseline(baseline), nil
+	return *c.loadStore().exportSendBaseline(baseline), nil
 }
 
 func (c *Client) ReconcileSend(
@@ -660,10 +708,10 @@ func (c *Client) ReconcileSend(
 	draft mail.Draft,
 	attempt mail.SendAttempt,
 ) (mail.SendEvidence, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return mail.SendEvidence{}, c.safeWriteUnavailableError()
 	}
-	baseline, err := c.store.importSendBaseline(attempt.ObservationBaseline)
+	baseline, err := c.loadStore().importSendBaseline(attempt.ObservationBaseline)
 	if err != nil {
 		return mail.SendEvidence{}, err
 	}
@@ -671,11 +719,11 @@ func (c *Client) ReconcileSend(
 	if err != nil {
 		return mail.SendEvidence{}, err
 	}
-	observed, found, err := c.store.observeSent(ctx, baseline, observationDraft)
+	observed, found, err := c.loadStore().observeSent(ctx, baseline, observationDraft)
 	evidence := mail.SendEvidence{
 		InvocationStarted:   attempt.InvocationStarted,
 		AcceptedByMail:      attempt.AcceptedByMail,
-		ObservationBaseline: c.store.exportSendBaseline(baseline),
+		ObservationBaseline: c.loadStore().exportSendBaseline(baseline),
 	}
 	if err != nil || !found {
 		return evidence, err
@@ -746,10 +794,10 @@ func (c *Client) sourceAttachmentFingerprints(
 	ctx context.Context,
 	ref string,
 ) (result []mail.DraftAttachment, resultErr error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return nil, c.safeWriteUnavailableError()
 	}
-	_, source, err := c.store.openMessageSource(ctx, ref)
+	_, source, err := c.loadStore().openMessageSource(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -792,7 +840,7 @@ func (c *Client) rejectUnconfirmedDraftMutation(ctx context.Context, ref string,
 	if allowed {
 		return nil
 	}
-	isDraft, err := c.store.messageInSpecialMailbox(ctx, ref, mailboxAttributeDrafts)
+	isDraft, err := c.loadStore().messageInSpecialMailbox(ctx, ref, mailboxAttributeDrafts)
 	if err != nil {
 		return err
 	}
@@ -816,14 +864,14 @@ func (c *Client) Sync(ctx context.Context, accountRef string) error {
 // source message's header block (header-only read, no body scan). The
 // message's current membership is revalidated as part of the source open.
 func (c *Client) MessageThreadSource(ctx context.Context, ref string) (mail.ThreadSource, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		if err := c.unavailableMessageRefError(ref); err != nil {
 			return mail.ThreadSource{}, err
 		}
 		return mail.ThreadSource{}, c.readUnavailableError()
 	}
 	localCtx, cancelLocal := localReadOrResolveContext(ctx)
-	_, source, localErr := c.store.openMessageSource(localCtx, ref)
+	_, source, localErr := c.loadStore().openMessageSource(localCtx, ref)
 	var headers sourceHeaders
 	if localErr == nil {
 		headers, localErr = sourceHeadersFromReader(mimeContextReader{ctx: localCtx, reader: source.Reader()})
@@ -898,7 +946,7 @@ func (c *Client) OpenForwardSource(
 	if err := c.unavailableMessageRefError(ref); err != nil {
 		return nil, err
 	}
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return nil, c.readUnavailableError()
 	}
 
@@ -906,7 +954,7 @@ func (c *Client) OpenForwardSource(
 	hasLocal := false
 	var localErr error
 	localCtx, cancelLocal := localReadOrResolveContext(ctx)
-	local, localErr = c.store.readLocalForwardMessage(localCtx, ref, includeOriginal, includeAttachments)
+	local, localErr = c.loadStore().readLocalForwardMessage(localCtx, ref, includeOriginal, includeAttachments)
 	cancelLocal()
 	if localErr == nil {
 		hasLocal = true
@@ -1031,7 +1079,7 @@ func (c *Client) buildHydratedForwardSource(
 		bound = &copyResolved
 	} else {
 		resolveCtx, cancelResolve := localReadOrResolveContext(ctx)
-		resolved, resolveErr := c.store.resolveMessage(resolveCtx, ref)
+		resolved, resolveErr := c.loadStore().resolveMessage(resolveCtx, ref)
 		cancelResolve()
 		if resolveErr == nil {
 			bound = &resolved
@@ -1161,7 +1209,7 @@ func (s *clientForwardSource) Close() error {
 // before the unavailable store is reported, so an agent fixes the ref instead
 // of asking the user for Full Disk Access.
 func (c *Client) unavailableMessageRefError(ref string) error {
-	if c.store != nil {
+	if c.loadStore() != nil {
 		return nil
 	}
 	if _, err := mailref.DecodeMessage(ref); err != nil {
@@ -1171,8 +1219,8 @@ func (c *Client) unavailableMessageRefError(ref string) error {
 }
 
 func (c *Client) readUnavailableError() error {
-	if c.storeErr != nil {
-		return c.storeErr
+	if c.openError() != nil {
+		return c.openError()
 	}
 	return operationError("mail_store_unavailable", "local Mail store is unavailable")
 }
@@ -1182,8 +1230,8 @@ func (c *Client) writeUnavailableError() error {
 }
 
 func (c *Client) safeWriteUnavailableError() error {
-	if nestedErrorCode(c.storeErr) == "mail_store_not_initialized" {
-		return c.storeErr
+	if nestedErrorCode(c.openError()) == "mail_store_not_initialized" {
+		return c.openError()
 	}
 	return operationError(
 		"safe_write_unavailable",

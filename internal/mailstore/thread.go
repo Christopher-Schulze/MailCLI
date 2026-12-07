@@ -38,13 +38,13 @@ func (c *Client) MessageThread(
 	ctx context.Context,
 	request mail.MessageThreadRequest,
 ) (mail.MessageThread, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		if err := c.unavailableMessageRefError(request.Ref); err != nil {
 			return mail.MessageThread{}, err
 		}
 		return mail.MessageThread{}, c.readUnavailableError()
 	}
-	return c.store.MessageThread(ctx, request)
+	return c.loadStore().MessageThread(ctx, request)
 }
 
 // MessageThread returns the bounded chronological member list of the

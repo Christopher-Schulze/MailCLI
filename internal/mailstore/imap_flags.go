@@ -10,7 +10,7 @@ import (
 
 // MarkMessage updates read, flagged, and junk status over IMAP.
 func (c *Client) MarkMessage(ctx context.Context, request mail.MarkMessageRequest) (mail.MessageSummary, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return mail.MessageSummary{}, c.safeWriteUnavailableError()
 	}
 	ctx = c.WithAccountBindingSnapshot(ctx)

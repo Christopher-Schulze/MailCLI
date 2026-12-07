@@ -51,11 +51,11 @@ func (c *Client) resolveImapTargetWithOptions(
 ) (imapTarget, error) {
 	rejectTrash, rejectDuplicate, forMutation := options.rejectTrash, options.rejectDuplicate, options.forMutation
 	var target imapTarget
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return target, c.safeWriteUnavailableError()
 	}
 
-	resolved, err := c.store.resolveMessage(ctx, messageRef)
+	resolved, err := c.loadStore().resolveMessage(ctx, messageRef)
 	if err != nil {
 		return target, err
 	}
@@ -184,7 +184,7 @@ func (c *Client) resolveImapTargetWithOptions(
 		}
 	}
 
-	target.summary, err = resolvedTargetSummary(resolved, target, c.store.storeUUID)
+	target.summary, err = resolvedTargetSummary(resolved, target, c.loadStore().storeUUID)
 	if err != nil {
 		return target, err
 	}
@@ -214,7 +214,7 @@ func resolvedTargetSummary(resolved resolvedMessage, target imapTarget, storeUUI
 }
 
 func (c *Client) readLocalMessageID(ctx context.Context, messageRef string) (string, error) {
-	_, source, err := c.store.openMessageSource(ctx, messageRef)
+	_, source, err := c.loadStore().openMessageSource(ctx, messageRef)
 	if err != nil {
 		return "", fmt.Errorf("open local message source: %w", err)
 	}
@@ -243,7 +243,7 @@ func (c *Client) directIMAPIdentity(
 	if ref.ExpectedIMAPMailboxID != 0 && resolved.Record.RemoteMailboxID != ref.ExpectedIMAPMailboxID {
 		return 0, 0, false, operationError("stale_reference", "message server mailbox mapping changed")
 	}
-	localValidity, err := c.store.mailboxUIDValidity(ctx, resolved.PhysicalLocation)
+	localValidity, err := c.loadStore().mailboxUIDValidity(ctx, resolved.PhysicalLocation)
 	if err != nil && ref.ExpectedIMAPUIDValidity == 0 {
 		return 0, 0, false, err
 	}
@@ -322,7 +322,7 @@ func (c *Client) resolveAccountIdentity(ctx context.Context, accountID string) (
 	if err != nil {
 		return "", transport.ImapConfig{}, nil, err
 	}
-	account, found, err := c.store.accountForIdentity(ctx, accountID, bindings)
+	account, found, err := c.loadStore().accountForIdentity(ctx, accountID, bindings)
 	if err != nil {
 		return "", transport.ImapConfig{}, nil, operationErrorWithCause(
 			"account_catalog_incomplete",
@@ -332,7 +332,7 @@ func (c *Client) resolveAccountIdentity(ctx context.Context, accountID string) (
 	}
 	accounts := []mail.Account{account}
 	if !found {
-		accounts, err = c.store.listAccountsWithBindings(ctx, bindings)
+		accounts, err = c.loadStore().listAccountsWithBindings(ctx, bindings)
 		if err != nil {
 			return "", transport.ImapConfig{}, nil, operationErrorWithCause(
 				"account_catalog_incomplete",

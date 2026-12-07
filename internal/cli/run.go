@@ -551,18 +551,8 @@ func Run(
 		return failUnavailableCommand(contract.ID, jsonOutput, stdout, stderr)
 	}
 
-	if profile, known := mailService.StoreProfile(); known {
-		invocationStoreProfile = &profile
-		defer func() { invocationStoreProfile = nil }()
-		if !jsonOutput && profile.Unverified() {
-			writeFormat(
-				stderr,
-				"warning: %s: Mail store profile %s/%s differs from verified %s/%s; reads proceed on verified schema capabilities\n",
-				mail.StoreProfileUnverifiedCode, profile.MinorVersion, profile.FrameworkVersion,
-				profile.SupportedMinorVersion, profile.SupportedFrameworkVersion,
-			)
-		}
-	}
+	invocationStoreProfileSource = mailService
+	defer func() { invocationStoreProfileSource = nil }()
 
 	code := 0
 	if len(args) == 0 {
@@ -578,6 +568,16 @@ func Run(
 		code = runCommand(ctx, mailService, args, stdout, stderr)
 	} else {
 		code = runJSONCommand(ctx, mailService, args, stdout, stderr)
+	}
+	// The store opens on first use, so its profile is known only after the
+	// command read it; a command that never touched the store warns about nothing.
+	if profile := invocationStoreProfile(); !jsonOutput && profile != nil && profile.Unverified() {
+		writeFormat(
+			stderr,
+			"warning: %s: Mail store profile %s/%s differs from verified %s/%s; reads proceed on verified schema capabilities\n",
+			mail.StoreProfileUnverifiedCode, profile.MinorVersion, profile.FrameworkVersion,
+			profile.SupportedMinorVersion, profile.SupportedFrameworkVersion,
+		)
 	}
 	if trackedStdout.err != nil || trackedStderr.err != nil {
 		return 1
@@ -893,11 +893,25 @@ func (w *countingWriter) WriteString(value string) (int, error) {
 
 type commandRunner func(context.Context, *mail.Service, []string, io.Writer, io.Writer) int
 
-// invocationStoreProfile carries the opened Mail-store profile into every
-// envelope written by this invocation. It is set once by Run before dispatch
-// and cleared on return; the CLI is a single-shot process and tests invoke Run
-// serially, so no command can observe another invocation's profile.
-var invocationStoreProfile *mail.StoreProfile
+// invocationStoreProfileSource is the service of the running invocation. It is
+// set once by Run before dispatch and cleared on return; the CLI is a
+// single-shot process and tests invoke Run serially, so no command can observe
+// another invocation's profile.
+var invocationStoreProfileSource *mail.Service
+
+// invocationStoreProfile returns the profile of the store this invocation has
+// opened so far, or nil before the first store use. Envelopes are written after
+// the command's store reads, so they carry the profile of every store they used.
+func invocationStoreProfile() *mail.StoreProfile {
+	if invocationStoreProfileSource == nil {
+		return nil
+	}
+	profile, known := invocationStoreProfileSource.StoreProfile()
+	if !known {
+		return nil
+	}
+	return &profile
+}
 
 func runCommand(
 	ctx context.Context,

@@ -284,7 +284,7 @@ func appendServerOnlySyncStatusResult(
 func (c *Client) SyncCheck(ctx context.Context, accountRef string) (mail.SyncCheckResult, error) {
 	var result mail.SyncCheckResult
 	result.AccountRef = accountRef
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return result, c.safeWriteUnavailableError()
 	}
 	selectedAccountID := ""
@@ -296,7 +296,7 @@ func (c *Client) SyncCheck(ctx context.Context, accountRef string) (mail.SyncChe
 		selectedAccountID = account.AccountID
 	}
 
-	accounts, err := c.store.ListAccounts(ctx)
+	accounts, err := c.loadStore().ListAccounts(ctx)
 	if err != nil {
 		result.Failures = append(result.Failures, mail.SyncCheckFailure{
 			Account: accountRef,
@@ -337,8 +337,8 @@ func (c *Client) SyncCheck(ctx context.Context, accountRef string) (mail.SyncChe
 	credStore := c.send.Credentials
 	bindings := mail.AccountBindingFile{Version: mail.AccountBindingVersion, Bindings: []mail.AccountBinding{}}
 	bindingStore := c.send.AccountBindings
-	if bindingStore == nil && c.store != nil {
-		bindingStore = c.store.accountBindings
+	if bindingStore == nil && c.loadStore() != nil {
+		bindingStore = c.loadStore().accountBindings
 	}
 	if bindingStore != nil {
 		bindings, err = bindingStore.LoadAccountBindings(ctx)
@@ -381,7 +381,7 @@ func (c *Client) SyncCheck(ctx context.Context, accountRef string) (mail.SyncChe
 			continue
 		}
 
-		localBoxes, err := c.store.ListMailboxes(ctx, mail.ListMailboxesRequest{AccountRef: acct.Ref})
+		localBoxes, err := c.loadStore().ListMailboxes(ctx, mail.ListMailboxesRequest{AccountRef: acct.Ref})
 		if err != nil {
 			result.Failures = append(result.Failures, mail.SyncCheckFailure{
 				Account: email,

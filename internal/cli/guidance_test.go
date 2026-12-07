@@ -601,8 +601,12 @@ func TestRealMailStoreMissingMessageGetEmitsCorrectRecovery(t *testing.T) {
 			t.Errorf("close Mail-store client: %v", err)
 		}
 	})
+	// The store opens on first use; listing accounts opens it and proves it opened.
+	if _, err := client.ListAccounts(ctx); err != nil {
+		t.Fatalf("fixture Mail store did not open: %v", err)
+	}
 	if _, opened := client.StoreProfile(); !opened {
-		t.Fatal("fixture Mail store did not open")
+		t.Fatal("fixture Mail store has no profile after opening")
 	}
 	ref, err := mailref.EncodeMessage(mailref.Message{
 		AccountID: accountID, MailboxPath: []string{"INBOX"}, LibraryID: "404",

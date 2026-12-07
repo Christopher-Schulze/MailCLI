@@ -30,7 +30,7 @@ func (c *Client) NewMessages(ctx context.Context, request mail.NewMessagesReques
 	if err := newMessagesCancellation(ctx, nil); err != nil {
 		return result, err
 	}
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return result, c.safeWriteUnavailableError()
 	}
 	selectedAccountID := ""
@@ -58,7 +58,7 @@ func (c *Client) NewMessages(ctx context.Context, request mail.NewMessagesReques
 			Message: "the IMAP operator cannot list recent messages",
 		}
 	}
-	accounts, err := c.store.ListAccounts(ctx)
+	accounts, err := c.loadStore().ListAccounts(ctx)
 	if err != nil {
 		if canceled := newMessagesCancellation(ctx, err); canceled != nil {
 			return result, canceled
@@ -141,8 +141,8 @@ func (c *Client) NewMessages(ctx context.Context, request mail.NewMessagesReques
 func (c *Client) loadAccountBindings(ctx context.Context) (mail.AccountBindingFile, error) {
 	bindings := mail.AccountBindingFile{Version: mail.AccountBindingVersion, Bindings: []mail.AccountBinding{}}
 	store := c.send.AccountBindings
-	if store == nil && c.store != nil {
-		store = c.store.accountBindings
+	if store == nil && c.loadStore() != nil {
+		store = c.loadStore().accountBindings
 	}
 	if store == nil {
 		return bindings, nil
@@ -175,7 +175,7 @@ func (c *Client) newMessagesForAccount(
 		result.Skipped = append(result.Skipped, skip)
 		return nil
 	}
-	mailboxes, err := c.store.selectedSearchMailboxes(ctx, selector, account.Ref)
+	mailboxes, err := c.loadStore().selectedSearchMailboxes(ctx, selector, account.Ref)
 	if err != nil {
 		return fail("", err)
 	}
@@ -238,7 +238,7 @@ func (c *Client) compareMailbox(
 	if err != nil {
 		return compared, &mail.ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("invalid mailbox ref: %v", err)}
 	}
-	records, err := c.store.mailboxRecords(ctx)
+	records, err := c.loadStore().mailboxRecords(ctx)
 	if err != nil {
 		return compared, err
 	}
@@ -262,12 +262,12 @@ func (c *Client) compareMailbox(
 		compared.State, compared.Reason = mail.NewMailboxStateUnresolved, "the server did not report UIDVALIDITY"
 		return compared, nil
 	}
-	hasPhysical, hasLabels, err := c.store.mailboxMembership(ctx, record.RowID)
+	hasPhysical, hasLabels, err := c.loadStore().mailboxMembership(ctx, record.RowID)
 	if err != nil {
 		return compared, err
 	}
 	if hasPhysical {
-		localValidity, validityErr := c.store.mailboxUIDValidity(ctx, record.Location)
+		localValidity, validityErr := c.loadStore().mailboxUIDValidity(ctx, record.Location)
 		if validityErr != nil {
 			return compared, validityErr
 		}
@@ -288,9 +288,9 @@ func (c *Client) compareMailbox(
 		missing = append([]transport.RecentMessage(nil), recent.Messages...)
 	} else if hasLabels {
 		compared.MatchedBy = mail.NewMatchedByHeaders
-		missing, err = c.store.missingByHeaderIdentity(ctx, record.RowID, reference.AccountID, reference.Path, recent.Messages)
+		missing, err = c.loadStore().missingByHeaderIdentity(ctx, record.RowID, reference.AccountID, reference.Path, recent.Messages)
 	} else {
-		missing, err = c.store.missingByServerUID(ctx, record.RowID, recent.Messages)
+		missing, err = c.loadStore().missingByServerUID(ctx, record.RowID, recent.Messages)
 	}
 	if err != nil {
 		return compared, err

@@ -86,7 +86,7 @@ func (c *Client) EnrichMessages(ctx context.Context, refs []string, request mail
 				}
 				// A row with threading and an excerpt reads both from one
 				// source open; threading alone keeps its header-only read.
-				combined := request.Threading && request.Excerpt && !exhausted && c.store != nil
+				combined := request.Threading && request.Excerpt && !exhausted && c.loadStore() != nil
 				if request.Threading && !combined {
 					c.enrichThreading(ctx, ref, &summaries[index])
 				}
@@ -184,12 +184,12 @@ func noteEnrichmentFailure(summary *mail.MessageSummary, err error) {
 }
 
 func (c *Client) enrichThreading(ctx context.Context, ref string, summary *mail.MessageSummary) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		noteEnrichmentFailure(summary, c.readUnavailableError())
 		return
 	}
 	// No full-source fallback: production transports implement headers.
-	local, err := c.store.GetMessageWithIntent(ctx, ref, mail.MessageReadIntentHeaders)
+	local, err := c.loadStore().GetMessageWithIntent(ctx, ref, mail.MessageReadIntentHeaders)
 	c.applyThreading(ctx, ref, summary, rowHeaders{messageID: local.Summary.MessageID, raw: local.Headers, err: err})
 }
 
@@ -227,7 +227,7 @@ func (c *Client) applyThreading(ctx context.Context, ref string, summary *mail.M
 // With headers non-nil the same source open also reads the threading header
 // block into headers.
 func (c *Client) localExcerpt(ctx context.Context, ref string, headers *rowHeaders) (excerptInput, imapTarget, bool) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return excerptInput{source: mail.ExcerptSourceUnavailable, err: c.readUnavailableError()}, imapTarget{}, false
 	}
 	_, remoteCapable := c.send.ImapClient().(transport.MessageExcerptFetcher)
@@ -240,7 +240,7 @@ func (c *Client) localExcerpt(ctx context.Context, ref string, headers *rowHeade
 		if ctx.Err() != nil {
 			return excerptInput{}, false
 		}
-		key, keyErr := c.store.excerptCacheKey(ctx, ref)
+		key, keyErr := c.loadStore().excerptCacheKey(ctx, ref)
 		if keyErr != nil {
 			return excerptInput{}, false
 		}
@@ -264,9 +264,9 @@ func (c *Client) localExcerpt(ctx context.Context, ref string, headers *rowHeade
 	var complete, localPartial, skipped bool
 	var err error
 	if headers != nil {
-		data, complete, localPartial, skipped, err = c.store.readExcerptAndHeadersUnless(ctx, ref, skipRead, headers)
+		data, complete, localPartial, skipped, err = c.loadStore().readExcerptAndHeadersUnless(ctx, ref, skipRead, headers)
 	} else {
-		data, complete, localPartial, skipped, err = c.store.readExcerptSourceUnless(ctx, ref, skipRead)
+		data, complete, localPartial, skipped, err = c.loadStore().readExcerptSourceUnless(ctx, ref, skipRead)
 	}
 	if skipped {
 		return cachedInput, imapTarget{}, false

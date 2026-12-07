@@ -20,7 +20,7 @@ func rejectAlreadyTrashed(target imapTarget) error {
 
 // DeleteMessage deletes a message over IMAP by moving it to the Trash mailbox.
 func (c *Client) DeleteMessage(ctx context.Context, request mail.DeleteMessageRequest) (mail.DeleteResult, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return mail.DeleteResult{}, c.safeWriteUnavailableError()
 	}
 	ctx = c.WithAccountBindingSnapshot(ctx)

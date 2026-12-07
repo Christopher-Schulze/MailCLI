@@ -325,8 +325,8 @@ func runDraftList(ctx context.Context, service *mail.Service, args []string, std
 		data := responseData{
 			Drafts: &entries, Page: page.Pagination, draftListRecovery: &recovery,
 		}
-		if data.StoreProfile == nil && invocationStoreProfile != nil {
-			data.StoreProfile = invocationStoreProfile
+		if data.StoreProfile == nil {
+			data.StoreProfile = invocationStoreProfile()
 		}
 		return writeProjectedSuccess(stdout, "drafts.list", data, output)
 	}

@@ -12,7 +12,7 @@ import (
 
 // TransferMessage moves or copies a message to another mailbox over IMAP.
 func (c *Client) TransferMessage(ctx context.Context, request mail.TransferMessageRequest) (mail.MessageSummary, error) {
-	if c.store == nil {
+	if c.loadStore() == nil {
 		return mail.MessageSummary{}, c.safeWriteUnavailableError()
 	}
 	ctx = c.WithAccountBindingSnapshot(ctx)

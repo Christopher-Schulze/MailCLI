@@ -29,7 +29,7 @@ func TestLabelMembershipStaysInsideItsAccount(t *testing.T) {
 	}
 	client := NewClient(ctx, nil, Config{MailRoot: fixture.mailRoot, ActiveAccountURLs: fixture.activeAccountURLs}, mail.SendTransport{})
 	closeTestResource(t, client, "crossing label client")
-	if client.store == nil {
+	if client.loadStore() == nil {
 		t.Fatalf("store rejected: %v", client.storeErr)
 	}
 	page, err := client.ListMessages(ctx, mail.ListMessagesRequest{MailboxRef: fixture.inboxRef, Limit: 20})
@@ -76,7 +76,7 @@ func TestLabelPointChecksStayInsideTheAccount(t *testing.T) {
 	}
 	client := NewClient(ctx, nil, Config{MailRoot: fixture.mailRoot, ActiveAccountURLs: fixture.activeAccountURLs}, mail.SendTransport{})
 	closeTestResource(t, client, "crossing label client")
-	if client.store == nil {
+	if client.loadStore() == nil {
 		t.Fatalf("store rejected: %v", client.storeErr)
 	}
 	for _, check := range []struct {

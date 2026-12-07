@@ -349,8 +349,8 @@ func batchResponseData(
 		BatchResult:   &result,
 		serialization: &serializedProjection{batch: projected},
 	}
-	if invocationStoreProfile != nil {
-		data.StoreProfile = invocationStoreProfile
+	if profile := invocationStoreProfile(); profile != nil {
+		data.StoreProfile = profile
 	}
 	return data, nil
 }
