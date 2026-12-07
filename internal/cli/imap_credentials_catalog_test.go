@@ -11,6 +11,9 @@ import (
 
 func TestIMAPCredentialCatalogAndRepairGuidance(t *testing.T) {
 	wantedCodes := []string{"imap_credentials_missing", "keychain_load_failed", "keychain_unsupported", "account_identity_missing", "account_disabled", "account_reference_corrupt", "account_binding_stale", "transport_unsupported_provider"}
+	if nativePlatformContract().isLinux() {
+		wantedCodes = slices.DeleteFunc(wantedCodes, func(code string) bool { return slices.Contains(macOSOnlyErrorCodes, code) })
+	}
 	for _, command := range []string{"messages.new", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "batch"} {
 		t.Run(command, func(t *testing.T) {
 			code, _, response := captureCapabilitiesJSON(t, "--for", command, "--errors", strings.Join(wantedCodes, ","), "--json")
@@ -71,7 +74,11 @@ func TestSendCredentialCatalogAndRepairGuidance(t *testing.T) {
 		} {
 			t.Run(command+"/"+test.code, func(t *testing.T) {
 				code, _, response := captureCapabilitiesJSON(t, "--for", command, "--errors", test.code, "--json")
-				if code != 0 || len(response.Data.Capabilities.ErrorCodes) != 1 || !slices.Equal(response.Data.Capabilities.ErrorCodes[0].Commands, []string{command}) {
+				if nativePlatformContract().isLinux() && slices.Contains(macOSOnlyErrorCodes, test.code) {
+					if code != 2 || response.Error == nil || response.Error.Code != "invalid_argument" {
+						t.Fatalf("Linux catalog accepts macOS-only %s: code=%d response=%+v", test.code, code, response)
+					}
+				} else if code != 0 || len(response.Data.Capabilities.ErrorCodes) != 1 || !slices.Equal(response.Data.Capabilities.ErrorCodes[0].Commands, []string{command}) {
 					t.Fatalf("reachable credential error absent from catalog: response=%+v", response)
 				}
 				failure := newErrorData(command, responseData{}, &mail.OperationError{Code: test.code, Message: "credential preflight failed"})

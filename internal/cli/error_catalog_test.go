@@ -333,12 +333,57 @@ func TestErrorCatalogReclassifiedCodes(t *testing.T) {
 		{"imap_command_rejected", "messages.get", "stop"},
 	}
 	for _, test := range tests {
-		if !catalogTestCommandAvailable(t, test.command) {
+		if !catalogTestCommandAvailable(t, test.command) || (nativePlatformContract().isLinux() && slices.Contains(macOSOnlyErrorCodes, test.code)) {
 			continue
 		}
 		group := catalogGroup(t, test.code, test.command)
 		if group.Next != test.next || group.EffectCertainty != mail.EffectNone {
 			t.Errorf("%s on %s next=%s effect=%s, want next=%s with no effect", test.code, test.command, group.Next, group.EffectCertainty, test.next)
+		}
+	}
+}
+
+func TestLinuxErrorCatalogsOmitMacOSOnlyCodes(t *testing.T) {
+	codesOf := func(platform platformContract) map[string]errorCatalogEntry {
+		entries := make(map[string]errorCatalogEntry)
+		for _, entry := range platform.buildErrorCatalog() {
+			entries[entry.Code] = entry
+		}
+		return entries
+	}
+	darwin := codesOf(platformContract{operatingSystem: "darwin", architecture: "arm64"})
+	for _, code := range macOSOnlyErrorCodes {
+		if _, ok := darwin[code]; !ok {
+			t.Errorf("macOS-only code %s is missing from the macOS catalog", code)
+		}
+	}
+	for _, platform := range []platformContract{
+		{operatingSystem: "linux", architecture: "arm64", mirror: true}, {operatingSystem: "linux", architecture: "arm64"},
+		{operatingSystem: "linux", architecture: "amd64", mirror: true}, {operatingSystem: "linux", architecture: "amd64"},
+	} {
+		linux := codesOf(platform)
+		for _, code := range macOSOnlyErrorCodes {
+			if _, ok := linux[code]; ok {
+				t.Errorf("%s/%s mirror=%t publishes macOS-only code %s", platform.operatingSystem, platform.architecture, platform.mirror, code)
+			}
+		}
+		if platform.mirror {
+			missing, ok := linux["account_binding_missing"]
+			if !ok || !slices.Equal(missing.Commands, []string{"drafts.send"}) || strings.Contains(missing.Meaning, "account ref") {
+				t.Errorf("%s/%s account_binding_missing = %+v, want the Linux profile meaning on drafts.send", platform.operatingSystem, platform.architecture, missing)
+			}
+		}
+	}
+	// A Linux-only source file that emits one of these codes makes it
+	// reachable on Linux; the code must then leave the list.
+	for code, sites := range sourceErrorCodes(t) {
+		if !slices.Contains(macOSOnlyErrorCodes, code) {
+			continue
+		}
+		for _, site := range sites {
+			if file, _, _ := strings.Cut(site, ":"); strings.HasSuffix(file, "_linux.go") {
+				t.Errorf("macOS-only code %s is emitted by Linux source %s", code, site)
+			}
 		}
 	}
 }

@@ -38,6 +38,20 @@ type errorCatalogEntry struct {
 
 var errorCatalog = sync.OnceValue(func() []errorCatalogEntry { return nativePlatformContract().buildErrorCatalog() })
 
+// macOSOnlyErrorCodes come only from Mail.app automation, the Keychain, Mail's
+// store client and the macOS send-binding file. The Linux runtime builds none
+// of them, so its catalogs omit these codes.
+var macOSOnlyErrorCodes = []string{
+	"account_binding_account_degraded", "account_binding_busy", "account_binding_host_invalid", "account_binding_invalid",
+	"account_binding_provider_invalid", "account_binding_provider_mismatch", "account_binding_stale", "account_binding_unavailable",
+	"account_binding_unsafe", "account_binding_version_unsupported",
+	"keychain_delete_failed", "keychain_invalid_identifier", "keychain_item_duplicate", "keychain_item_not_found",
+	"keychain_load_failed", "keychain_store_failed", "keychain_unsupported",
+	"mail_access_gate_corrupt", "mail_access_gate_failed", "mail_access_gate_unsafe", "mail_automation_unavailable",
+	"mail_busy", "mail_not_running", "mail_recovery_required", "mail_store_not_initialized",
+	"send_materialization_invalid", "send_materialization_missing",
+}
+
 func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {
 	allCommands := make([]string, 0, len(commandContracts))
 	var linuxReadCommands []string
@@ -59,6 +73,9 @@ func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {
 	entries := make([]errorCatalogEntry, 0, len(definitions))
 	unpublished := func(command string) bool { return !slices.Contains(allCommands, command) }
 	for _, definition := range definitions {
+		if platform.isLinux() && slices.Contains(macOSOnlyErrorCodes, definition.Code) {
+			continue
+		}
 		commands := definition.Commands
 		if slices.Equal(commands, errorScopeAll) {
 			commands = allCommands
@@ -79,6 +96,9 @@ func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {
 				definition.Meaning = "No SMTP password or OAuth authorization is stored; run accounts setup --smtp-only or accounts authorize."
 			case "mail_store_unavailable":
 				definition.Meaning = "The local mail store is unavailable."
+			case "account_binding_missing":
+				commands = []string{"drafts.send"}
+				definition.Meaning = "No Linux account profile sends for the draft's From address; configure SMTP for it with send setup or select its account in the draft."
 			case "confirmation_required":
 				commands = append(commands, "accounts.setup", "accounts.remove")
 			case "operation_canceled", "operation_timeout":
