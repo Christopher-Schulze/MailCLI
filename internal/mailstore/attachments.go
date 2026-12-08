@@ -753,6 +753,9 @@ func openExclusiveAttachmentOutput(
 			operationError("unsafe_message_source", "attachment output is not a regular file"), closeErr,
 		)
 	}
+	// The lock marks the file as a living writer's stage until the
+	// descriptor closes, so a sweep of another save never removes it.
+	mail.LockStageFile(file)
 	return file, identity, nil
 }
 

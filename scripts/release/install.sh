@@ -124,13 +124,65 @@ path_identity() {
   stat -f '%d:%i' "$1"
 }
 
+# SHA-256 comes from the base system's LibreSSL when it proves itself on a
+# known input at start, and from shasum otherwise, for the whole run; both
+# print the same digest. MAILCLI_INSTALL_OPENSSL exists for the installer
+# tests; the updater drops it from the environment.
+DIGEST_OPENSSL="${MAILCLI_INSTALL_OPENSSL:-/usr/bin/openssl}"
+DIGEST_TOOL=shasum
+if [[ "${DIGEST_OPENSSL}" == /* && -x "${DIGEST_OPENSSL}" ]] &&
+  [[ "$(printf abc | "${DIGEST_OPENSSL}" dgst -sha256 -r 2>/dev/null)" == \
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *stdin' ]]; then
+  DIGEST_TOOL=openssl
+fi
+
+# sha256_digest prints the SHA-256 of the named file, or of stdin without an
+# argument, and fails unless the tool printed exactly one digest.
+sha256_digest() {
+  local line
+  if [[ "${DIGEST_TOOL}" == openssl ]]; then
+    line="$("${DIGEST_OPENSSL}" dgst -sha256 -r "$@")" || return 1
+  else
+    line="$(shasum -a 256 "$@")" || return 1
+  fi
+  line="${line%% *}"
+  [[ "${#line}" == 64 && "${line}" != *[!0-9a-f]* ]] || return 1
+  printf '%s\n' "${line}"
+}
+
 file_digest() {
-  shasum -a 256 "$1" | awk '{print $1}'
+  sha256_digest "$1"
+}
+
+# tree_listing prints shasum's "<hex>  ./NAME" line per regular file, the
+# text every stored tree digest was computed from. LibreSSL prints
+# "<hex> *./NAME"; its lines are rewritten only when every name is plain, so
+# no escaping rule of either tool can make the listings differ.
+tree_listing() {
+  local listing line rewritten=""
+  if [[ "${DIGEST_TOOL}" == openssl ]]; then
+    listing="$(cd "$1" && find . -type f -exec "${DIGEST_OPENSSL}" dgst -sha256 -r {} +)" || return 1
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] || continue
+      if [[ "${#line}" -lt 68 || "${line:64:4}" != ' *./' || "${line:0:64}" == *[!0-9a-f]* ||
+        "${line:66}" == *[!A-Za-z0-9_./-]* ]]; then
+        rewritten=""
+        break
+      fi
+      rewritten+="${line:0:64}  ${line:66}"$'\n'
+    done <<<"${listing}"
+    if [[ -n "${rewritten}" || -z "${listing}" ]]; then
+      printf '%s' "${rewritten}"
+      return
+    fi
+  fi
+  (cd "$1" && find . -type f -exec shasum -a 256 {} +)
 }
 
 tree_digest() {
-  (cd "$1" && find . -type f -exec shasum -a 256 {} +) |
-    LC_ALL=C sort | shasum -a 256 | awk '{print $1}'
+  local listing
+  listing="$(tree_listing "$1")" || return 1
+  printf '%s' "${listing:+${listing}$'\n'}" | LC_ALL=C sort | sha256_digest
 }
 
 # Canonical skill digests of skills/mailcli in every published macOS archive,
@@ -183,9 +235,18 @@ skill_entries() {
     done <<<"${listing}"
     digests=()
     if ((${#files[@]} > 0)); then
-      while IFS= read -r line; do
-        digests+=("${line}")
-      done < <(shasum -a 256 "${files[@]}")
+      if [[ "${DIGEST_TOOL}" == openssl ]]; then
+        # Every name passed the plain-name check above, so LibreSSL's
+        # "<hex> *./NAME" maps to shasum's "<hex>  ./NAME" without escaping.
+        while IFS= read -r line; do
+          [[ "${line:64:2}" == ' *' ]] && line="${line:0:64}  ${line:66}"
+          digests+=("${line}")
+        done < <("${DIGEST_OPENSSL}" dgst -sha256 -r "${files[@]}")
+      else
+        while IFS= read -r line; do
+          digests+=("${line}")
+        done < <(shasum -a 256 "${files[@]}")
+      fi
     fi
     index=0
     for entry in "${entries[@]}"; do
@@ -209,11 +270,11 @@ skill_digest() {
   local entries
   entries="$(skill_entries "$1")" || return
   [[ -n "${entries}" ]] || return 1
-  printf '%s\n' "${entries}" | shasum -a 256 | awk '{print $1}'
+  printf '%s\n' "${entries}" | sha256_digest
 }
 
 skill_receipt_path() {
-  printf '%s/skill-receipt-%s' "${INSTALL_LOCK_ROOT}" "$(printf '%s' "$1" | shasum -a 256 | awk '{print $1}')"
+  printf '%s/skill-receipt-%s' "${INSTALL_LOCK_ROOT}" "$(printf '%s' "$1" | sha256_digest)"
 }
 
 skill_receipt_matches() {
@@ -287,17 +348,35 @@ write_skill_receipt() {
 }
 
 verify_install_lock() {
+  local paths=("${INSTALL_LOCK_ROOT}" "${INSTALL_LOCK_PATH}") identities="" root_identity="" lock_identity="" state_identity=""
+  [[ -z "${INSTALL_STATE_ROOT_IDENTITY}" ]] || paths+=("${INSTALL_STATE_ROOT}")
+  # One stat process reads the identities of the installer-chosen roots. A
+  # path with a newline, a failed read or a short answer falls back to one
+  # read per path, which reports and fails exactly as before.
+  if [[ "${paths[*]}" != *$'\n'* ]] && identities="$(stat -f '%d:%i' "${paths[@]}" 2>/dev/null)"; then
+    {
+      IFS= read -r root_identity || true
+      IFS= read -r lock_identity || true
+      IFS= read -r state_identity || true
+    } <<<"${identities}"
+  fi
+  if [[ -z "${lock_identity}" || (-n "${INSTALL_STATE_ROOT_IDENTITY}" && -z "${state_identity}") ]]; then
+    root_identity="$(path_identity "${INSTALL_LOCK_ROOT}")"
+    lock_identity="$(path_identity "${INSTALL_LOCK_PATH}")"
+    state_identity=""
+    [[ -z "${INSTALL_STATE_ROOT_IDENTITY}" ]] || state_identity="$(path_identity "${INSTALL_STATE_ROOT}")"
+  fi
   if ! validate_existing_directory_chain "${INSTALL_LOCK_ROOT}" ||
-    [[ "$(path_identity "${INSTALL_LOCK_ROOT}")" != "${INSTALL_LOCK_ROOT_IDENTITY}" ||
+    [[ "${root_identity}" != "${INSTALL_LOCK_ROOT_IDENTITY}" ||
       ! -f "${INSTALL_LOCK_PATH}" || -L "${INSTALL_LOCK_PATH}" ||
       ! -O "${INSTALL_LOCK_PATH}" ||
-      "$(path_identity "${INSTALL_LOCK_PATH}"):1" != "$(stat -f '%d:%i:%l' <&9)" ]]; then
+      "${lock_identity}:1" != "$(stat -f '%d:%i:%l' <&9)" ]]; then
     printf 'Installer lock identity changed; retaining transaction evidence\n' >&2
     return 1
   fi
   if [[ -n "${INSTALL_STATE_ROOT_IDENTITY}" ]] &&
     { ! directory_is_safe "${INSTALL_STATE_ROOT}" ||
-      [[ "$(path_identity "${INSTALL_STATE_ROOT}")" != "${INSTALL_STATE_ROOT_IDENTITY}" ]]; }; then
+      [[ "${state_identity}" != "${INSTALL_STATE_ROOT_IDENTITY}" ]]; }; then
     printf 'Installer transaction directory identity changed; retaining evidence\n' >&2
     return 1
   fi

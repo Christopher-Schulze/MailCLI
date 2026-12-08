@@ -101,6 +101,13 @@ func WriteExclusiveContent(ctx context.Context, path string, write func(io.Write
 		return ContentExport{}, fmt.Errorf("create content export: %w", err)
 	}
 	owned = true
+	// A second descriptor holds the stage lock until the deferred cleanup,
+	// because the writer closes file before verification and publication.
+	if lockHolder, err := root.Open(temporaryName); err == nil {
+		LockStageFile(lockHolder)
+		defer func() { resultErr = errors.Join(resultErr, lockHolder.Close()) }()
+	}
+	sweepStaleStages(root, temporaryName)
 	identity, err := file.Stat()
 	if err != nil {
 		return ContentExport{}, fmt.Errorf("inspect content export: %w", err)

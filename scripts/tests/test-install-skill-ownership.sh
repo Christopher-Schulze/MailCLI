@@ -67,12 +67,16 @@ expect_installed() {
   [[ "$(sed -n 3p "${SKILL_RECEIPT}")" == "${BINARY_DESTINATION}" ]] || fail "Skill receipt binary path is wrong"
 }
 
-# Canonical digest parity with managedSkillDigest under both locales.
-DIGEST_FUNCTIONS="$(sed -n '/^skill_entries() {/,/^}/p;/^skill_digest() {/,/^}/p' "${INSTALLER}")"
-for locale in C en_US.UTF-8; do
-  actual="$(LC_ALL="${locale}" bash -c 'set -euo pipefail; eval "$1"; skill_digest "$2"' _ "${DIGEST_FUNCTIONS}" "${DIGEST_FIXTURE}")"
-  [[ "${actual}" == "${EXPECTED_FIXTURE_DIGEST}" ]] ||
-    fail "Installer skill digest under ${locale} = ${actual}; want ${EXPECTED_FIXTURE_DIGEST}"
+# Canonical digest parity with managedSkillDigest under both locales and with
+# both digest programs (a failing program selects the shasum fallback).
+DIGEST_FUNCTIONS="$(sed -n '/^# SHA-256 comes from/,/^# Canonical skill digests/p;/^skill_entries() {/,/^}/p;/^skill_digest() {/,/^}/p' "${INSTALLER}")"
+for digest_program in /usr/bin/openssl /usr/bin/false; do
+  for locale in C en_US.UTF-8; do
+    actual="$(MAILCLI_INSTALL_OPENSSL="${digest_program}" LC_ALL="${locale}" \
+      bash -c 'set -euo pipefail; eval "$1"; skill_digest "$2"' _ "${DIGEST_FUNCTIONS}" "${DIGEST_FIXTURE}")"
+    [[ "${actual}" == "${EXPECTED_FIXTURE_DIGEST}" ]] ||
+      fail "Installer skill digest with ${digest_program} under ${locale} = ${actual}; want ${EXPECTED_FIXTURE_DIGEST}"
+  done
 done
 
 # A published tree with one foreign file is not replaced.

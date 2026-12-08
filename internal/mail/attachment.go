@@ -89,6 +89,7 @@ func (s *Service) SaveAttachment(
 	if err != nil {
 		return SavedAttachment{}, err
 	}
+	sweepStaleStages(publication.root, publication.temporaryName)
 	return s.saveAttachment(ctx, request, publication)
 }
 
@@ -287,6 +288,12 @@ func (p *attachmentPublication) captureTemporary(evidence *AttachmentEvidence) e
 		!os.SameFile(pathInfo, identity) || !os.SameFile(identity, current) {
 		closeErr := attachmentClose(file)
 		return errors.Join(attachmentChangedError("temporary attachment changed while opening"), closeErr)
+	}
+	// From here the publication holds the stage lock until it removes the
+	// hidden name. A lock another process holds means a second owner.
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
+		closeErr := attachmentClose(file)
+		return errors.Join(attachmentChangedError("temporary attachment is locked by another process"), closeErr)
 	}
 	p.temporary = file
 	p.temporaryIdentity = identity

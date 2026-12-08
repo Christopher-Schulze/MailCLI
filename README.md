@@ -18,6 +18,8 @@ Search your mail, save attachments, and review replies before sending them. Use 
 /bin/bash -o pipefail -c 'curl -fsSL --proto-redir =https https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/install-latest.sh | bash'
 ```
 
+The first install trusts GitHub over HTTPS and checks the archive against the release's `SHA256SUMS`. Every later `mailcli update` verifies the release's Ed25519 signature with the key built into the binary. To check that signature before the first run, verify the downloaded release files with OpenSSL 3 as described in [the installer documentation](docs/documentation.md#installer).
+
 ### Install for Linux
 
 ```sh

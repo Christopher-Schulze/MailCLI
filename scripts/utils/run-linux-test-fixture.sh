@@ -11,6 +11,13 @@ if [[ ! "${FIXTURE_NAME}" =~ ^[a-z][a-z0-9-]*$ ]]; then
   printf 'Invalid Linux test fixture name\n' >&2
   exit 2
 fi
+# A caller may extend the limit for one fixture; nested fixtures keep 15m.
+FIXTURE_TIMEOUT="${MAILCLI_TEST_FIXTURE_TIMEOUT:-15m}"
+unset MAILCLI_TEST_FIXTURE_TIMEOUT
+if [[ ! "${FIXTURE_TIMEOUT}" =~ ^[1-9][0-9]?m$ ]]; then
+  printf 'Invalid Linux test fixture timeout\n' >&2
+  exit 2
+fi
 
 FIXTURE_ROOT=''
 FIXTURE_PID=''
@@ -50,7 +57,7 @@ printf 'linux_fixture_root=%s\n' "${FIXTURE_ROOT}"
 # Own a process group from launch so cancellation can reach the Go test
 # driver, its test executables and their same-group fixture processes.
 set -m
-TMPDIR="${FIXTURE_ROOT}" MAILCLI_TEST_FIXTURE_ROOT="${FIXTURE_ROOT}" timeout --kill-after=5s 15m "$@" </dev/null &
+TMPDIR="${FIXTURE_ROOT}" MAILCLI_TEST_FIXTURE_ROOT="${FIXTURE_ROOT}" timeout --kill-after=5s "${FIXTURE_TIMEOUT}" "$@" </dev/null &
 FIXTURE_PID=$!
 set +m
 printf 'linux_fixture_group=%s\n' "${FIXTURE_PID}"
