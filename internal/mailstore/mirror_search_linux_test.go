@@ -1255,7 +1255,7 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := newMirrorSearchPlan(prepared, scope, &box)
+	plan := newMirrorSearchPlan(prepared, scope, &box, "")
 	// Stored search columns answer without parsing; rows without them parse
 	// their headers once per result row.
 	for _, stored := range []bool{true, false} {
@@ -1289,7 +1289,7 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	}
 	yes, no := true, false
 	prepared.Query.Read, prepared.Query.Flagged = &yes, &no
-	plan = newMirrorSearchPlan(prepared, scope, nil)
+	plan = newMirrorSearchPlan(prepared, scope, nil, "")
 	rows, err := connection.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT m.uid, "+plan.headerSQL+plan.from+plan.where+
 		" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", append(append([]any{}, plan.args...), 21)...)
 	if err != nil {
@@ -1314,6 +1314,36 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 		t.Fatalf("combined flags query used %d JSON traversals", flagVisits)
 	}
 	t.Logf("flag JSON virtual table traversals=%d", flagVisits)
+	// Several mailboxes of one account walk the account's date index; only
+	// equal dates are sorted. A scope across accounts sorts every row.
+	for _, test := range []struct {
+		name, account string
+		ordered       bool
+	}{{"one account", box.AccountID, true}, {"several accounts", "", false}} {
+		plan := newMirrorSearchPlan(prepared, fmt.Sprintf("[%d,%d]", box.ID, box.ID+1), nil, test.account)
+		rows, err := connection.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT m.uid"+plan.from+plan.where+
+			" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", append(append([]any{}, plan.args...), 21)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var details []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(errors.Join(err, rows.Close()))
+			}
+			details = append(details, detail)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+		explained := strings.Join(details, "\n")
+		ordered := strings.Contains(explained, "mirror_memberships_account_date") && !strings.Contains(explained, "USE TEMP B-TREE FOR ORDER BY")
+		if ordered != test.ordered {
+			t.Fatalf("%s: ordered walk %t, want %t:\n%s", test.name, ordered, test.ordered, explained)
+		}
+	}
 }
 
 func commitMirrorSearchFixture(t testing.TB, store *LinuxMirror, box LinuxMirrorMailbox, uid uint32, message searchCorpusMessage, materialize bool) {

@@ -157,7 +157,14 @@ FROM mirror_identity WHERE singleton=1`, string(selected)).Scan(&revision, &scop
 		box := scope[ids[0]]
 		single = &box
 	}
-	page, err = gateway.scanMirrorSearch(ctx, tx, prepared, scope, newMirrorSearchPlan(prepared, string(encoded), single), page, previousGap)
+	account := scope[ids[0]].AccountID
+	for _, box := range scope {
+		if box.AccountID != account {
+			account = ""
+			break
+		}
+	}
+	page, err = gateway.scanMirrorSearch(ctx, tx, prepared, scope, newMirrorSearchPlan(prepared, string(encoded), single, account), page, previousGap)
 	if err == nil && len(page.Messages) == 0 && !scopeComplete && !hint.hasInventory {
 		page.Coverage.Reason, page.Coverage.SuggestedCommand = hint.guidance(len(gateway.profiles.Accounts))
 	}
@@ -252,13 +259,22 @@ AND catalog_state = 'listed' AND selectable = 1`, profile.ID, string(selected))
 // newMirrorSearchPlan filters the memberships of the scoped mailboxes. One
 // mailbox, given as single, binds its account, id and generation directly, so
 // SQLite walks mirror_memberships_mailbox_date in date order and stops at the
-// page limit instead of filtering and sorting every membership.
-func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string, single *LinuxMirrorMailbox) mirrorSearchPlan {
+// page limit instead of filtering and sorting every membership. Several
+// mailboxes of one account, given as account, walk
+// mirror_memberships_account_date in date order the same way and keep only
+// rows of the scoped mailboxes; the unary plus keeps SQLite from trading
+// that order for a mailbox lookup and a sort. A scope across accounts sorts.
+func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string, single *LinuxMirrorMailbox, account string) mirrorSearchPlan {
 	query := prepared.Query
 	plan := mirrorSearchPlan{headerSQL: "1"}
 	plan.from = ` FROM mirror_mailboxes b
 JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`
-	if single == nil {
+	switch {
+	case single != nil:
+	case account != "":
+		plan.from = ` FROM mirror_memberships m CROSS JOIN mirror_mailboxes b
+ON b.account_id = m.account_id AND b.id = m.mailbox_id AND b.uid_validity = m.uid_validity`
+	default:
 		plan.from = ` FROM json_each(?) j JOIN mirror_mailboxes b ON b.id = j.value
 JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`
 		plan.args = []any{boxes}
@@ -274,11 +290,15 @@ JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id
 		plan.args = append(plan.args, matchArgs...)
 		where = append(where, plan.headerSQL+" <> 0")
 	}
-	if single != nil {
-		// The header match adds its arguments to the FROM clause, so the
-		// binding arguments follow them.
+	// The header match adds its arguments to the FROM clause, so the binding
+	// arguments follow them.
+	switch {
+	case single != nil:
 		where = append(where, "b.id = ? AND m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ?")
 		plan.args = append(plan.args, single.ID, single.AccountID, single.ID, single.UIDValidity)
+	case account != "":
+		where = append(where, "m.account_id = ? AND +m.mailbox_id IN (SELECT value FROM json_each(?))")
+		plan.args = append(plan.args, account, boxes)
 	}
 	if prepared.AfterUnix != nil {
 		where = append(where, "m.internal_date >= ?")
