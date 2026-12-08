@@ -1698,7 +1698,7 @@ func TestLinuxMirrorStoredSearchColumnsMatchPerRowEvaluation(t *testing.T) {
 func dropMirrorSearchColumns(t *testing.T, database *sql.DB) {
 	t.Helper()
 	statements := []string{"DROP TRIGGER mirror_memberships_search_columns_INSERT", "DROP TRIGGER mirror_memberships_search_columns_UPDATE",
-		"DROP INDEX mirror_memberships_search_backfill"}
+		"DROP TRIGGER mirror_memberships_flag_bits_UPDATE", "DROP INDEX mirror_memberships_search_backfill"}
 	for _, column := range []string{"search_version", "search_state", "search_sender", "search_subject", "search_recipients", "flag_bits"} {
 		statements = append(statements, "ALTER TABLE mirror_memberships DROP COLUMN "+column)
 	}
@@ -1706,6 +1706,73 @@ func dropMirrorSearchColumns(t *testing.T, database *sql.DB) {
 		if _, err := database.ExecContext(t.Context(), statement); err != nil {
 			t.Fatal(statement, err)
 		}
+	}
+}
+
+// A changed flag list renews only the flag bits; only changed headers refold
+// the search fields.
+func TestLinuxMirrorFlagUpdateRenewsOnlyFlagBits(t *testing.T) {
+	ctx := t.Context()
+	store, _, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	if err := store.CommitInventory(ctx, box, []LinuxMirrorHeader{{UID: 1, Headers: []byte("From: Old <old@example.org>\r\nSubject: Before\r\n\r\n"),
+		Flags: []string{`\Seen`}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := store.database.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := connection.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	parses := 0
+	if err := connection.Raw(func(driver any) error {
+		return driver.(*sqlite3.SQLiteConn).RegisterFunc(mirrorSearchFieldsSQL, func(raw []byte) (string, error) {
+			parses++
+			return mirrorSearchFields(raw)
+		}, true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	columns := func() (int, string) {
+		var bits int
+		var subject string
+		if err := connection.QueryRowContext(ctx, "SELECT flag_bits, search_subject FROM mirror_memberships WHERE uid = 1").Scan(&bits, &subject); err != nil {
+			t.Fatal(err)
+		}
+		return bits, subject
+	}
+	for _, test := range []struct {
+		name       string
+		flags      []string
+		wantBits   int
+		wantParses int
+	}{{"changed flags", []string{`\Flagged`, `\Deleted`}, 6, 0}, {"unchanged flags", []string{`\Flagged`, `\Deleted`}, 6, 0}} {
+		parses = 0
+		transaction, err := connection.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current, err := updateMirrorMembershipFlags(ctx, transaction, box, 1, test.flags); err != nil || !current {
+			t.Fatal(errors.Join(err, transaction.Rollback()))
+		}
+		if err := transaction.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if bits, subject := columns(); bits != test.wantBits || subject != "before" || parses != test.wantParses {
+			t.Fatalf("%s: bits %d, subject %q, header parses %d", test.name, bits, subject, parses)
+		}
+	}
+	parses = 0
+	if _, err := connection.ExecContext(ctx, "UPDATE mirror_memberships SET headers = ? WHERE uid = 1",
+		[]byte("From: New <new@example.org>\r\nSubject: After\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if bits, subject := columns(); bits != 6 || subject != "after" || parses != 1 {
+		t.Fatalf("changed headers: bits %d, subject %q, header parses %d", bits, subject, parses)
 	}
 }
 

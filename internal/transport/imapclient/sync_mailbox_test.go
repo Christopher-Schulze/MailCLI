@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -196,11 +197,14 @@ func TestMirrorIMAPSourceBatchReadsSeveralUIDsWithOneFetch(t *testing.T) {
 		name     string
 		response string
 		wantCode string
+		// kept lists the UIDs returned together with the error.
+		kept []uint32
 	}{
-		{"returned UIDs in any order, an unrequested and an absent UID", valid, ""},
-		{"a body that differs from its advertised size", body(3, sources[3]+"x"), transport.CodeIMAPResponseMalformed},
-		{"a duplicate body", body(3, sources[3]) + body(3, sources[3]), transport.CodeIMAPResponseMalformed},
-		{"another section", "* 1 FETCH (UID 3 BODY[]<1> {1}\r\nx)\r\n", transport.CodeIMAPResponseMalformed},
+		{"returned UIDs in any order, an unrequested and an absent UID", valid, "", nil},
+		{"a body that differs from its advertised size keeps its neighbours",
+			body(9, sources[9]) + body(3, sources[3]+"x") + body(5, ""), transport.CodeIMAPResponseMalformed, []uint32{5, 9}},
+		{"a duplicate body", body(3, sources[3]) + body(3, sources[3]), transport.CodeIMAPResponseMalformed, nil},
+		{"another section", "* 1 FETCH (UID 3 BODY[]<1> {1}\r\nx)\r\n", transport.CodeIMAPResponseMalformed, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			commands := make(chan []string, 2)
@@ -222,6 +226,14 @@ func TestMirrorIMAPSourceBatchReadsSeveralUIDsWithOneFetch(t *testing.T) {
 				if test.wantCode != "" {
 					if transport.ErrorCode(err) != test.wantCode {
 						return fmt.Errorf("source batch error = %v, want %s", err, test.wantCode)
+					}
+					if kept := slices.Sorted(maps.Keys(fetched)); !slices.Equal(kept, test.kept) {
+						return fmt.Errorf("source batch kept UIDs %v with the error, want %v", kept, test.kept)
+					}
+					for _, uid := range test.kept {
+						if string(fetched[uid]) != sources[uid] {
+							return fmt.Errorf("source batch kept UID %d as %q", uid, fetched[uid])
+						}
 					}
 					return nil
 				}

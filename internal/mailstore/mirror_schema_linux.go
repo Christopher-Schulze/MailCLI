@@ -18,7 +18,8 @@ const (
 	mirrorAccessPathVersion     = 10
 	mirrorTriggerCleanupVersion = 11
 	mirrorSearchColumnsVersion  = 12
-	mirrorSchemaVersion         = mirrorSearchColumnsVersion
+	mirrorFlagTriggerVersion    = 13
+	mirrorSchemaVersion         = mirrorFlagTriggerVersion
 	mirrorApplicationID         = 0x4d434c49
 	// mirrorSearchFoldVersion marks rows whose stored search columns hold the
 	// current fold; rows with another value are refolded by the backfill.
@@ -255,14 +256,37 @@ ALTER TABLE mirror_memberships ADD COLUMN flag_bits INTEGER;
 CREATE INDEX mirror_memberships_search_backfill ON mirror_memberships(account_id) WHERE search_version IS NOT %[1]d;
 CREATE TRIGGER mirror_memberships_search_columns_INSERT AFTER INSERT ON mirror_memberships BEGIN %[2]s END;
 CREATE TRIGGER mirror_memberships_search_columns_UPDATE AFTER UPDATE OF headers, flags ON mirror_memberships BEGIN %[2]s END;
-PRAGMA user_version = 12;`, mirrorSearchFoldVersion, fmt.Sprintf(`
+PRAGMA user_version = 12;`, mirrorSearchFoldVersion, mirrorSearchColumnsUpdateSQL)
+
+// mirrorSearchColumnsUpdateSQL refolds the header fields of NEW and renews
+// its flag bits.
+var mirrorSearchColumnsUpdateSQL = fmt.Sprintf(`
 UPDATE mirror_memberships SET search_version = %d,
 (search_state, search_sender, search_subject, search_recipients) = (SELECT json_extract(v, '$[0]'), json_extract(v, '$[1]'),
     json_extract(v, '$[2]'), json_extract(v, '$[3]') FROM (SELECT %s(NEW.headers) AS v)),
-flag_bits = (SELECT COALESCE(max(lower(f.value) = '\seen'), 0) | (COALESCE(max(lower(f.value) = '\flagged'), 0) << 1)
-    | (COALESCE(max(lower(f.value) = '\deleted'), 0) << 2) FROM json_each(NEW.flags) f)
+flag_bits = %s
 WHERE account_id = NEW.account_id AND mailbox_id = NEW.mailbox_id AND uid_validity = NEW.uid_validity AND uid = NEW.uid;`,
-	mirrorSearchFoldVersion, mirrorSearchFieldsSQL))
+	mirrorSearchFoldVersion, mirrorSearchFieldsSQL, mirrorFlagBitsSQL)
+
+const mirrorFlagBitsSQL = `(SELECT COALESCE(max(lower(f.value) = '\seen'), 0) | (COALESCE(max(lower(f.value) = '\flagged'), 0) << 1)
+    | (COALESCE(max(lower(f.value) = '\deleted'), 0) << 2) FROM json_each(NEW.flags) f)`
+
+// Schema 13 splits the update trigger: a flag verification window rewrites
+// every message's flags, and a changed flag list now renews only the flag
+// bits instead of refolding the headers. The flag trigger runs only when the
+// flags changed. The header trigger runs when the headers changed or the row
+// lacks the current fold, which the backfill's rewrite of unchanged headers
+// relies on; it keeps renewing the bits, so a row that gains the current fold
+// always has them.
+var mirrorFlagTriggerSchemaSQL = fmt.Sprintf(`
+DROP TRIGGER mirror_memberships_search_columns_UPDATE;
+CREATE TRIGGER mirror_memberships_search_columns_UPDATE AFTER UPDATE OF headers ON mirror_memberships
+WHEN OLD.headers IS NOT NEW.headers OR NEW.search_version IS NOT %d BEGIN %s END;
+CREATE TRIGGER mirror_memberships_flag_bits_UPDATE AFTER UPDATE OF flags ON mirror_memberships
+WHEN OLD.flags IS NOT NEW.flags BEGIN
+UPDATE mirror_memberships SET flag_bits = %s
+WHERE account_id = NEW.account_id AND mailbox_id = NEW.mailbox_id AND uid_validity = NEW.uid_validity AND uid = NEW.uid; END;
+PRAGMA user_version = 13;`, mirrorSearchFoldVersion, mirrorSearchColumnsUpdateSQL, mirrorFlagBitsSQL)
 
 // A renewed file stamp re-proves the same hashed content, so it no longer
 // advances the account's search revision and keeps search cursors valid.
@@ -391,6 +415,12 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 	}
 	if version == mirrorTriggerCleanupVersion {
 		if _, err := transaction.ExecContext(ctx, mirrorSearchColumnsSchemaSQL); err != nil {
+			return err
+		}
+		version = mirrorSearchColumnsVersion
+	}
+	if version == mirrorSearchColumnsVersion {
+		if _, err := transaction.ExecContext(ctx, mirrorFlagTriggerSchemaSQL); err != nil {
 			return err
 		}
 	}

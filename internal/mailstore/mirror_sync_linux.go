@@ -516,9 +516,11 @@ func (store *LinuxMirror) materializeMirrorBatch(ctx context.Context, profile ac
 	for _, job := range batch {
 		lengths[job.uid] = job.octets
 	}
-	fetched, err := remote.SourceBatch(ctx, lengths)
-	if err != nil {
-		return 0, nil, err
+	// A malformed body fails the batch after its well-formed neighbours, which
+	// SourceBatch returns with the error, are stored.
+	fetched, fetchErr := remote.SourceBatch(ctx, lengths)
+	if fetchErr != nil && len(fetched) == 0 {
+		return 0, nil, fetchErr
 	}
 	sources := make([]mirrorBatchSource, 0, len(batch))
 	positions := make([]int, 0, len(batch))
@@ -537,6 +539,16 @@ func (store *LinuxMirror) materializeMirrorBatch(ctx context.Context, profile ac
 	if result.handled < len(sources) {
 		end = positions[result.handled]
 	}
+	if fetchErr != nil {
+		// Only the stored prefix counts as tried, so the job without a body
+		// is retried first and is never recorded as unavailable.
+		if missing := slices.IndexFunc(batch, func(job mirrorSourceJob) bool {
+			_, ok := fetched[job.uid]
+			return !ok
+		}); missing >= 0 {
+			end = min(end, missing)
+		}
+	}
 	for _, job := range batch[:end] {
 		if _, ok := fetched[job.uid]; ok {
 			continue
@@ -553,7 +565,10 @@ func (store *LinuxMirror) materializeMirrorBatch(ctx context.Context, profile ac
 		}
 		deferrals = append(deferrals, &mirrorRawDeferral{cause: deferral.cause})
 	}
-	return end, deferrals, result.err
+	if result.err == nil {
+		return end, deferrals, fetchErr
+	}
+	return end, deferrals, errors.Join(result.err, fetchErr)
 }
 
 // walkMirrorQueue hands queued sources to attempt in batches until limit

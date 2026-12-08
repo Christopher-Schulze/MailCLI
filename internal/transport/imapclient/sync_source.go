@@ -75,8 +75,9 @@ const (
 // SourceBatch reads the exact RFC bytes of several UIDs with one UID FETCH.
 // lengths maps each UID to its advertised size. Every body is requested with
 // one octet more than the largest size, so a body that differs from its
-// advertised size is malformed. A UID without a returned literal body is
-// absent from the result.
+// advertised size is malformed: it is left out, and the other bodies are
+// returned together with the malformed error. A UID without a returned
+// literal body is absent from the result.
 func (mailbox *MirrorMailbox) SourceBatch(ctx context.Context, lengths map[uint32]int64) (map[uint32][]byte, error) {
 	mailbox.previousFirstUID = 0
 	sess, client := mailbox.session, mailbox.client
@@ -116,6 +117,10 @@ func (mailbox *MirrorMailbox) SourceBatch(ctx context.Context, lengths map[uint3
 func (c *Client) readSourceBatch(ctx context.Context, sess *session, tag string, validity uint32, lengths map[uint32]int64,
 	count, payloadLimit int64) (map[uint32][]byte, error) {
 	sources := make(map[uint32][]byte, len(lengths))
+	// A body that differs from its advertised size is left out; the response
+	// stays framed, so the other bodies are still read and returned with the
+	// malformed error once the command completes.
+	var mismatch error
 	budget := responseBudget{payloadLimit: payloadLimit}
 	for range maxFlagResponseCount {
 		if err := ctx.Err(); err != nil {
@@ -148,6 +153,9 @@ func (c *Client) readSourceBatch(ctx context.Context, sess *session, tag string,
 			if err := ctx.Err(); err != nil {
 				return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP FETCH completion")
 			}
+			if mismatch != nil {
+				return sources, mirrorResponseMalformed(sess, mismatch)
+			}
 			return sources, nil
 		}
 		if !isFetchResponseCandidate(line) {
@@ -171,7 +179,10 @@ func (c *Client) readSourceBatch(ctx context.Context, sess *session, tag string,
 			continue
 		}
 		if int64(len(parsed.body)) != length {
-			return nil, mirrorResponseMalformed(sess, errors.New("IMAP source differs from its advertised size"))
+			if mismatch == nil {
+				mismatch = fmt.Errorf("IMAP source of UID %d differs from its advertised size", parsed.uid)
+			}
+			continue
 		}
 		sources[parsed.uid] = parsed.body
 	}

@@ -4,6 +4,7 @@ package mailstore
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -221,6 +222,57 @@ func BenchmarkLinuxMirrorScaleMetadata(b *testing.B) {
 				}
 			}
 		})
+	}
+	// A flag verification window writes every message's flags; most keep
+	// their value, a changed one renews only its flag bits.
+	flags := func(index int, changed bool) []string {
+		var value []string
+		switch index % 3 {
+		case 0:
+			value = []string{`\Seen`}
+		case 1:
+			value = []string{`\Flagged`, "$Label"}
+		default:
+			value = []string{}
+		}
+		if changed {
+			value = append(value, `\Answered`)
+		}
+		return value
+	}
+	writeFlags := func(b *testing.B, changed bool) {
+		transaction, err := store.database.BeginTx(b.Context(), nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for index := range messages {
+			if current, err := updateMirrorMembershipFlags(b.Context(), transaction, box, uint32(index+1), flags(index, changed)); err != nil || !current {
+				b.Fatal(errors.Join(err, transaction.Rollback()))
+			}
+		}
+		if err := transaction.Commit(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for round := range 5 {
+		for _, changed := range []bool{false, true} {
+			name := "flag-window-unchanged"
+			if changed {
+				name = "flag-window-changed"
+			}
+			// The changed case alternates between both values, so every
+			// iteration changes every row.
+			altered := false
+			b.Run(fmt.Sprintf("%s-%d-round%d", name, messages, round), func(b *testing.B) {
+				for b.Loop() {
+					altered = changed && !altered
+					writeFlags(b, altered)
+				}
+			})
+			if altered {
+				writeFlags(b, false)
+			}
+		}
 	}
 }
 

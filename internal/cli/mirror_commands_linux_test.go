@@ -210,6 +210,47 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 					t.Fatalf("incomplete literal was treated as a committed source: %v", err)
 				}
 			})
+			// A body longer than its advertised size fails the sync, but the
+			// well-formed bodies of its batch are stored and it stays pending.
+			completeSources := func() int {
+				complete := 0
+				readMirror(func(store *mailstore.LinuxMirror) {
+					inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, item := range fixture.snapshot("INBOX").messages {
+						membership, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, uint32(item.uid)))
+						if err == nil && membership.RawState == mailstore.LinuxMirrorRawComplete {
+							complete++
+						}
+					}
+				})
+				return complete
+			}
+			stored := completeSources()
+			fixture.mu.Lock()
+			fixture.oversizeNext = true
+			fixture.mu.Unlock()
+			if mismatched := invoke(1, "sync"); mismatched.OK || mismatched.Error == nil {
+				t.Fatal("a body that differs from its advertised size did not fail the sync")
+			}
+			fixture.mu.Lock()
+			oversized := fixture.oversized
+			fixture.mu.Unlock()
+			if after := completeSources(); oversized == 0 || after <= stored {
+				t.Fatalf("the failed batch stored %d of its well-formed sources (UID %d oversized)", after-stored, oversized)
+			}
+			readMirror(func(store *mailstore.LinuxMirror) {
+				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
+				if err != nil {
+					t.Fatal(err)
+				}
+				membership, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, uint32(oversized)))
+				if err != nil || membership.RawState != mailstore.LinuxMirrorRawMissing {
+					t.Fatalf("the oversized UID %d left raw state %+v, %v; want it pending", oversized, membership.RawState, err)
+				}
+			})
 			resumed := invoke(0, "sync")
 			verifyLinuxFixtureSync(t, resumed, 1024)
 			before := fixture.rawReadCount()
@@ -1039,6 +1080,10 @@ type linuxMirrorFixture struct {
 	connections  int
 	active       int
 	truncateNext bool
+	// oversizeNext writes the next INBOX source body one octet longer than
+	// its advertised size; oversized records that body's UID.
+	oversizeNext bool
+	oversized    int
 	partialList  bool
 	pause        *mirrorFixturePause
 	uidPause     *mirrorFixturePause
@@ -1636,14 +1681,14 @@ func (fixture *linuxMirrorFixture) writeSource(writer *bufio.Writer, name, args 
 		if err != nil || uid < 1 {
 			return fmt.Errorf("fixture received an invalid source UID %q", value)
 		}
-		if err := fixture.writeSourceBody(writer, box, uid, offset, count); err != nil {
+		if err := fixture.writeSourceBody(writer, name, box, uid, offset, count); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (fixture *linuxMirrorFixture) writeSourceBody(writer *bufio.Writer, box mirrorFixtureBox, uid, offset, count int) error {
+func (fixture *linuxMirrorFixture) writeSourceBody(writer *bufio.Writer, name string, box mirrorFixtureBox, uid, offset, count int) error {
 	for index, item := range box.messages {
 		if uid != item.uid {
 			continue
@@ -1655,12 +1700,19 @@ func (fixture *linuxMirrorFixture) writeSourceBody(writer *bufio.Writer, box mir
 		fixture.bodies++
 		cut := fixture.truncateNext
 		fixture.truncateNext = false
+		oversize := fixture.oversizeNext && offset == 0 && name == "INBOX"
+		if oversize {
+			fixture.oversizeNext, fixture.oversized = false, uid
+		}
 		var pause *mirrorFixturePause
 		if fixture.watching != nil {
 			pause, fixture.watching.rawPause = fixture.watching.rawPause, nil
 		}
 		fixture.mu.Unlock()
 		literal := item.source[offset : offset+min(count, len(item.source)-offset)]
+		if oversize {
+			literal += "x"
+		}
 		if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d BODY[]<%d> {%s}\r\n", index+1, uid, offset, strconv.Itoa(len(literal))); err != nil {
 			return err
 		}

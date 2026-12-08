@@ -79,13 +79,14 @@ func (s *SecretService) Read(ctx context.Context, slot Slot, interactive bool) (
 	defer cancel()
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
-	reused := s.readBus != nil
 	record, err := s.readShared(ctx, slot, interactive)
-	if err == nil || !reused || ctx.Err() != nil || !errors.Is(err, ErrServiceConnection) {
+	if err == nil || ctx.Err() != nil || !errors.Is(err, ErrServiceConnection) {
 		return record, err
 	}
-	// A reused connection may have been dropped by a restarted service:
-	// reconnect once. A failed retry reports the original failure.
+	// A reused connection may have been dropped by a restarted service, and
+	// gnome-keyring can fail a call on a fresh connection that it has not yet
+	// registered as a client: reconnect once. A read changes nothing, so the
+	// retry is safe. A failed retry reports the original failure.
 	if retried, retryErr := s.readShared(ctx, slot, interactive); retryErr == nil {
 		return retried, nil
 	}
