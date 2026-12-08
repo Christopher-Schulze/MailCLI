@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 	"os"
 
@@ -49,15 +50,22 @@ WHERE m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ? AND m.uid = ?
 }
 
 // CommitSource checks the current observation twice, then attaches only durable
-// exact source bytes. Zero byteCeiling leaves account usage unrestricted.
-func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessageKey, revision int64, source io.Reader, length, byteCeiling int64) (string, error) {
+// source bytes. It stores the bytes source delivers until EOF, whatever their
+// count: more than LinuxMirrorMaximumSource fail with
+// ErrLinuxMirrorSourceLimit. advertised, the server's size claim, only plans:
+// above LinuxMirrorMaximumSource the source stays unread, and when it exceeds
+// the account's room, the source is read only if a stored original of that
+// size may match. Bytes that cross the room while they are
+// written are hashed to the end instead, and only a stored identical original
+// is attached. Zero byteCeiling leaves account usage unrestricted.
+func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessageKey, revision int64, source io.Reader, advertised, byteCeiling int64) (string, error) {
 	if store.readOnly {
 		return "", ErrLinuxMirrorReadOnly
 	}
-	if !key.valid() || revision < 1 || source == nil || length < 0 || byteCeiling < 0 {
+	if !key.valid() || revision < 1 || source == nil || advertised < 0 || byteCeiling < 0 {
 		return "", errors.New("invalid Linux mail source publication")
 	}
-	if length > LinuxMirrorMaximumSource {
+	if advertised > LinuxMirrorMaximumSource {
 		return "", ErrLinuxMirrorSourceLimit
 	}
 	if err := store.verifyFiles(ctx); err != nil {
@@ -67,44 +75,114 @@ func (store *LinuxMirror) CommitSource(ctx context.Context, key LinuxMirrorMessa
 	if err != nil {
 		return "", err
 	}
-	reuseOnly := before.hash == "" && byteCeiling > 0 && length > byteCeiling-before.accountBytes
+	room := int64(-1)
+	if before.hash == "" && byteCeiling > 0 {
+		room = max(byteCeiling-before.accountBytes, 0)
+	}
+	reuseOnly := room >= 0 && advertised > room
 	var published privatefile.BlobPublication
 	if reuseOnly {
-		published, err = store.reusableMirrorSource(ctx, key.AccountID, source, length)
+		published, err = store.reusableMirrorSource(ctx, key.AccountID, source, advertised)
 	} else {
-		published, err = privatefile.PublishBlob(ctx, store.root, key.AccountID, source, length)
+		counted := &mirrorSourceCounter{ctx: ctx, source: source, room: room}
+		if room >= 0 {
+			counted.hash = sha256.New()
+		}
+		published, err = privatefile.PublishBlob(ctx, store.root, key.AccountID, counted, LinuxMirrorMaximumSource)
+		if errors.Is(err, privatefile.ErrBlobLength) {
+			err = ErrLinuxMirrorSourceLimit
+		}
+		if errors.Is(err, errMirrorSourceRoom) {
+			// The source crossed the room while it was written: only a
+			// stored identical original can still be attached.
+			reuseOnly = true
+			published, err = store.reusableMirrorDigest(ctx, key.AccountID, counted.hash, counted.count)
+		}
 	}
 	if err != nil {
 		return "", classifyMirrorError(err)
 	}
-	if err := store.attachPublishedMirrorSource(ctx, key, revision, published, length, byteCeiling, reuseOnly); err != nil {
+	if err := store.attachPublishedMirrorSource(ctx, key, revision, published, published.Length, byteCeiling, reuseOnly); err != nil {
 		return "", err
 	}
 	return published.Digest, nil
 }
 
+// errMirrorSourceRoom reports that a source crossed the account's room while
+// it was written; mirrorSourceCounter then holds its full hash and length.
+var errMirrorSourceRoom = errors.New("the Linux mail source crossed the account's room")
+
+// mirrorSourceCounter counts and optionally hashes the bytes it passes on.
+// With a room of zero or more, crossing it drains the rest of the source, up
+// to LinuxMirrorMaximumSource, into the hash without passing it on.
+type mirrorSourceCounter struct {
+	ctx    context.Context
+	source io.Reader
+	hash   hash.Hash
+	room   int64
+	count  int64
+}
+
+func (counter *mirrorSourceCounter) Read(buffer []byte) (int, error) {
+	if err := counter.ctx.Err(); err != nil {
+		return 0, err
+	}
+	read, err := counter.source.Read(buffer)
+	if counter.room >= 0 && counter.count+int64(read) > counter.room {
+		return 0, counter.drain(buffer[:read])
+	}
+	counter.count += int64(read)
+	if counter.hash != nil {
+		counter.hash.Write(buffer[:read])
+	}
+	return read, err
+}
+
+func (counter *mirrorSourceCounter) drain(pending []byte) error {
+	counter.hash.Write(pending)
+	counter.count += int64(len(pending))
+	rest, err := io.Copy(counter.hash, io.LimitReader(mimeContextReader{ctx: counter.ctx, reader: counter.source},
+		LinuxMirrorMaximumSource-counter.count+1))
+	counter.count += rest
+	switch {
+	case err != nil:
+		return err
+	case counter.count > LinuxMirrorMaximumSource:
+		return ErrLinuxMirrorSourceLimit
+	}
+	return errMirrorSourceRoom
+}
+
 // reusableMirrorSource proves an already accounted content address without
-// staging bytes. A size miss leaves even a lazy remote source unread.
-func (store *LinuxMirror) reusableMirrorSource(ctx context.Context, account string, source io.Reader, length int64) (privatefile.BlobPublication, error) {
+// staging bytes. advertised plans only: when no verified original has that
+// size, even a lazy remote source stays unread. The match uses the delivered
+// bytes, up to LinuxMirrorMaximumSource.
+func (store *LinuxMirror) reusableMirrorSource(ctx context.Context, account string, source io.Reader, advertised int64) (privatefile.BlobPublication, error) {
 	var possible bool
 	if err := store.database.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror_sources
-WHERE account_id = ? AND octet_length = ? AND health = 'verified')`, account, length).Scan(&possible); err != nil {
+WHERE account_id = ? AND octet_length = ? AND health = 'verified')`, account, advertised).Scan(&possible); err != nil {
 		return privatefile.BlobPublication{}, err
 	}
 	if !possible {
 		return privatefile.BlobPublication{}, ErrLinuxMirrorSourceQuota
 	}
-	hash := sha256.New()
-	count, err := io.Copy(hash, io.LimitReader(mimeContextReader{ctx: ctx, reader: source}, length+1))
+	digest := sha256.New()
+	count, err := io.Copy(digest, io.LimitReader(mimeContextReader{ctx: ctx, reader: source}, LinuxMirrorMaximumSource+1))
 	if err != nil {
 		return privatefile.BlobPublication{}, err
 	}
-	if count != length {
-		return privatefile.BlobPublication{}, privatefile.ErrBlobLength
+	if count > LinuxMirrorMaximumSource {
+		return privatefile.BlobPublication{}, ErrLinuxMirrorSourceLimit
 	}
-	digest := hex.EncodeToString(hash.Sum(nil))
+	return store.reusableMirrorDigest(ctx, account, digest, count)
+}
+
+// reusableMirrorDigest proves a verified stored original with the hashed
+// bytes; without one the source stays over the account's budget.
+func (store *LinuxMirror) reusableMirrorDigest(ctx context.Context, account string, sum hash.Hash, length int64) (privatefile.BlobPublication, error) {
+	digest := hex.EncodeToString(sum.Sum(nil))
 	var verifiedStamp string
-	err = store.database.QueryRowContext(ctx, `SELECT file_stamp FROM mirror_sources
+	err := store.database.QueryRowContext(ctx, `SELECT file_stamp FROM mirror_sources
 WHERE account_id = ? AND sha256 = ? AND octet_length = ? AND health = 'verified'`, account, digest, length).Scan(&verifiedStamp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return privatefile.BlobPublication{}, ErrLinuxMirrorSourceQuota
@@ -116,7 +194,7 @@ WHERE account_id = ? AND sha256 = ? AND octet_length = ? AND health = 'verified'
 	if err != nil {
 		return privatefile.BlobPublication{}, err
 	}
-	return privatefile.BlobPublication{Digest: digest, Stamp: stamp}, nil
+	return privatefile.BlobPublication{Digest: digest, Stamp: stamp, Length: length}, nil
 }
 
 func (store *LinuxMirror) attachPublishedMirrorSource(ctx context.Context, key LinuxMirrorMessageKey, revision int64,
@@ -155,10 +233,11 @@ type plannedMirrorSource struct {
 
 // commitSourceBatch attaches sources of one mailbox revision with one blob
 // directory sync and one transaction. Sources run in order: one over the
-// account quota is deferred and the batch goes on; one that meets a full disk
-// is deferred and ends the batch; any other failure ends the batch before
-// that source. Sources before the end stay committed.
-func (store *LinuxMirror) commitSourceBatch(ctx context.Context, revision int64, sources []mirrorBatchSource, byteCeiling int64) mirrorBatchResult {
+// account quota is deferred and the batch goes on; one that meets a full disk,
+// or whose delivered bytes cross the free-space reserve of space, is deferred
+// and ends the batch; any other failure ends the batch before that source.
+// Sources before the end stay committed.
+func (store *LinuxMirror) commitSourceBatch(ctx context.Context, revision int64, sources []mirrorBatchSource, byteCeiling int64, space mirrorSpace) mirrorBatchResult {
 	if store.readOnly {
 		return mirrorBatchResult{err: ErrLinuxMirrorReadOnly}
 	}
@@ -175,7 +254,17 @@ func (store *LinuxMirror) commitSourceBatch(ctx context.Context, revision int64,
 	if err != nil {
 		return mirrorBatchResult{err: classifyMirrorError(err)}
 	}
-	planned, stop, stopErr := store.publishMirrorBatch(ctx, blobs, revision, sources, byteCeiling)
+	// A source whose delivered bytes cross the free-space reserve of space
+	// meets a full disk before it is written.
+	fit, total := 0, uint64(0)
+	for fit < len(sources) && space.fits(total+uint64(len(sources[fit].data))) {
+		total += uint64(len(sources[fit].data))
+		fit++
+	}
+	planned, stop, stopErr := store.publishMirrorBatch(ctx, blobs, revision, sources[:fit], byteCeiling)
+	if stopErr == nil && fit < len(sources) {
+		stop, stopErr = fit, ErrLinuxMirrorSpace
+	}
 	// Nothing is attached unless every directory entry of the batch is durable.
 	if err := errors.Join(blobs.Sync(), blobs.Close()); err != nil {
 		return mirrorBatchResult{err: classifyMirrorError(errors.Join(stopErr, err))}

@@ -19,9 +19,13 @@ type mirrorSourceRead func([]byte) (int, error)
 
 func (read mirrorSourceRead) Read(buffer []byte) (int, error) { return read(buffer) }
 
-// SourceReader streams a UID's exact RFC bytes in verified BODY.PEEK chunks.
-// Read to EOF inside the observation callback. The reader checks the advertised
-// size by requesting an extra octet at the boundary.
+// SourceReader streams a UID's RFC bytes in BODY.PEEK chunks. Read to EOF
+// inside the observation callback. length, the advertised size, only sizes
+// the first request at one octet more; every later request asks for
+// mirrorSourceChunkBytes. A partial fetch that reaches the end of the message
+// is truncated there (RFC 3501 and RFC 9051, section 6.4.5), so the message
+// ends with a chunk shorter than requested, an empty one, or a NIL section
+// after the first chunk, whatever size was advertised.
 func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, length int64) (io.Reader, error) {
 	if mailbox.session == nil || uid == 0 || uid >= mailbox.selection.UIDNext || length < 0 {
 		return nil, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirrored source request"}
@@ -41,17 +45,17 @@ func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, leng
 			if complete {
 				return 0, io.EOF
 			}
-			remaining := length - offset
-			count := min(remaining, mirrorSourceChunkBytes)
-			if count < mirrorSourceChunkBytes {
-				count++
+			count := mirrorSourceChunkBytes
+			if offset == 0 && length < mirrorSourceChunkBytes {
+				count = length + 1
 			}
 			data, err := mailbox.fetchSourceChunk(ctx, uid, offset, count, &payloadBuffer)
+			if offset > 0 && errors.Is(err, errFetchBodyNil) {
+				complete = true
+				return 0, io.EOF
+			}
 			if err != nil {
 				return 0, err
-			}
-			if int64(len(data)) != min(remaining, count) {
-				return 0, mirrorResponseMalformed(mailbox.session, errors.New("IMAP source chunk differs from its advertised size"))
 			}
 			offset += int64(len(data))
 			chunk, complete = data, int64(len(data)) < count
@@ -70,38 +74,54 @@ const (
 	MirrorSourceBatchBytes = mirrorSourceChunkBytes
 	// MirrorSourceBatchMessages bounds the UIDs of one SourceBatch.
 	MirrorSourceBatchMessages = 32
+	// MirrorSourceBatchBufferBytes bounds the octets a SourceBatch may read:
+	// its UID count times its cut, the largest advertised size plus one.
+	MirrorSourceBatchBufferBytes = 2 * MirrorSourceBatchBytes
 )
 
-// SourceBatch reads the exact RFC bytes of several UIDs with one UID FETCH.
-// lengths maps each UID to its advertised size. Every body is requested with
-// one octet more than the largest size, so a body that differs from its
-// advertised size is malformed: it is left out, and the other bodies are
-// returned together with the malformed error. A UID without a returned
-// literal body is absent from the result.
-func (mailbox *MirrorMailbox) SourceBatch(ctx context.Context, lengths map[uint32]int64) (map[uint32][]byte, error) {
+// MirrorSourceBatch is the result of one SourceBatch. Sources holds the
+// complete bodies by UID. Cut lists the UIDs whose body reached the requested
+// cut and may continue; read them with SourceReader.
+type MirrorSourceBatch struct {
+	Sources map[uint32][]byte
+	Cut     []uint32
+}
+
+// SourceBatch reads the RFC bytes of several UIDs with one UID FETCH. lengths
+// maps each UID to its advertised size, which only plans the request: every
+// body is requested up to a cut of one octet more than the largest size, and
+// a partial fetch that reaches the end of the message is truncated there
+// (RFC 3501 and RFC 9051, section 6.4.5). A body shorter than the cut is
+// therefore complete whatever size was advertised; a body at the cut is
+// reported in Cut. The UID count times the cut stays within
+// MirrorSourceBatchBufferBytes, the response budget, so a response within the
+// request always completes. A failed response read returns the bodies read
+// before it with its error. A UID without a returned literal body is absent
+// from the result.
+func (mailbox *MirrorMailbox) SourceBatch(ctx context.Context, lengths map[uint32]int64) (MirrorSourceBatch, error) {
 	mailbox.previousFirstUID = 0
 	sess, client := mailbox.session, mailbox.client
 	if sess == nil {
-		return nil, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "IMAP mirror observation is closed"}
+		return MirrorSourceBatch{}, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "IMAP mirror observation is closed"}
 	}
 	uids := slices.Sorted(maps.Keys(lengths))
 	var total, largest int64
 	for _, uid := range uids {
 		length := lengths[uid]
 		if uid == 0 || uid >= mailbox.selection.UIDNext || length < 0 || length > MirrorSourceBatchBytes {
-			return nil, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirrored source batch"}
+			return MirrorSourceBatch{}, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirrored source batch"}
 		}
 		total += length
 		largest = max(largest, length)
 	}
-	if len(uids) == 0 || len(uids) > MirrorSourceBatchMessages || total > MirrorSourceBatchBytes {
-		return nil, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirrored source batch"}
-	}
 	count := largest + 1
-	payloadLimit := total + int64(len(uids))
+	payloadLimit := int64(len(uids)) * count
+	if len(uids) == 0 || len(uids) > MirrorSourceBatchMessages || total > MirrorSourceBatchBytes || payloadLimit > MirrorSourceBatchBufferBytes {
+		return MirrorSourceBatch{}, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirrored source batch"}
+	}
 	tag := sess.nextTag()
 	if err := client.setTransferDeadline(ctx, sess, payloadLimit); err != nil {
-		return nil, wrapIOError(ctx, err, transport.CodeIMAPTimeout, "IMAP source batch deadline")
+		return MirrorSourceBatch{}, wrapIOError(ctx, err, transport.CodeIMAPTimeout, "IMAP source batch deadline")
 	}
 	set := make([]string, len(uids))
 	for index, uid := range uids {
@@ -109,22 +129,19 @@ func (mailbox *MirrorMailbox) SourceBatch(ctx context.Context, lengths map[uint3
 	}
 	command := fmt.Sprintf("%s UID FETCH %s (BODY.PEEK[]<0.%d>)", tag, strings.Join(set, ","), count)
 	if err := client.writeLine(sess, command); err != nil {
-		return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP source batch write")
+		return MirrorSourceBatch{}, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP source batch write")
 	}
 	return client.readSourceBatch(ctx, sess, tag, mailbox.selection.UIDValidity, lengths, count, payloadLimit)
 }
 
 func (c *Client) readSourceBatch(ctx context.Context, sess *session, tag string, validity uint32, lengths map[uint32]int64,
-	count, payloadLimit int64) (map[uint32][]byte, error) {
-	sources := make(map[uint32][]byte, len(lengths))
-	// A body that differs from its advertised size is left out; the response
-	// stays framed, so the other bodies are still read and returned with the
-	// malformed error once the command completes.
-	var mismatch error
+	count, payloadLimit int64) (MirrorSourceBatch, error) {
+	batch := MirrorSourceBatch{Sources: make(map[uint32][]byte, len(lengths))}
+	seen := make(map[uint32]bool, len(lengths))
 	budget := responseBudget{payloadLimit: payloadLimit}
 	for range maxFlagResponseCount {
 		if err := ctx.Err(); err != nil {
-			return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP FETCH read")
+			return MirrorSourceBatch{}, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP FETCH read")
 		}
 		line, literals, _, err := c.readLogicalLineWithLiteralReaderCounted(sess, count, fetchResponseLimit(payloadLimit),
 			maxFetchLiteralCount, func(size int) ([]byte, error) {
@@ -135,58 +152,55 @@ func (c *Client) readSourceBatch(ctx context.Context, sess *session, tag string,
 				return source.data, nil
 			}, &budget)
 		if err != nil {
-			return nil, fetchReadError(ctx, err, count)
+			return batch, fetchReadError(ctx, err, count)
 		}
 		if err := validateFetchResponseValidity(line, tag, validity); err != nil {
 			sess.dirty = true
-			return nil, err
+			return MirrorSourceBatch{}, err
 		}
 		if line == tag || strings.HasPrefix(line, tag+" ") {
 			status, statusErr := parseTaggedCompletionStatus(line, tag)
 			if statusErr != nil {
-				return nil, malformedTaggedCommandResponse(sess, "FETCH", statusErr)
+				return MirrorSourceBatch{}, malformedTaggedCommandResponse(sess, "FETCH", statusErr)
 			}
 			if status != "OK" {
-				return nil, &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Message: "IMAP FETCH failed: " + status,
+				return MirrorSourceBatch{}, &transport.TransportError{Code: transport.CodeIMAPFetchFailed, Message: "IMAP FETCH failed: " + status,
 					Err: rejectedTaggedCompletion(line, tag, "FETCH", status)}
 			}
 			if err := ctx.Err(); err != nil {
-				return nil, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP FETCH completion")
+				return MirrorSourceBatch{}, wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP FETCH completion")
 			}
-			if mismatch != nil {
-				return sources, mirrorResponseMalformed(sess, mismatch)
-			}
-			return sources, nil
+			slices.Sort(batch.Cut)
+			return batch, nil
 		}
 		if !isFetchResponseCandidate(line) {
 			continue
 		}
 		parsed, err := parseFetchResponse(line, literals)
 		if err != nil {
-			return nil, mirrorResponseMalformed(sess, err)
+			return MirrorSourceBatch{}, mirrorResponseMalformed(sess, err)
 		}
-		length, requested := lengths[parsed.uid]
-		if !parsed.bodyPresent || !parsed.uidPresent || !requested {
+		if _, requested := lengths[parsed.uid]; !parsed.bodyPresent || !parsed.uidPresent || !requested {
 			continue
 		}
-		if _, duplicate := sources[parsed.uid]; duplicate {
-			return nil, mirrorResponseMalformed(sess, errors.New("IMAP FETCH returned duplicate BODY values for one UID"))
+		if seen[parsed.uid] {
+			return MirrorSourceBatch{}, mirrorResponseMalformed(sess, errors.New("IMAP FETCH returned duplicate BODY values for one UID"))
 		}
+		seen[parsed.uid] = true
 		if len(parsed.sections) != 1 || parsed.sections[0].name != "BODY[]<0>" {
-			return nil, mirrorResponseMalformed(sess, errors.New("IMAP FETCH did not return the exact requested BODY section"))
+			return MirrorSourceBatch{}, mirrorResponseMalformed(sess, errors.New("IMAP FETCH did not return the exact requested BODY section"))
 		}
 		if !parsed.bodyLiteral {
 			continue
 		}
-		if int64(len(parsed.body)) != length {
-			if mismatch == nil {
-				mismatch = fmt.Errorf("IMAP source of UID %d differs from its advertised size", parsed.uid)
-			}
+		// The literal limit is the cut, so a body is never longer.
+		if int64(len(parsed.body)) == count {
+			batch.Cut = append(batch.Cut, parsed.uid)
 			continue
 		}
-		sources[parsed.uid] = parsed.body
+		batch.Sources[parsed.uid] = parsed.body
 	}
-	return nil, completionResponseLimitExceeded(sess, "command response lines", maxFlagResponseCount)
+	return MirrorSourceBatch{}, completionResponseLimitExceeded(sess, "command response lines", maxFlagResponseCount)
 }
 
 func (mailbox *MirrorMailbox) fetchSourceChunk(ctx context.Context, uid uint32, offset, count int64, reuse *[]byte) ([]byte, error) {

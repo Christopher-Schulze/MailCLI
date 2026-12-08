@@ -77,6 +77,38 @@ func TestSecretServiceConnectionFailureNamesItsCause(t *testing.T) {
 	}
 }
 
+// A retry that reached its slot lock or failed for another reason reports
+// its own error; only a retry that failed to connect again reports the first
+// attempt's connection failure.
+func TestSecretServiceRetriedResultReportsWhatTheRetryKnows(t *testing.T) {
+	first := serviceConnectionFailure(errors.New("first attempt"))
+	retryConnection := serviceConnectionFailure(errors.New("retry attempt"))
+	uncertain := errors.Join(ErrCredentialUncertain, retryConnection)
+	for _, test := range []struct {
+		name        string
+		retry       error
+		retryLocked bool
+		want        error
+	}{
+		{"retry succeeds", nil, true, nil},
+		{"retry reached the lock and its write is uncertain", uncertain, true, uncertain},
+		{"retry reached the lock and found a conflict", ErrConflict, true, ErrConflict},
+		{"retry reached the lock and lost its connection", retryConnection, true, retryConnection},
+		{"retry found the collection locked before the lock", ErrLocked, false, ErrLocked},
+		{"retry found no item before the lock", ErrNotFound, false, ErrNotFound},
+		{"retry failed to connect before the lock", retryConnection, false, first},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := retriedResult(first, test.retry, test.retryLocked); got != test.want {
+				t.Fatalf("retriedResult() = %v, want %v", got, test.want)
+			}
+		})
+	}
+	if got := retriedResult(first, uncertain, true); !errors.Is(got, ErrCredentialUncertain) {
+		t.Fatalf("an uncertain retry was reported as %v", got)
+	}
+}
+
 func TestSecretServiceMissingBusDoesNotCreateState(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(root, "unavailable-bus"))

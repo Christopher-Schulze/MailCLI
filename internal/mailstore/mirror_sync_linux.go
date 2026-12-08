@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	stdmail "net/mail"
 	"slices"
 	"strings"
@@ -493,14 +494,16 @@ func (store *LinuxMirror) mirrorSourceBatch(ctx context.Context, profile account
 		}
 		budget = max(ceiling-stored, 0)
 	}
-	var total int64
+	var total, largest int64
 	count := 0
 	for _, job := range jobs[:min(len(jobs), imapclient.MirrorSourceBatchMessages)] {
 		if job.octets < 0 || job.octets > imapclient.MirrorSourceBatchBytes-total || budget >= 0 && job.octets > budget-total ||
-			!mirrorSpaceAvailable(fs, reserve, uint64(total+job.octets)) {
+			!mirrorSpaceAvailable(fs, reserve, uint64(total+job.octets)) ||
+			int64(count+1)*(max(largest, job.octets)+1) > imapclient.MirrorSourceBatchBufferBytes {
 			break
 		}
 		total += job.octets
+		largest = max(largest, job.octets)
 		count++
 	}
 	return jobs[:count], nil
@@ -516,16 +519,15 @@ func (store *LinuxMirror) materializeMirrorBatch(ctx context.Context, profile ac
 	for _, job := range batch {
 		lengths[job.uid] = job.octets
 	}
-	// A malformed body fails the batch after its well-formed neighbours, which
-	// SourceBatch returns with the error, are stored.
+	// A failed read returns the complete bodies before it, which are stored.
 	fetched, fetchErr := remote.SourceBatch(ctx, lengths)
-	if fetchErr != nil && len(fetched) == 0 {
+	if fetchErr != nil && len(fetched.Sources) == 0 {
 		return 0, nil, fetchErr
 	}
 	sources := make([]mirrorBatchSource, 0, len(batch))
 	positions := make([]int, 0, len(batch))
 	for index, job := range batch {
-		if data, ok := fetched[job.uid]; ok {
+		if data, ok := fetched.Sources[job.uid]; ok {
 			key := LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: job.uid}
 			sources = append(sources, mirrorBatchSource{key: key, data: data})
 			positions = append(positions, index)
@@ -533,7 +535,13 @@ func (store *LinuxMirror) materializeMirrorBatch(ctx context.Context, profile ac
 	}
 	var result mirrorBatchResult
 	if len(sources) > 0 {
-		result = store.commitSourceBatch(ctx, mailbox.Revision, sources, int64(profile.MailboxPolicy.MaximumStoredBytes))
+		// Admission planned the free-space reserve with the advertised sizes;
+		// the commit checks it again on the delivered bytes.
+		space, err := store.mirrorFreeSpace(profile)
+		if err != nil {
+			return 0, nil, err
+		}
+		result = store.commitSourceBatch(ctx, mailbox.Revision, sources, int64(profile.MailboxPolicy.MaximumStoredBytes), space)
 	}
 	end := len(batch)
 	if result.handled < len(sources) {
@@ -543,19 +551,10 @@ func (store *LinuxMirror) materializeMirrorBatch(ctx context.Context, profile ac
 		// Only the stored prefix counts as tried, so the job without a body
 		// is retried first and is never recorded as unavailable.
 		if missing := slices.IndexFunc(batch, func(job mirrorSourceJob) bool {
-			_, ok := fetched[job.uid]
+			_, ok := fetched.Sources[job.uid]
 			return !ok
 		}); missing >= 0 {
 			end = min(end, missing)
-		}
-	}
-	for _, job := range batch[:end] {
-		if _, ok := fetched[job.uid]; ok {
-			continue
-		}
-		key := LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: job.uid}
-		if err := store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawUnavailable); err != nil {
-			return 0, nil, err
 		}
 	}
 	deferrals := make([]error, 0, len(result.deferred))
@@ -565,10 +564,54 @@ func (store *LinuxMirror) materializeMirrorBatch(ctx context.Context, profile ac
 		}
 		deferrals = append(deferrals, &mirrorRawDeferral{cause: deferral.cause})
 	}
+	for index, job := range batch[:end] {
+		if _, ok := fetched.Sources[job.uid]; ok {
+			continue
+		}
+		if slices.Contains(fetched.Cut, job.uid) {
+			// A body at the cut may continue: it is streamed in the same
+			// observation, so every run stores it or records its gap.
+			err := store.materializeMirrorSource(ctx, profile, remote, mailbox, job)
+			if deferral, ok := errors.AsType[*mirrorRawDeferral](err); ok {
+				deferrals = append(deferrals, deferral)
+				continue
+			}
+			if err != nil {
+				return index, deferrals, errors.Join(err, result.err)
+			}
+			continue
+		}
+		key := LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: job.uid}
+		if err := store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawUnavailable); err != nil {
+			return 0, nil, err
+		}
+	}
 	if result.err == nil {
 		return end, deferrals, fetchErr
 	}
 	return end, deferrals, errors.Join(result.err, fetchErr)
+}
+
+// mirrorSpace is a free-space snapshot of the store's filesystem with the
+// reserve that must stay free.
+type mirrorSpace struct {
+	fs      unix.Statfs_t
+	reserve uint64
+}
+
+func (space mirrorSpace) fits(amount uint64) bool {
+	return mirrorSpaceAvailable(space.fs, space.reserve, amount)
+}
+
+func (store *LinuxMirror) mirrorFreeSpace(profile accounts.Account) (mirrorSpace, error) {
+	space := mirrorSpace{reserve: uint64(linuxSyncFreeSpaceReserve)}
+	if profile.MailboxPolicy.FreeSpaceReserveBytes != nil {
+		space.reserve = *profile.MailboxPolicy.FreeSpaceReserveBytes
+	}
+	if err := unix.Fstatfs(int(store.root.Fd()), &space.fs); err != nil {
+		return mirrorSpace{}, classifyMirrorError(err)
+	}
+	return space, nil
 }
 
 // walkMirrorQueue hands queued sources to attempt in batches until limit
@@ -631,6 +674,23 @@ func mirrorSpaceAvailable(fs unix.Statfs_t, reserve, amount uint64) bool {
 	return fs.Bavail > needed/block || (fs.Bavail == needed/block && needed%block == 0)
 }
 
+// mirrorSpaceReader fails with ErrLinuxMirrorSpace before the bytes it has
+// passed on would cross the free-space reserve of its snapshot.
+type mirrorSpaceReader struct {
+	source    io.Reader
+	space     mirrorSpace
+	delivered uint64
+}
+
+func (reader *mirrorSpaceReader) Read(buffer []byte) (int, error) {
+	read, err := reader.source.Read(buffer)
+	if !reader.space.fits(reader.delivered + uint64(read)) {
+		return 0, ErrLinuxMirrorSpace
+	}
+	reader.delivered += uint64(read)
+	return read, err
+}
+
 func (store *LinuxMirror) materializeMirrorSource(ctx context.Context, profile accounts.Account, remote *imapclient.MirrorMailbox,
 	mailbox LinuxMirrorMailbox, job mirrorSourceJob) error {
 	key := LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: job.uid}
@@ -656,11 +716,16 @@ func (store *LinuxMirror) materializeMirrorSource(ctx context.Context, profile a
 	}
 	source, err := remote.SourceReader(ctx, job.uid, job.octets)
 	if err == nil {
-		_, err = store.CommitSource(ctx, key, mailbox.Revision, source, job.octets, int64(profile.MailboxPolicy.MaximumStoredBytes))
+		// The advertised size planned the checks above; the delivered bytes
+		// must also stay inside the free-space reserve.
+		bounded := &mirrorSpaceReader{source: source, space: mirrorSpace{fs: fs, reserve: reserve}}
+		_, err = store.CommitSource(ctx, key, mailbox.Revision, bounded, job.octets, int64(profile.MailboxPolicy.MaximumStoredBytes))
 	}
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, ErrLinuxMirrorSourceLimit):
+		return store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawOversize)
 	case errors.Is(err, ErrLinuxMirrorSpace), errors.Is(err, ErrLinuxMirrorSourceQuota):
 		if gapErr := store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawDeferred); gapErr != nil {
 			return gapErr

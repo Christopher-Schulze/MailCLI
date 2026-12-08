@@ -113,20 +113,31 @@ func TestMirrorIMAPReadsSparseInventoryAndExactSourceChunks(t *testing.T) {
 		t.Fatalf("sent %d raw requests, want two bounded chunks", len(requests))
 	}
 	if first, last := <-requests, <-requests; first != [2]int{0, int(mirrorSourceChunkBytes)} ||
-		last != [2]int{int(mirrorSourceChunkBytes), len(header) + 1} {
+		last != [2]int{int(mirrorSourceChunkBytes), int(mirrorSourceChunkBytes)} {
 		t.Fatalf("source boundaries %v and %v", first, last)
 	}
 }
 
+// The streamed fetch ends a message with a chunk shorter than requested, an
+// empty one or a NIL section, whatever size was advertised; only the first
+// request is sized by the advertised size.
 func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) {
+	chunk := int(mirrorSourceChunkBytes)
 	for _, test := range []struct {
-		name     string
-		size     int
+		name       string
+		size       int
+		advertised int64
+		// nilEnd answers the request at the end with NIL instead of "".
+		nilEnd   bool
 		requests [][2]int
 	}{
-		{"empty literal", 0, [][2]int{{0, 1}}},
-		{"ordinary source", 32, [][2]int{{0, 33}}},
-		{"exact chunk followed by empty quoted string", int(mirrorSourceChunkBytes), [][2]int{{0, int(mirrorSourceChunkBytes)}, {int(mirrorSourceChunkBytes), 1}}},
+		{"empty literal", 0, 0, false, [][2]int{{0, 1}}},
+		{"ordinary source", 32, 32, false, [][2]int{{0, 33}}},
+		{"delivered larger than advertised", 32, 10, false, [][2]int{{0, 11}, {11, chunk}}},
+		{"delivered smaller than advertised", 10, 32, false, [][2]int{{0, 33}}},
+		{"exact chunk followed by empty quoted string", chunk, int64(chunk), false, [][2]int{{0, chunk}, {chunk, chunk}}},
+		{"exact chunk followed by NIL", chunk, int64(chunk), true, [][2]int{{0, chunk}, {chunk, chunk}}},
+		{"short last chunk ends without another request", chunk + 5, int64(chunk), false, [][2]int{{0, chunk}, {chunk, chunk}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			original := bytes.Repeat([]byte{'m'}, test.size)
@@ -151,7 +162,11 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 					return errors.New("source reader exceeded its expected request count")
 				}
 				if offset > 0 && offset == len(original) {
-					_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> \"\")\r\n%s OK source complete {17}\r\n", offset, tag)
+					value := `""`
+					if test.nilEnd {
+						value = "NIL"
+					}
+					_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<%d> %s)\r\n%s OK source complete {17}\r\n", offset, value, tag)
 					return err
 				}
 				end := min(offset+limit, len(original))
@@ -159,7 +174,7 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 				return err
 			})
 			err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
-				reader, err := mailbox.SourceReader(t.Context(), 8, int64(test.size))
+				reader, err := mailbox.SourceReader(t.Context(), 8, test.advertised)
 				if err != nil {
 					return err
 				}
@@ -193,18 +208,39 @@ func TestMirrorIMAPSourceBatchReadsSeveralUIDsWithOneFetch(t *testing.T) {
 	}
 	valid := body(9, sources[9]) + "* 2 FETCH (FLAGS (\\Seen))\r\n" + body(3, sources[3]) + body(5, "") +
 		"* 7 FETCH (UID 7 BODY[]<0> {3}\r\nfoo)\r\n"
+	// Every body is cut at one octet more than the largest advertised size.
+	cut := len(sources[9]) + 1
+	atCut := func(fill string) string { return strings.Repeat(fill, cut) }
 	for _, test := range []struct {
 		name     string
 		response string
 		wantCode string
-		// kept lists the UIDs returned together with the error.
-		kept []uint32
+		// want lists the complete bodies returned, with the error if any.
+		want map[uint32]string
+		// wantCut lists the UIDs reported for the streamed fetch.
+		wantCut []uint32
 	}{
-		{"returned UIDs in any order, an unrequested and an absent UID", valid, "", nil},
-		{"a body that differs from its advertised size keeps its neighbours",
-			body(9, sources[9]) + body(3, sources[3]+"x") + body(5, ""), transport.CodeIMAPResponseMalformed, []uint32{5, 9}},
-		{"a duplicate body", body(3, sources[3]) + body(3, sources[3]), transport.CodeIMAPResponseMalformed, nil},
-		{"another section", "* 1 FETCH (UID 3 BODY[]<1> {1}\r\nx)\r\n", transport.CodeIMAPResponseMalformed, nil},
+		{"returned UIDs in any order, an unrequested and an absent UID", valid, "",
+			map[uint32]string{3: sources[3], 5: "", 9: sources[9]}, nil},
+		{"bodies smaller and larger than advertised but below the cut are delivered",
+			body(9, sources[9]) + body(3, sources[3]+"x") + body(10, "ab"), "",
+			map[uint32]string{3: sources[3] + "x", 9: sources[9], 10: "ab"}, nil},
+		{"a body at the requested cut instead of empty is reported and keeps its neighbours",
+			body(9, sources[9]) + body(5, atCut("y")) + body(3, sources[3]), "",
+			map[uint32]string{3: sources[3], 9: sources[9]}, []uint32{5}},
+		{"a body at the requested cut after its neighbours is reported and keeps them",
+			body(9, sources[9]) + body(3, sources[3]) + body(5, atCut("y")), "",
+			map[uint32]string{3: sources[3], 9: sources[9]}, []uint32{5}},
+		// The response budget is the UID count times the cut, so bodies at the
+		// cut never exhaust it, wherever they come in the response.
+		{"two bodies at the cut first in the response are reported and keep the bodies after them",
+			body(5, atCut("y")) + body(10, atCut("z")) + body(9, sources[9]) + body(3, sources[3]), "",
+			map[uint32]string{3: sources[3], 9: sources[9]}, []uint32{5, 10}},
+		{"a body beyond the requested cut fails the read and keeps the bodies read before it",
+			body(9, sources[9]) + body(5, atCut("y")+"y") + body(3, sources[3]), transport.CodeIMAPRawSourceTooLarge,
+			map[uint32]string{9: sources[9]}, nil},
+		{"a duplicate body", body(3, sources[3]) + body(3, sources[3]), transport.CodeIMAPResponseMalformed, map[uint32]string{}, nil},
+		{"another section", "* 1 FETCH (UID 3 BODY[]<1> {1}\r\nx)\r\n", transport.CodeIMAPResponseMalformed, map[uint32]string{}, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			commands := make(chan []string, 2)
@@ -223,28 +259,15 @@ func TestMirrorIMAPSourceBatchReadsSeveralUIDsWithOneFetch(t *testing.T) {
 			})
 			err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
 				fetched, err := mailbox.SourceBatch(t.Context(), lengths)
-				if test.wantCode != "" {
-					if transport.ErrorCode(err) != test.wantCode {
-						return fmt.Errorf("source batch error = %v, want %s", err, test.wantCode)
-					}
-					if kept := slices.Sorted(maps.Keys(fetched)); !slices.Equal(kept, test.kept) {
-						return fmt.Errorf("source batch kept UIDs %v with the error, want %v", kept, test.kept)
-					}
-					for _, uid := range test.kept {
-						if string(fetched[uid]) != sources[uid] {
-							return fmt.Errorf("source batch kept UID %d as %q", uid, fetched[uid])
-						}
-					}
-					return nil
+				if transport.ErrorCode(err) != test.wantCode || test.wantCode == "" && err != nil {
+					return fmt.Errorf("source batch error = %v, want code %q", err, test.wantCode)
 				}
-				if err != nil {
-					return err
+				got := make(map[uint32]string, len(fetched.Sources))
+				for uid, data := range fetched.Sources {
+					got[uid] = string(data)
 				}
-				if len(fetched) != 3 || string(fetched[3]) != sources[3] || len(fetched[5]) != 0 || string(fetched[9]) != sources[9] {
-					return fmt.Errorf("source batch returned %v", fetched)
-				}
-				if _, absent := fetched[10]; absent {
-					return errors.New("source batch invented an unreturned UID")
+				if !maps.Equal(got, test.want) || !slices.Equal(fetched.Cut, test.wantCut) {
+					return fmt.Errorf("source batch returned %v and cut %v, want %v and cut %v", got, fetched.Cut, test.want, test.wantCut)
 				}
 				return nil
 			})
@@ -256,6 +279,72 @@ func TestMirrorIMAPSourceBatchReadsSeveralUIDsWithOneFetch(t *testing.T) {
 				t.Fatalf("source batch command = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A body reported at the cut leaves the session usable: the streamed fetch
+// reads the whole message on it, larger than advertised.
+func TestMirrorIMAPSourceBatchCutBodyStreamsOnTheSameSession(t *testing.T) {
+	neighbour := "Subject: nine\r\n\r\nnine body"
+	large := strings.Repeat("L", 3*len(neighbour))
+	commands := make(chan string, 4)
+	client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+		if verb == "EXAMINE" {
+			_, err := fmt.Fprintf(w, "* 10 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK [READ-ONLY] selected\r\n", tag)
+			return err
+		}
+		if verb != "UID" || len(args) != 3 || args[0] != "FETCH" {
+			return fmt.Errorf("unexpected source command %s %v", verb, args)
+		}
+		select {
+		case commands <- strings.Join(args[1:], " "):
+		default:
+			return errors.New("the cut body needed more commands than expected")
+		}
+		var offset, limit int
+		if _, err := fmt.Sscanf(args[2], "(BODY.PEEK[]<%d.%d>)", &offset, &limit); err != nil {
+			return err
+		}
+		if args[1] == "5,9" {
+			_, err := fmt.Fprintf(w, "* 9 FETCH (UID 9 BODY[]<0> {%d}\r\n%s)\r\n* 5 FETCH (UID 5 BODY[]<0> {%d}\r\n%s)\r\n%s OK fetched\r\n",
+				len(neighbour), neighbour, limit, large[:limit], tag)
+			return err
+		}
+		end := min(offset+limit, len(large))
+		_, err := fmt.Fprintf(w, "* 5 FETCH (UID 5 BODY[]<%d> {%d}\r\n%s)\r\n%s OK fetched\r\n", offset, end-offset, large[offset:end], tag)
+		return err
+	})
+	err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+		fetched, err := mailbox.SourceBatch(t.Context(), map[uint32]int64{5: 4, 9: int64(len(neighbour))})
+		if err != nil {
+			return err
+		}
+		if string(fetched.Sources[9]) != neighbour || len(fetched.Sources) != 1 || !slices.Equal(fetched.Cut, []uint32{5}) {
+			return fmt.Errorf("source batch returned %v and cut %v", fetched.Sources, fetched.Cut)
+		}
+		reader, err := mailbox.SourceReader(t.Context(), 5, 4)
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil || string(data) != large {
+			return fmt.Errorf("streamed source = %d bytes, want %d: %v", len(data), len(large), err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := len(neighbour) + 1
+	want := []string{fmt.Sprintf("5,9 (BODY.PEEK[]<0.%d>)", cut), "5 (BODY.PEEK[]<0.5>)",
+		fmt.Sprintf("5 (BODY.PEEK[]<5.%d>)", mirrorSourceChunkBytes)}
+	if len(commands) != len(want) {
+		t.Fatalf("source made %d commands, want %d", len(commands), len(want))
+	}
+	for _, command := range want {
+		if got := <-commands; got != command {
+			t.Fatalf("command = %q, want %q", got, command)
+		}
 	}
 }
 
@@ -458,8 +547,7 @@ func TestMirrorIMAPRejectsUnstableWindowsAndWrongSourceBoundaries(t *testing.T) 
 		{"expunge invalidates the position window", "* 1 EXPUNGE\r\n", transport.CodeIMAPResponseMalformed, false},
 		{"wrong partial origin", "* 1 FETCH (UID 8 BODY[]<1> {4}\r\nmail)\r\n", transport.CodeIMAPResponseMalformed, true},
 		{"incorrect UID", "* 1 FETCH (UID 9 BODY[]<0> {4}\r\nmail)\r\n", transport.CodeIMAPMessageUIDMismatch, true},
-		{"source beyond declared end", "* 1 FETCH (UID 8 BODY[]<0> {5}\r\nmails)\r\n", transport.CodeIMAPResponseMalformed, true},
-		{"truncated declared source", "* 1 FETCH (UID 8 BODY[]<0> {2}\r\nma)\r\n", transport.CodeIMAPResponseMalformed, true},
+		{"source beyond the requested cut", "* 1 FETCH (UID 8 BODY[]<0> {6}\r\nmailss)\r\n", transport.CodeIMAPRawSourceTooLarge, true},
 		{"NIL is absent rather than an empty literal", "* 1 FETCH (UID 8 BODY[]<0> NIL)\r\n", transport.CodeIMAPMessageNotFound, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -20,9 +20,12 @@ var (
 	ErrBlobFilesystem = errors.New("private blob filesystem lacks durable no-clobber publication")
 )
 
+// BlobPublication names a published blob. Length is the published byte count;
+// a publication that only proves an existing blob may leave it zero.
 type BlobPublication struct {
 	Digest string
 	Stamp  string
+	Length int64
 }
 
 type blobContextReader struct {
@@ -54,15 +57,16 @@ func validBlobNamespace(namespace string) bool {
 	})
 }
 
-// PublishBlob stores exact source bytes in the account's content-addressed
-// namespace. A successful return means the file and directory entries are synced.
-func PublishBlob(ctx context.Context, root *os.File, namespace string, source io.Reader, length int64) (_ BlobPublication, resultErr error) {
+// PublishBlob stores the bytes source delivers until EOF in the account's
+// content-addressed namespace; more than maximum fail with ErrBlobLength. A
+// successful return means the file and directory entries are synced.
+func PublishBlob(ctx context.Context, root *os.File, namespace string, source io.Reader, maximum int64) (_ BlobPublication, resultErr error) {
 	batch, err := OpenBlobBatch(root, namespace)
 	if err != nil {
 		return BlobPublication{}, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, batch.Close()) }()
-	published, err := batch.Publish(ctx, source, length)
+	published, err := batch.PublishUpTo(ctx, source, maximum)
 	if err != nil {
 		return BlobPublication{}, err
 	}
@@ -138,8 +142,23 @@ func (batch *BlobBatch) shard(prefix string) (*os.File, error) {
 
 // Publish stores exact source bytes and syncs them. Their directory entries
 // are durable only after Sync.
-func (batch *BlobBatch) Publish(ctx context.Context, source io.Reader, length int64) (_ BlobPublication, resultErr error) {
-	if source == nil || length < 0 || length > 1<<30 {
+func (batch *BlobBatch) Publish(ctx context.Context, source io.Reader, length int64) (BlobPublication, error) {
+	if length < 0 {
+		return BlobPublication{}, errors.New("invalid private blob publication")
+	}
+	return batch.publish(ctx, source, length, length)
+}
+
+// PublishUpTo publishes the bytes source delivers until EOF, whatever their
+// count; more than maximum bytes fail with ErrBlobLength.
+func (batch *BlobBatch) PublishUpTo(ctx context.Context, source io.Reader, maximum int64) (BlobPublication, error) {
+	return batch.publish(ctx, source, -1, maximum)
+}
+
+// publish stores source up to maximum bytes; a non-negative length demands
+// exactly that count.
+func (batch *BlobBatch) publish(ctx context.Context, source io.Reader, length, maximum int64) (_ BlobPublication, resultErr error) {
+	if source == nil || maximum < 0 || maximum > 1<<30 || length > maximum {
 		return BlobPublication{}, errors.New("invalid private blob publication")
 	}
 	account := batch.account
@@ -156,13 +175,14 @@ func (batch *BlobBatch) Publish(ctx context.Context, source io.Reader, length in
 		resultErr = errors.Join(resultErr, file.Close())
 	}()
 	hash := sha256.New()
-	count, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(blobContextReader{ctx: ctx, source: source}, length+1))
+	count, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(blobContextReader{ctx: ctx, source: source}, maximum+1))
 	if err != nil {
 		return BlobPublication{}, err
 	}
-	if count != length {
+	if count > maximum || length >= 0 && count != length {
 		return BlobPublication{}, ErrBlobLength
 	}
+	length = count
 	if err := errors.Join(ctx.Err(), file.Sync()); err != nil {
 		return BlobPublication{}, err
 	}
@@ -202,7 +222,7 @@ func (batch *BlobBatch) Publish(ctx context.Context, source io.Reader, length in
 		}
 		pending = false
 	}
-	return BlobPublication{Digest: digest, Stamp: stamp}, nil
+	return BlobPublication{Digest: digest, Stamp: stamp, Length: length}, nil
 }
 
 func unlinkIncomingBlob(account *os.File, name string, file *os.File) error {

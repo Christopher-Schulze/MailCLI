@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -782,8 +783,6 @@ func TestLinuxMirrorKeepsRawAndCoverageOnRejectedPublication(t *testing.T) {
 		budget int64
 		want   error
 	}{
-		{"truncated", int64(len(mirrorFixtureSource)) + 1, 0, privatefile.ErrBlobLength},
-		{"overlong", int64(len(mirrorFixtureSource)) - 1, 0, privatefile.ErrBlobLength},
 		{"oversize", LinuxMirrorMaximumSource + 1, 0, ErrLinuxMirrorSourceLimit},
 		{"account budget", int64(len(mirrorFixtureSource)), 1, ErrLinuxMirrorSourceQuota},
 	} {
@@ -796,8 +795,8 @@ func TestLinuxMirrorKeepsRawAndCoverageOnRejectedPublication(t *testing.T) {
 			if err != nil || member.RawState != LinuxMirrorRawMissing {
 				t.Fatalf("rejected raw publication changed coverage: %+v, %v", member, err)
 			}
-			if errors.Is(test.want, ErrLinuxMirrorSourceQuota) && input.Len() != len(mirrorFixtureSource) {
-				t.Fatal("account with insufficient space consumed its source")
+			if input.Len() != len(mirrorFixtureSource) {
+				t.Fatal("a source rejected by its advertised size was read")
 			}
 		})
 	}
@@ -842,6 +841,105 @@ func TestLinuxMirrorKeepsRawAndCoverageOnRejectedPublication(t *testing.T) {
 	}
 }
 
+// mirrorGeneratedSource yields its remaining count of octets generated on the
+// fly, so a source above LinuxMirrorMaximumSource needs no stored fixture.
+type mirrorGeneratedSource struct{ remaining int64 }
+
+func (source *mirrorGeneratedSource) Read(buffer []byte) (int, error) {
+	if source.remaining == 0 {
+		return 0, io.EOF
+	}
+	count := int(min(int64(len(buffer)), source.remaining))
+	for index := range buffer[:count] {
+		buffer[index] = 'g'
+	}
+	source.remaining -= int64(count)
+	return count, nil
+}
+
+// A streamed original is stored with the bytes it delivers whatever size was
+// advertised; the delivered bytes alone are held to the size limit, the
+// account's room and the free-space reserve.
+func TestLinuxMirrorCommitsTheDeliveredSourceLength(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenLinuxMirror(ctx, statepaths.Paths{Data: filepath.Join(t.TempDir(), "data")}, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	inbox := mirrorFixtureMailbox(t, store, mirrorFixtureAccountA, "INBOX", 41)
+	if err := store.CommitInventory(ctx, inbox, []LinuxMirrorHeader{{UID: 1}, {UID: 2}, {UID: 3}, {UID: 4}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	larger := mirrorFixtureSource + "a tail the server did not advertise\r\n"
+	var stored int64
+	for _, test := range []struct {
+		name       string
+		uid        uint32
+		source     string
+		advertised int64
+	}{
+		{"delivered smaller than advertised", 1, mirrorFixtureSource, int64(len(mirrorFixtureSource)) + 7},
+		{"delivered larger than advertised", 2, larger, int64(len(mirrorFixtureSource))},
+	} {
+		key := mirrorFixtureKey(inbox, test.uid)
+		digest, err := store.CommitSource(ctx, key, inbox.Revision, strings.NewReader(test.source), test.advertised, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		stored += int64(len(test.source))
+		wantDigest := sha256.Sum256([]byte(test.source))
+		var length, accountBytes int64
+		if err := store.database.QueryRowContext(ctx, `SELECT s.octet_length, a.source_bytes FROM mirror_sources s
+JOIN mirror_accounts a ON a.id = s.account_id WHERE s.account_id = ? AND s.sha256 = ?`, key.AccountID, digest).Scan(&length, &accountBytes); err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		raw, err := store.RawSource(ctx, key)
+		if err != nil || string(raw) != test.source || digest != hex.EncodeToString(wantDigest[:]) ||
+			length != int64(len(test.source)) || accountBytes != stored {
+			t.Fatalf("%s stored %d octets with digest %s and account bytes %d: %v", test.name, length, digest, accountBytes, err)
+		}
+	}
+	unchanged := func(name string, uid uint32) {
+		t.Helper()
+		member, err := store.Membership(ctx, mirrorFixtureKey(inbox, uid))
+		if err != nil || member.SourceHash != "" || member.RawState != LinuxMirrorRawMissing {
+			t.Fatalf("%s changed coverage: %+v, %v", name, member, err)
+		}
+	}
+	// Advertised inside the room, the generated source crosses it and is
+	// hashed to its end without being written; beyond the size limit it ends
+	// as too large.
+	beyond := &mirrorGeneratedSource{remaining: LinuxMirrorMaximumSource + 1}
+	if _, err := store.CommitSource(ctx, mirrorFixtureKey(inbox, 3), inbox.Revision, beyond, 1, stored+1); !errors.Is(err, ErrLinuxMirrorSourceLimit) {
+		t.Fatalf("a delivered source beyond the size limit: %v", err)
+	}
+	if beyond.remaining != 0 {
+		t.Fatalf("the size limit stopped %d octets early", beyond.remaining)
+	}
+	unchanged("a source beyond the size limit", 3)
+	// The free-space reserve holds the delivered bytes of a streamed source.
+	space := mirrorSpace{fs: unix.Statfs_t{Bsize: 1, Bavail: 64}}
+	if _, err := store.CommitSource(ctx, mirrorFixtureKey(inbox, 4), inbox.Revision,
+		&mirrorSpaceReader{source: strings.NewReader(larger), space: space}, 16, 0); !errors.Is(err, ErrLinuxMirrorSpace) {
+		t.Fatalf("a delivered source beyond the free-space reserve: %v", err)
+	}
+	unchanged("a source beyond the free-space reserve", 4)
+	entries, err := os.ReadDir(filepath.Join(store.directory, "objects", inbox.AccountID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".incoming.") {
+			t.Fatalf("a rejected source left the staged file %s", entry.Name())
+		}
+	}
+}
+
 func TestLinuxMirrorReusesVerifiedSourceAtAccountQuota(t *testing.T) {
 	ctx := t.Context()
 	store, err := OpenLinuxMirror(ctx, statepaths.Paths{Data: filepath.Join(t.TempDir(), "data")}, LinuxMirrorCreate)
@@ -857,7 +955,7 @@ func TestLinuxMirrorReusesVerifiedSourceAtAccountQuota(t *testing.T) {
 	archive := mirrorFixtureMailbox(t, store, mirrorFixtureAccountA, "Archive", 51)
 	other := mirrorFixtureMailbox(t, store, mirrorFixtureAccountB, "Archive", 61)
 	for _, mailbox := range []LinuxMirrorMailbox{inbox, archive, other} {
-		if err := store.CommitInventory(ctx, mailbox, []LinuxMirrorHeader{{UID: 1}, {UID: 2}}, nil); err != nil {
+		if err := store.CommitInventory(ctx, mailbox, []LinuxMirrorHeader{{UID: 1}, {UID: 2}, {UID: 3}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -880,8 +978,10 @@ func TestLinuxMirrorReusesVerifiedSourceAtAccountQuota(t *testing.T) {
 	}{
 		{"different length", mirrorFixtureSource + "x", archive, length + 1, length, true, ErrLinuxMirrorSourceQuota},
 		{"different bytes", "x" + mirrorFixtureSource[1:], archive, length, length, false, ErrLinuxMirrorSourceQuota},
-		{"short stream", mirrorFixtureSource[:length-1], archive, length, length, false, privatefile.ErrBlobLength},
-		{"long stream", mirrorFixtureSource + "x", archive, length, length, false, privatefile.ErrBlobLength},
+		{"short stream", mirrorFixtureSource[:length-1], archive, length, length, false, ErrLinuxMirrorSourceQuota},
+		{"long stream", mirrorFixtureSource + "x", archive, length, length, false, ErrLinuxMirrorSourceQuota},
+		// Advertised inside the room, delivered beyond it with other bytes.
+		{"different bytes crossing the room", "x" + mirrorFixtureSource[1:], archive, 3, length + 5, false, ErrLinuxMirrorSourceQuota},
 		{"different account", mirrorFixtureSource, other, length, length - 1, true, ErrLinuxMirrorSourceQuota},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -907,6 +1007,12 @@ func TestLinuxMirrorReusesVerifiedSourceAtAccountQuota(t *testing.T) {
 	raw, err := store.RawSource(ctx, key)
 	if err != nil || string(raw) != mirrorFixtureSource {
 		t.Fatalf("offline raw source: %v", err)
+	}
+	// Advertised inside the room, the identical original crosses it while it
+	// is written and is attached to the stored object.
+	crossing := mirrorFixtureKey(archive, 3)
+	if reused, err := store.CommitSource(ctx, crossing, archive.Revision, strings.NewReader(mirrorFixtureSource), 3, length+5); err != nil || reused != digest {
+		t.Fatalf("reuse after crossing the room: %q, %v", reused, err)
 	}
 	current, err := os.Stat(path)
 	if err != nil || !os.SameFile(original, current) {
@@ -1327,7 +1433,7 @@ func TestMirrorSQLiteChild(t *testing.T) {
 		result := store.commitSourceBatch(t.Context(), mailbox.Revision, []mirrorBatchSource{
 			{key: mirrorFixtureKey(mailbox, 2), data: []byte(mirrorFixtureSource)},
 			{key: mirrorFixtureKey(mailbox, 3), data: []byte(mirrorBatchSecondSource)},
-		}, 0)
+		}, 0, mirrorSpace{fs: unix.Statfs_t{Bsize: 4096, Bavail: 1 << 30}})
 		if err = result.err; err == nil && (result.handled != 2 || len(result.deferred) != 0) {
 			t.Fatalf("source batch handled %d with deferrals %+v", result.handled, result.deferred)
 		}

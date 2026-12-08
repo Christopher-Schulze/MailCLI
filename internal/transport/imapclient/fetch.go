@@ -10,6 +10,9 @@ import (
 	"mailcli/internal/transport"
 )
 
+// errFetchBodyNil marks a requested BODY section returned as NIL.
+var errFetchBodyNil = errors.New("IMAP FETCH returned the BODY section as NIL")
+
 // FetchMessage fetches the raw RFC 5322 bytes for a message by UID using BODY.PEEK[].
 // maxBytes bounds the announced literal.
 func (c *Client) FetchMessage(ctx context.Context, cfg transport.ImapConfig, mailbox string, uid uint32, expectedUIDValidity uint32, maxBytes int64) ([]byte, error) {
@@ -244,6 +247,7 @@ func (c *Client) readFetchSourceWithBuffer(ctx context.Context, sess *session, t
 					return nil, &transport.TransportError{
 						Code:    transport.CodeIMAPMessageNotFound,
 						Message: "message BODY value not returned by IMAP FETCH",
+						Err:     errFetchBodyNil,
 					}
 				}
 				if payload.size > maxBytes {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mattn/go-sqlite3"
+	"golang.org/x/sys/unix"
 
 	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
@@ -570,22 +571,31 @@ func TestLinuxMirrorDeferredCursorKeepsReachedPosition(t *testing.T) {
 	}
 }
 
-// A source batch defers a source over the account quota and goes on, and
-// stops before a source whose membership is gone with the sources before it
-// committed.
+// A source batch defers a source over the account quota and goes on, defers
+// a source whose delivered bytes cross the free-space reserve and ends there,
+// and stops before a source whose membership is gone with the sources before
+// it committed.
 func TestLinuxMirrorSourceBatchDefersQuotaAndStopsBeforeStaleSource(t *testing.T) {
+	ample := mirrorSpace{fs: unix.Statfs_t{Bsize: 4096, Bavail: 1 << 30}}
+	// One free byte more than the first source: the second crosses the reserve.
+	tight := mirrorSpace{fs: unix.Statfs_t{Bsize: 1, Bavail: uint64(len(mirrorFixtureSource)) + 1}}
 	for _, test := range []struct {
 		name         string
 		thirdUID     uint32
 		ceiling      int64
+		space        mirrorSpace
 		wantHandled  int
 		wantDeferred []uint32
+		wantCause    error
 		wantErr      error
 		wantComplete []uint32
 	}{
-		{"all sources", 3, 0, 2, nil, nil, []uint32{2, 3}},
-		{"second source over the quota", 3, int64(len(mirrorPreviousSource) + len(mirrorFixtureSource)), 2, []uint32{3}, nil, []uint32{2}},
-		{"second membership gone", 9, 0, 1, nil, ErrLinuxMirrorStale, []uint32{2}},
+		{"all sources", 3, 0, ample, 2, nil, nil, nil, []uint32{2, 3}},
+		{"second source over the quota", 3, int64(len(mirrorPreviousSource) + len(mirrorFixtureSource)), ample, 2, []uint32{3},
+			ErrLinuxMirrorSourceQuota, nil, []uint32{2}},
+		{"second source crosses the free-space reserve with its delivered bytes", 3, 0, tight, 2, []uint32{3},
+			ErrLinuxMirrorSpace, nil, []uint32{2}},
+		{"second membership gone", 9, 0, ample, 1, nil, nil, ErrLinuxMirrorStale, []uint32{2}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -605,10 +615,10 @@ func TestLinuxMirrorSourceBatchDefersQuotaAndStopsBeforeStaleSource(t *testing.T
 			result := store.commitSourceBatch(ctx, mailbox.Revision, []mirrorBatchSource{
 				{key: mirrorFixtureKey(mailbox, 2), data: []byte(mirrorFixtureSource)},
 				{key: mirrorFixtureKey(mailbox, test.thirdUID), data: []byte(mirrorBatchSecondSource)},
-			}, test.ceiling)
+			}, test.ceiling, test.space)
 			var deferred []uint32
 			for _, deferral := range result.deferred {
-				if !errors.Is(deferral.cause, ErrLinuxMirrorSourceQuota) {
+				if !errors.Is(deferral.cause, test.wantCause) {
 					t.Fatalf("deferral cause %v", deferral.cause)
 				}
 				deferred = append(deferred, deferral.key.UID)

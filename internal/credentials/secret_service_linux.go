@@ -86,11 +86,27 @@ func (s *SecretService) Read(ctx context.Context, slot Slot, interactive bool) (
 	// A reused connection may have been dropped by a restarted service, and
 	// gnome-keyring can fail a call on a fresh connection that it has not yet
 	// registered as a client: reconnect once. A read changes nothing, so the
-	// retry is safe. A failed retry reports the original failure.
-	if retried, retryErr := s.readShared(ctx, slot, interactive); retryErr == nil {
+	// retry is safe, and it never reaches a slot lock.
+	retried, retryErr := s.readShared(ctx, slot, interactive)
+	if retryErr == nil {
 		return retried, nil
 	}
-	return Record{}, err
+	return Record{}, retriedResult(err, retryErr, false)
+}
+
+// retriedResult chooses the reported error of an operation retried once
+// after a connection failure. A retry that reached its slot lock may have
+// written, and one that failed for another reason knows more than the first
+// attempt: either reports its own error. A retry that failed to connect again
+// reports the first attempt's error.
+func retriedResult(first, retry error, retryLocked bool) error {
+	if retry == nil {
+		return nil
+	}
+	if retryLocked || !errors.Is(retry, ErrServiceConnection) {
+		return retry
+	}
+	return first
 }
 
 // readShared reads through the shared connection and session, opening them
@@ -169,12 +185,27 @@ func (s *SecretService) Delete(ctx context.Context, slot Slot, expectedRevision 
 	return s.change(ctx, slot, expectedRevision, nil, interactive)
 }
 
-func (s *SecretService) change(ctx context.Context, slot Slot, expectedRevision uint64, payload []byte, interactive bool) (resultErr error) {
+func (s *SecretService) change(ctx context.Context, slot Slot, expectedRevision uint64, payload []byte, interactive bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	locked, err := s.changeOnce(ctx, slot, expectedRevision, payload, interactive)
+	if err == nil || locked || ctx.Err() != nil || !errors.Is(err, ErrServiceConnection) {
+		return err
+	}
+	// gnome-keyring can fail the first call of a fresh connection that it has
+	// not yet registered as a client. A failure before the slot lock changed
+	// nothing, so the change starts once more on a new connection; once the
+	// lock is taken nothing is repeated.
+	retryLocked, retryErr := s.changeOnce(ctx, slot, expectedRevision, payload, interactive)
+	return retriedResult(err, retryErr, retryLocked)
+}
+
+// changeOnce runs one change on its own connection. locked reports that the
+// change reached its slot lock, so it may have written.
+func (s *SecretService) changeOnce(ctx context.Context, slot Slot, expectedRevision uint64, payload []byte, interactive bool) (locked bool, resultErr error) {
 	bus, err := connectLocalBus(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, bus.conn.Close()) }()
 
@@ -186,10 +217,10 @@ func (s *SecretService) change(ctx context.Context, slot Slot, expectedRevision 
 		_, err = bus.findItem(ctx, slot, interactive)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	lockName := slot.accountID + "-" + slot.id
-	return privatefile.WithLock(ctx, s.lockRoot, lockName, func() error {
+	return true, privatefile.WithLock(ctx, s.lockRoot, lockName, func() error {
 		return bus.changeLocked(ctx, slot, collection, expectedRevision, payload)
 	})
 }

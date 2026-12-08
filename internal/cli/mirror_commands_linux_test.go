@@ -210,49 +210,33 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 					t.Fatalf("incomplete literal was treated as a committed source: %v", err)
 				}
 			})
-			// A body longer than its advertised size fails the sync, but the
-			// well-formed bodies of its batch are stored and it stays pending.
-			completeSources := func() int {
-				complete := 0
-				readMirror(func(store *mailstore.LinuxMirror) {
-					inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
-					if err != nil {
-						t.Fatal(err)
-					}
-					for _, item := range fixture.snapshot("INBOX").messages {
-						membership, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, uint32(item.uid)))
-						if err == nil && membership.RawState == mailstore.LinuxMirrorRawComplete {
-							complete++
-						}
-					}
-				})
-				return complete
-			}
-			stored := completeSources()
+			// Two bodies far longer than advertised come first in a batch and
+			// reach its cut: the same sync streams and stores both as
+			// delivered, and it ends without an error and an empty queue.
 			fixture.mu.Lock()
-			fixture.oversizeNext = true
+			fixture.growNext = 2
 			fixture.mu.Unlock()
-			if mismatched := invoke(1, "sync"); mismatched.OK || mismatched.Error == nil {
-				t.Fatal("a body that differs from its advertised size did not fail the sync")
-			}
+			verifyLinuxFixtureSync(t, invoke(0, "sync"), 1024)
 			fixture.mu.Lock()
-			oversized := fixture.oversized
+			grown := slices.Clone(fixture.grown)
 			fixture.mu.Unlock()
-			if after := completeSources(); oversized == 0 || after <= stored {
-				t.Fatalf("the failed batch stored %d of its well-formed sources (UID %d oversized)", after-stored, oversized)
+			if len(grown) != 2 {
+				t.Fatalf("the sync grew the bodies of UIDs %v, want two", grown)
 			}
 			readMirror(func(store *mailstore.LinuxMirror) {
 				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
 				if err != nil {
 					t.Fatal(err)
 				}
-				membership, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, uint32(oversized)))
-				if err != nil || membership.RawState != mailstore.LinuxMirrorRawMissing {
-					t.Fatalf("the oversized UID %d left raw state %+v, %v; want it pending", oversized, membership.RawState, err)
+				want := fixture.snapshot("INBOX").messages
+				for _, uid := range grown {
+					contents, err := store.RawSource(t.Context(), fixtureMirrorKey(inbox, uint32(uid)))
+					index := slices.IndexFunc(want, func(item mirrorFixtureMessage) bool { return item.uid == uid })
+					if err != nil || index < 0 || string(contents) != want[index].source || !strings.HasSuffix(string(contents), strings.Repeat("x", 8192)) {
+						t.Fatalf("the UID %d grown beyond its advertised size was not stored as delivered: %v", uid, err)
+					}
 				}
 			})
-			resumed := invoke(0, "sync")
-			verifyLinuxFixtureSync(t, resumed, 1024)
 			before := fixture.rawReadCount()
 			fixture.mu.Lock()
 			headersBefore := fixture.headers
@@ -1080,10 +1064,10 @@ type linuxMirrorFixture struct {
 	connections  int
 	active       int
 	truncateNext bool
-	// oversizeNext writes the next INBOX source body one octet longer than
-	// its advertised size; oversized records that body's UID.
-	oversizeNext bool
-	oversized    int
+	// growNext grows the source of that many next INBOX bodies it writes far
+	// beyond their advertised size; grown records their UIDs.
+	growNext     int
+	grown        []int
 	partialList  bool
 	pause        *mirrorFixturePause
 	uidPause     *mirrorFixturePause
@@ -1700,9 +1684,13 @@ func (fixture *linuxMirrorFixture) writeSourceBody(writer *bufio.Writer, name st
 		fixture.bodies++
 		cut := fixture.truncateNext
 		fixture.truncateNext = false
-		oversize := fixture.oversizeNext && offset == 0 && name == "INBOX"
-		if oversize {
-			fixture.oversizeNext, fixture.oversized = false, uid
+		if fixture.growNext > 0 && offset == 0 && name == "INBOX" {
+			// The message delivers far more than it advertised, now and on
+			// every later fetch, so a batch cuts it at the requested count.
+			fixture.growNext--
+			fixture.grown = append(fixture.grown, uid)
+			item.source += strings.Repeat("x", 8192)
+			fixture.boxes[name].messages[index].source = item.source
 		}
 		var pause *mirrorFixturePause
 		if fixture.watching != nil {
@@ -1710,9 +1698,6 @@ func (fixture *linuxMirrorFixture) writeSourceBody(writer *bufio.Writer, name st
 		}
 		fixture.mu.Unlock()
 		literal := item.source[offset : offset+min(count, len(item.source)-offset)]
-		if oversize {
-			literal += "x"
-		}
 		if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d BODY[]<%d> {%s}\r\n", index+1, uid, offset, strconv.Itoa(len(literal))); err != nil {
 			return err
 		}
