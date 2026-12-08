@@ -90,6 +90,9 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 		if mode == mail.LinuxSyncRefresh && failures == nil && ctx.Err() == nil {
 			report.Collection, failures = store.collectAbsentMirrorSources(ctx, paths, profile.ID, profile.CreatedRestoreEpoch)
 		}
+		if mode != mail.LinuxSyncPreview && failures == nil && ctx.Err() == nil {
+			_, failures = store.backfillMirrorSearchColumns(ctx, profile.ID, mirrorSearchBackfillBatches)
+		}
 		return errors.Join(failures, ctx.Err())
 	})
 	return report, err
@@ -408,8 +411,8 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 					return err
 				}
 				var err error
-				tried, stopForDisk, err = attemptMirrorJobs(jobs, deferred, &gap, func(job mirrorSourceJob) error {
-					return store.materializeMirrorSource(ctx, profile, remote, mailbox, job)
+				tried, stopForDisk, err = attemptMirrorJobs(jobs, deferred, &gap, func(jobs []mirrorSourceJob) (int, []error, error) {
+					return store.materializeMirrorJobs(ctx, profile, remote, mailbox, jobs)
 				})
 				return err
 			})
@@ -418,31 +421,139 @@ func (store *LinuxMirror) materializeMirrorQueue(ctx context.Context, paths stat
 	return processed, gap, err
 }
 
-// attemptMirrorJobs materializes jobs in order and counts a job as tried only
-// once it finished or was deferred, so the deferred rotation cursor never
+// attemptMirrorJobs materializes jobs in order; materialize handles a leading
+// group of the remaining jobs and reports how many it finished or deferred.
+// A job counts as tried only then, so the deferred rotation cursor never
 // passes a job that failed with another error: that job is retried first.
 func attemptMirrorJobs(jobs []mirrorSourceJob, deferred bool, gap *error,
-	materialize func(mirrorSourceJob) error) (tried int, stopForDisk bool, resultErr error) {
-	for _, job := range jobs {
-		err := materialize(job)
-		var deferral *mirrorRawDeferral
-		if err != nil && !errors.As(err, &deferral) {
+	materialize func([]mirrorSourceJob) (int, []error, error)) (tried int, stopForDisk bool, resultErr error) {
+	for tried < len(jobs) {
+		handled, deferrals, err := materialize(jobs[tried:])
+		if err == nil && handled < 1 {
+			return tried, false, errors.New("the Linux mail source materialization made no progress")
+		}
+		tried += handled
+		for _, deferral := range deferrals {
+			if *gap == nil {
+				*gap = deferral
+			}
+			// A larger source cannot satisfy the same disk reserve, but it may
+			// reuse an object at the account quota.
+			if deferred && errors.Is(deferral, ErrLinuxMirrorSpace) && err == nil {
+				return tried, true, nil
+			}
+		}
+		if err != nil {
 			return tried, false, err
-		}
-		tried++
-		if deferral == nil {
-			continue
-		}
-		if *gap == nil {
-			*gap = deferral
-		}
-		// A larger source cannot satisfy the same disk reserve, but it may
-		// reuse an object at the account quota.
-		if deferred && errors.Is(err, ErrLinuxMirrorSpace) {
-			return tried, true, nil
 		}
 	}
 	return tried, false, nil
+}
+
+// materializeMirrorJobs handles the leading jobs that fit one source batch,
+// or else the first job alone.
+func (store *LinuxMirror) materializeMirrorJobs(ctx context.Context, profile accounts.Account, remote *imapclient.MirrorMailbox,
+	mailbox LinuxMirrorMailbox, jobs []mirrorSourceJob) (int, []error, error) {
+	batch, err := store.mirrorSourceBatch(ctx, profile, jobs)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(batch) > 0 {
+		return store.materializeMirrorBatch(ctx, profile, remote, mailbox, batch)
+	}
+	err = store.materializeMirrorSource(ctx, profile, remote, mailbox, jobs[0])
+	if deferral, ok := errors.AsType[*mirrorRawDeferral](err); ok {
+		return 1, []error{deferral}, nil
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	return 1, nil, nil
+}
+
+// mirrorSourceBatch returns the leading jobs that one source batch can fetch
+// and that the disk reserve and the account's source budget can hold
+// together. An empty batch leaves the first job to the single-source path,
+// which streams large sources and defers sources without disk space, and
+// without reading them those over the budget that no stored object can match.
+func (store *LinuxMirror) mirrorSourceBatch(ctx context.Context, profile accounts.Account, jobs []mirrorSourceJob) ([]mirrorSourceJob, error) {
+	reserve := uint64(linuxSyncFreeSpaceReserve)
+	if profile.MailboxPolicy.FreeSpaceReserveBytes != nil {
+		reserve = *profile.MailboxPolicy.FreeSpaceReserveBytes
+	}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(store.root.Fd()), &fs); err != nil {
+		return nil, classifyMirrorError(err)
+	}
+	budget := int64(-1)
+	if ceiling := int64(profile.MailboxPolicy.MaximumStoredBytes); ceiling > 0 {
+		var stored int64
+		if err := store.database.QueryRowContext(ctx, "SELECT source_bytes FROM mirror_accounts WHERE id = ?", profile.ID).Scan(&stored); err != nil {
+			return nil, classifyMirrorError(err)
+		}
+		budget = max(ceiling-stored, 0)
+	}
+	var total int64
+	count := 0
+	for _, job := range jobs[:min(len(jobs), imapclient.MirrorSourceBatchMessages)] {
+		if job.octets < 0 || job.octets > imapclient.MirrorSourceBatchBytes-total || budget >= 0 && job.octets > budget-total ||
+			!mirrorSpaceAvailable(fs, reserve, uint64(total+job.octets)) {
+			break
+		}
+		total += job.octets
+		count++
+	}
+	return jobs[:count], nil
+}
+
+// materializeMirrorBatch fetches a batch with one IMAP command and commits
+// the returned sources together; a UID the server no longer returns becomes
+// an unavailable gap. It returns how many jobs it handled in order and the
+// deferrals among them.
+func (store *LinuxMirror) materializeMirrorBatch(ctx context.Context, profile accounts.Account, remote *imapclient.MirrorMailbox,
+	mailbox LinuxMirrorMailbox, batch []mirrorSourceJob) (int, []error, error) {
+	lengths := make(map[uint32]int64, len(batch))
+	for _, job := range batch {
+		lengths[job.uid] = job.octets
+	}
+	fetched, err := remote.SourceBatch(ctx, lengths)
+	if err != nil {
+		return 0, nil, err
+	}
+	sources := make([]mirrorBatchSource, 0, len(batch))
+	positions := make([]int, 0, len(batch))
+	for index, job := range batch {
+		if data, ok := fetched[job.uid]; ok {
+			key := LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: job.uid}
+			sources = append(sources, mirrorBatchSource{key: key, data: data})
+			positions = append(positions, index)
+		}
+	}
+	var result mirrorBatchResult
+	if len(sources) > 0 {
+		result = store.commitSourceBatch(ctx, mailbox.Revision, sources, int64(profile.MailboxPolicy.MaximumStoredBytes))
+	}
+	end := len(batch)
+	if result.handled < len(sources) {
+		end = positions[result.handled]
+	}
+	for _, job := range batch[:end] {
+		if _, ok := fetched[job.uid]; ok {
+			continue
+		}
+		key := LinuxMirrorMessageKey{AccountID: mailbox.AccountID, MailboxID: mailbox.ID, UIDValidity: mailbox.UIDValidity, UID: job.uid}
+		if err := store.CommitRawGap(ctx, key, mailbox.Revision, LinuxMirrorRawUnavailable); err != nil {
+			return 0, nil, err
+		}
+	}
+	deferrals := make([]error, 0, len(result.deferred))
+	for _, deferral := range result.deferred {
+		if err := store.CommitRawGap(ctx, deferral.key, mailbox.Revision, LinuxMirrorRawDeferred); err != nil {
+			return 0, nil, err
+		}
+		deferrals = append(deferrals, &mirrorRawDeferral{cause: deferral.cause})
+	}
+	return end, deferrals, result.err
 }
 
 // walkMirrorQueue hands queued sources to attempt in batches until limit

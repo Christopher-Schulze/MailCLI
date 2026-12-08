@@ -9,7 +9,7 @@ import (
 	"mailcli/internal/mailref"
 )
 
-func testAccount(t *testing.T) accounts.Account {
+func testAccount(t testing.TB) accounts.Account {
 	t.Helper()
 	id, err := mailref.NewUUID()
 	if err != nil {

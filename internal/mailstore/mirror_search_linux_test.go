@@ -1227,27 +1227,41 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := newMirrorSearchPlan(prepared, scope)
-	rows, err := connection.QueryContext(ctx, "SELECT m.uid, "+plan.headerSQL+plan.from+plan.where+
-		" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", append(append([]any{}, plan.args...), 21)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	total := 0
-	for rows.Next() {
-		var uid, headerState int
-		if err := rows.Scan(&uid, &headerState); err != nil || uid < 1 || headerState != 1 {
-			t.Fatalf("incorrect metadata evidence: uid=%d, state=%d, error=%v", uid, headerState, errors.Join(err, rows.Close()))
+	// Stored search columns answer without parsing; rows without them parse
+	// their headers once per result row.
+	for _, stored := range []bool{true, false} {
+		if !stored {
+			if _, err := connection.ExecContext(ctx, "UPDATE mirror_memberships SET search_version = NULL"); err != nil {
+				t.Fatal(err)
+			}
 		}
-		total++
+		headerParses = 0
+		rows, err := connection.QueryContext(ctx, "SELECT m.uid, "+plan.headerSQL+plan.from+plan.where+
+			" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", append(append([]any{}, plan.args...), 21)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total := 0
+		for rows.Next() {
+			var uid, headerState int
+			if err := rows.Scan(&uid, &headerState); err != nil || uid < 1 || headerState != 1 {
+				t.Fatalf("incorrect metadata evidence: uid=%d, state=%d, error=%v", uid, headerState, errors.Join(err, rows.Close()))
+			}
+			total++
+		}
+		wantParses := 0
+		if !stored {
+			wantParses = total
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil || total != 4 || headerParses != wantParses {
+			t.Fatalf("stored=%t metadata results=%d, header parses=%d, error=%v", stored, total, headerParses, err)
+		}
+		t.Logf("stored=%t header predicate calls=%d rows=%d", stored, headerParses, total)
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil || total != 4 || headerParses != total {
-		t.Fatalf("metadata results=%d, header parses=%d, error=%v", total, headerParses, err)
-	}
-	t.Logf("header predicate calls=%d rows=%d", headerParses, total)
 	yes, no := true, false
 	prepared.Query.Read, prepared.Query.Flagged = &yes, &no
 	plan = newMirrorSearchPlan(prepared, scope)
-	rows, err = connection.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT m.uid, "+plan.headerSQL+plan.from+plan.where+
+	rows, err := connection.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT m.uid, "+plan.headerSQL+plan.from+plan.where+
 		" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", append(append([]any{}, plan.args...), 21)...)
 	if err != nil {
 		t.Fatal(err)
@@ -1529,5 +1543,200 @@ func TestLinuxMirrorSearchDegradesUnreadableSourcesWithinBudget(t *testing.T) {
 				t.Fatalf("canceled stamp check = %v, want context.Canceled", err)
 			}
 		})
+	}
+}
+
+// mirrorStoredSearchQueries covers each header field, the separator and NUL
+// fallbacks, flag filters and their combinations.
+func mirrorStoredSearchQueries() []mail.Query {
+	yes, no := true, false
+	return []mail.Query{
+		{}, {Sender: "ana"}, {Sender: "ñúñez"}, {Sender: "quoted.local@"}, {Sender: "example"}, {Sender: "nobody"},
+		{Sender: "nul"}, {Sender: "broken"}, {Recipient: "bob"}, {Recipient: "zoë"}, {Recipient: "dora"}, {Recipient: "carl@"},
+		{Recipient: "nobody"}, {Subject: "grüße"}, {Subject: "äpfel"}, {Subject: "report"}, {Subject: "partial"},
+		{Subject: "line\nbreak"}, {Subject: "line"}, {Subject: "nothing"}, {Sender: "example", Subject: "report"},
+		{Sender: "partial", Recipient: "nobody"}, {Read: &yes}, {Read: &no}, {Flagged: &yes}, {Flagged: &no},
+		{Read: &yes, Flagged: &yes}, {Sender: "example", Read: &no}, {Subject: "partial", Flagged: &yes},
+	}
+}
+
+// seedMirrorStoredSearchFixture writes headers that exercise every stored
+// search column and flag bit; it returns the number of rows.
+func seedMirrorStoredSearchFixture(t *testing.T, store *LinuxMirror, box LinuxMirrorMailbox) int {
+	t.Helper()
+	date := int64(1_700_000_000)
+	fixtures := []struct {
+		header  string
+		partial bool
+		flags   []string
+	}{
+		{"From: =?UTF-8?Q?Ana_=C3=91=C3=BA=C3=B1ez?= <ana@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?= aus Köln\r\n\r\n", false, []string{`\Seen`}},
+		{"From: \"quoted.local\"@example.com\r\nTo: =?UTF-8?Q?Zo=C3=AB?= <zoe@example.com>, carl@example.com\r\nCc: Dora <dora@example.com>\r\nSubject: =?UTF-8?B?w4RwZmVs?=\r\n\r\n", false, []string{`\SEEN`, `\Flagged`}},
+		{"From: <<broken\r\nTo: bob@example.com\r\nSubject: Report\r\n\r\n", false, []string{"$Label"}},
+		{"From: Partial <p@example.com>\r\nSubject: Partial\r\n\r\n", true, []string{`\Flagged`}},
+		{"From: Lines <l@example.com>\r\nSubject: =?UTF-8?Q?line=0Abreak?=\r\n\r\n", false, nil},
+		{"From: =?UTF-8?Q?nul=00name?= <n@example.com>\r\nSubject: Report\r\n\r\n", false, []string{`\seen`}},
+		{"From: Gone <gone@example.com>\r\nSubject: Report\r\n\r\n", false, []string{`\Deleted`, `\Seen`}},
+		{"From: Bcc <b@example.com>\r\nTo: ,,,@@\r\nBcc: Dora <dora@example.com>\r\nSubject: Report\r\n\r\n", false, []string{`\Answered`}},
+		{"no header separator", false, nil},
+	}
+	headers := make([]LinuxMirrorHeader, 0, len(fixtures))
+	for index, fixture := range fixtures {
+		received := date - int64(index)
+		headers = append(headers, LinuxMirrorHeader{UID: uint32(index + 1), InternalDate: &received, Headers: []byte(fixture.header),
+			HeaderPartial: fixture.partial, Flags: fixture.flags, MessageID: fmt.Sprintf("<stored-%d@example.invalid>", index)})
+	}
+	if err := store.CommitInventory(t.Context(), box, headers, &LinuxMirrorInventory{Complete: true}); err != nil {
+		t.Fatal(err)
+	}
+	return len(fixtures)
+}
+
+// mirrorStoredSearchResults runs every query and the mailbox totals and
+// renders their results, coverage and order.
+func mirrorStoredSearchResults(t *testing.T, store *LinuxMirror, reader *LinuxReadGateway, account string) []string {
+	t.Helper()
+	var results []string
+	for _, query := range mirrorStoredSearchQueries() {
+		query.ExactCount = true
+		page := runMirrorFixtureSearch(t, reader, query)
+		refs := make([]string, 0, len(page.Messages))
+		for _, message := range page.Messages {
+			refs = append(refs, message.Summary.Subject+"|"+message.Summary.MessageID)
+		}
+		// Read and Flagged are pointers; print their values, not addresses.
+		read, flagged := query.Read, query.Flagged
+		query.Read, query.Flagged = nil, nil
+		results = append(results, fmt.Sprintf("%+v read=%s flagged=%s: %v %+v", query, mirrorOptionalBool(read),
+			mirrorOptionalBool(flagged), refs, page.Coverage))
+	}
+	totals, err := store.mailboxTotalsForCatalog(t.Context(), account, []mirrorCatalogEntry{{ServerName: "INBOX", Selectable: true, Selected: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(results, fmt.Sprintf("totals %+v", totals))
+}
+
+func mirrorOptionalBool(value *bool) string {
+	if value == nil {
+		return "any"
+	}
+	return strconv.FormatBool(*value)
+}
+
+func countMirrorRowsWithoutFold(t *testing.T, store *LinuxMirror) int {
+	t.Helper()
+	var count int
+	if err := store.database.QueryRowContext(t.Context(), `SELECT count(*) FROM mirror_memberships WHERE search_version IS NOT ?`,
+		mirrorSearchFoldVersion).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+// Stored search columns return the results, coverage and order of the
+// per-row evaluation, for all rows stored, none stored and a mix.
+func TestLinuxMirrorStoredSearchColumnsMatchPerRowEvaluation(t *testing.T) {
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	rows := seedMirrorStoredSearchFixture(t, store, box)
+	if count := countMirrorRowsWithoutFold(t, store); count != 0 {
+		t.Fatalf("%d of %d written rows lack the stored columns", count, rows)
+	}
+	var unstored int
+	if err := store.database.QueryRowContext(t.Context(), `SELECT count(*) FROM mirror_memberships WHERE search_state & ? <> 0`,
+		mirrorSearchUnstored).Scan(&unstored); err != nil || unstored != 1 {
+		t.Fatalf("rows marked unstored: %d, %v; want the NUL sender", unstored, err)
+	}
+	stored := mirrorStoredSearchResults(t, store, reader, profile.ID)
+	for _, mode := range []struct{ name, filter string }{{"no row stored", "1"}, {"odd rows stored", "uid % 2 = 0"}} {
+		if _, err := store.database.ExecContext(t.Context(), "UPDATE mirror_memberships SET search_version = NULL WHERE "+mode.filter); err != nil {
+			t.Fatal(err)
+		}
+		if evaluated := mirrorStoredSearchResults(t, store, reader, profile.ID); !slices.Equal(evaluated, stored) {
+			t.Fatalf("%s differs from all rows stored:\n%s\nwant\n%s", mode.name, strings.Join(evaluated, "\n"), strings.Join(stored, "\n"))
+		}
+		if _, err := store.backfillMirrorSearchColumns(t.Context(), profile.ID, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.ContainsFunc(stored, func(result string) bool { return strings.Contains(result, "Grüße aus Köln") }) {
+		t.Fatalf("the fixture matched no non-ASCII subject:\n%s", strings.Join(stored, "\n"))
+	}
+}
+
+// dropMirrorSearchColumns returns a store to the schema 11 shape.
+func dropMirrorSearchColumns(t *testing.T, database *sql.DB) {
+	t.Helper()
+	statements := []string{"DROP TRIGGER mirror_memberships_search_columns_INSERT", "DROP TRIGGER mirror_memberships_search_columns_UPDATE",
+		"DROP INDEX mirror_memberships_search_backfill"}
+	for _, column := range []string{"search_version", "search_state", "search_sender", "search_subject", "search_recipients", "flag_bits"} {
+		statements = append(statements, "ALTER TABLE mirror_memberships DROP COLUMN "+column)
+	}
+	for _, statement := range append(statements, "PRAGMA user_version = 11") {
+		if _, err := database.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+}
+
+// A schema 11 store migrates, backfills in bounded runs that each leave the
+// results unchanged, and new writes fill the columns at once.
+func TestLinuxMirrorSearchColumnsMigrateAndBackfillInBoundedRuns(t *testing.T) {
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	rows := seedMirrorStoredSearchFixture(t, store, box)
+	for first := rows + 1; first <= 2*mirrorSearchBackfillBatch+rows; first += LinuxMirrorInventoryBatch {
+		headers := make([]LinuxMirrorHeader, 0, LinuxMirrorInventoryBatch)
+		for uid := first; uid < first+LinuxMirrorInventoryBatch && uid <= 2*mirrorSearchBackfillBatch+rows; uid++ {
+			headers = append(headers, LinuxMirrorHeader{UID: uint32(uid), Headers: []byte(fmt.Sprintf("From: Bulk %d <bulk@example.org>\r\nSubject: Bulk\r\n\r\n", uid)),
+				MessageID: fmt.Sprintf("<bulk-%d@example.invalid>", uid)})
+		}
+		if err := store.CommitInventory(t.Context(), box, headers, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	total := 2*mirrorSearchBackfillBatch + rows
+	want := mirrorStoredSearchResults(t, store, reader, profile.ID)
+	dropMirrorSearchColumns(t, store.database)
+	migrated, err := OpenLinuxMirror(t.Context(), statepaths.Paths{Data: filepath.Dir(store.directory)}, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := store.database.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != mirrorSchemaVersion {
+		t.Fatalf("migrated version %d, %v; want %d", version, err, mirrorSchemaVersion)
+	}
+	for _, wantPending := range []int{total, total - mirrorSearchBackfillBatch, total - 2*mirrorSearchBackfillBatch} {
+		if pending := countMirrorRowsWithoutFold(t, store); pending != wantPending {
+			t.Fatalf("%d rows lack the fold, want %d", pending, wantPending)
+		}
+		if results := mirrorStoredSearchResults(t, store, reader, profile.ID); !slices.Equal(results, want) {
+			t.Fatalf("results with %d rows pending differ:\n%s\nwant\n%s", wantPending, strings.Join(results, "\n"), strings.Join(want, "\n"))
+		}
+		remaining, err := store.backfillMirrorSearchColumns(t.Context(), profile.ID, 1)
+		if err != nil || remaining != (wantPending > mirrorSearchBackfillBatch) {
+			t.Fatalf("bounded run with %d pending: remaining %t, %v", wantPending, remaining, err)
+		}
+	}
+	if pending := countMirrorRowsWithoutFold(t, store); pending != 0 {
+		t.Fatalf("%d rows still lack the fold", pending)
+	}
+	if results := mirrorStoredSearchResults(t, store, reader, profile.ID); !slices.Equal(results, want) {
+		t.Fatalf("backfilled results differ:\n%s\nwant\n%s", strings.Join(results, "\n"), strings.Join(want, "\n"))
+	}
+	flags := []string{`\Flagged`}
+	uid := uint32(total + 1)
+	if err := store.CommitInventory(t.Context(), box, []LinuxMirrorHeader{{UID: uid, Headers: []byte("From: New <new@example.org>\r\n\r\n"),
+		Flags: flags}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var bits, foldVersion int
+	if err := store.database.QueryRowContext(t.Context(), `SELECT flag_bits, search_version FROM mirror_memberships WHERE uid = ?`, uid).
+		Scan(&bits, &foldVersion); err != nil || bits != 2 || foldVersion != mirrorSearchFoldVersion {
+		t.Fatalf("a new row stored flag bits %d and fold %d, %v", bits, foldVersion, err)
 	}
 }

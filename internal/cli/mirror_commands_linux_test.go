@@ -1621,13 +1621,29 @@ func (fixture *linuxMirrorFixture) writeInventory(writer *bufio.Writer, name, ar
 	return nil
 }
 
+// writeSource answers a source chunk of one UID or a source batch of a UID
+// set; a truncation or pause applies to the next body it writes.
 func (fixture *linuxMirrorFixture) writeSource(writer *bufio.Writer, name, args string) error {
-	var uid, offset, count int
-	if _, err := fmt.Sscanf(args, "FETCH %d (BODY.PEEK[]<%d.%d>)", &uid, &offset, &count); err != nil ||
-		offset < 0 || count < 1 || count > 8<<20 {
+	var offset, count int
+	uidSet, section, _ := strings.Cut(strings.TrimPrefix(args, "FETCH "), " ")
+	if _, err := fmt.Sscanf(section, "(BODY.PEEK[]<%d.%d>)", &offset, &count); err != nil ||
+		offset < 0 || count < 1 || count > 8<<20+1 {
 		return fmt.Errorf("fixture received an invalid source request %q", args)
 	}
 	box := fixture.snapshot(name)
+	for value := range strings.SplitSeq(uidSet, ",") {
+		uid, err := strconv.Atoi(value)
+		if err != nil || uid < 1 {
+			return fmt.Errorf("fixture received an invalid source UID %q", value)
+		}
+		if err := fixture.writeSourceBody(writer, box, uid, offset, count); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (fixture *linuxMirrorFixture) writeSourceBody(writer *bufio.Writer, box mirrorFixtureBox, uid, offset, count int) error {
 	for index, item := range box.messages {
 		if uid != item.uid {
 			continue

@@ -23,6 +23,7 @@ import (
 )
 
 const mirrorSearchHeadersSQL = "mailcli_mirror_search_headers"
+const mirrorSearchFieldsSQL = "mailcli_mirror_search_fields"
 const mirrorSearchFTSTermLimit = 8
 
 const mirrorSearchSourceJoins = ` CROSS JOIN mirror_identity i
@@ -249,11 +250,13 @@ func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string) mirrorSearch
 JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`
 	where := []string{"m.present = 1"}
 	if query.Sender != "" || query.Recipient != "" || query.Subject != "" {
+		sender, recipient, subject := foldSearchText(query.Sender), foldSearchText(query.Recipient), foldSearchText(query.Subject)
 		// json_each returns one row for a scalar. Use its value in both
 		// predicate and projection without running the Go parser twice.
-		plan.from += " CROSS JOIN json_each(" + mirrorSearchHeadersSQL + "(m.headers, m.header_partial, ?, ?, ?)) header_match"
+		match, matchArgs := mirrorHeaderMatchSQL(sender, recipient, subject)
+		plan.from += " CROSS JOIN json_each(" + match + ") header_match"
 		plan.headerSQL = "header_match.value"
-		plan.args = append(plan.args, foldSearchText(query.Sender), foldSearchText(query.Recipient), foldSearchText(query.Subject))
+		plan.args = append(plan.args, matchArgs...)
 		where = append(where, plan.headerSQL+" <> 0")
 	}
 	if prepared.AfterUnix != nil {
@@ -265,18 +268,25 @@ JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id
 		plan.args = append(plan.args, *prepared.BeforeUnix)
 	}
 	if query.Read == nil && query.Flagged == nil {
-		where = append(where, `NOT EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\deleted')`)
+		where = append(where, mirrorStoredSearchColumns+` THEN m.flag_bits & 4 = 0
+ELSE NOT EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\deleted') END`)
 	} else {
+		stored := []string{"m.flag_bits & 4 = 0"}
 		flags := []string{`COALESCE(max(lower(f.value) = '\deleted'), 0) = 0`}
+		var flagArgs []any
 		if query.Read != nil {
+			stored = append(stored, "(m.flag_bits & 1 <> 0) = ?")
 			flags = append(flags, `COALESCE(max(lower(f.value) = '\seen'), 0) = ?`)
-			plan.args = append(plan.args, *query.Read)
+			flagArgs = append(flagArgs, *query.Read)
 		}
 		if query.Flagged != nil {
+			stored = append(stored, "(m.flag_bits & 2 <> 0) = ?")
 			flags = append(flags, `COALESCE(max(lower(f.value) = '\flagged'), 0) = ?`)
-			plan.args = append(plan.args, *query.Flagged)
+			flagArgs = append(flagArgs, *query.Flagged)
 		}
-		where = append(where, "(SELECT "+strings.Join(flags, " AND ")+" FROM json_each(m.flags) f)")
+		where = append(where, mirrorStoredSearchColumns+" THEN "+strings.Join(stored, " AND ")+
+			" ELSE (SELECT "+strings.Join(flags, " AND ")+" FROM json_each(m.flags) f) END")
+		plan.args = append(append(plan.args, flagArgs...), flagArgs...)
 	}
 	if cursor := prepared.Cursor; cursor != nil {
 		operator := "<"
@@ -293,6 +303,103 @@ JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id
 	}
 	plan.where = " WHERE " + strings.Join(where, " AND ")
 	return plan
+}
+
+// mirrorStoredSearchColumns opens a CASE whose THEN branch may read the
+// stored search columns of m; its ELSE branch evaluates the row itself.
+var mirrorStoredSearchColumns = fmt.Sprintf("CASE WHEN m.search_version = %d", mirrorSearchFoldVersion)
+
+// mirrorHeaderMatchSQL returns the expression and arguments of the header
+// match state: 1 match, 0 no match, -1 a candidate with a coverage gap. Rows
+// with the current fold use the stored columns with the decision order of
+// filterMirrorSearchHeaders; other rows, rows marked unstored and terms that
+// contain the separator or a NUL byte call that function.
+func mirrorHeaderMatchSQL(sender, recipient, subject string) (string, []any) {
+	parsed := mirrorSearchHeadersSQL + "(m.headers, m.header_partial, ?, ?, ?)"
+	parsedArgs := []any{sender, recipient, subject}
+	if strings.ContainsAny(sender+recipient+subject, mirrorSearchSeparator+"\x00") {
+		return parsed, parsedArgs
+	}
+	var definite, uncertain []string
+	var definiteArgs, uncertainArgs []any
+	for _, field := range []struct {
+		term, column string
+		errorBit     int
+	}{
+		{sender, "m.search_sender", mirrorSearchSenderError},
+		{subject, "m.search_subject", mirrorSearchSubjectError},
+		{recipient, "m.search_recipients", mirrorSearchRecipientError},
+	} {
+		if field.term == "" {
+			continue
+		}
+		missing := fmt.Sprintf("instr(%s, ?) = 0", field.column)
+		definite = append(definite, fmt.Sprintf("(%s AND m.search_state & %d = 0 AND m.header_partial = 0)", missing, field.errorBit))
+		definiteArgs = append(definiteArgs, field.term)
+		if field.errorBit == mirrorSearchSenderError {
+			// A sender that failed to parse never matches.
+			missing = fmt.Sprintf("(m.search_state & %d <> 0 OR %s)", field.errorBit, missing)
+		}
+		uncertain = append(uncertain, missing)
+		uncertainArgs = append(uncertainArgs, field.term)
+	}
+	stored := fmt.Sprintf("%s AND m.search_state & %d = 0 THEN CASE WHEN m.search_state & %d <> 0 THEN -1 WHEN %s THEN 0 WHEN %s THEN -1 ELSE 1 END ELSE %s END",
+		mirrorStoredSearchColumns, mirrorSearchUnstored, mirrorSearchParseError, strings.Join(definite, " OR "), strings.Join(uncertain, " OR "), parsed)
+	return stored, append(append(definiteArgs, uncertainArgs...), parsedArgs...)
+}
+
+// Bits of mirror_memberships.search_state. The error bits record the parse
+// outcome filterMirrorSearchHeaders sees; mirrorSearchUnstored marks a row
+// whose folded fields contain a NUL byte and are matched by that function.
+const (
+	mirrorSearchParseError     = 1
+	mirrorSearchSenderError    = 2
+	mirrorSearchSubjectError   = 4
+	mirrorSearchRecipientError = 8
+	mirrorSearchUnstored       = 16
+	// mirrorSearchSeparator joins the folded values of one field. A term
+	// that contains it is matched by filterMirrorSearchHeaders instead.
+	mirrorSearchSeparator = "\n"
+)
+
+// mirrorSearchFields folds the header values search matches into the stored
+// search columns: a JSON array of the state bits, the sender's values, the
+// subject and every recipient's values, each field's values joined by
+// mirrorSearchSeparator. A term without the separator is contained in that
+// join exactly when filterMirrorSearchHeaders finds it in one of the values.
+func mirrorSearchFields(raw []byte) (string, error) {
+	headers, err := sourceHeadersFromReader(bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Sprintf(`[%d,"","",""]`, mirrorSearchParseError), nil
+	}
+	state := 0
+	if headers.FromError != nil {
+		state |= mirrorSearchSenderError
+	}
+	if headers.SubjectError != nil {
+		state |= mirrorSearchSubjectError
+	}
+	if headers.ToError != nil || headers.CCError != nil || headers.BCCError != nil {
+		state |= mirrorSearchRecipientError
+	}
+	sender := []string{foldSearchText(headers.FromAuthor.Name), foldSearchText(headers.FromAuthor.Address)}
+	if strings.ContainsAny(headers.FromAuthor.Address, "\"\\") {
+		if decoded, err := stdmail.ParseAddress(headers.FromAuthor.Address); err == nil {
+			sender = append(sender, foldSearchText(decoded.Address))
+		}
+	}
+	var recipients []string
+	for _, list := range [][]mail.Recipient{headers.To, headers.CC, headers.BCC} {
+		for _, address := range list {
+			recipients = append(recipients, foldSearchText(address.Name), foldSearchText(address.Address))
+		}
+	}
+	fields := []string{strings.Join(sender, mirrorSearchSeparator), foldSearchText(headers.Subject), strings.Join(recipients, mirrorSearchSeparator)}
+	if slices.ContainsFunc(fields, func(field string) bool { return strings.Contains(field, "\x00") }) {
+		return fmt.Sprintf(`[%d,"","",""]`, mirrorSearchUnstored), nil
+	}
+	encoded, err := json.Marshal([]any{state, fields[0], fields[1], fields[2]})
+	return string(encoded), err
 }
 
 // Negative metadata evidence requires a complete header. A partial or malformed

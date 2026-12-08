@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	stdmail "net/mail"
 	"os"
 	"strings"
@@ -121,11 +122,61 @@ UPDATE mirror_identity SET index_generation = index_generation + 1, search_revis
 				return err
 			}
 		}
+		if _, err := store.backfillMirrorSearchColumns(ctx, profile.ID, mirrorSearchBackfillBatches); err != nil {
+			return err
+		}
 		var err error
 		indexed, pending, err = store.indexMirrorSearchBatch(ctx, profile, 0)
 		return err
 	})
 	return indexed, pending, err
+}
+
+// One backfill transaction refolds at most mirrorSearchBackfillBatch rows;
+// one index refresh runs at most mirrorSearchBackfillBatches of them.
+const (
+	mirrorSearchBackfillBatch   = 2048
+	mirrorSearchBackfillBatches = 16
+)
+
+var mirrorSearchBackfillSQL = fmt.Sprintf(`UPDATE mirror_memberships SET headers = headers WHERE rowid IN (
+SELECT rowid FROM mirror_memberships WHERE account_id = ? AND search_version IS NOT %d LIMIT %d)`,
+	mirrorSearchFoldVersion, mirrorSearchBackfillBatch)
+
+// mirrorSearchBackfillPendingSQL reads the partial backfill index, so a
+// finished account costs one index probe and no write transaction.
+var mirrorSearchBackfillPendingSQL = fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM mirror_memberships
+WHERE account_id = ? AND search_version IS NOT %d)`, mirrorSearchFoldVersion)
+
+// backfillMirrorSearchColumns fills the stored search columns of the
+// account's rows written before schema 12 or under an older fold, in bounded
+// transactions. Rewriting headers fires the column trigger; the per-account
+// search revision stays unchanged. It reports whether rows remain.
+func (store *LinuxMirror) backfillMirrorSearchColumns(ctx context.Context, account string, batches int) (bool, error) {
+	var pending bool
+	if err := store.database.QueryRowContext(ctx, mirrorSearchBackfillPendingSQL, account).Scan(&pending); err != nil {
+		return false, classifyMirrorError(err)
+	}
+	if !pending {
+		return false, nil
+	}
+	for range batches {
+		var updated int64
+		if err := store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			result, err := tx.ExecContext(ctx, mirrorSearchBackfillSQL, account)
+			if err != nil {
+				return err
+			}
+			updated, err = result.RowsAffected()
+			return err
+		}); err != nil {
+			return false, err
+		}
+		if updated < mirrorSearchBackfillBatch {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (store *LinuxMirror) indexMirrorSearchBatch(ctx context.Context, profile accounts.Account, mailboxID int64) (int, bool, error) {

@@ -184,6 +184,96 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 	}
 }
 
+func TestMirrorIMAPSourceBatchReadsSeveralUIDsWithOneFetch(t *testing.T) {
+	sources := map[uint32]string{3: "Subject: three\r\n\r\nthree", 5: "", 9: "Subject: nine\r\n\r\nnine body"}
+	lengths := map[uint32]int64{3: int64(len(sources[3])), 5: 0, 9: int64(len(sources[9])), 10: 4}
+	body := func(uid uint32, data string) string {
+		return fmt.Sprintf("* %d FETCH (UID %d BODY[]<0> {%d}\r\n%s)\r\n", uid, uid, len(data), data)
+	}
+	valid := body(9, sources[9]) + "* 2 FETCH (FLAGS (\\Seen))\r\n" + body(3, sources[3]) + body(5, "") +
+		"* 7 FETCH (UID 7 BODY[]<0> {3}\r\nfoo)\r\n"
+	for _, test := range []struct {
+		name     string
+		response string
+		wantCode string
+	}{
+		{"returned UIDs in any order, an unrequested and an absent UID", valid, ""},
+		{"a body that differs from its advertised size", body(3, sources[3]+"x"), transport.CodeIMAPResponseMalformed},
+		{"a duplicate body", body(3, sources[3]) + body(3, sources[3]), transport.CodeIMAPResponseMalformed},
+		{"another section", "* 1 FETCH (UID 3 BODY[]<1> {1}\r\nx)\r\n", transport.CodeIMAPResponseMalformed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			commands := make(chan []string, 2)
+			client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+				if verb == "EXAMINE" {
+					_, err := fmt.Fprintf(w, "* 10 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK [READ-ONLY] selected\r\n", tag)
+					return err
+				}
+				select {
+				case commands <- append([]string{verb}, args...):
+				default:
+					return errors.New("source batch sent more than one command")
+				}
+				_, err := fmt.Fprintf(w, "%s%s OK fetched\r\n", test.response, tag)
+				return err
+			})
+			err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+				fetched, err := mailbox.SourceBatch(t.Context(), lengths)
+				if test.wantCode != "" {
+					if transport.ErrorCode(err) != test.wantCode {
+						return fmt.Errorf("source batch error = %v, want %s", err, test.wantCode)
+					}
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if len(fetched) != 3 || string(fetched[3]) != sources[3] || len(fetched[5]) != 0 || string(fetched[9]) != sources[9] {
+					return fmt.Errorf("source batch returned %v", fetched)
+				}
+				if _, absent := fetched[10]; absent {
+					return errors.New("source batch invented an unreturned UID")
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"UID", "FETCH", "3,5,9,10", fmt.Sprintf("(BODY.PEEK[]<0.%d>)", len(sources[9])+1)}
+			if got := <-commands; !slices.Equal(got, want) {
+				t.Fatalf("source batch command = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestMirrorIMAPSourceBatchRejectsInvalidRequests(t *testing.T) {
+	client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+		if verb != "EXAMINE" {
+			return fmt.Errorf("an invalid source batch reached the server: %s %v", verb, args)
+		}
+		_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 41]\r\n%s OK [READ-ONLY] selected\r\n", tag)
+		return err
+	})
+	tooMany := make(map[uint32]int64, MirrorSourceBatchMessages+1)
+	for uid := range uint32(MirrorSourceBatchMessages + 1) {
+		tooMany[uid+1] = 1
+	}
+	err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+		for _, lengths := range []map[uint32]int64{
+			{}, {0: 1}, {41: 1}, {3: -1}, {3: MirrorSourceBatchBytes, 4: 1}, tooMany,
+		} {
+			if _, err := mailbox.SourceBatch(t.Context(), lengths); transport.ErrorCode(err) != transport.CodeIMAPInvalidValue {
+				return fmt.Errorf("source batch %v error = %v", lengths, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMirrorIMAPEmptyInventorySkipsSequenceFetch(t *testing.T) {
 	client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
 		if verb != "EXAMINE" {

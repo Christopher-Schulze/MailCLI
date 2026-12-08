@@ -1192,7 +1192,10 @@ WHERE account_id = ? AND operation_id = 'local-fixture'`, key.AccountID).Scan(&e
 	}
 }
 
-const mirrorPreviousSource = "Subject: Previous\r\n\r\nprevious committed source\r\n"
+const (
+	mirrorPreviousSource    = "Subject: Previous\r\n\r\nprevious committed source\r\n"
+	mirrorBatchSecondSource = "Subject: Batch\r\n\r\nsecond source of one batch\r\n"
+)
 
 func mirrorProcessFixture(t *testing.T) statepaths.Paths {
 	t.Helper()
@@ -1298,7 +1301,7 @@ func TestMirrorSQLiteChild(t *testing.T) {
 		payload, err := store.RawSource(t.Context(), key)
 		var status string
 		switch {
-		case err == nil && string(payload) == mirrorFixtureSource:
+		case err == nil && (string(payload) == mirrorFixtureSource || key.UID == 3 && string(payload) == mirrorBatchSecondSource):
 			status = "raw complete"
 		case errors.Is(err, ErrLinuxMirrorSourceMissing) && payload == nil:
 			status = "raw pending"
@@ -1320,6 +1323,14 @@ func TestMirrorSQLiteChild(t *testing.T) {
 	case "inventory":
 		progress := LinuxMirrorInventory{CheckpointUID: &key.UID, Complete: true}
 		err = store.CommitInventory(t.Context(), mailbox, []LinuxMirrorHeader{{UID: key.UID, MessageID: "<observed@example.invalid>"}}, &progress)
+	case "batch":
+		result := store.commitSourceBatch(t.Context(), mailbox.Revision, []mirrorBatchSource{
+			{key: mirrorFixtureKey(mailbox, 2), data: []byte(mirrorFixtureSource)},
+			{key: mirrorFixtureKey(mailbox, 3), data: []byte(mirrorBatchSecondSource)},
+		}, 0)
+		if err = result.err; err == nil && (result.handled != 2 || len(result.deferred) != 0) {
+			t.Fatalf("source batch handled %d with deferrals %+v", result.handled, result.deferred)
+		}
 	case "race", "source":
 		var source io.Reader = strings.NewReader(mirrorFixtureSource)
 		if action == "race" {

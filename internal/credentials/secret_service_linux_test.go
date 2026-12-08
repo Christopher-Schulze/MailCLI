@@ -161,7 +161,7 @@ func TestSecretServiceDiscoveryBoundsAStalledHandshake(t *testing.T) {
 	}
 }
 
-func keyringFixtureSlot(t *testing.T) Slot {
+func keyringFixtureSlot(t testing.TB) Slot {
 	t.Helper()
 	account := testAccount(t)
 	account.ID = testKeyringAccount
@@ -305,6 +305,75 @@ func TestSecretServiceNativeSharedReads(t *testing.T) {
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// BenchmarkSecretServiceNativeReads measures three reads of one credential:
+// through one backend (one connection and session), through three backends
+// opened one after another (one connection and session per read), and through
+// three backends opened concurrently (three accounts configured at once).
+func BenchmarkSecretServiceNativeReads(b *testing.B) {
+	data := os.Getenv("MAILCLI_TEST_KEYRING_DATA")
+	if data == "" {
+		b.Skip("run the explicit isolated Secret Service integration benchmark")
+	}
+	if !filepath.IsAbs(data) || os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		b.Fatal("the benchmark requires the disposable Secret Service session")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	writer := NewSecretService(statepaths.Paths{Data: data})
+	slot := keyringFixtureSlot(b)
+	created, err := writer.Replace(ctx, slot, 0, Value{Password: testKeyringValue}, false)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := writer.Delete(context.Background(), slot, created.Revision, false); err != nil {
+			b.Error(err)
+		}
+	})
+	read := func(service *SecretService) error {
+		record, err := service.Read(ctx, slot, false)
+		if err == nil && record.Value.Password != testKeyringValue {
+			err = errors.New("the benchmark read another value")
+		}
+		return errors.Join(err, service.Close())
+	}
+	b.Run("one-backend", func(b *testing.B) {
+		for b.Loop() {
+			service := NewSecretService(statepaths.Paths{Data: data})
+			for range 3 {
+				if _, err := service.Read(ctx, slot, false); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := service.Close(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("three-backends-sequential", func(b *testing.B) {
+		for b.Loop() {
+			for range 3 {
+				if err := read(NewSecretService(statepaths.Paths{Data: data})); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	})
+	b.Run("three-backends-concurrent", func(b *testing.B) {
+		for b.Loop() {
+			errs := make(chan error, 3)
+			for range 3 {
+				go func() { errs <- read(NewSecretService(statepaths.Paths{Data: data})) }()
+			}
+			for range 3 {
+				if err := <-errs; err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	})
 }
 
 func TestSecretServiceNativeReopenProcess(t *testing.T) {

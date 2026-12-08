@@ -234,8 +234,8 @@ run_secret_service_fixture() {
       trap "kill ${daemon} 2>/dev/null || true; wait ${daemon} 2>/dev/null || true" EXIT
       gdbus wait --session --timeout 8 org.freedesktop.secrets
       cd "$1"
-      "$2" -test.count=1 -test.run "$3"
-    ' bash "$2" "${TEST_BINARY}" "$3"
+      "$2" -test.count=1 -test.run "$3" "${@:4}"
+    ' bash "$2" "${TEST_BINARY}" "$3" "${@:4}"
 }
 
 if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
@@ -251,6 +251,12 @@ if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
   fi
   printf '%s\n' "${KEYRING_RESULT}"
   [[ "${KEYRING_STATUS}" == 0 ]]
+  # MAILCLI_TEST_SECRET_SERVICE_BENCH=1 (the workflow's performance input)
+  # times reads through one and through three backends in a fresh fixture.
+  if [[ "${MAILCLI_TEST_SECRET_SERVICE_BENCH:-0}" == 1 ]]; then
+    run_secret_service_fixture benchmark ./internal/credentials '^$' \
+      -test.bench '^BenchmarkSecretServiceNativeReads$' -test.benchtime 50x -test.count 5 -test.benchmem
+  fi
 fi
 "$TEST_ROOT/mailcli" help | grep -F 'capabilities:'
 MANIFEST="$("$TEST_ROOT/mailcli" capabilities --json)"

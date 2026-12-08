@@ -354,7 +354,9 @@ func TestLinuxMirrorThreadIndexesPreserveLegacyThreadsAndIsolateRestoreEpoch(t *
 		t.Logf("%s used account and expression equality with %d unrelated rows outside the thread", probe.index, len(headers)-2)
 	}
 	// Reconstruct v6 without scoped revision triggers, the v8 account column,
-	// the v9 deferred cursor columns or the v10 access path indexes.
+	// the v9 deferred cursor columns, the v10 access path indexes or the v12
+	// search columns.
+	dropMirrorSearchColumns(t, store.database)
 	var triggerSQL string
 	if err := store.database.QueryRowContext(ctx, `SELECT group_concat('DROP TRIGGER ' || name, ';') FROM sqlite_schema WHERE type='trigger' AND name GLOB 'mirror_*_page_*'`).Scan(&triggerSQL); err != nil {
 		t.Fatal(err)

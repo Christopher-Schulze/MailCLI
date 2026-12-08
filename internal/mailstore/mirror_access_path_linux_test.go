@@ -367,6 +367,11 @@ func TestLinuxMirrorAccessPathMigrationFromVersion9(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	schema12 := sql.OpenDB(&sqliteConnector{driver: &sqlite3.SQLiteDriver{}, dsn: file})
+	dropMirrorSearchColumns(t, schema12)
+	if err := schema12.Close(); err != nil {
+		t.Fatal(err)
+	}
 	execute("DROP INDEX mirror_memberships_raw_queue", "DROP INDEX mirror_memberships_deferred_queue",
 		"DROP INDEX mirror_sources_verified_length", `CREATE INDEX mirror_memberships_current_source
     ON mirror_memberships(account_id, mailbox_id, uid_validity, uid DESC)
@@ -428,7 +433,9 @@ WHERE type = 'trigger' AND name GLOB ?`, pattern).Scan(&count); err != nil {
 	for index, query := range queries {
 		before[index] = runMirrorFixtureSearch(t, reader, query)
 	}
-	// Rebuild the version 10 shape: the schema 4 triggers on five tables.
+	// Rebuild the version 10 shape: no schema 12 columns, and the schema 4
+	// triggers on five tables.
+	dropMirrorSearchColumns(t, store.database)
 	for _, table := range []string{"mirror_memberships", "mirror_mailboxes", "mirror_sync_catalog", "mirror_sources", "mirror_search_documents"} {
 		for _, operation := range []string{"INSERT", "UPDATE", "DELETE"} {
 			if _, err := store.database.ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER %s_search_%s AFTER %s ON %s BEGIN

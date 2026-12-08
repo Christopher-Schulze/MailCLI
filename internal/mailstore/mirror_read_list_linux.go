@@ -120,7 +120,8 @@ func (store *LinuxMirror) mailboxTotalsForCatalog(ctx context.Context, account s
 		return nil, err
 	}
 	rows, err := store.database.QueryContext(ctx, `SELECT b.server_name, count(m.uid),
-count(m.uid) FILTER (WHERE NOT EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\seen'))
+count(m.uid) FILTER (WHERE `+mirrorStoredSearchColumns+` THEN m.flag_bits & 1 = 0
+ELSE NOT EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\seen') END)
 FROM mirror_mailboxes b LEFT JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id
 AND m.uid_validity = b.uid_validity AND m.present = 1
 WHERE b.account_id = ? AND b.server_name IN (SELECT value FROM json_each(?))

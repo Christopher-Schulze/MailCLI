@@ -57,6 +57,7 @@ jobs:
         env:
           EXPECTED_MACHINE: ${{ matrix.machine }}
           MAILCLI_TEST_SECRET_SERVICE: "1"
+          MAILCLI_TEST_SECRET_SERVICE_BENCH: ${{ inputs.performance && '1' || '0' }}
           MAILCLI_TEST_KEYRING_OTHER_USER: "1"
           MAILCLI_TEST_MIRROR_SYSCALLS: "1"
         run: |

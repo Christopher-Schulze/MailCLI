@@ -57,20 +57,92 @@ func validBlobNamespace(namespace string) bool {
 // PublishBlob stores exact source bytes in the account's content-addressed
 // namespace. A successful return means the file and directory entries are synced.
 func PublishBlob(ctx context.Context, root *os.File, namespace string, source io.Reader, length int64) (_ BlobPublication, resultErr error) {
-	if !validBlobNamespace(namespace) || source == nil || length < 0 || length > 1<<30 {
-		return BlobPublication{}, errors.New("invalid private blob publication")
+	batch, err := OpenBlobBatch(root, namespace)
+	if err != nil {
+		return BlobPublication{}, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, batch.Close()) }()
+	published, err := batch.Publish(ctx, source, length)
+	if err != nil {
+		return BlobPublication{}, err
+	}
+	if err := batch.Sync(); err != nil {
+		return BlobPublication{}, err
+	}
+	return published, nil
+}
+
+// BlobBatch publishes several blobs into one namespace. Publish syncs each
+// blob's data and names it; Sync then syncs every changed directory once. A
+// caller references the batch's blobs only after Sync returned.
+type BlobBatch struct {
+	root, objects, account *os.File
+	namespace              string
+	shards                 map[string]*os.File
+}
+
+func OpenBlobBatch(root *os.File, namespace string) (_ *BlobBatch, resultErr error) {
+	if !validBlobNamespace(namespace) {
+		return nil, errors.New("invalid private blob publication")
 	}
 	objects, err := openBlobDirectory(root, "objects", true)
 	if err != nil {
-		return BlobPublication{}, err
+		return nil, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, objects.Close()) }()
 	account, err := openBlobDirectory(objects, namespace, true)
 	if err != nil {
-		return BlobPublication{}, err
+		return nil, errors.Join(err, objects.Close())
 	}
-	defer func() { resultErr = errors.Join(resultErr, account.Close()) }()
+	return &BlobBatch{root: root, objects: objects, account: account, namespace: namespace, shards: map[string]*os.File{}}, nil
+}
 
+func (batch *BlobBatch) Close() error {
+	result := errors.Join(batch.account.Close(), batch.objects.Close())
+	for _, shard := range batch.shards {
+		result = errors.Join(result, shard.Close())
+	}
+	return result
+}
+
+// Sync proves the batch's directories are still the named ones and syncs the
+// account directory and every shard that received a blob, each once.
+func (batch *BlobBatch) Sync() error {
+	for prefix, shard := range batch.shards {
+		if err := verifyBlobDirectories(batch.root, batch.objects, batch.account, shard, batch.namespace, prefix); err != nil {
+			return &PublicationError{Err: err}
+		}
+	}
+	// openChildDirectory already synced the parent of any directory it created.
+	for _, shard := range batch.shards {
+		if err := shard.Sync(); err != nil {
+			return &PublicationError{Err: err}
+		}
+	}
+	if err := batch.account.Sync(); err != nil {
+		return &PublicationError{Err: err}
+	}
+	return nil
+}
+
+func (batch *BlobBatch) shard(prefix string) (*os.File, error) {
+	if shard := batch.shards[prefix]; shard != nil {
+		return shard, nil
+	}
+	shard, err := openBlobDirectory(batch.account, prefix, true)
+	if err != nil {
+		return nil, err
+	}
+	batch.shards[prefix] = shard
+	return shard, nil
+}
+
+// Publish stores exact source bytes and syncs them. Their directory entries
+// are durable only after Sync.
+func (batch *BlobBatch) Publish(ctx context.Context, source io.Reader, length int64) (_ BlobPublication, resultErr error) {
+	if source == nil || length < 0 || length > 1<<30 {
+		return BlobPublication{}, errors.New("invalid private blob publication")
+	}
+	account := batch.account
 	temporary := ".incoming." + rand.Text()
 	file, err := openPrivate(account, temporary, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL)
 	if err != nil {
@@ -99,11 +171,10 @@ func PublishBlob(ctx context.Context, root *os.File, namespace string, source io
 		return BlobPublication{}, err
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
-	shard, err := openBlobDirectory(account, digest[:2], true)
+	shard, err := batch.shard(digest[:2])
 	if err != nil {
 		return BlobPublication{}, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, shard.Close()) }()
 	if err := errors.Join(ctx.Err(), sameEntry(int(account.Fd()), temporary, file)); err != nil {
 		return BlobPublication{}, err
 	}
@@ -130,14 +201,6 @@ func PublishBlob(ctx context.Context, root *os.File, namespace string, source io
 			return BlobPublication{}, &PublicationError{Err: err}
 		}
 		pending = false
-	}
-	if err := verifyBlobDirectories(root, objects, account, shard, namespace, digest[:2]); err != nil {
-		return BlobPublication{}, &PublicationError{Err: err}
-	}
-	// Only the shard and account entries changed here. openChildDirectory
-	// already synced the parent of any directory it created.
-	if err := errors.Join(shard.Sync(), account.Sync()); err != nil {
-		return BlobPublication{}, &PublicationError{Err: err}
 	}
 	return BlobPublication{Digest: digest, Stamp: stamp}, nil
 }

@@ -4,14 +4,17 @@ package mailstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 
@@ -555,14 +558,188 @@ func TestLinuxMirrorDeferredCursorKeepsReachedPosition(t *testing.T) {
 	var finished, failed mirrorSourceJob
 	_, err = store.walkMirrorQueue(t.Context(), mailbox, linuxSyncDeferredLimit, true, func(jobs []mirrorSourceJob) (int, bool, error) {
 		finished, failed = jobs[0], jobs[1]
-		return attemptMirrorJobs(jobs, true, &gap, func(job mirrorSourceJob) error {
-			if job == failed {
-				return transient
+		return attemptMirrorJobs(jobs, true, &gap, func(remaining []mirrorSourceJob) (int, []error, error) {
+			if remaining[0] == failed {
+				return 0, nil, transient
 			}
-			return nil
+			return 1, nil, nil
 		})
 	})
 	if !errors.Is(err, transient) || gap != nil || persisted() != finished {
 		t.Fatalf("transient failure: error %v, persisted %+v, want the last finished job %+v before the failed %+v", err, persisted(), finished, failed)
+	}
+}
+
+// A source batch defers a source over the account quota and goes on, and
+// stops before a source whose membership is gone with the sources before it
+// committed.
+func TestLinuxMirrorSourceBatchDefersQuotaAndStopsBeforeStaleSource(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		thirdUID     uint32
+		ceiling      int64
+		wantHandled  int
+		wantDeferred []uint32
+		wantErr      error
+		wantComplete []uint32
+	}{
+		{"all sources", 3, 0, 2, nil, nil, []uint32{2, 3}},
+		{"second source over the quota", 3, int64(len(mirrorPreviousSource) + len(mirrorFixtureSource)), 2, []uint32{3}, nil, []uint32{2}},
+		{"second membership gone", 9, 0, 1, nil, ErrLinuxMirrorStale, []uint32{2}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, err := OpenLinuxMirror(ctx, mirrorProcessFixture(t), LinuxMirrorOpenExisting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := store.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			mailbox, err := store.Mailbox(ctx, mirrorFixtureAccountA, "INBOX")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := store.commitSourceBatch(ctx, mailbox.Revision, []mirrorBatchSource{
+				{key: mirrorFixtureKey(mailbox, 2), data: []byte(mirrorFixtureSource)},
+				{key: mirrorFixtureKey(mailbox, test.thirdUID), data: []byte(mirrorBatchSecondSource)},
+			}, test.ceiling)
+			var deferred []uint32
+			for _, deferral := range result.deferred {
+				if !errors.Is(deferral.cause, ErrLinuxMirrorSourceQuota) {
+					t.Fatalf("deferral cause %v", deferral.cause)
+				}
+				deferred = append(deferred, deferral.key.UID)
+			}
+			if result.handled != test.wantHandled || !errors.Is(result.err, test.wantErr) || (test.wantErr == nil) != (result.err == nil) ||
+				fmt.Sprint(deferred) != fmt.Sprint(test.wantDeferred) {
+				t.Fatalf("batch handled %d, deferred %v, error %v", result.handled, deferred, result.err)
+			}
+			for _, uid := range []uint32{2, 3} {
+				_, err := store.RawSource(ctx, mirrorFixtureKey(mailbox, uid))
+				if complete := slices.Contains(test.wantComplete, uid); complete != (err == nil) {
+					t.Fatalf("UID %d source complete=%t, error %v", uid, complete, err)
+				}
+			}
+		})
+	}
+}
+
+// One batch syncs each blob once, every changed directory once and commits
+// once. A process killed between the directory sync and the commit leaves
+// both sources pending and a fresh batch completes them; one killed after the
+// commit leaves both complete, and repeating the batch adds no source.
+func TestLinuxMirrorSourceBatchSyncsOnceAndSurvivesKills(t *testing.T) {
+	if os.Getenv("MAILCLI_TEST_MIRROR_SYSCALLS") != "1" {
+		return
+	}
+	tracer, err := exec.LookPath("strace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	shards := map[string]bool{}
+	for _, source := range []string{mirrorFixtureSource, mirrorBatchSecondSource} {
+		shards[fmt.Sprintf("%x", sha256.Sum256([]byte(source)))[:2]] = true
+	}
+	// Existing shards keep directory creation, which syncs its parent, out
+	// of the counts.
+	batchFixture := func(t *testing.T) statepaths.Paths {
+		t.Helper()
+		paths := mirrorProcessFixture(t)
+		for shard := range shards {
+			if err := os.Mkdir(filepath.Join(paths.Data, "mirror", "objects", mirrorFixtureAccountA, shard), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+				t.Fatal(err)
+			}
+		}
+		return paths
+	}
+	type syncCounts struct{ blobs, shardDirectories, accountDirectory, wal int }
+	traced := func(action string) ([]mirrorTraceCall, syncCounts) {
+		trace, output, err := runMirrorTrace(t, ctx, tracer, batchFixture(t), action, "")
+		if err != nil || !strings.Contains(output, action+" committed") {
+			t.Fatalf("could not trace %s: %s, %v", action, output, err)
+		}
+		calls := mirrorTraceWorker(t, trace)
+		count := func(syscalls, anchor string) int {
+			total := 0
+			for _, call := range calls {
+				if slices.Contains(strings.Fields(syscalls), call.operation) && strings.Contains(call.line, anchor) {
+					total++
+				}
+			}
+			return total
+		}
+		counts := syncCounts{blobs: count("fsync", "/.incoming."), accountDirectory: count("fsync", "/"+mirrorFixtureAccountA+">"),
+			wal: count("fsync fdatasync", "/mail.sqlite3-wal>")}
+		for shard := range shards {
+			counts.shardDirectories += count("fsync", "/"+mirrorFixtureAccountA+"/"+shard+">")
+		}
+		return calls, counts
+	}
+	// The single-source path is the reference for one commit and one
+	// account directory sync.
+	_, single := traced("source")
+	calls, batch := traced("batch")
+	if single.blobs != 1 || single.shardDirectories != 1 || single.accountDirectory != 1 || single.wal < 1 ||
+		batch != (syncCounts{blobs: 2, shardDirectories: len(shards), accountDirectory: 1, wal: single.wal}) {
+		t.Fatalf("one source synced %+v; a batch of two synced %+v, want two blobs, %d shards and the single source's directory and WAL syncs",
+			single, batch, len(shards))
+	}
+
+	inspect := func(t *testing.T, paths statepaths.Paths, state string) {
+		t.Helper()
+		for _, uid := range []string{"2", "3"} {
+			fresh, err := mirrorChildCommand(t, ctx, paths, "inspect", uid, nil).CombinedOutput()
+			if err != nil || !strings.Contains(string(fresh), "raw "+state) {
+				t.Fatalf("UID %s is not %s: %s, %v", uid, state, fresh, err)
+			}
+		}
+	}
+	for _, test := range []struct {
+		name, syscall, anchor, state string
+	}{
+		{"between directory sync and commit", "pwrite64", "/mail.sqlite3-wal>", "pending"},
+		{"after commit", "write", "MAILCLI_MIRROR_FINISHED", "complete"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			paths := batchFixture(t)
+			target := mirrorTraceTarget(t, calls, test.syscall, test.anchor, false)
+			injection := fmt.Sprintf("%s:error=EIO:signal=SIGKILL:when=%d", target.operation, target.occurrence)
+			trace, output, err := runMirrorTrace(t, ctx, tracer, paths, "batch", injection)
+			if err == nil || !strings.Contains(trace, "killed by SIGKILL") || strings.Contains(output, "batch committed") {
+				t.Fatalf("fault %s did not kill the batch: %s, %v\n%s", injection, output, err, trace)
+			}
+			inspect(t, paths, test.state)
+			if output, err := mirrorChildCommand(t, ctx, paths, "batch", "2", nil).CombinedOutput(); err != nil ||
+				!strings.Contains(string(output), "batch committed") {
+				t.Fatalf("a fresh batch did not complete: %s, %v", output, err)
+			}
+			inspect(t, paths, "complete")
+			store, err := OpenLinuxMirror(ctx, paths, LinuxMirrorReadOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := store.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			var sources, accountBytes int64
+			if err := store.database.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM mirror_sources WHERE account_id = ?),
+(SELECT source_bytes FROM mirror_accounts WHERE id = ?)`, mirrorFixtureAccountA, mirrorFixtureAccountA).Scan(&sources, &accountBytes); err != nil {
+				t.Fatal(err)
+			}
+			wantBytes := int64(len(mirrorPreviousSource) + len(mirrorFixtureSource) + len(mirrorBatchSecondSource))
+			if sources != 3 || accountBytes != wantBytes {
+				t.Fatalf("mirror holds %d sources of %d bytes, want 3 of %d", sources, accountBytes, wantBytes)
+			}
+			if _, err := store.LocalDiagnostics(ctx, nil); err != nil {
+				t.Fatalf("diagnostics after the repeated batch: %v", err)
+			}
+		})
 	}
 }

@@ -140,6 +140,9 @@ func OpenLinuxMirror(ctx context.Context, paths statepaths.Paths, mode LinuxMirr
 			if err := connection.RegisterFunc(mirrorThreadParentFunction, mirrorHeaderThreadParent, true); err != nil {
 				return err
 			}
+			if err := connection.RegisterFunc(mirrorSearchFieldsSQL, mirrorSearchFields, true); err != nil {
+				return err
+			}
 			return connection.RegisterFunc(mirrorSearchHeadersSQL, filterMirrorSearchHeaders, true)
 		},
 	}, dsn: uri.String()})
