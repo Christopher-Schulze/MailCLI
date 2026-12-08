@@ -91,7 +91,7 @@ func dialLocalBus(ctx, lifetime context.Context) (*localBus, error) {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED) {
 			return nil, ErrSessionBusMissing
 		}
-		return nil, ErrServiceConnection
+		return nil, serviceConnectionFailure(err)
 	}
 	unixSocket, ok := socket.(*net.UnixConn)
 	if !ok {
@@ -113,7 +113,7 @@ func dialLocalBus(ctx, lifetime context.Context) (*localBus, error) {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return nil, context.DeadlineExceeded
 		}
-		return nil, ErrServiceConnection
+		return nil, serviceConnectionFailure(err)
 	}
 	if err := unixSocket.SetDeadline(time.Time{}); err != nil {
 		return nil, errors.Join(ErrServiceConnection, conn.Close())
@@ -206,7 +206,7 @@ func secretServiceOwner(ctx context.Context, conn *dbus.Conn) (string, error) {
 		case "org.freedesktop.DBus.Error.AccessDenied":
 			return "", ErrKeyringDenied
 		}
-		return "", ErrServiceConnection
+		return "", serviceConnectionFailure(err)
 	}
 	if !strings.HasPrefix(owner, ":") {
 		return "", ErrUntrustedBus
@@ -220,6 +220,19 @@ func (bus *localBus) verifyOwner(ctx context.Context) error {
 		return ErrServiceOwnerChange
 	}
 	return err
+}
+
+// serviceConnectionFailure keeps the D-Bus error name, the errno or the Go
+// type of a failed bus exchange next to ErrServiceConnection, without message
+// text, so a failure report says which exchange failed and how.
+func serviceConnectionFailure(cause error) error {
+	if name := dbusErrorName(cause); name != "" {
+		return fmt.Errorf("%w: %s", ErrServiceConnection, name)
+	}
+	if errno, ok := errors.AsType[unix.Errno](cause); ok {
+		return fmt.Errorf("%w: %s", ErrServiceConnection, unix.ErrnoName(errno))
+	}
+	return fmt.Errorf("%w: %T", ErrServiceConnection, cause)
 }
 
 func dbusErrorName(err error) string {

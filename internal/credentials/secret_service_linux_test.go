@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"golang.org/x/sys/unix"
 
 	"mailcli/internal/statepaths"
 )
@@ -47,6 +49,29 @@ func TestSecretServiceRejectsRemoteOrMalformedBusAddresses(t *testing.T) {
 			service := NewSecretService(statepaths.Paths{Data: t.TempDir()})
 			if err := service.Probe(context.Background()); !errors.Is(err, ErrUntrustedBus) {
 				t.Fatalf("untrusted bus was probed: %v", err)
+			}
+		})
+	}
+}
+
+// A connection failure keeps its D-Bus error name, errno or Go type, never
+// the cause's message text, and still matches ErrServiceConnection.
+func TestSecretServiceConnectionFailureNamesItsCause(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"dbus error", dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply", Body: []any{"private detail"}},
+			"secret service connection failed: org.freedesktop.DBus.Error.NoReply"},
+		{"errno", &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", unix.EAGAIN)},
+			"secret service connection failed: EAGAIN"},
+		{"other", errors.New("private detail"), "secret service connection failed: *errors.errorString"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := serviceConnectionFailure(test.cause)
+			if !errors.Is(err, ErrServiceConnection) || err.Error() != test.want {
+				t.Fatalf("serviceConnectionFailure() = %q, want %q matching ErrServiceConnection", err, test.want)
 			}
 		})
 	}
@@ -332,12 +357,19 @@ func BenchmarkSecretServiceNativeReads(b *testing.B) {
 			b.Error(err)
 		}
 	})
+	// read names the failing step: the read itself or closing the backend.
 	read := func(service *SecretService) error {
 		record, err := service.Read(ctx, slot, false)
 		if err == nil && record.Value.Password != testKeyringValue {
 			err = errors.New("the benchmark read another value")
 		}
-		return errors.Join(err, service.Close())
+		if err != nil {
+			err = fmt.Errorf("read after %d connections and %d sessions: %w", service.readConnects, service.readSessions, err)
+		}
+		if closeErr := service.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close: %w", closeErr))
+		}
+		return err
 	}
 	b.Run("one-backend", func(b *testing.B) {
 		for b.Loop() {
@@ -361,7 +393,10 @@ func BenchmarkSecretServiceNativeReads(b *testing.B) {
 			}
 		}
 	})
+	// The concurrent case runs every operation and reports each distinct
+	// failure once, so one run shows how often and where concurrent opens fail.
 	b.Run("three-backends-concurrent", func(b *testing.B) {
+		failures := map[string]int{}
 		for b.Loop() {
 			errs := make(chan error, 3)
 			for range 3 {
@@ -369,9 +404,12 @@ func BenchmarkSecretServiceNativeReads(b *testing.B) {
 			}
 			for range 3 {
 				if err := <-errs; err != nil {
-					b.Fatal(err)
+					failures[err.Error()]++
 				}
 			}
+		}
+		for failure, count := range failures {
+			b.Errorf("%d of %d operations failed: %s", count, b.N, failure)
 		}
 	})
 }

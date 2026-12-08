@@ -524,6 +524,11 @@ func TestLinuxMirrorSearchMatchesEnvelopeCorpus(t *testing.T) {
 		}
 	}
 	runCanonicalSearchCorpus(t, reader)
+	// The same corpus through the single-mailbox plan, which walks the date
+	// index instead of joining the scope list, returns the same pages.
+	t.Run("one mailbox", func(t *testing.T) {
+		runCanonicalSearchCorpus(t, mirrorInboxSearcher{reader})
+	})
 	if binary := os.Getenv("MAILCLI_TEST_MIRROR_BINARY"); binary != "" {
 		t.Run("native CLI", func(t *testing.T) {
 			runCanonicalSearchCorpus(t, mirrorSearchCorpusCLI(binary))
@@ -532,6 +537,21 @@ func TestLinuxMirrorSearchMatchesEnvelopeCorpus(t *testing.T) {
 	page := runMirrorFixtureSearch(t, reader, mail.Query{Text: "oob", ExactCount: true})
 	if page.Coverage.Backend != "linux_fts5" || page.Coverage.ScannedBytes != 0 || page.Coverage.ScannedMessages != 3 {
 		t.Fatalf("trigram path missed bounded stored evidence: %+v", page.Coverage)
+	}
+	// Non-ASCII and punctuated terms of three code points preselect through
+	// the trigram index too; a quote inside a term stays a literal.
+	for _, test := range []struct {
+		text string
+		want []string
+	}{{"CAFÉ istanbul", []string{"Alpha"}}, {"İstanbul", []string{"Alpha"}}, {`x"yz`, nil}, {"NEAR(*)", nil}} {
+		page = runMirrorFixtureSearch(t, reader, mail.Query{Text: test.text, ExactCount: true})
+		var subjects []string
+		for _, message := range page.Messages {
+			subjects = append(subjects, message.Summary.Subject)
+		}
+		if page.Coverage.Backend != "linux_fts5" || page.Coverage.ScannedBytes != 0 || !slices.Equal(subjects, test.want) {
+			t.Fatalf("trigram search %q = %v with %+v, want %v", test.text, subjects, page.Coverage, test.want)
+		}
 	}
 	yes := true
 	page = runMirrorFixtureSearch(t, reader, mail.Query{HasAttachment: &yes})
@@ -570,6 +590,15 @@ func TestLinuxMirrorSearchMatchesEnvelopeCorpus(t *testing.T) {
 	if indexed, _, err := store.RefreshSearchIndex(t.Context(), paths, profile, false); err != nil || indexed != 1 {
 		t.Fatalf("a new delivery did not join its retained document: %d, %v", indexed, err)
 	}
+}
+
+// mirrorInboxSearcher scopes every prepared query to INBOX, so a corpus
+// written for all mailboxes runs through the single-mailbox plan.
+type mirrorInboxSearcher struct{ reader *LinuxReadGateway }
+
+func (searcher mirrorInboxSearcher) SearchMessages(ctx context.Context, prepared mail.PreparedQuery) (mail.SearchPage, error) {
+	prepared.Query.MailboxRef = "inbox"
+	return searcher.reader.SearchMessages(ctx, prepared)
 }
 
 func TestLinuxMirrorSearchRecoversIncompleteAndStaleEvidence(t *testing.T) {
@@ -1226,7 +1255,7 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := newMirrorSearchPlan(prepared, scope)
+	plan := newMirrorSearchPlan(prepared, scope, &box)
 	// Stored search columns answer without parsing; rows without them parse
 	// their headers once per result row.
 	for _, stored := range []bool{true, false} {
@@ -1260,7 +1289,7 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	}
 	yes, no := true, false
 	prepared.Query.Read, prepared.Query.Flagged = &yes, &no
-	plan = newMirrorSearchPlan(prepared, scope)
+	plan = newMirrorSearchPlan(prepared, scope, nil)
 	rows, err := connection.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT m.uid, "+plan.headerSQL+plan.from+plan.where+
 		" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", append(append([]any{}, plan.args...), 21)...)
 	if err != nil {

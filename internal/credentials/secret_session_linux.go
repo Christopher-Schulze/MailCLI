@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"math/big"
 	"time"
 
@@ -103,7 +104,7 @@ func (session *secretSession) close() error {
 	err := session.bus.conn.Object(session.bus.owner, session.path).
 		CallWithContext(ctx, "org.freedesktop.Secret.Session.Close", 0).Err
 	if err != nil {
-		return ErrServiceConnection
+		return fmt.Errorf("close the encrypted session: %w", serviceConnectionFailure(err))
 	}
 	return nil
 }

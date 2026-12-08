@@ -376,7 +376,7 @@ func (bus *localBus) operationError(ctx context.Context, err error) error {
 	case "org.freedesktop.DBus.Error.AccessDenied", "org.freedesktop.DBus.Error.AuthFailed":
 		return ErrKeyringDenied
 	default:
-		return errors.Join(ErrServiceConnection, bus.verifyOwner(ctx))
+		return errors.Join(serviceConnectionFailure(err), bus.verifyOwner(ctx))
 	}
 }
 

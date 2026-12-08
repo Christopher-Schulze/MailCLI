@@ -15,6 +15,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -151,7 +152,12 @@ FROM mirror_identity WHERE singleton=1`, string(selected)).Scan(&revision, &scop
 		}
 		return page, nil
 	}
-	page, err = gateway.scanMirrorSearch(ctx, tx, prepared, scope, newMirrorSearchPlan(prepared, string(encoded)), page, previousGap)
+	var single *LinuxMirrorMailbox
+	if len(scope) == 1 {
+		box := scope[ids[0]]
+		single = &box
+	}
+	page, err = gateway.scanMirrorSearch(ctx, tx, prepared, scope, newMirrorSearchPlan(prepared, string(encoded), single), page, previousGap)
 	if err == nil && len(page.Messages) == 0 && !scopeComplete && !hint.hasInventory {
 		page.Coverage.Reason, page.Coverage.SuggestedCommand = hint.guidance(len(gateway.profiles.Accounts))
 	}
@@ -243,11 +249,20 @@ AND catalog_state = 'listed' AND selectable = 1`, profile.ID, string(selected))
 	return scope, complete, nil
 }
 
-func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string) mirrorSearchPlan {
+// newMirrorSearchPlan filters the memberships of the scoped mailboxes. One
+// mailbox, given as single, binds its account, id and generation directly, so
+// SQLite walks mirror_memberships_mailbox_date in date order and stops at the
+// page limit instead of filtering and sorting every membership.
+func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string, single *LinuxMirrorMailbox) mirrorSearchPlan {
 	query := prepared.Query
-	plan := mirrorSearchPlan{headerSQL: "1", args: []any{boxes}}
-	plan.from = ` FROM json_each(?) j JOIN mirror_mailboxes b ON b.id = j.value
+	plan := mirrorSearchPlan{headerSQL: "1"}
+	plan.from = ` FROM mirror_mailboxes b
 JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`
+	if single == nil {
+		plan.from = ` FROM json_each(?) j JOIN mirror_mailboxes b ON b.id = j.value
+JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`
+		plan.args = []any{boxes}
+	}
 	where := []string{"m.present = 1"}
 	if query.Sender != "" || query.Recipient != "" || query.Subject != "" {
 		sender, recipient, subject := foldSearchText(query.Sender), foldSearchText(query.Recipient), foldSearchText(query.Subject)
@@ -258,6 +273,12 @@ JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id
 		plan.headerSQL = "header_match.value"
 		plan.args = append(plan.args, matchArgs...)
 		where = append(where, plan.headerSQL+" <> 0")
+	}
+	if single != nil {
+		// The header match adds its arguments to the FROM clause, so the
+		// binding arguments follow them.
+		where = append(where, "b.id = ? AND m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ?")
+		plan.args = append(plan.args, single.ID, single.AccountID, single.ID, single.UIDValidity)
 	}
 	if prepared.AfterUnix != nil {
 		where = append(where, "m.internal_date >= ?")
@@ -454,16 +475,21 @@ func mirrorSearchSenderMatches(author mail.Recipient, term string) bool {
 	return err == nil && strings.Contains(foldSearchText(decoded.Address), term)
 }
 
+// mirrorSearchFTSExpression returns the MATCH expression that preselects
+// documents for the shared matcher. The trigram index holds the folded text
+// by code point, so every folded term of at least three code points is a
+// quoted phrase that matches exactly the documents whose folded text contains
+// it. Shorter terms have no trigram, and a term with a NUL byte matches no
+// indexed document, so both stay with the scan.
 func mirrorSearchFTSExpression(terms []string) string {
 	var longest string
 	var eligible [mirrorSearchFTSTermLimit]string
 	count := 0
 	for _, term := range terms {
-		if len(term) < 3 || strings.ContainsFunc(term, func(r rune) bool {
-			return (r < 'a' || r > 'z') && (r < '0' || r > '9')
-		}) {
+		if utf8.RuneCountInString(term) < 3 || strings.ContainsRune(term, 0) {
 			continue
 		}
+		term = strings.ReplaceAll(term, `"`, `""`)
 		if len(term) > len(longest) {
 			longest = term
 		}
@@ -502,17 +528,21 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 	if sourceScan {
 		attachmentCount = mirrorJoinedAttachmentCount
 	}
-	columns := mirrorReadRowColumns + ", " + attachmentCount + ", m.rowid AS membership_row, " + plan.headerSQL
+	columns := mirrorReadRowColumns + ", " + attachmentCount + ", m.rowid AS membership_row, ordered.header_state"
 	from, where := plan.from, plan.where
 	args := slices.Clone(plan.args)
-	fts := ""
+	fts, joins := "", ""
 	if sourceScan {
+		qualifiedID := "CASE WHEN " + mirrorSearchQualified + " THEN d.id ELSE 0 END"
 		columns += `, COALESCE(s.sha256, ''), COALESCE(s.file_stamp, ''), COALESCE(s.octet_length, 0), COALESCE(s.health, ''),
-CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END AS qualified_id, COALESCE(d.attachment_count, 0), COALESCE(d.body_start, 0)`
+` + qualifiedID + `, COALESCE(d.attachment_count, 0), COALESCE(d.body_start, 0)`
 		if len(terms) == 0 {
 			columns += `, ''`
+		} else {
+			columns += `, COALESCE((SELECT original FROM mirror_search_documents WHERE id = ` + qualifiedID + `), '')`
 		}
 		from += mirrorSearchSourceJoins
+		joins = mirrorSearchSourceJoins
 		if fts = mirrorSearchFTSExpression(terms); fts != "" {
 			where += ` AND (NOT ` + mirrorSearchQualified + ` OR d.id IN (SELECT rowid FROM mirror_search_fts WHERE mirror_search_fts MATCH ?))`
 			args = append(args, fts)
@@ -524,13 +554,13 @@ CASE WHEN ` + mirrorSearchQualified + ` THEN d.id ELSE 0 END AS qualified_id, CO
 		maximum = query.MaxMessages
 	}
 	args = append(args, maximum+1)
-	statement := "SELECT " + columns + from + where + " ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?"
-	if sourceScan && len(terms) > 0 {
-		// Sort only metadata. SQLite can yield an ordered candidate before reading
-		// its large text, and stopping at a full page leaves later texts unread.
-		statement = "SELECT candidate.*, COALESCE((SELECT original FROM mirror_search_documents WHERE id=candidate.qualified_id), '') FROM (" +
-			statement + ") candidate ORDER BY candidate.internal_date DESC, candidate.membership_row DESC"
-	}
+	// Sort only the membership keys, then read each row and its text while
+	// the page consumes it: the ordered keys drive the outer loop, so a full
+	// page leaves later rows and texts unread.
+	statement := "SELECT " + columns + " FROM (SELECT m.rowid AS membership_key, m.internal_date AS received, " +
+		plan.headerSQL + " AS header_state" + from + where + " ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?) ordered" +
+		" CROSS JOIN mirror_memberships m ON m.rowid = ordered.membership_key" + joins +
+		" ORDER BY ordered.received DESC, ordered.membership_key DESC"
 	rows, err := tx.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return page, classifyMirrorError(err)

@@ -254,8 +254,16 @@ if [[ "${MAILCLI_TEST_SECRET_SERVICE:-0}" == 1 ]]; then
   # MAILCLI_TEST_SECRET_SERVICE_BENCH=1 (the workflow's performance input)
   # times reads through one and through three backends in a fresh fixture.
   if [[ "${MAILCLI_TEST_SECRET_SERVICE_BENCH:-0}" == 1 ]]; then
-    run_secret_service_fixture benchmark ./internal/credentials '^$' \
-      -test.bench '^BenchmarkSecretServiceNativeReads$' -test.benchtime 50x -test.count 5 -test.benchmem
+    BENCH_STATUS=0
+    BENCH_RESULT="$(run_secret_service_fixture benchmark ./internal/credentials '^$' \
+      -test.bench '^BenchmarkSecretServiceNativeReads$' -test.benchtime 200x -test.count 5 -test.benchmem 2>&1)" ||
+      BENCH_STATUS=$?
+    printf '%s\n' "${BENCH_RESULT}"
+    # A failed repetition can end with PASS, so the output decides as well.
+    if [[ "${BENCH_STATUS}" != 0 ]] || grep -q -e '--- FAIL' -e '^FAIL' <<<"${BENCH_RESULT}"; then
+      printf 'The Secret Service benchmark failed\n' >&2
+      exit 1
+    fi
   fi
 fi
 "$TEST_ROOT/mailcli" help | grep -F 'capabilities:'

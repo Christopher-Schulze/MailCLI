@@ -133,6 +133,7 @@ func mirrorScaleSearches(b *testing.B, reader *LinuxReadGateway, messages, round
 		{"non-ascii-present", "grüße"},
 		{"non-ascii-absent", "ñandú"},
 		{"two-character", "zx"},
+		{"two-character-absent", "qj"},
 	} {
 		b.Run(fmt.Sprintf("%s-%d-round%d", test.name, messages, round), func(b *testing.B) {
 			prepared, err := mail.PrepareQuery(mail.Query{MailboxRef: "inbox", Text: test.text, Limit: 20})
