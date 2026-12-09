@@ -25,7 +25,9 @@ func (read mirrorSourceRead) Read(buffer []byte) (int, error) { return read(buff
 // mirrorSourceChunkBytes. A partial fetch that reaches the end of the message
 // is truncated there (RFC 3501 and RFC 9051, section 6.4.5), so the message
 // ends with a chunk shorter than requested, an empty one, or a NIL section
-// after the first chunk, whatever size was advertised.
+// after the first chunk, whatever size was advertised. An empty or NIL chunk
+// after the first one ends the message only when the UID still exists after
+// NOOP; otherwise the read fails with CodeIMAPMessageNotFound.
 func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, length int64) (io.Reader, error) {
 	if mailbox.session == nil || uid == 0 || uid >= mailbox.selection.UIDNext || length < 0 {
 		return nil, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirrored source request"}
@@ -50,7 +52,12 @@ func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, leng
 				count = length + 1
 			}
 			data, err := mailbox.fetchSourceChunk(ctx, uid, offset, count, &payloadBuffer)
-			if offset > 0 && errors.Is(err, errFetchBodyNil) {
+			if offset > 0 && (errors.Is(err, errFetchBodyNil) || err == nil && len(data) == 0) {
+				// A server answers a message expunged meanwhile the same way
+				// (RFC 2180, section 4.1.3), so the UID must still exist.
+				if err := mailbox.confirmSourceUID(ctx, uid); err != nil {
+					return 0, err
+				}
 				complete = true
 				return 0, io.EOF
 			}
@@ -201,6 +208,39 @@ func (c *Client) readSourceBatch(ctx context.Context, sess *session, tag string,
 		batch.Sources[parsed.uid] = parsed.body
 	}
 	return MirrorSourceBatch{}, completionResponseLimitExceeded(sess, "command response lines", maxFlagResponseCount)
+}
+
+// confirmSourceUID sends NOOP, so a server that keeps an expunged message
+// visible until it may report the expunge does so (RFC 2180, section 4.1.3),
+// then fails with CodeIMAPMessageNotFound unless UID SEARCH still finds uid.
+func (mailbox *MirrorMailbox) confirmSourceUID(ctx context.Context, uid uint32) error {
+	mailbox.previousFirstUID = 0
+	sess, client := mailbox.session, mailbox.client
+	if sess == nil {
+		return &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "IMAP mirror observation is closed"}
+	}
+	tag := sess.nextTag()
+	if err := client.setDeadline(ctx, sess); err != nil {
+		return wrapIOError(ctx, err, transport.CodeIMAPTimeout, "IMAP NOOP deadline")
+	}
+	if err := client.writeLine(sess, tag+" NOOP"); err != nil {
+		return wrapIOError(ctx, err, transport.CodeIMAPFetchFailed, "IMAP NOOP write")
+	}
+	status, text, err := client.readFinal(ctx, sess, tag, "NOOP", transport.CodeIMAPFetchFailed)
+	if err != nil {
+		return err
+	}
+	if status != "OK" {
+		return taggedCommandRejection("NOOP", status, text)
+	}
+	uids, err := client.doUIDSearchCriteria(ctx, sess, sess.nextTag(), "UID "+strconv.FormatUint(uint64(uid), 10))
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(uids, uid) {
+		return &transport.TransportError{Code: transport.CodeIMAPMessageNotFound, Message: "message expunged while its source was read"}
+	}
+	return nil
 }
 
 func (mailbox *MirrorMailbox) fetchSourceChunk(ctx context.Context, uid uint32, offset, count int64, reuse *[]byte) ([]byte, error) {

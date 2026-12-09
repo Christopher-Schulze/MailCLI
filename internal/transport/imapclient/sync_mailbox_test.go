@@ -120,7 +120,9 @@ func TestMirrorIMAPReadsSparseInventoryAndExactSourceChunks(t *testing.T) {
 
 // The streamed fetch ends a message with a chunk shorter than requested, an
 // empty one or a NIL section, whatever size was advertised; only the first
-// request is sized by the advertised size.
+// request is sized by the advertised size. An empty or NIL chunk after the
+// first one ends the message only when UID SEARCH still finds the UID after
+// NOOP; a message expunged meanwhile fails as not found.
 func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) {
 	chunk := int(mirrorSourceChunkBytes)
 	for _, test := range []struct {
@@ -128,24 +130,62 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 		size       int
 		advertised int64
 		// nilEnd answers the request at the end with NIL instead of "".
-		nilEnd   bool
+		nilEnd bool
+		// expunged makes NOOP report the message expunged and UID SEARCH
+		// miss it.
+		expunged bool
 		requests [][2]int
+		// confirmed is whether NOOP and UID SEARCH follow the chunks.
+		confirmed bool
 	}{
-		{"empty literal", 0, 0, false, [][2]int{{0, 1}}},
-		{"ordinary source", 32, 32, false, [][2]int{{0, 33}}},
-		{"delivered larger than advertised", 32, 10, false, [][2]int{{0, 11}, {11, chunk}}},
-		{"delivered smaller than advertised", 10, 32, false, [][2]int{{0, 33}}},
-		{"exact chunk followed by empty quoted string", chunk, int64(chunk), false, [][2]int{{0, chunk}, {chunk, chunk}}},
-		{"exact chunk followed by NIL", chunk, int64(chunk), true, [][2]int{{0, chunk}, {chunk, chunk}}},
-		{"short last chunk ends without another request", chunk + 5, int64(chunk), false, [][2]int{{0, chunk}, {chunk, chunk}}},
+		{"empty literal", 0, 0, false, false, [][2]int{{0, 1}}, false},
+		{"ordinary source", 32, 32, false, false, [][2]int{{0, 33}}, false},
+		{"delivered larger than advertised", 32, 10, false, false, [][2]int{{0, 11}, {11, chunk}}, false},
+		{"delivered smaller than advertised", 10, 32, false, false, [][2]int{{0, 33}}, false},
+		{"exact chunk followed by empty quoted string", chunk, int64(chunk), false, false, [][2]int{{0, chunk}, {chunk, chunk}}, true},
+		{"exact chunk followed by NIL", chunk, int64(chunk), true, false, [][2]int{{0, chunk}, {chunk, chunk}}, true},
+		{"exact chunk followed by empty quoted string of an expunged message", chunk, int64(chunk), false, true, [][2]int{{0, chunk}, {chunk, chunk}}, true},
+		{"exact chunk followed by NIL of an expunged message", chunk, int64(chunk), true, true, [][2]int{{0, chunk}, {chunk, chunk}}, true},
+		{"short last chunk ends without another request", chunk + 5, int64(chunk), false, false, [][2]int{{0, chunk}, {chunk, chunk}}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			original := bytes.Repeat([]byte{'m'}, test.size)
 			wantDigest := sha256.Sum256(original)
 			requests := make(chan [2]int, 3)
+			confirmations := make(chan string, 2)
 			client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
 				if verb == "EXAMINE" {
 					_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK [READ-ONLY] selected\r\n", tag)
+					return err
+				}
+				confirm := func(command string) error {
+					select {
+					case confirmations <- command:
+						return nil
+					default:
+						return errors.New("source reader exceeded its expected existence checks")
+					}
+				}
+				if verb == "NOOP" && len(args) == 0 {
+					if err := confirm("NOOP"); err != nil {
+						return err
+					}
+					expunge := ""
+					if test.expunged {
+						expunge = "* 1 EXPUNGE\r\n"
+					}
+					_, err := fmt.Fprintf(w, "%s%s OK noop\r\n", expunge, tag)
+					return err
+				}
+				if verb == "UID" && slices.Equal(args, []string{"SEARCH", "UID", "8"}) {
+					if err := confirm("UID SEARCH"); err != nil {
+						return err
+					}
+					found := " 8"
+					if test.expunged {
+						found = ""
+					}
+					_, err := fmt.Fprintf(w, "* SEARCH%s\r\n%s OK searched\r\n", found, tag)
 					return err
 				}
 				if verb != "UID" || len(args) != 3 || args[0] != "FETCH" || args[1] != "8" {
@@ -180,6 +220,12 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 				}
 				digest := sha256.New()
 				copied, err := io.Copy(digest, reader)
+				if test.expunged {
+					if transport.ErrorCode(err) != transport.CodeIMAPMessageNotFound {
+						return fmt.Errorf("source of an expunged message read %d bytes with %v, want %s", copied, err, transport.CodeIMAPMessageNotFound)
+					}
+					return nil
+				}
 				if err != nil || copied != int64(test.size) || !bytes.Equal(digest.Sum(nil), wantDigest[:]) {
 					return fmt.Errorf("incorrect complete source length or digest, copied %d bytes: %v", copied, err)
 				}
@@ -195,6 +241,17 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 				if got := <-requests; got != want {
 					t.Fatalf("source request = %v, want %v", got, want)
 				}
+			}
+			var want []string
+			if test.confirmed {
+				want = []string{"NOOP", "UID SEARCH"}
+			}
+			var got []string
+			for len(confirmations) > 0 {
+				got = append(got, <-confirmations)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("existence check sent %v, want %v", got, want)
 			}
 		})
 	}

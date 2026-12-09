@@ -650,8 +650,10 @@ func TestAccountBindingBusyAndCanceledUpdatesPreserveDocument(t *testing.T) {
 	}
 	expectAccountBindingLockTimeout(t, store, path)
 	expectCanceledAccountBindingUpdate(t, store)
-	// The lock is free now; a stall of the loaded runner must not exhaust the
-	// production wait before the rejected update reaches its callback.
+	// Both locks are proven free, so a stall of the loaded runner must not
+	// exhaust the production wait before the rejected update reaches its
+	// callback; the longer wait cannot hide a lock that is still held.
+	assertAccountBindingLocksFree(t, path)
 	store.(*fileAccountBindingStore).lockWait = time.Minute
 	expectRejectedAccountBindingUpdate(t, store)
 	after, err := os.ReadFile(path)
@@ -673,7 +675,10 @@ func expectAccountBindingLockTimeout(t *testing.T, store AccountBindingStore, pa
 	if err != nil {
 		t.Fatalf("acquire held account-binding lock: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The caller's context outlives the store's own wait, so the update can only
+	// end busy through that wait; the generous upper bound tolerates a stalled
+	// runner without letting the caller's deadline stand in for it.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	started := time.Now()
 	called := false
@@ -685,8 +690,34 @@ func expectAccountBindingLockTimeout(t *testing.T, store AccountBindingStore, pa
 	if releaseErr := lease.release(); releaseErr != nil {
 		t.Fatalf("release held account-binding lock: %v", releaseErr)
 	}
-	if errorCodeForBindingTest(err) != "account_binding_busy" || called || waited < 1800*time.Millisecond || waited > 4*time.Second {
-		t.Fatalf("UpdateAccountBindings() error=%v callback=%t waited=%s, want timed account_binding_busy without callback", err, called, waited)
+	if errorCodeForBindingTest(err) != "account_binding_busy" || called || ctx.Err() != nil || waited < 1800*time.Millisecond || waited > 30*time.Second {
+		t.Fatalf("UpdateAccountBindings() error=%v callback=%t context=%v waited=%s, want account_binding_busy from the store's wait without callback", err, called, ctx.Err(), waited)
+	}
+}
+
+// assertAccountBindingLocksFree proves without waiting that no descriptor,
+// in this process or another, still holds either account-binding lock.
+func assertAccountBindingLocksFree(t *testing.T, path string) {
+	t.Helper()
+	lockReference, err := accountBindingLockReference(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Dir(path)
+	for _, name := range []string{lockReference + ".lock", accountBindingLockName(filepath.Base(path))} {
+		file, err := os.OpenFile(filepath.Join(directory, name), os.O_RDWR, 0)
+		if err != nil {
+			t.Fatalf("open account-binding lock %s: %v", name, err)
+		}
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			err = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		} else {
+			err = fmt.Errorf("account-binding lock %s is still held: %w", name, err)
+		}
+		if err = errors.Join(err, file.Close()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
