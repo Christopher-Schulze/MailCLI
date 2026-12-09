@@ -1382,6 +1382,16 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	if explained := explainMirrorSearchSQL(t, connection, mirrorSearchPostingsSQL, nil); !strings.Contains(explained, "mirror_search_documents_complete") {
 		t.Fatalf("the posting check reads the documents:\n%s", explained)
 	}
+	// The scoped hit count looks memberships up by original.
+	if explained := explainMirrorSearchSQL(t, connection, mirrorSearchScopedHitsSQL, []any{`"oob"`, fmt.Sprintf("[%d]", box.ID), 2560, 640}); !strings.Contains(explained, "mirror_memberships_source") ||
+		mirrorPlanScans(explained, "h", "mirror_memberships") {
+		t.Fatalf("the scoped hit count does not look memberships up by original:\n%s", explained)
+	}
+	// The stale count reads the marker ranges, never every membership.
+	if explained := explainMirrorSearchSQL(t, connection, mirrorSearchStaleCountSQL, []any{fmt.Sprintf("[%q]", box.AccountID), fmt.Sprintf("[%d]", box.ID), 1, 4096}); !strings.Contains(explained, "mirror_memberships_search_marker") ||
+		mirrorPlanScans(explained, "h", "mirror_memberships") {
+		t.Fatalf("the stale count does not read the marker ranges:\n%s", explained)
+	}
 	// The indexer's marker updates, the collection of removed memberships
 	// and its eligibility check look memberships up by original.
 	for _, statement := range []struct {
@@ -2117,16 +2127,58 @@ func TestLinuxMirrorSearchHitStartMatchesDateWalk(t *testing.T) {
 	if err := transaction.QueryRowContext(ctx, "SELECT index_generation FROM mirror_identity").Scan(&generation); err != nil {
 		t.Fatal(err)
 	}
+	// The stale count covers the present memberships of the scoped mailboxes
+	// only: each mailbox has some, the others of the scope more.
+	stale := func(boxes ...LinuxMirrorMailbox) int {
+		t.Helper()
+		count := 0
+		for _, box := range boxes {
+			var current int
+			if err := transaction.QueryRowContext(ctx, `SELECT count(*) FROM mirror_memberships WHERE account_id = ? AND mailbox_id = ?
+AND present = 1 AND index_generation <> ?`, box.AccountID, box.ID, generation).Scan(&current); err != nil {
+				t.Fatal(err)
+			}
+			count += current
+		}
+		return count
+	}
+	all := stale(boxes...)
+	drafts := stale(boxes[1])
+	if drafts == 0 || stale(boxes[0]) == 0 || all <= drafts+1 {
+		t.Fatalf("stale memberships per mailbox %d, %d, %d; want some in each, more elsewhere than in Drafts", stale(boxes[0]), drafts, stale(boxes[2]))
+	}
+	scope := func(boxes ...LinuxMirrorMailbox) string {
+		ids := make([]string, len(boxes))
+		for index, box := range boxes {
+			ids[index] = strconv.FormatInt(box.ID, 10)
+		}
+		return "[" + strings.Join(ids, ",") + "]"
+	}
 	for _, test := range []struct {
-		fts   string
-		limit int
-		want  bool
-	}{{`"rarity"`, mirrorSearchHitLimit, true}, {`"absentterm"`, mirrorSearchHitLimit, true}, {`"commonterm"`, 8, false},
-		{"", mirrorSearchHitLimit, true}, {"", 3, false}} {
-		start, err := mirrorSearchHitStart(ctx, transaction, mirrorSearchHits{accounts: fmt.Sprintf("[%q,%q]", a.ID, b.ID),
-			generation: generation, fts: test.fts}, test.limit)
+		fts               string
+		boxes             string
+		hitLimit, staleLt int
+		want              bool
+	}{
+		{`"rarity"`, scope(boxes...), mirrorSearchHitLimit, mirrorSearchStaleLimit, true},
+		{`"absentterm"`, scope(boxes...), mirrorSearchHitLimit, mirrorSearchStaleLimit, true},
+		{`"commonterm"`, scope(boxes...), 8, mirrorSearchStaleLimit, false},
+		// Frequent across the scope, the term has fewer than 8 hits in Drafts.
+		{`"commonterm"`, scope(boxes[1]), 8, mirrorSearchStaleLimit, true},
+		{"", scope(boxes...), mirrorSearchHitLimit, mirrorSearchStaleLimit, true},
+		{"", scope(boxes...), mirrorSearchHitLimit, all, false},
+		{"", scope(boxes...), mirrorSearchHitLimit, all + 1, true},
+		{"", scope(boxes...), 0, mirrorSearchStaleLimit, false},
+		// Stale memberships of other mailboxes of the scoped accounts do not
+		// count against the limit.
+		{"", scope(boxes[1]), mirrorSearchHitLimit, drafts + 1, true},
+		{"", scope(boxes[1]), mirrorSearchHitLimit, drafts, false},
+		{"", scope(boxes[0]), mirrorSearchHitLimit, stale(boxes[0]), false},
+	} {
+		start, err := mirrorSearchHitStart(ctx, transaction, mirrorSearchHits{boxes: test.boxes, accounts: fmt.Sprintf("[%q,%q]", a.ID, b.ID),
+			generation: generation, fts: test.fts}, test.hitLimit, test.staleLt)
 		if err != nil || start != test.want {
-			t.Fatalf("hit-driven start for %s with limit %d = %t, %v; want %t", test.fts, test.limit, start, err, test.want)
+			t.Fatalf("hit-driven start for %s in %s with limits %d and %d = %t, %v; want %t", test.fts, test.boxes, test.hitLimit, test.staleLt, start, err, test.want)
 		}
 	}
 	// A short term absent from every indexed document leaves only the
@@ -2137,7 +2189,7 @@ func TestLinuxMirrorSearchHitStartMatchesDateWalk(t *testing.T) {
 		want  bool
 	}{{[]string{"qz"}, true}, {[]string{"ü"}, true}, {[]string{"wq"}, true}, {[]string{"commonterm", "qz"}, true}, {[]string{"ra"}, false},
 		{[]string{"x"}, false}, {[]string{"absentterm"}, false}, {[]string{"ra", "x"}, false}} {
-		absent, err := mirrorSearchPairsAbsent(ctx, transaction, test.terms)
+		absent, err := mirrorSearchPairsAbsent(ctx, transaction, fmt.Sprintf("[%q,%q]", a.ID, b.ID), test.terms)
 		if err != nil || absent != test.want {
 			t.Fatalf("pairs absence of %q = %t, %v; want %t", test.terms, absent, err, test.want)
 		}
@@ -2412,6 +2464,76 @@ FROM (SELECT uid, index_generation FROM mirror_memberships ORDER BY uid) m CROSS
 // A document records each folded character and each pair of adjacent
 // characters without white space, ASCII, non-ASCII and mixed, once; a known
 // entry is not written again and a rolled-back one is written again.
+// The stale and hit counts of the hit-driven start stop at their read bounds
+// of mirrorSearchStaleReadFactor and mirrorSearchHitReadFactor x limit, so
+// stale memberships and hits of other mailboxes bound their cost without
+// counting against the scoped mailboxes below those bounds.
+func TestLinuxMirrorSearchHitStartReadBounds(t *testing.T) {
+	ctx := t.Context()
+	store, _, profile := seedLinuxReadStore(t)
+	inbox := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	drafts := mirrorFixtureMailbox(t, store, profile.ID, "Private Drafts", 72)
+	date := int64(1000)
+	commitMirrorSearchFixture(t, store, inbox, 1, mirrorHitFixtureMessage("indexed", &date, "indexed"), true)
+	indexMirrorFixtureAccount(t, store, profile)
+	const unindexed = mirrorSearchStaleReadFactor + 1
+	for uid := uint32(1); uid <= unindexed; uid++ {
+		commitMirrorSearchFixture(t, store, drafts, uid, mirrorHitFixtureMessage(fmt.Sprintf("draft-%d", uid), &date, "draft"), true)
+	}
+	check := func(phase, fts string, cases []struct {
+		boxes                string
+		hitLimit, staleLimit int
+		want                 bool
+	}) {
+		t.Helper()
+		transaction, err := store.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var generation int64
+		err = transaction.QueryRowContext(ctx, "SELECT index_generation FROM mirror_identity").Scan(&generation)
+		for _, test := range cases {
+			if err != nil {
+				break
+			}
+			var start bool
+			start, err = mirrorSearchHitStart(ctx, transaction, mirrorSearchHits{boxes: test.boxes, accounts: fmt.Sprintf("[%q]", profile.ID),
+				generation: generation, fts: fts}, test.hitLimit, test.staleLimit)
+			if err == nil && start != test.want {
+				err = fmt.Errorf("%s: hit-driven start in %s with limits %d and %d = %t, want %t", phase, test.boxes, test.hitLimit, test.staleLimit, start, test.want)
+			}
+		}
+		if err := errors.Join(err, transaction.Rollback()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inboxScope, draftsScope := fmt.Sprintf("[%d]", inbox.ID), fmt.Sprintf("[%d]", drafts.ID)
+	check("stale", "", []struct {
+		boxes                string
+		hitLimit, staleLimit int
+		want                 bool
+	}{
+		{inboxScope, mirrorSearchHitLimit, 1, false},
+		{inboxScope, mirrorSearchHitLimit, 2, true},
+		{draftsScope, mirrorSearchHitLimit, 2, false},
+		{draftsScope, mirrorSearchHitLimit, unindexed + 1, true},
+	})
+	// Indexed, the drafts become hits of "draft" outside INBOX: below the hit
+	// read bound of mirrorSearchHitReadFactor x limit they do not count
+	// against INBOX, at it they decide for the date walk.
+	indexMirrorFixtureAccount(t, store, profile)
+	check("hits", `"draft"`, []struct {
+		boxes                string
+		hitLimit, staleLimit int
+		want                 bool
+	}{
+		{inboxScope, unindexed / mirrorSearchHitReadFactor, mirrorSearchStaleLimit, false},
+		{inboxScope, unindexed/mirrorSearchHitReadFactor + 1, mirrorSearchStaleLimit, true},
+		{draftsScope, unindexed/mirrorSearchHitReadFactor + 1, mirrorSearchStaleLimit, false},
+		{draftsScope, unindexed + 1, mirrorSearchStaleLimit, true},
+	})
+}
+
 func TestLinuxMirrorSearchPairsEntries(t *testing.T) {
 	ctx := t.Context()
 	store, _, _ := seedLinuxReadStore(t)
@@ -2516,9 +2638,12 @@ func TestLinuxMirrorSearchPairsMigrateAndBackfill(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		absent, err := mirrorSearchPairsAbsent(ctx, transaction, []string{"qj"})
-		if err := errors.Join(err, transaction.Rollback()); err != nil || absent != wantAbsent {
-			t.Fatalf("%s: absence of qj = %t, %v; want %t", phase, absent, err, wantAbsent)
+		absent, err := mirrorSearchPairsAbsent(ctx, transaction, fmt.Sprintf("[%q]", profile.ID), []string{"qj"})
+		// The pending documents of this account never hide the entries of
+		// another account, so there qj stays decidably absent.
+		elsewhere, elsewhereErr := mirrorSearchPairsAbsent(ctx, transaction, fmt.Sprintf("[%q]", mirrorFixtureAccountB), []string{"qj"})
+		if err := errors.Join(err, elsewhereErr, transaction.Rollback()); err != nil || absent != wantAbsent || !elsewhere {
+			t.Fatalf("%s: absence of qj = %t here and %t in another account, %v; want %t and true", phase, absent, elsewhere, err, wantAbsent)
 		}
 		for _, text := range []string{"qj", "qz", "commonterm qj"} {
 			query := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: text, Limit: 2}

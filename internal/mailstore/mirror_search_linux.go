@@ -70,13 +70,27 @@ type mirrorSearchHits struct {
 	fts             string
 }
 
-// mirrorSearchHitLimit is the default bound of the hit-driven start: a search
-// starts from its index hits when fewer documents match its FTS expression
-// and fewer memberships of its accounts lack a current search marker. A term
-// with this many hits ends the date walk's page after about mirror size /
-// limit x page size rows, and every search with an FTS expression pays for
-// counting up to limit hits.
-const mirrorSearchHitLimit = 256
+// mirrorSearchHitLimit is the default bound of the index hits of the
+// hit-driven start in the searched mailboxes. Measured at 50,000 messages,
+// the hit-driven start costs about 6.5 ms + 23.5 us per hit and the date walk
+// about 15 s / hits, so both meet near 680 hits. Hits beyond the scope count
+// as well until mirrorSearchHitReadFactor x limit hits were read.
+const (
+	mirrorSearchHitLimit      = 640
+	mirrorSearchHitReadFactor = 4
+)
+
+// mirrorSearchStaleLimit is the default bound of the memberships of the
+// searched mailboxes without a current search marker: the hit-driven start
+// reads every one of them, the date walk only those before its page is full,
+// which at 50,000 messages made the hit-driven start cheaper for a rare term
+// at every measured count up to 5,000 and at most a third dearer for a term
+// with 1,000 hits. The count reads at most mirrorSearchStaleReadFactor x
+// limit rows of the scoped accounts, so stale rows elsewhere bound its cost.
+const (
+	mirrorSearchStaleLimit      = 8192
+	mirrorSearchStaleReadFactor = 4
+)
 
 // The candidates of the hit-driven start are the only memberships that can
 // satisfy "NOT qualified OR d.id IN (hits)": a membership with a current
@@ -97,33 +111,61 @@ UNION SELECT h.rowid FROM json_each(?) a CROSS JOIN mirror_memberships h
 ON h.account_id = a.value AND h.present = 1 AND h.index_generation > ?`
 )
 
+// mirrorSearchScopedHitsSQL reads up to ?3 documents matching the FTS
+// expression ?1 and counts, up to ?4, those with a present membership in the
+// mailboxes ?2.
+const mirrorSearchScopedHitsSQL = `SELECT count(*) FROM (SELECT 1 FROM (SELECT hd.account_id, hd.source_hash FROM mirror_search_fts
+CROSS JOIN mirror_search_documents hd ON hd.id = mirror_search_fts.rowid WHERE mirror_search_fts MATCH ?1 LIMIT ?3) x
+WHERE EXISTS (SELECT 1 FROM mirror_memberships h WHERE h.account_id = x.account_id AND h.source_hash = x.source_hash
+ AND h.present = 1 AND h.mailbox_id IN (SELECT value FROM json_each(?2))) LIMIT ?4)`
+
+// mirrorSearchStaleCountSQL reads up to ?4 present memberships of the
+// accounts ?1 without the current marker ?3 as the two ranges of the partial
+// index mirror_memberships_search_marker and returns how many it read and
+// how many of them belong to the mailboxes ?2.
+const mirrorSearchStaleCountSQL = `SELECT count(*), COALESCE(sum(scoped), 0) FROM (
+SELECT h.mailbox_id IN (SELECT value FROM json_each(?2)) AS scoped
+FROM json_each(?1) a CROSS JOIN mirror_memberships h ON h.account_id = a.value AND h.present = 1 AND h.index_generation < ?3
+UNION ALL SELECT h.mailbox_id IN (SELECT value FROM json_each(?2))
+FROM json_each(?1) a CROSS JOIN mirror_memberships h ON h.account_id = a.value AND h.present = 1 AND h.index_generation > ?3 LIMIT ?4)`
+
 // mirrorSearchPostingsSQL reports whether every complete document has its
 // FTS row, counting both through small structures.
 const mirrorSearchPostingsSQL = `SELECT (SELECT count(*) FROM mirror_search_fts_docsize) =
 (SELECT count(*) FROM mirror_search_documents WHERE state = 'complete')`
 
 // mirrorSearchHitStart reports whether a search starts from its index hits:
-// fewer than limit documents match the FTS expression, if any, and fewer
-// than limit memberships of the scoped accounts lack a current marker.
-// Otherwise the date walk stops at the page limit sooner.
-func mirrorSearchHitStart(ctx context.Context, tx *sql.Tx, hits mirrorSearchHits, limit int) (bool, error) {
-	if limit <= 0 {
+// fewer than hitLimit documents match the FTS expression, if any, or fewer
+// than hitLimit of them in the scoped mailboxes among fewer than
+// mirrorSearchHitReadFactor x hitLimit matches; and fewer than staleLimit
+// present memberships of the scoped mailboxes lack a current marker, found
+// among fewer than mirrorSearchStaleReadFactor x staleLimit present
+// memberships without one in the scoped accounts. Otherwise the date walk
+// stops at the page limit sooner.
+func mirrorSearchHitStart(ctx context.Context, tx *sql.Tx, hits mirrorSearchHits, hitLimit, staleLimit int) (bool, error) {
+	if hitLimit <= 0 || staleLimit <= 0 {
 		return false, nil
 	}
 	// The checks run from the one that rejects a frequent term to the one
 	// that only a search about to start from its hits needs.
-	var matched, stale int
+	var matched, read, stale int
 	if hits.fts != "" {
+		hitReadLimit := mirrorSearchHitReadFactor * hitLimit
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM mirror_search_fts WHERE mirror_search_fts MATCH ? LIMIT ?)`,
-			hits.fts, limit).Scan(&matched); err != nil || matched >= limit {
+			hits.fts, hitReadLimit).Scan(&matched); err != nil || matched >= hitReadLimit {
 			return false, err
 		}
+		// A term frequent elsewhere may still be rare in the scope.
+		if matched >= hitLimit {
+			if err := tx.QueryRowContext(ctx, mirrorSearchScopedHitsSQL, hits.fts, hits.boxes, hitReadLimit, hitLimit).Scan(&matched); err != nil ||
+				matched >= hitLimit {
+				return false, err
+			}
+		}
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM json_each(?1) a CROSS JOIN mirror_memberships h
-ON h.account_id = a.value AND h.present = 1 AND h.index_generation < ?2
-UNION ALL SELECT 1 FROM json_each(?1) a CROSS JOIN mirror_memberships h
-ON h.account_id = a.value AND h.present = 1 AND h.index_generation > ?2 LIMIT ?3)`,
-		hits.accounts, hits.generation, limit).Scan(&stale); err != nil || stale >= limit {
+	readLimit := mirrorSearchStaleReadFactor * staleLimit
+	if err := tx.QueryRowContext(ctx, mirrorSearchStaleCountSQL, hits.accounts, hits.boxes, hits.generation, readLimit).Scan(&read, &stale); err != nil ||
+		read >= readLimit || stale >= staleLimit {
 		return false, err
 	}
 	// A complete document owns exactly one FTS row, written and deleted with
@@ -137,10 +179,12 @@ ON h.account_id = a.value AND h.present = 1 AND h.index_generation > ?2 LIMIT ?3
 }
 
 // mirrorSearchPairsAbsent reports whether a term of one or two characters
-// occurs in no complete indexed document: every document has its entries
-// in mirror_search_pairs and one such term is not among them. Then no
-// qualified membership matches the query.
-func mirrorSearchPairsAbsent(ctx context.Context, tx *sql.Tx, terms []string) (bool, error) {
+// occurs in no complete indexed document of the accounts, a JSON array:
+// each of their documents has its entries in mirror_search_pairs and one
+// such term is not among them. Then no qualified membership of the accounts
+// matches the query. The table holds the entries of every account, so a
+// pending document elsewhere cannot hide an entry of these accounts.
+func mirrorSearchPairsAbsent(ctx context.Context, tx *sql.Tx, accounts string, terms []string) (bool, error) {
 	var values []string
 	var args []any
 	for _, term := range terms {
@@ -153,9 +197,10 @@ func mirrorSearchPairsAbsent(ctx context.Context, tx *sql.Tx, terms []string) (b
 		return false, nil
 	}
 	var absent bool
-	err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM mirror_search_documents WHERE pairs = 0)
+	err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM json_each(?) a CROSS JOIN mirror_search_documents d
+ ON d.account_id = a.value AND d.pairs = 0)
 AND EXISTS (SELECT 1 FROM (VALUES `+strings.Join(values, ", ")+`) t
- WHERE NOT EXISTS (SELECT 1 FROM mirror_search_pairs p WHERE p.pair = t.column1))`, args...).Scan(&absent)
+ WHERE NOT EXISTS (SELECT 1 FROM mirror_search_pairs p WHERE p.pair = t.column1))`, append([]any{accounts}, args...)...).Scan(&absent)
 	return absent, err
 }
 
@@ -781,7 +826,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 		absent := false
 		if plans.pairs {
 			var err error
-			if absent, err = mirrorSearchPairsAbsent(ctx, tx, terms); err != nil {
+			if absent, err = mirrorSearchPairsAbsent(ctx, tx, plans.hits.accounts, terms); err != nil {
 				return page, classifyMirrorError(err)
 			}
 		}
@@ -798,7 +843,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 			if !absent {
 				hits.fts = fts
 			}
-			start, err := mirrorSearchHitStart(ctx, tx, hits, gateway.searchHitLimit)
+			start, err := mirrorSearchHitStart(ctx, tx, hits, gateway.searchHitLimit, gateway.searchStaleLimit)
 			if err != nil {
 				return page, classifyMirrorError(err)
 			}

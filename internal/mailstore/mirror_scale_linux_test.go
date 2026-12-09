@@ -4,6 +4,7 @@ package mailstore
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -68,9 +69,30 @@ func mirrorScaleBody(index int) string {
 	if index%4096 == 9 {
 		body.WriteString(" qy")
 	}
+	// The hit series of the hit-driven start: about 128, 256, 512, 1,024 and
+	// 2,048 hits at 50,000 messages, and a term rare in INBOX that the
+	// second account holds in every message (mirrorScaleElsewhere).
+	for _, marker := range mirrorScaleHitSeries {
+		if index%marker.every == marker.residue {
+			body.WriteString(" " + marker.term)
+		}
+	}
+	if index%4096 == 13 {
+		body.WriteString(" " + mirrorScaleElsewhere)
+	}
 	body.WriteString("\r\n")
 	return body.String()
 }
+
+// mirrorScaleHitSeries places terms of growing hit counts, one message in
+// every; mirrorScaleElsewhere is rare in INBOX and frequent in the second
+// account.
+var mirrorScaleHitSeries = []struct {
+	term           string
+	every, residue int
+}{{"zebrafin", 390, 7}, {"yakmilk", 195, 11}, {"walrusk", 98, 13}, {"vicunax", 49, 17}, {"tapirox", 24, 19}}
+
+const mirrorScaleElsewhere = "okapix"
 
 // BenchmarkLinuxMirrorScale measures search on a large mirror, with and
 // without a usable FTS term, and reports the mirror's storage by component.
@@ -128,8 +150,11 @@ func BenchmarkLinuxMirrorScale(b *testing.B) {
 		for uid := range mailbox.count {
 			index := mailbox.offset + uid
 			date := int64(1_700_000_000 + uid*messages/mailbox.count)
-			message := searchCorpusMessage{subject: fmt.Sprintf("scale-%07d", index), received: &date,
-				content: "Content-Type: text/plain; charset=utf-8\r\n\r\n" + mirrorScaleBody(index)}
+			content := "Content-Type: text/plain; charset=utf-8\r\n\r\n" + mirrorScaleBody(index)
+			if mailbox.account == other.ID {
+				content += mirrorScaleElsewhere + "\r\n"
+			}
+			message := searchCorpusMessage{subject: fmt.Sprintf("scale-%07d", index), received: &date, content: content}
 			raw := []byte(searchCorpusRFC(message))
 			end := bytes.Index(raw, []byte("\r\n\r\n"))
 			headers = append(headers, LinuxMirrorHeader{UID: uint32(uid + 1), InternalDate: message.received,
@@ -173,6 +198,14 @@ func BenchmarkLinuxMirrorScale(b *testing.B) {
 			b.Fatal(err)
 		}
 		b.Logf("refresh_search_index=%s documents=%d search_pairs=%d", indexDuration, messages+2*archived, pairs)
+		for _, term := range append(mirrorScaleSeriesTerms(), "needle", "rarity") {
+			var hits int
+			if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_fts WHERE mirror_search_fts MATCH ?",
+				`"`+term+`"`).Scan(&hits); err != nil {
+				b.Fatal(err)
+			}
+			b.Logf("fts_hits %s=%d", term, hits)
+		}
 	})
 	// Five rounds over one seeded mirror give five samples per query without
 	// seeding again; run with -benchtime 1x for single-search samples.
@@ -183,42 +216,121 @@ func BenchmarkLinuxMirrorScale(b *testing.B) {
 	for round := range 5 {
 		mirrorScaleSearches(b, reader, mirrorScaleCases(accountRef), fmt.Sprint(messages), round)
 	}
-	// Memberships without a current index document stay candidates: 64
-	// unindexed messages, one indexer batch, are added to INBOX.
 	inbox, err := store.Mailbox(ctx, profile.ID, "INBOX")
 	if err != nil {
 		b.Fatal(err)
 	}
-	headers := make([]LinuxMirrorHeader, 0, 64)
-	sources := make([][]byte, 0, 64)
-	for uid := messages + 1; uid <= messages+64; uid++ {
-		date := int64(1_700_000_000 + messages + uid)
-		message := searchCorpusMessage{subject: fmt.Sprintf("scale-unindexed-%07d", uid), received: &date,
-			content: "Content-Type: text/plain; charset=utf-8\r\n\r\n" + mirrorScaleBody(uid)}
-		raw := []byte(searchCorpusRFC(message))
-		end := bytes.Index(raw, []byte("\r\n\r\n"))
-		headers = append(headers, LinuxMirrorHeader{UID: uint32(uid), InternalDate: message.received,
-			Headers: raw[:end+4], MessageID: "<" + message.subject + "@example.invalid>"})
-		sources = append(sources, raw)
+	// The limit series runs every term of the hit series, the rare terms and
+	// the frequent one once through the date walk (limits zero) and once
+	// from the index hits (limits unbounded), and the frequent term at
+	// growing hit limits, so both paths are measured on one seeded mirror.
+	series := []mirrorScaleCase{{"rare-fts", accountRef, "inbox", "rarity"}, {"rare-in-scope", accountRef, "inbox", mirrorScaleElsewhere},
+		{"ascii-fts", accountRef, "inbox", "needle"}}
+	for _, term := range mirrorScaleSeriesTerms() {
+		series = append(series, mirrorScaleCase{"series-" + term, accountRef, "inbox", term})
 	}
-	if err := store.CommitInventory(ctx, inbox, headers, &LinuxMirrorInventory{Complete: true}); err != nil {
-		b.Fatal(err)
-	}
-	for index, raw := range sources {
-		if _, err := store.CommitSource(ctx, mirrorFixtureKey(inbox, headers[index].UID), inbox.Revision,
-			bytes.NewReader(raw), int64(len(raw)), 0); err != nil {
-			b.Fatal(err)
+	unbounded := 1 << 30
+	for round := range 5 {
+		mirrorScaleSearches(b, reader, series, fmt.Sprintf("%d-default", messages), round)
+		mirrorScaleLimitSearches(b, reader, series, fmt.Sprintf("%d-walk", messages), round, 0, 0)
+		mirrorScaleLimitSearches(b, reader, series, fmt.Sprintf("%d-hits", messages), round, unbounded, unbounded)
+		for _, limit := range []int{128, 256, 512, 1024, 2048, 4096} {
+			mirrorScaleLimitSearches(b, reader, series[2:3], fmt.Sprintf("%d-hit-limit-%d", messages, limit), round, limit, mirrorSearchStaleLimit)
 		}
+		mirrorScaleHitStartChecks(b, store, inbox, profile.ID, fmt.Sprint(messages), round)
 	}
+	// Memberships without a current index document stay candidates: 64,
+	// then 1,000 and 5,000 unindexed messages are added to INBOX. The rare
+	// and absent cases run at the default limits, and the stale series once
+	// through each path.
 	var unindexed []mirrorScaleCase
 	for _, test := range mirrorScaleCases(accountRef) {
 		if strings.Contains(test.name, "rare") || strings.Contains(test.name, "absent") {
 			unindexed = append(unindexed, test)
 		}
 	}
-	for round := range 5 {
-		mirrorScaleSearches(b, reader, unindexed, fmt.Sprintf("%d-64-unindexed", messages), round)
+	stale := []mirrorScaleCase{{"rare-fts", accountRef, "inbox", "rarity"}, {"absent-fts", accountRef, "inbox", "quokka"},
+		{"series-yakmilk", accountRef, "inbox", "yakmilk"}, {"series-vicunax", accountRef, "inbox", "vicunax"}}
+	added := 0
+	for _, total := range []int{64, 1000, 5000} {
+		mirrorScaleAddUnindexed(b, store, inbox, messages, added, total)
+		added = total
+		for round := range 5 {
+			mirrorScaleSearches(b, reader, unindexed, fmt.Sprintf("%d-%d-unindexed", messages, total), round)
+			mirrorScaleLimitSearches(b, reader, stale, fmt.Sprintf("%d-%d-unindexed-walk", messages, total), round, 0, 0)
+			mirrorScaleLimitSearches(b, reader, stale, fmt.Sprintf("%d-%d-unindexed-hits", messages, total), round, unbounded, unbounded)
+			mirrorScaleHitStartChecks(b, store, inbox, profile.ID, fmt.Sprintf("%d-%d-unindexed", messages, total), round)
+		}
 	}
+}
+
+func mirrorScaleSeriesTerms() []string {
+	terms := make([]string, 0, len(mirrorScaleHitSeries)+1)
+	for _, marker := range mirrorScaleHitSeries {
+		terms = append(terms, marker.term)
+	}
+	return append(terms, mirrorScaleElsewhere)
+}
+
+// mirrorScaleAddUnindexed adds INBOX messages without an index document
+// until the mailbox holds total of them beyond its first messages.
+func mirrorScaleAddUnindexed(b *testing.B, store *LinuxMirror, inbox LinuxMirrorMailbox, messages, from, total int) {
+	ctx := b.Context()
+	for start := from; start < total; start += LinuxMirrorInventoryBatch {
+		headers := make([]LinuxMirrorHeader, 0, LinuxMirrorInventoryBatch)
+		sources := make([][]byte, 0, LinuxMirrorInventoryBatch)
+		for uid := messages + start + 1; uid <= messages+min(total, start+LinuxMirrorInventoryBatch); uid++ {
+			date := int64(1_700_000_000 + messages + uid)
+			message := searchCorpusMessage{subject: fmt.Sprintf("scale-unindexed-%07d", uid), received: &date,
+				content: "Content-Type: text/plain; charset=utf-8\r\n\r\n" + mirrorScaleBody(uid)}
+			raw := []byte(searchCorpusRFC(message))
+			end := bytes.Index(raw, []byte("\r\n\r\n"))
+			headers = append(headers, LinuxMirrorHeader{UID: uint32(uid), InternalDate: message.received,
+				Headers: raw[:end+4], MessageID: "<" + message.subject + "@example.invalid>"})
+			sources = append(sources, raw)
+		}
+		if err := store.CommitInventory(ctx, inbox, headers, &LinuxMirrorInventory{Complete: true}); err != nil {
+			b.Fatal(err)
+		}
+		for index, raw := range sources {
+			if _, err := store.CommitSource(ctx, mirrorFixtureKey(inbox, headers[index].UID), inbox.Revision,
+				bytes.NewReader(raw), int64(len(raw)), 0); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+// mirrorScaleLimitSearches runs cases with the gateway's hit-start limits
+// set to hitLimit and staleLimit and restores the defaults afterwards.
+func mirrorScaleLimitSearches(b *testing.B, reader *LinuxReadGateway, cases []mirrorScaleCase, scale string, round, hitLimit, staleLimit int) {
+	reader.searchHitLimit, reader.searchStaleLimit = hitLimit, staleLimit
+	defer func() { reader.searchHitLimit, reader.searchStaleLimit = mirrorSearchHitLimit, mirrorSearchStaleLimit }()
+	mirrorScaleSearches(b, reader, cases, scale, round)
+}
+
+// mirrorScaleHitStartChecks measures the checks that decide the hit-driven
+// start of a rare term in INBOX at the default limits.
+func mirrorScaleHitStartChecks(b *testing.B, store *LinuxMirror, inbox LinuxMirrorMailbox, account, scale string, round int) {
+	b.Run(fmt.Sprintf("hit-start-checks-%s-round%d", scale, round), func(b *testing.B) {
+		var start bool
+		for b.Loop() {
+			transaction, err := store.database.BeginTx(b.Context(), &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				b.Fatal(err)
+			}
+			var generation int64
+			err = transaction.QueryRowContext(b.Context(), "SELECT index_generation FROM mirror_identity").Scan(&generation)
+			if err == nil {
+				start, err = mirrorSearchHitStart(b.Context(), transaction, mirrorSearchHits{boxes: fmt.Sprintf("[%d]", inbox.ID),
+					accounts: fmt.Sprintf("[%q]", account), generation: generation, fts: `"rarity"`}, mirrorSearchHitLimit, mirrorSearchStaleLimit)
+			}
+			if err := errors.Join(err, transaction.Rollback()); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.Logf("hit-start-checks: start=%t", start)
+	})
 }
 
 type mirrorScaleCase struct{ name, account, mailbox, text string }
