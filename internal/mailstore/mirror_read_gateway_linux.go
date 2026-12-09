@@ -36,6 +36,10 @@ type LinuxReadGateway struct {
 	client            *imapclient.Client
 	configure         func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)
 
+	// searchHitLimit bounds the hit-driven start of a search; zero keeps the
+	// date walk.
+	searchHitLimit int
+
 	// catalog shares the decoded account catalog between the gateway's load
 	// and its profile verifications.
 	catalog accounts.CatalogSnapshot
@@ -51,7 +55,8 @@ type LinuxReadGateway struct {
 // NewLinuxReadGateway opens no account files, SQLite handles or credentials.
 // One invocation owns the gateway and closes it after all its readers exit.
 func NewLinuxReadGateway(configure func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)) *LinuxReadGateway {
-	return &LinuxReadGateway{configure: configure, readSearchDocument: readMirrorSearchDocument, searchPrefixBytes: maximumRFCSourceBytes}
+	return &LinuxReadGateway{configure: configure, readSearchDocument: readMirrorSearchDocument, searchPrefixBytes: maximumRFCSourceBytes,
+		searchHitLimit: mirrorSearchHitLimit}
 }
 
 func (gateway *LinuxReadGateway) Close() error {

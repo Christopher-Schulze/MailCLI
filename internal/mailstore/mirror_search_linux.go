@@ -36,11 +36,185 @@ const mirrorSearchQualified = `(d.id IS NOT NULL AND d.state = 'complete' AND d.
 AND m.index_generation = i.index_generation AND d.file_stamp = s.file_stamp AND s.health = 'verified'
 AND EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id))`
 
+// mirrorSearchFTSFilter keeps the memberships that are not qualified and
+// those whose document matches the FTS expression.
+const mirrorSearchFTSFilter = ` AND (NOT ` + mirrorSearchQualified + ` OR d.id IN (SELECT rowid FROM mirror_search_fts WHERE mirror_search_fts MATCH ?))`
+
 type mirrorSearchPlan struct {
 	from      string
 	where     string
 	args      []any
 	headerSQL string
+}
+
+// mirrorSearchPlans holds the plans of one search: count filters every
+// scoped membership for the exact count, and parts order the rows, one part
+// per account of the scope.
+type mirrorSearchPlans struct {
+	count mirrorSearchPlan
+	parts []mirrorSearchPlan
+	// hits enables the hit-driven start; nil below schema 14.
+	hits *mirrorSearchHits
+	// pairs enables the absence check of mirror_search_pairs (schema 15);
+	// it implies hits.
+	pairs bool
+}
+
+// mirrorSearchHits binds the hit-driven start: the scoped mailboxes and
+// accounts as JSON arrays, the current index generation and the FTS
+// expression; without one, no indexed document matches the query and only
+// the memberships without a current marker are candidates.
+type mirrorSearchHits struct {
+	boxes, accounts string
+	generation      int64
+	fts             string
+}
+
+// mirrorSearchHitLimit is the default bound of the hit-driven start: a search
+// starts from its index hits when fewer documents match its FTS expression
+// and fewer memberships of its accounts lack a current search marker. A term
+// with this many hits ends the date walk's page after about mirror size /
+// limit x page size rows, and every search with an FTS expression pays for
+// counting up to limit hits.
+const mirrorSearchHitLimit = 256
+
+// The candidates of the hit-driven start are the only memberships that can
+// satisfy "NOT qualified OR d.id IN (hits)": a membership with a current
+// marker is qualified (schema 14), so every other candidate is a membership
+// of an index hit. mirrorSearchHitCandidates reaches the memberships of the
+// FTS hits through mirror_memberships_source; mirrorSearchStaleCandidates
+// reads the memberships without a current marker as two ranges of
+// mirror_memberships_search_marker. UNION removes duplicates.
+const (
+	mirrorSearchHitCandidates = `SELECT h.rowid AS candidate FROM mirror_search_fts
+CROSS JOIN mirror_search_documents hd ON hd.id = mirror_search_fts.rowid
+CROSS JOIN mirror_memberships h ON h.account_id = hd.account_id AND h.source_hash = hd.source_hash
+WHERE mirror_search_fts MATCH ? AND hd.account_id IN (SELECT value FROM json_each(?)) AND h.present = 1
+UNION `
+	mirrorSearchStaleCandidates = `SELECT h.rowid AS candidate FROM json_each(?) a CROSS JOIN mirror_memberships h
+ON h.account_id = a.value AND h.present = 1 AND h.index_generation < ?
+UNION SELECT h.rowid FROM json_each(?) a CROSS JOIN mirror_memberships h
+ON h.account_id = a.value AND h.present = 1 AND h.index_generation > ?`
+)
+
+// mirrorSearchPostingsSQL reports whether every complete document has its
+// FTS row, counting both through small structures.
+const mirrorSearchPostingsSQL = `SELECT (SELECT count(*) FROM mirror_search_fts_docsize) =
+(SELECT count(*) FROM mirror_search_documents WHERE state = 'complete')`
+
+// mirrorSearchHitStart reports whether a search starts from its index hits:
+// fewer than limit documents match the FTS expression, if any, and fewer
+// than limit memberships of the scoped accounts lack a current marker.
+// Otherwise the date walk stops at the page limit sooner.
+func mirrorSearchHitStart(ctx context.Context, tx *sql.Tx, hits mirrorSearchHits, limit int) (bool, error) {
+	if limit <= 0 {
+		return false, nil
+	}
+	// The checks run from the one that rejects a frequent term to the one
+	// that only a search about to start from its hits needs.
+	var matched, stale int
+	if hits.fts != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM mirror_search_fts WHERE mirror_search_fts MATCH ? LIMIT ?)`,
+			hits.fts, limit).Scan(&matched); err != nil || matched >= limit {
+			return false, err
+		}
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM json_each(?1) a CROSS JOIN mirror_memberships h
+ON h.account_id = a.value AND h.present = 1 AND h.index_generation < ?2
+UNION ALL SELECT 1 FROM json_each(?1) a CROSS JOIN mirror_memberships h
+ON h.account_id = a.value AND h.present = 1 AND h.index_generation > ?2 LIMIT ?3)`,
+		hits.accounts, hits.generation, limit).Scan(&stale); err != nil || stale >= limit {
+		return false, err
+	}
+	// A complete document owns exactly one FTS row, written and deleted with
+	// it. A complete document without one is not qualified although its
+	// memberships keep a current marker, so the hit-driven start would skip
+	// them; the date walk then reads every candidate until the indexer
+	// restores the rows.
+	var postings bool
+	err := tx.QueryRowContext(ctx, mirrorSearchPostingsSQL).Scan(&postings)
+	return postings, err
+}
+
+// mirrorSearchPairsAbsent reports whether a term of one or two characters
+// occurs in no complete indexed document: every document has its entries
+// in mirror_search_pairs and one such term is not among them. Then no
+// qualified membership matches the query.
+func mirrorSearchPairsAbsent(ctx context.Context, tx *sql.Tx, terms []string) (bool, error) {
+	var values []string
+	var args []any
+	for _, term := range terms {
+		if utf8.RuneCountInString(term) <= 2 {
+			values = append(values, "(?)")
+			args = append(args, term)
+		}
+	}
+	if len(values) == 0 {
+		return false, nil
+	}
+	var absent bool
+	err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM mirror_search_documents WHERE pairs = 0)
+AND EXISTS (SELECT 1 FROM (VALUES `+strings.Join(values, ", ")+`) t
+ WHERE NOT EXISTS (SELECT 1 FROM mirror_search_pairs p WHERE p.pair = t.column1))`, args...).Scan(&absent)
+	return absent, err
+}
+
+// mirrorSearchAccountParts returns one plan per account of the scope, each
+// walking that account's date index, and the scope's accounts in order.
+func mirrorSearchAccountParts(prepared mail.PreparedQuery, scope map[int64]LinuxMirrorMailbox, ids []int64) ([]mirrorSearchPlan, []string, error) {
+	boxes := make(map[string][]int64)
+	var accounts []string
+	for _, id := range ids {
+		account := scope[id].AccountID
+		if _, ok := boxes[account]; !ok {
+			accounts = append(accounts, account)
+		}
+		boxes[account] = append(boxes[account], id)
+	}
+	slices.Sort(accounts)
+	parts := make([]mirrorSearchPlan, 0, len(accounts))
+	for _, account := range accounts {
+		encoded, err := json.Marshal(boxes[account])
+		if err != nil {
+			return nil, nil, err
+		}
+		var single *LinuxMirrorMailbox
+		if len(boxes[account]) == 1 {
+			box := scope[boxes[account][0]]
+			single = &box
+		}
+		parts = append(parts, newMirrorSearchPlan(prepared, string(encoded), single, account, nil))
+	}
+	return parts, accounts, nil
+}
+
+// mirrorSearchKeys returns the statement that orders the membership keys of
+// every part by date and keeps the first limit. Several parts form one
+// compound SELECT whose ORDER BY SQLite applies to each part: it merges the
+// parts' ordered walks and stops at the limit. A part wrapped in a subquery
+// with its own ORDER BY and LIMIT would instead be sorted whole before the
+// merge, reading up to limit rows of every part.
+func mirrorSearchKeys(parts []mirrorSearchPlan, joins, filter string, filterArgs []any, limit int) (string, []any) {
+	statements := make([]string, 0, len(parts))
+	var args []any
+	for _, part := range parts {
+		statements = append(statements, "SELECT m.rowid AS membership_key, m.internal_date AS received, "+part.headerSQL+
+			" AS header_state"+part.from+joins+part.where+filter)
+		args = append(append(args, part.args...), filterArgs...)
+	}
+	order := " ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?"
+	if len(statements) > 1 {
+		order = " ORDER BY received DESC, membership_key DESC LIMIT ?"
+	}
+	return strings.Join(statements, " UNION ALL ") + order, append(args, limit)
+}
+
+// mirrorSearchStatement reads the columns of each ordered membership key
+// while the page consumes it.
+func mirrorSearchStatement(columns, keys, joins string) string {
+	return "SELECT " + columns + " FROM (" + keys + ") ordered" +
+		" CROSS JOIN mirror_memberships m ON m.rowid = ordered.membership_key" + joins +
+		" ORDER BY ordered.received DESC, ordered.membership_key DESC"
 }
 
 func (gateway *LinuxReadGateway) SearchMessages(ctx context.Context, prepared mail.PreparedQuery) (_ mail.SearchPage, resultErr error) {
@@ -114,6 +288,7 @@ FROM mirror_identity WHERE singleton = 1`).Scan(&storeID, &epoch, &revision); er
 		return page, err
 	}
 	var scopeRevision string
+	var generation int64
 	if schemaVersion >= mirrorScopedSearchVersion {
 		selected, err := json.Marshal(scopedAccounts)
 		if err != nil {
@@ -124,9 +299,10 @@ FROM mirror_identity WHERE singleton = 1`).Scan(&storeID, &epoch, &revision); er
 		if err := tx.QueryRowContext(ctx, `SELECT index_generation,
 COALESCE((SELECT group_concat(value || ':' || COALESCE(a.search_revision,0), ',' ORDER BY value)
 FROM json_each(?) j LEFT JOIN mirror_accounts a ON a.id=j.value WHERE value IS NOT NULL),'')
-FROM mirror_identity WHERE singleton=1`, string(selected)).Scan(&revision, &scopeRevision); err != nil {
+FROM mirror_identity WHERE singleton=1`, string(selected)).Scan(&generation, &scopeRevision); err != nil {
 			return page, classifyMirrorError(err)
 		}
+		revision = generation
 		scopeRevision = ":v8:" + scopeRevision
 	}
 	snapshot := sha256.Sum256(fmt.Appendf(nil, "%s:%d:%t:%s%s", epoch, revision, scopeComplete, encoded, scopeRevision))
@@ -157,14 +333,29 @@ FROM mirror_identity WHERE singleton=1`, string(selected)).Scan(&revision, &scop
 		box := scope[ids[0]]
 		single = &box
 	}
-	account := scope[ids[0]].AccountID
-	for _, box := range scope {
-		if box.AccountID != account {
-			account = ""
-			break
-		}
+	parts, accounts, err := mirrorSearchAccountParts(prepared, scope, ids)
+	if err != nil {
+		return page, err
 	}
-	page, err = gateway.scanMirrorSearch(ctx, tx, prepared, scope, newMirrorSearchPlan(prepared, string(encoded), single, account), page, previousGap)
+	account := ""
+	if len(accounts) == 1 {
+		account = accounts[0]
+	}
+	plans := mirrorSearchPlans{count: newMirrorSearchPlan(prepared, string(encoded), single, account, nil), parts: parts}
+	if len(parts) == 1 {
+		plans.parts = []mirrorSearchPlan{plans.count}
+	}
+	// The hit-driven start relies on the search marker that schema 14 keeps
+	// exact.
+	if schemaVersion >= mirrorSearchMarkerVersion {
+		selected, err := json.Marshal(accounts)
+		if err != nil {
+			return page, err
+		}
+		plans.hits = &mirrorSearchHits{boxes: string(encoded), accounts: string(selected), generation: generation}
+		plans.pairs = schemaVersion >= mirrorSearchPairsVersion
+	}
+	page, err = gateway.scanMirrorSearch(ctx, tx, prepared, scope, plans, page, previousGap)
 	if err == nil && len(page.Messages) == 0 && !scopeComplete && !hint.hasInventory {
 		page.Coverage.Reason, page.Coverage.SuggestedCommand = hint.guidance(len(gateway.profiles.Accounts))
 	}
@@ -263,13 +454,26 @@ AND catalog_state = 'listed' AND selectable = 1`, profile.ID, string(selected))
 // mailboxes of one account, given as account, walk
 // mirror_memberships_account_date in date order the same way and keep only
 // rows of the scoped mailboxes; the unary plus keeps SQLite from trading
-// that order for a mailbox lookup and a sort. A scope across accounts sorts.
-func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string, single *LinuxMirrorMailbox, account string) mirrorSearchPlan {
+// that order for a mailbox lookup and a sort. A scope across accounts
+// filters every membership; it serves the exact count, while its rows are
+// ordered by one part per account. Given hits, the plan starts from the
+// candidate memberships of mirrorSearchHitCandidates and
+// mirrorSearchStaleCandidates and sorts them.
+func newMirrorSearchPlan(prepared mail.PreparedQuery, boxes string, single *LinuxMirrorMailbox, account string, hits *mirrorSearchHits) mirrorSearchPlan {
 	query := prepared.Query
 	plan := mirrorSearchPlan{headerSQL: "1"}
 	plan.from = ` FROM mirror_mailboxes b
 JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`
 	switch {
+	case hits != nil:
+		candidates := mirrorSearchStaleCandidates
+		if hits.fts != "" {
+			candidates = mirrorSearchHitCandidates + candidates
+			plan.args = []any{hits.fts, hits.accounts}
+		}
+		plan.from = ` FROM (` + candidates + `) c CROSS JOIN mirror_memberships m ON m.rowid = c.candidate
+CROSS JOIN mirror_mailboxes b ON b.account_id = m.account_id AND b.id = m.mailbox_id AND b.uid_validity = m.uid_validity`
+		plan.args = append(plan.args, hits.accounts, hits.generation, hits.accounts, hits.generation)
 	case single != nil:
 	case account != "":
 		plan.from = ` FROM mirror_memberships m CROSS JOIN mirror_mailboxes b
@@ -293,6 +497,9 @@ JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id
 	// The header match adds its arguments to the FROM clause, so the binding
 	// arguments follow them.
 	switch {
+	case hits != nil:
+		where = append(where, "b.id IN (SELECT value FROM json_each(?))")
+		plan.args = append(plan.args, boxes)
 	case single != nil:
 		where = append(where, "b.id = ? AND m.account_id = ? AND m.mailbox_id = ? AND m.uid_validity = ?")
 		plan.args = append(plan.args, single.ID, single.AccountID, single.ID, single.UIDValidity)
@@ -530,14 +737,14 @@ func mirrorSearchFTSExpression(terms []string) string {
 }
 
 func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.Tx, prepared mail.PreparedQuery,
-	scope map[int64]LinuxMirrorMailbox, plan mirrorSearchPlan, page mail.SearchPage, previousGap bool) (_ mail.SearchPage, resultErr error) {
+	scope map[int64]LinuxMirrorMailbox, plans mirrorSearchPlans, page mail.SearchPage, previousGap bool) (_ mail.SearchPage, resultErr error) {
 	query := prepared.Query
 	sourceScan := requiresSourceScan(query)
 	terms := normalizedSearchTerms(query.Text)
 	count := 0
 	if query.ExactCount {
-		args := append(append([]any{}, plan.args...), query.MaxMessages+1)
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM (SELECT 1"+plan.from+plan.where+" LIMIT ?)", args...).Scan(&count); err != nil {
+		args := append(append([]any{}, plans.count.args...), query.MaxMessages+1)
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM (SELECT 1"+plans.count.from+plans.count.where+" LIMIT ?)", args...).Scan(&count); err != nil {
 			return page, classifyMirrorError(err)
 		}
 		if count > query.MaxMessages {
@@ -549,9 +756,13 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 		attachmentCount = mirrorJoinedAttachmentCount
 	}
 	columns := mirrorReadRowColumns + ", " + attachmentCount + ", m.rowid AS membership_row, ordered.header_state"
-	from, where := plan.from, plan.where
-	args := slices.Clone(plan.args)
+	parts := plans.parts
+	var filter string
+	var filterArgs []any
 	fts, joins := "", ""
+	// preselected marks a page whose candidates an index narrowed, so its
+	// candidate count is a lower bound.
+	preselected := false
 	if sourceScan {
 		qualifiedID := "CASE WHEN " + mirrorSearchQualified + " THEN d.id ELSE 0 END"
 		columns += `, COALESCE(s.sha256, ''), COALESCE(s.file_stamp, ''), COALESCE(s.octet_length, 0), COALESCE(s.health, ''),
@@ -561,27 +772,51 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 		} else {
 			columns += `, COALESCE((SELECT original FROM mirror_search_documents WHERE id = ` + qualifiedID + `), '')`
 		}
-		from += mirrorSearchSourceJoins
 		joins = mirrorSearchSourceJoins
 		if fts = mirrorSearchFTSExpression(terms); fts != "" {
-			where += ` AND (NOT ` + mirrorSearchQualified + ` OR d.id IN (SELECT rowid FROM mirror_search_fts WHERE mirror_search_fts MATCH ?))`
-			args = append(args, fts)
+			filter, filterArgs = mirrorSearchFTSFilter, []any{fts}
 			page.Coverage.Backend = "linux_fts5"
+			preselected = true
+		}
+		absent := false
+		if plans.pairs {
+			var err error
+			if absent, err = mirrorSearchPairsAbsent(ctx, tx, terms); err != nil {
+				return page, classifyMirrorError(err)
+			}
+		}
+		if absent {
+			// No qualified membership contains a term that no indexed
+			// document contains.
+			filter, filterArgs = ` AND NOT `+mirrorSearchQualified, nil
+			preselected = true
+		}
+		if plans.hits != nil && (fts != "" || absent) {
+			hits := *plans.hits
+			// Without FTS hits the candidates are the memberships without
+			// a current marker.
+			if !absent {
+				hits.fts = fts
+			}
+			start, err := mirrorSearchHitStart(ctx, tx, hits, gateway.searchHitLimit)
+			if err != nil {
+				return page, classifyMirrorError(err)
+			}
+			if start {
+				parts = []mirrorSearchPlan{newMirrorSearchPlan(prepared, hits.boxes, nil, "", &hits)}
+				preselected = true
+			}
 		}
 	}
 	maximum := query.Limit
 	if sourceScan {
 		maximum = query.MaxMessages
 	}
-	args = append(args, maximum+1)
 	// Sort only the membership keys, then read each row and its text while
 	// the page consumes it: the ordered keys drive the outer loop, so a full
 	// page leaves later rows and texts unread.
-	statement := "SELECT " + columns + " FROM (SELECT m.rowid AS membership_key, m.internal_date AS received, " +
-		plan.headerSQL + " AS header_state" + from + where + " ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?) ordered" +
-		" CROSS JOIN mirror_memberships m ON m.rowid = ordered.membership_key" + joins +
-		" ORDER BY ordered.received DESC, ordered.membership_key DESC"
-	rows, err := tx.QueryContext(ctx, statement, args...)
+	keys, args := mirrorSearchKeys(parts, joins, filter, filterArgs, maximum+1)
+	rows, err := tx.QueryContext(ctx, mirrorSearchStatement(columns, keys, joins), args...)
 	if err != nil {
 		return page, classifyMirrorError(err)
 	}
@@ -666,7 +901,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 	if err := rows.Err(); err != nil {
 		return page, classifyMirrorError(err)
 	}
-	page.Coverage.CandidateMessages, page.Coverage.CandidateMessagesExact = visited, !more && fts == ""
+	page.Coverage.CandidateMessages, page.Coverage.CandidateMessagesExact = visited, !more && !preselected
 	if query.ExactCount {
 		page.Coverage.CandidateMessages, page.Coverage.CandidateMessagesExact = count, true
 	}

@@ -94,6 +94,9 @@ func (store *LinuxMirror) SyncAccount(ctx context.Context, paths statepaths.Path
 		if mode != mail.LinuxSyncPreview && failures == nil && ctx.Err() == nil {
 			_, failures = store.backfillMirrorSearchColumns(ctx, profile.ID, mirrorSearchBackfillBatches)
 		}
+		if mode != mail.LinuxSyncPreview && failures == nil && ctx.Err() == nil {
+			_, failures = store.backfillMirrorSearchPairs(ctx, profile.ID, mirrorSearchBackfillBatches)
+		}
 		return errors.Join(failures, ctx.Err())
 	})
 	return report, err

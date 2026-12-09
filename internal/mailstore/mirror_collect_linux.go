@@ -18,6 +18,11 @@ import (
 
 const mirrorCollectionLimit = 32
 
+// mirrorCollectMembershipsSQL detaches the removed memberships of a collected
+// original and resets their search marker.
+const mirrorCollectMembershipsSQL = `UPDATE mirror_memberships SET raw_state = 'unavailable', source_hash = NULL,
+parse_state = 'pending', index_generation = 0 WHERE account_id = ? AND source_hash = ? AND present = 0`
+
 // This predicate is shared with the final writer-side check. Retired current
 // memberships prove a discardable copy only when every reference agrees.
 const eligibleMirrorCollectionSource = `
@@ -157,9 +162,7 @@ func (store *LinuxMirror) collectMirrorSource(ctx context.Context, account strin
 SELECT id FROM mirror_search_documents WHERE account_id = ? AND source_hash = ?)`, account, candidate.digest); err != nil {
 			return err
 		}
-		if _, err := transaction.ExecContext(ctx, `UPDATE mirror_memberships SET raw_state = 'unavailable', source_hash = NULL,
-parse_state = 'pending', index_generation = 0 WHERE account_id = ? AND source_hash = ? AND present = 0`,
-			account, candidate.digest); err != nil {
+		if _, err := transaction.ExecContext(ctx, mirrorCollectMembershipsSQL, account, candidate.digest); err != nil {
 			return err
 		}
 		if _, err := transaction.ExecContext(ctx, `DELETE FROM mirror_sources WHERE account_id = ? AND sha256 = ?`,

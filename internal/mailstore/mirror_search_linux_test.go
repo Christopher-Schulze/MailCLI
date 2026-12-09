@@ -4,14 +4,17 @@ package mailstore
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +25,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"golang.org/x/sys/unix"
 
+	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
 	"mailcli/internal/statepaths"
@@ -211,9 +215,11 @@ func TestLinuxMirrorIndexGroupRollback(t *testing.T) {
 	if err == nil || n != 0 || !pending {
 		t.Fatalf("partial group published count=%d pending=%v error=%v", n, pending, err)
 	}
-	var rows int
-	if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_documents").Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("partial documents=%d %v", rows, err)
+	// The first document's character pairs share its rolled-back transaction.
+	var rows, pairs int
+	if err := store.database.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM mirror_search_documents), (SELECT count(*) FROM mirror_search_pairs)").
+		Scan(&rows, &pairs); err != nil || rows != 0 || pairs != 0 {
+		t.Fatalf("partial documents=%d pairs=%d %v", rows, pairs, err)
 	}
 	if _, err := store.database.ExecContext(ctx, "DROP TRIGGER fail_second"); err != nil {
 		t.Fatal(err)
@@ -221,6 +227,9 @@ func TestLinuxMirrorIndexGroupRollback(t *testing.T) {
 	n, _, err = store.indexMirrorSearchBatch(ctx, profile, 0)
 	if err != nil || n != 4 {
 		t.Fatalf("retry indexed %d documents: %v", n, err)
+	}
+	if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_pairs").Scan(&pairs); err != nil || pairs == 0 {
+		t.Fatalf("retry recorded %d pairs: %v", pairs, err)
 	}
 }
 
@@ -1255,7 +1264,7 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := newMirrorSearchPlan(prepared, scope, &box, "")
+	plan := newMirrorSearchPlan(prepared, scope, &box, "", nil)
 	// Stored search columns answer without parsing; rows without them parse
 	// their headers once per result row.
 	for _, stored := range []bool{true, false} {
@@ -1289,7 +1298,7 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	}
 	yes, no := true, false
 	prepared.Query.Read, prepared.Query.Flagged = &yes, &no
-	plan = newMirrorSearchPlan(prepared, scope, nil, "")
+	plan = newMirrorSearchPlan(prepared, scope, nil, "", nil)
 	rows, err := connection.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT m.uid, "+plan.headerSQL+plan.from+plan.where+
 		" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", append(append([]any{}, plan.args...), 21)...)
 	if err != nil {
@@ -1315,35 +1324,112 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	}
 	t.Logf("flag JSON virtual table traversals=%d", flagVisits)
 	// Several mailboxes of one account walk the account's date index; only
-	// equal dates are sorted. A scope across accounts sorts every row.
+	// equal dates are sorted. A scope across accounts is ordered by one part
+	// per account, and each part walks its account's date index: since TASK
+	// 1124 the case "several accounts" no longer sorts every row. The whole
+	// statement of a text search, with the FTS filter and the page reader,
+	// merges the walks without sorting or materializing a part.
+	other := box
+	other.ID, other.AccountID = box.ID+1, mirrorFixtureAccountB
+	second := box
+	second.ID = box.ID + 2
 	for _, test := range []struct {
-		name, account string
-		ordered       bool
-	}{{"one account", box.AccountID, true}, {"several accounts", "", false}} {
-		plan := newMirrorSearchPlan(prepared, fmt.Sprintf("[%d,%d]", box.ID, box.ID+1), nil, test.account)
-		rows, err := connection.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT m.uid"+plan.from+plan.where+
-			" ORDER BY m.internal_date DESC, m.rowid DESC LIMIT ?", append(append([]any{}, plan.args...), 21)...)
-		if err != nil {
-			t.Fatal(err)
+		name  string
+		scope map[int64]LinuxMirrorMailbox
+		parts int
+		index string
+	}{
+		{"one account", map[int64]LinuxMirrorMailbox{box.ID: box, second.ID: second}, 1, "mirror_memberships_account_date"},
+		{"several accounts", map[int64]LinuxMirrorMailbox{box.ID: box, other.ID: other}, 2, "mirror_memberships_mailbox_date"},
+	} {
+		ids := slices.Sorted(maps.Keys(test.scope))
+		parts, _, err := mirrorSearchAccountParts(prepared, test.scope, ids)
+		if err != nil || len(parts) != test.parts {
+			t.Fatalf("%s: %d parts, %v; want %d", test.name, len(parts), err, test.parts)
 		}
-		var details []string
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-				t.Fatal(errors.Join(err, rows.Close()))
-			}
-			details = append(details, detail)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			t.Fatal(err)
-		}
-		explained := strings.Join(details, "\n")
-		ordered := strings.Contains(explained, "mirror_memberships_account_date") && !strings.Contains(explained, "USE TEMP B-TREE FOR ORDER BY")
-		if ordered != test.ordered {
-			t.Fatalf("%s: ordered walk %t, want %t:\n%s", test.name, ordered, test.ordered, explained)
+		keys, args := mirrorSearchKeys(parts, mirrorSearchSourceJoins, mirrorSearchFTSFilter, []any{`"oob"`}, mail.DefaultSearchMaxMessages+1)
+		explained := explainMirrorSearchSQL(t, connection, mirrorSearchStatement("ordered.membership_key", keys, mirrorSearchSourceJoins), args)
+		if !strings.Contains(explained, test.index) || strings.Contains(explained, "USE TEMP B-TREE FOR ORDER BY") ||
+			strings.Contains(explained, "MATERIALIZE") || (test.parts > 1) != strings.Contains(explained, "MERGE (UNION ALL)") {
+			t.Fatalf("%s: statement without a merged ordered walk of %s:\n%s", test.name, test.index, explained)
 		}
 	}
+	// A rare term starts from its index hits: the hits reach their
+	// memberships through mirror_memberships_source and the memberships
+	// without a current marker through mirror_memberships_search_marker; no
+	// part walks the memberships of the scope.
+	text, err := mail.PrepareQuery(mail.Query{Text: "oob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits := &mirrorSearchHits{boxes: scope, accounts: fmt.Sprintf("[%q]", box.AccountID), generation: 1, fts: `"oob"`}
+	keys, args := mirrorSearchKeys([]mirrorSearchPlan{newMirrorSearchPlan(text, scope, nil, "", hits)}, mirrorSearchSourceJoins, "", nil, 21)
+	explained := explainMirrorSearchSQL(t, connection, keys, args)
+	for _, index := range []string{"mirror_memberships_source", "mirror_memberships_search_marker"} {
+		if !strings.Contains(explained, index) {
+			t.Fatalf("hit-driven start without %s:\n%s", index, explained)
+		}
+	}
+	for _, walk := range []string{"mirror_memberships_account_date", "mirror_memberships_mailbox_date"} {
+		if strings.Contains(explained, walk) {
+			t.Fatalf("hit-driven start walks the scope (%s):\n%s", walk, explained)
+		}
+	}
+	if mirrorPlanScans(explained, "m", "h", "mirror_memberships") {
+		t.Fatalf("hit-driven start scans memberships:\n%s", explained)
+	}
+	// Its precondition counts complete documents without reading their text.
+	if explained := explainMirrorSearchSQL(t, connection, mirrorSearchPostingsSQL, nil); !strings.Contains(explained, "mirror_search_documents_complete") {
+		t.Fatalf("the posting check reads the documents:\n%s", explained)
+	}
+	// The indexer's marker updates, the collection of removed memberships
+	// and its eligibility check look memberships up by original.
+	for _, statement := range []struct {
+		name, sql string
+		args      []any
+	}{
+		{"mark", mirrorSearchMarkSQL, []any{"complete", 1, box.AccountID, strings.Repeat("a", 64), "complete", 1}},
+		{"link", mirrorSearchLinkSQL, []any{1, box.AccountID, strings.Repeat("a", 64), 1}},
+		{"collect", mirrorCollectMembershipsSQL, []any{box.AccountID, strings.Repeat("a", 64)}},
+		{"eligible", "SELECT 1 FROM mirror_sources s WHERE " + eligibleMirrorCollectionSource, []any{box.AccountID}},
+	} {
+		explained := explainMirrorSearchSQL(t, connection, statement.sql, statement.args)
+		if !strings.Contains(explained, "mirror_memberships_source") || mirrorPlanScans(explained, "m", "mirror_memberships") {
+			t.Fatalf("%s does not look memberships up by original:\n%s", statement.name, explained)
+		}
+	}
+}
+
+// mirrorPlanScans reports whether a query plan scans one of the tables
+// with these aliases instead of searching it.
+func mirrorPlanScans(explained string, aliases ...string) bool {
+	for line := range strings.SplitSeq(explained, "\n") {
+		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "SCAN" && slices.Contains(aliases, fields[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func explainMirrorSearchSQL(t *testing.T, connection *sql.Conn, statement string, args []any) string {
+	t.Helper()
+	rows, err := connection.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+statement, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var details []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(errors.Join(err, rows.Close()))
+		}
+		details = append(details, detail)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(details, "\n")
 }
 
 func commitMirrorSearchFixture(t testing.TB, store *LinuxMirror, box LinuxMirrorMailbox, uid uint32, message searchCorpusMessage, materialize bool) {
@@ -1724,9 +1810,47 @@ func TestLinuxMirrorStoredSearchColumnsMatchPerRowEvaluation(t *testing.T) {
 	}
 }
 
+// revertMirrorSearchPairs returns a store to the schema 14 shape.
+func revertMirrorSearchPairs(t *testing.T, database *sql.DB) {
+	t.Helper()
+	for _, statement := range []string{"DROP TABLE mirror_search_pairs", "DROP INDEX mirror_search_documents_pairs_pending", "DROP INDEX mirror_search_documents_complete",
+		"ALTER TABLE mirror_search_documents DROP COLUMN pairs", "PRAGMA user_version = 14"} {
+		if _, err := database.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+}
+
+// revertMirrorSearchMarker returns a store to the schema 13 shape: the two
+// partial source indexes and the page trigger that every marker change
+// fires.
+func revertMirrorSearchMarker(t *testing.T, database *sql.DB) {
+	t.Helper()
+	revertMirrorSearchPairs(t, database)
+	columns := strings.Fields("mailbox_id uid_validity uid internal_date flags message_id provider_object_id headers source_hash raw_state parse_state index_generation present declared_octets header_partial")
+	comparisons := make([]string, len(columns))
+	for index, column := range columns {
+		comparisons[index] = "OLD." + column + " IS NOT NEW." + column
+	}
+	for _, statement := range []string{
+		"DROP TRIGGER mirror_sources_search_marker_UPDATE", "DROP INDEX mirror_memberships_source", "DROP INDEX mirror_memberships_search_marker",
+		"CREATE INDEX mirror_memberships_retired_source ON mirror_memberships(account_id, source_hash) WHERE present = 0 AND source_hash IS NOT NULL",
+		"CREATE INDEX mirror_memberships_search_source ON mirror_memberships(account_id, source_hash) WHERE present = 1",
+		"DROP TRIGGER mirror_memberships_page_UPDATE",
+		"CREATE TRIGGER mirror_memberships_page_UPDATE AFTER UPDATE ON mirror_memberships WHEN " + strings.Join(comparisons, " OR ") +
+			" BEGIN UPDATE mirror_accounts SET search_revision=search_revision+1 WHERE id=NEW.account_id; END",
+		"PRAGMA user_version = 13",
+	} {
+		if _, err := database.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+}
+
 // dropMirrorSearchColumns returns a store to the schema 11 shape.
 func dropMirrorSearchColumns(t *testing.T, database *sql.DB) {
 	t.Helper()
+	revertMirrorSearchMarker(t, database)
 	statements := []string{"DROP TRIGGER mirror_memberships_search_columns_INSERT", "DROP TRIGGER mirror_memberships_search_columns_UPDATE",
 		"DROP TRIGGER mirror_memberships_flag_bits_UPDATE", "DROP INDEX mirror_memberships_search_backfill"}
 	for _, column := range []string{"search_version", "search_state", "search_sender", "search_subject", "search_recipients", "flag_bits"} {
@@ -1865,4 +1989,572 @@ func TestLinuxMirrorSearchColumnsMigrateAndBackfillInBoundedRuns(t *testing.T) {
 		Scan(&bits, &foldVersion); err != nil || bits != 2 || foldVersion != mirrorSearchFoldVersion {
 		t.Fatalf("a new row stored flag bits %d and fold %d, %v", bits, foldVersion, err)
 	}
+}
+
+func mirrorHitFixtureMessage(subject string, date *int64, body string) searchCorpusMessage {
+	return searchCorpusMessage{subject: subject, received: date, content: "Content-Type: text/plain; charset=utf-8\r\n\r\n" + body + "\r\n"}
+}
+
+func indexMirrorFixtureAccount(t *testing.T, store *LinuxMirror, profile accounts.Account) {
+	t.Helper()
+	for {
+		count, _, err := store.indexMirrorSearchBatch(t.Context(), profile, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count == 0 {
+			return
+		}
+	}
+}
+
+// mirrorSearchPages pages through a search with the given hit limit.
+func mirrorSearchPages(t *testing.T, reader *LinuxReadGateway, query mail.Query, hitLimit int) []mail.SearchPage {
+	t.Helper()
+	reader.searchHitLimit = hitLimit
+	var pages []mail.SearchPage
+	for range 50 {
+		page := runMirrorFixtureSearch(t, reader, query)
+		pages = append(pages, page)
+		if page.NextCursor == "" {
+			return pages
+		}
+		query.Cursor = page.NextCursor
+	}
+	t.Fatalf("search %+v did not finish paging", query)
+	return nil
+}
+
+// The hit-driven start returns the pages of the date walk: the same results,
+// order, cursors and coverage for one mailbox, several mailboxes of one
+// account and several accounts, over messages without an index document, a
+// damaged original, a differing file stamp, a partial document, a removed
+// message and a stale index generation. A search across accounts returns the
+// rows of every account merged by date, missing dates last.
+func TestLinuxMirrorSearchHitStartMatchesDateWalk(t *testing.T) {
+	ctx := t.Context()
+	store, reader, a := seedLinuxReadStore(t)
+	if err := reader.load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b := a
+	b.ID = mirrorFixtureAccountB
+	reader.profiles.Accounts = append(reader.profiles.Accounts, b)
+	catalog, err := buildMirrorCatalog([]transport.MailboxInfo{{WireName: "INBOX", DisplayPath: []string{"INBOX"}}}, b.MailboxPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.writeMirrorCatalog(ctx, b, catalog, 100); err != nil {
+		t.Fatal(err)
+	}
+	boxes := []LinuxMirrorMailbox{mirrorFixtureMailbox(t, store, a.ID, "INBOX", 71), mirrorFixtureMailbox(t, store, a.ID, "Private Drafts", 72),
+		mirrorFixtureMailbox(t, store, b.ID, "INBOX", 73)}
+	// Every message holds "commonterm" and its own token, every third one
+	// "rarity"; message 3 of each INBOX has no date.
+	commit := func(box int, uid uint32, extra string) {
+		t.Helper()
+		date := int64(1000 + 3*int(uid) + box)
+		received := &date
+		if uid == 3 && box != 1 {
+			received = nil
+		}
+		body := fmt.Sprintf("commonterm tok%d%dx", box, uid)
+		if uid%3 == 0 {
+			body += " rarity"
+		}
+		commitMirrorSearchFixture(t, store, boxes[box], uid, mirrorHitFixtureMessage(fmt.Sprintf("hit-%d-%d", box, uid), received, body+extra), true)
+	}
+	for box, count := range []uint32{9, 5, 7} {
+		for uid := uint32(1); uid <= count; uid++ {
+			extra := ""
+			if box == 2 && uid == 6 {
+				extra = " \x00" // a partial document
+			}
+			commit(box, uid, extra)
+		}
+	}
+	indexMirrorFixtureAccount(t, store, a)
+	indexMirrorFixtureAccount(t, store, b)
+	// "wq" occurs only in this message without an index document.
+	commit(0, 10, " rarity wq")
+	commit(2, 8, " rarity")
+	hash := func(box int, uid uint32) string {
+		t.Helper()
+		var digest string
+		if err := store.database.QueryRowContext(ctx, "SELECT source_hash FROM mirror_memberships WHERE account_id = ? AND mailbox_id = ? AND uid = ?",
+			boxes[box].AccountID, boxes[box].ID, uid).Scan(&digest); err != nil {
+			t.Fatal(err)
+		}
+		return digest
+	}
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{"UPDATE mirror_sources SET health = 'corrupt' WHERE account_id = ? AND sha256 = ?", []any{a.ID, hash(0, 6)}},
+		{"UPDATE mirror_sources SET file_stamp = 'changed' WHERE account_id = ? AND sha256 = ?", []any{a.ID, hash(1, 3)}},
+		{"UPDATE mirror_memberships SET present = 0 WHERE account_id = ? AND mailbox_id = ? AND uid = 9", []any{a.ID, boxes[0].ID}},
+	} {
+		if _, err := store.database.ExecContext(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aref, err := mailref.EncodeAccount(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bref, err := mailref.EncodeAccount(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The rare and absent terms take the hit-driven start; the frequent
+	// term exceeds a small limit and keeps the date walk.
+	transaction, err := store.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generation int64
+	if err := transaction.QueryRowContext(ctx, "SELECT index_generation FROM mirror_identity").Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		fts   string
+		limit int
+		want  bool
+	}{{`"rarity"`, mirrorSearchHitLimit, true}, {`"absentterm"`, mirrorSearchHitLimit, true}, {`"commonterm"`, 8, false},
+		{"", mirrorSearchHitLimit, true}, {"", 3, false}} {
+		start, err := mirrorSearchHitStart(ctx, transaction, mirrorSearchHits{accounts: fmt.Sprintf("[%q,%q]", a.ID, b.ID),
+			generation: generation, fts: test.fts}, test.limit)
+		if err != nil || start != test.want {
+			t.Fatalf("hit-driven start for %s with limit %d = %t, %v; want %t", test.fts, test.limit, start, err, test.want)
+		}
+	}
+	// A short term absent from every indexed document leaves only the
+	// memberships without a current marker; a present one or a long term
+	// does not decide absence.
+	for _, test := range []struct {
+		terms []string
+		want  bool
+	}{{[]string{"qz"}, true}, {[]string{"ü"}, true}, {[]string{"wq"}, true}, {[]string{"commonterm", "qz"}, true}, {[]string{"ra"}, false},
+		{[]string{"x"}, false}, {[]string{"absentterm"}, false}, {[]string{"ra", "x"}, false}} {
+		absent, err := mirrorSearchPairsAbsent(ctx, transaction, test.terms)
+		if err != nil || absent != test.want {
+			t.Fatalf("pairs absence of %q = %t, %v; want %t", test.terms, absent, err, test.want)
+		}
+	}
+	if err := transaction.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var queries []mail.Query
+	for _, scope := range []mail.Query{{AccountRef: aref, MailboxRef: "inbox"}, {AccountRef: aref}, {}} {
+		for _, text := range []string{"rarity", "absentterm", "commonterm", "tok03x", "tok26x", "qz", "ü", "ra", "commonterm qz", "wq"} {
+			for _, exact := range []bool{false, true} {
+				query := scope
+				query.Text, query.Limit, query.ExactCount = text, 2, exact
+				queries = append(queries, query)
+			}
+		}
+	}
+	// merged returns the subjects of a search over both accounts as the
+	// rows of each account's search sorted by date, missing dates last.
+	merged := func(text string) []string {
+		t.Helper()
+		type row struct {
+			date    sql.NullInt64
+			rowid   int64
+			subject string
+		}
+		var rows []row
+		for _, ref := range []string{aref, bref} {
+			for _, page := range mirrorSearchPages(t, reader, mail.Query{AccountRef: ref, Text: text, Limit: 100}, 0) {
+				for _, message := range page.Messages {
+					item := row{subject: message.Summary.Subject}
+					if err := store.database.QueryRowContext(ctx, "SELECT internal_date, rowid FROM mirror_memberships WHERE message_id = ? AND present = 1",
+						"<"+item.subject+"@example.invalid>").Scan(&item.date, &item.rowid); err != nil {
+						t.Fatal(err)
+					}
+					rows = append(rows, item)
+				}
+			}
+		}
+		slices.SortFunc(rows, func(x, y row) int {
+			if x.date.Valid != y.date.Valid {
+				if x.date.Valid {
+					return -1
+				}
+				return 1
+			}
+			if order := cmp.Compare(y.date.Int64, x.date.Int64); order != 0 {
+				return order
+			}
+			return cmp.Compare(y.rowid, x.rowid)
+		})
+		subjects := make([]string, len(rows))
+		for index, item := range rows {
+			subjects[index] = item.subject
+		}
+		return subjects
+	}
+	for _, phase := range []string{"indexed", "stale generation"} {
+		if phase == "stale generation" {
+			if _, err := store.database.ExecContext(ctx, "UPDATE mirror_identity SET index_generation = index_generation + 1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, query := range queries {
+			walk := mirrorSearchPages(t, reader, query, 0)
+			hits := mirrorSearchPages(t, reader, query, mirrorSearchHitLimit)
+			if !reflect.DeepEqual(walk, hits) {
+				t.Fatalf("%s: %+v: hit-driven start differs from the date walk:\n%+v\nwant\n%+v", phase, query, hits, walk)
+			}
+		}
+		for _, text := range []string{"rarity", "commonterm", "ra"} {
+			var subjects []string
+			for _, page := range mirrorSearchPages(t, reader, mail.Query{Text: text, Limit: 2}, mirrorSearchHitLimit) {
+				for _, message := range page.Messages {
+					subjects = append(subjects, message.Summary.Subject)
+				}
+			}
+			if want := merged(text); !slices.Equal(subjects, want) || len(want) < 5 {
+				t.Fatalf("%s: search over both accounts for %s = %v, want %v", phase, text, subjects, want)
+			}
+		}
+		page := mirrorSearchPages(t, reader, mail.Query{Text: "wq", Limit: 2}, mirrorSearchHitLimit)[0]
+		if len(page.Messages) != 1 || page.Messages[0].Summary.Subject != "hit-0-10" {
+			t.Fatalf("%s: wq, only in a message without an index document, found %+v", phase, page.Messages)
+		}
+	}
+}
+
+// Each statement that ends the qualification of an indexed message resets
+// its search marker, so the hit-driven start still visits that message: the
+// pages equal the date walk's for a term only in that message and for a term
+// only in another message, whose coverage counts the visit.
+func TestLinuxMirrorSearchMarkerFollowsInvalidations(t *testing.T) {
+	target := mirrorHitFixtureMessage("target", nil, "commonterm zebracorn")
+	blob := func(store *LinuxMirror, account, digest string) string {
+		return filepath.Join(store.directory, "objects", account, digest[:2], digest)
+	}
+	touch := func(t *testing.T, path string) {
+		t.Helper()
+		changed := time.Now().Add(time.Hour)
+		if err := os.Chtimes(path, changed, changed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	audit := func(t *testing.T, store *LinuxMirror, box LinuxMirrorMailbox) {
+		t.Helper()
+		if _, err := store.database.ExecContext(t.Context(), `INSERT OR IGNORE INTO mirror_sync_progress
+(account_id, mailbox_id, uid_validity, covered_uid_next, history_complete, highest_mod_sequence) VALUES (?, ?, ?, 5, 1, '0')`,
+			box.AccountID, box.ID, box.UIDValidity); err != nil {
+			t.Fatal(err)
+		}
+		if audited, err := store.auditMirrorBlobs(t.Context(), box); err != nil || audited == 0 {
+			t.Fatalf("blob audit = %d sources, %v", audited, err)
+		}
+	}
+	for _, site := range []struct {
+		name  string
+		act   func(t *testing.T, store *LinuxMirror, box LinuxMirrorMailbox, digest string)
+		found bool
+		// revision reports whether the action advances the account's
+		// search revision.
+		revision bool
+	}{
+		{"index failure of the original", func(t *testing.T, store *LinuxMirror, box LinuxMirrorMailbox, digest string) {
+			var stamp string
+			if err := store.database.QueryRowContext(t.Context(), "SELECT file_stamp FROM mirror_sources WHERE sha256 = ?", digest).Scan(&stamp); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.recordMirrorSearchSourceFailure(t.Context(), mirrorSearchSource{account: box.AccountID, hash: digest, stamp: stamp}, os.ErrPermission); err != nil {
+				t.Fatal(err)
+			}
+		}, false, true},
+		{"source commit with a new stamp", func(t *testing.T, store *LinuxMirror, box LinuxMirrorMailbox, digest string) {
+			touch(t, blob(store, box.AccountID, digest))
+			raw := searchCorpusRFC(target)
+			if _, err := store.CommitSource(t.Context(), mirrorFixtureKey(box, 1), box.Revision, strings.NewReader(raw), int64(len(raw)), 0); err != nil {
+				t.Fatal(err)
+			}
+		}, true, false},
+		{"source audit with a renewed stamp", func(t *testing.T, store *LinuxMirror, box LinuxMirrorMailbox, digest string) {
+			touch(t, blob(store, box.AccountID, digest))
+			audit(t, store, box)
+		}, true, false},
+		{"source audit of a missing original", func(t *testing.T, store *LinuxMirror, box LinuxMirrorMailbox, digest string) {
+			if err := os.Remove(blob(store, box.AccountID, digest)); err != nil {
+				t.Fatal(err)
+			}
+			audit(t, store, box)
+		}, false, true},
+		{"index generation bump", func(t *testing.T, store *LinuxMirror, _ LinuxMirrorMailbox, _ string) {
+			// The first transaction of a rebuild, before any document is
+			// indexed again.
+			if _, err := store.database.ExecContext(t.Context(), "UPDATE mirror_identity SET index_generation = index_generation + 1, search_revision = search_revision + 1"); err != nil {
+				t.Fatal(err)
+			}
+		}, true, false},
+		{"collection of the removed message", func(t *testing.T, store *LinuxMirror, box LinuxMirrorMailbox, _ string) {
+			// The window [1, 2) observes uid 1 as removed.
+			if err := store.commitSyncWindow(t.Context(), box, nil, 1, 2, mirrorSyncProgress{coveredUIDNext: 5, historyDone: true}); err != nil {
+				t.Fatal(err)
+			}
+			paths, err := statepaths.Default()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deferred, err := store.collectAbsentMirrorSources(t.Context(), paths, box.AccountID, ""); err != nil || deferred != nil {
+				t.Fatalf("collection = %+v, %v", deferred, err)
+			}
+		}, false, true},
+	} {
+		t.Run(site.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, reader, profile := seedLinuxReadStore(t)
+			box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+			commitMirrorSearchFixture(t, store, box, 1, target, true)
+			for uid := uint32(2); uid <= 4; uid++ {
+				date := int64(uid)
+				commitMirrorSearchFixture(t, store, box, uid, mirrorHitFixtureMessage(fmt.Sprintf("other-%d", uid), &date, fmt.Sprintf("commonterm tok%dx", uid)), true)
+			}
+			indexMirrorFixtureAccount(t, store, profile)
+			var digest string
+			var revision int64
+			marker := func() bool {
+				t.Helper()
+				var current bool
+				if err := store.database.QueryRowContext(ctx, `SELECT COALESCE(source_hash, ''), m.index_generation = i.index_generation, a.search_revision
+FROM mirror_memberships m CROSS JOIN mirror_identity i JOIN mirror_accounts a ON a.id = m.account_id WHERE m.uid = 1`).Scan(&digest, &current, &revision); err != nil {
+					t.Fatal(err)
+				}
+				return current
+			}
+			if !marker() || digest == "" {
+				t.Fatal("the target message is not indexed")
+			}
+			before := revision
+			site.act(t, store, box, digest)
+			if marker() {
+				t.Fatal("the invalidating action kept the target's search marker")
+			}
+			if advanced := revision != before; advanced != site.revision {
+				t.Fatalf("search revision %d -> %d, want advanced %t", before, revision, site.revision)
+			}
+			for _, text := range []string{"zebracorn", "tok3x"} {
+				query := mail.Query{Text: text, Limit: 5}
+				walk := mirrorSearchPages(t, reader, query, 0)
+				hits := mirrorSearchPages(t, reader, query, mirrorSearchHitLimit)
+				if !reflect.DeepEqual(walk, hits) {
+					t.Fatalf("%s: hit-driven start differs from the date walk:\n%+v\nwant\n%+v", text, hits, walk)
+				}
+			}
+			page := runMirrorFixtureSearch(t, reader, mail.Query{Text: "zebracorn", Limit: 5})
+			if found := len(page.Messages) == 1; found != site.found {
+				t.Fatalf("target found %t, want %t: %+v", found, site.found, page)
+			}
+		})
+	}
+}
+
+// A mirror at schema 13 migrates to 14: the two partial source indexes give
+// way to mirror_memberships_source, mirror_memberships_search_marker exists,
+// and a marker that is set without a qualified document is reset once while
+// a qualified one stays.
+func TestLinuxMirrorSearchMarkerMigration(t *testing.T) {
+	ctx := t.Context()
+	store, _, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	for uid := uint32(1); uid <= 3; uid++ {
+		date := int64(uid)
+		commitMirrorSearchFixture(t, store, box, uid, mirrorHitFixtureMessage(fmt.Sprintf("migrated-%d", uid), &date, fmt.Sprintf("commonterm tok%dx", uid)), true)
+	}
+	indexMirrorFixtureAccount(t, store, profile)
+	commitMirrorSearchFixture(t, store, box, 4, mirrorHitFixtureMessage("unindexed", nil, "commonterm"), true)
+	revertMirrorSearchMarker(t, store.database)
+	// Under schema 13 a renewed stamp kept the marker; uid 4 has no document.
+	for _, statement := range []string{"UPDATE mirror_sources SET file_stamp = 'renewed' WHERE sha256 = (SELECT source_hash FROM mirror_memberships WHERE uid = 2)",
+		"UPDATE mirror_memberships SET parse_state = 'complete', index_generation = (SELECT index_generation FROM mirror_identity) WHERE uid = 4"} {
+		if _, err := store.database.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths, err := statepaths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := OpenLinuxMirror(ctx, paths, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	var indexes, markers string
+	if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.database.QueryRowContext(ctx, `SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_schema
+WHERE type IN ('index', 'trigger') AND name IN ('mirror_memberships_retired_source', 'mirror_memberships_search_source',
+'mirror_memberships_source', 'mirror_memberships_search_marker', 'mirror_sources_search_marker_UPDATE') ORDER BY name)`).Scan(&indexes); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.database.QueryRowContext(ctx, `SELECT group_concat(m.uid || ':' || (m.index_generation = i.index_generation), ',')
+FROM (SELECT uid, index_generation FROM mirror_memberships ORDER BY uid) m CROSS JOIN mirror_identity i`).Scan(&markers); err != nil {
+		t.Fatal(err)
+	}
+	if version != mirrorSchemaVersion || indexes != "mirror_memberships_search_marker,mirror_memberships_source,mirror_sources_search_marker_UPDATE" ||
+		markers != "1:1,2:0,3:1,4:0" {
+		t.Fatalf("migrated version %d with objects %s and current markers %s", version, indexes, markers)
+	}
+}
+
+// A document records each folded character and each pair of adjacent
+// characters without white space, ASCII, non-ASCII and mixed, once; a known
+// entry is not written again and a rolled-back one is written again.
+func TestLinuxMirrorSearchPairsEntries(t *testing.T) {
+	ctx := t.Context()
+	store, _, _ := seedLinuxReadStore(t)
+	for _, test := range []struct {
+		name, folded string
+		commit       bool
+		want         []string
+	}{
+		{"ascii", "ab b\ta", true, []string{"a", "ab", "b"}},
+		// SQLite orders the entries by their bytes; U+00A0 is white space.
+		{"mixed", "aé\u00a0ñ\x7f", true, []string{"a", "ab", "aé", "b", "\x7f", "é", "ñ", "ñ\x7f"}},
+		{"rolled back", "zq", false, []string{"a", "ab", "aé", "b", "\x7f", "é", "ñ", "ñ\x7f"}},
+		{"after rollback", "zq ab", true, []string{"a", "ab", "aé", "b", "q", "z", "zq", "\x7f", "é", "ñ", "ñ\x7f"}},
+	} {
+		pairs, err := loadMirrorSearchPairs(ctx, store.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements := 0
+		err = store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			pairs.begin()
+			if err := pairs.write(ctx, tx, test.folded); err != nil {
+				return err
+			}
+			statements = len(pairs.pending)
+			if !test.commit {
+				return errors.New("fixture rollback")
+			}
+			return nil
+		})
+		if test.commit != (err == nil) {
+			t.Fatalf("%s: write error %v", test.name, err)
+		}
+		if test.commit {
+			pairs.commit()
+		}
+		rows, err := store.database.QueryContext(ctx, "SELECT pair FROM mirror_search_pairs ORDER BY pair")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for rows.Next() {
+			var pair string
+			if err := rows.Scan(&pair); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, pair)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, test.want) {
+			t.Fatalf("%s: entries %q, want %q", test.name, got, test.want)
+		}
+		for _, pair := range got {
+			if test.commit && !pairs.has(pair) {
+				t.Fatalf("%s: committed entry %q is not known", test.name, pair)
+			}
+		}
+		if test.name == "after rollback" && statements != 3 {
+			t.Fatalf("%s: wrote %d new entries, want z, q and zq", test.name, statements)
+		}
+	}
+}
+
+// A schema 14 store migrates with every document unrecorded; until the
+// bounded backfill records them, a short term keeps the literal scan, and
+// afterwards an absent short term visits no indexed message. Both searches
+// return the date walk's pages throughout.
+func TestLinuxMirrorSearchPairsMigrateAndBackfill(t *testing.T) {
+	ctx := t.Context()
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	for uid := uint32(1); uid <= 4; uid++ {
+		date := int64(uid)
+		body := fmt.Sprintf("commonterm tok%dx", uid)
+		if uid == 2 {
+			body += " qz"
+		}
+		commitMirrorSearchFixture(t, store, box, uid, mirrorHitFixtureMessage(fmt.Sprintf("pairs-%d", uid), &date, body), true)
+	}
+	indexMirrorFixtureAccount(t, store, profile)
+	revertMirrorSearchPairs(t, store.database)
+	paths, err := statepaths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := OpenLinuxMirror(ctx, paths, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.Close(); err != nil {
+		t.Fatal(err)
+	}
+	aref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(phase string, wantAbsent bool, wantCandidates int) {
+		t.Helper()
+		transaction, err := store.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		absent, err := mirrorSearchPairsAbsent(ctx, transaction, []string{"qj"})
+		if err := errors.Join(err, transaction.Rollback()); err != nil || absent != wantAbsent {
+			t.Fatalf("%s: absence of qj = %t, %v; want %t", phase, absent, err, wantAbsent)
+		}
+		for _, text := range []string{"qj", "qz", "commonterm qj"} {
+			query := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: text, Limit: 2}
+			walk := mirrorSearchPages(t, reader, query, 0)
+			hits := mirrorSearchPages(t, reader, query, mirrorSearchHitLimit)
+			if !reflect.DeepEqual(walk, hits) {
+				t.Fatalf("%s: %s: hit-driven start differs from the date walk:\n%+v\nwant\n%+v", phase, text, hits, walk)
+			}
+			found, want := 0, 0
+			for _, page := range hits {
+				found += len(page.Messages)
+			}
+			if text == "qz" {
+				want = 1
+			}
+			if found != want {
+				t.Fatalf("%s: %s found %d messages, want %d", phase, text, found, want)
+			}
+		}
+		if page := mirrorSearchPages(t, reader, mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "qj", Limit: 2}, mirrorSearchHitLimit)[0]; page.Coverage.CandidateMessages != wantCandidates {
+			t.Fatalf("%s: qj visited %d messages, want %d", phase, page.Coverage.CandidateMessages, wantCandidates)
+		}
+	}
+	var version, pending, entries int
+	if err := store.database.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version),
+(SELECT count(*) FROM mirror_search_documents WHERE pairs = 0), (SELECT count(*) FROM mirror_search_pairs)`).Scan(&version, &pending, &entries); err != nil ||
+		version != mirrorSchemaVersion || pending != 4 || entries != 0 {
+		t.Fatalf("migrated version %d with %d unrecorded documents and %d entries, %v", version, pending, entries, err)
+	}
+	check("unrecorded", false, 4)
+	if remaining, err := store.backfillMirrorSearchPairs(ctx, profile.ID, 1); err != nil || remaining {
+		t.Fatalf("bounded backfill: remaining %t, %v", remaining, err)
+	}
+	if err := store.database.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM mirror_search_documents WHERE pairs = 0), (SELECT count(*) FROM mirror_search_pairs WHERE pair IN ('q', 'qz', 'z'))").
+		Scan(&pending, &entries); err != nil || pending != 0 || entries != 3 {
+		t.Fatalf("backfill left %d unrecorded documents and %d of q, qz, z, %v", pending, entries, err)
+	}
+	check("recorded", true, 0)
 }

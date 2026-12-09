@@ -14,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"mailcli/internal/accounts"
 	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
 	"mailcli/internal/statepaths"
+	"mailcli/internal/transport"
 )
 
 // mirrorScaleMessages is the corpus size of BenchmarkLinuxMirrorScale. It is
@@ -57,6 +60,14 @@ func mirrorScaleBody(index int) string {
 	case 2:
 		body.WriteString("zx")
 	}
+	// Rare terms of at least three and of two characters: fewer hits than
+	// one page at 50,000 messages.
+	if index%4096 == 5 {
+		body.WriteString(" rarity")
+	}
+	if index%4096 == 9 {
+		body.WriteString(" qy")
+	}
 	body.WriteString("\r\n")
 	return body.String()
 }
@@ -68,16 +79,38 @@ func BenchmarkLinuxMirrorScale(b *testing.B) {
 	store, reader, profile := seedLinuxReadStore(b)
 	ctx := b.Context()
 	var rawBytes int64
-	// A second, smaller mailbox makes an unscoped search span two
-	// mailboxes; its messages interleave with INBOX by date.
+	// A second, smaller mailbox makes a search over the account span two
+	// mailboxes, and a second account of that size makes an unscoped search
+	// span two accounts; their messages interleave with INBOX by date.
 	archived := max(64, messages/25)
+	paths, err := statepaths.Default()
+	if err != nil {
+		b.Fatal(err)
+	}
+	other := profile
+	other.ID, other.Revision = mirrorFixtureAccountB, 0
+	endpoint := *profile.IMAP
+	endpoint.CredentialID = "test-profile-credential-b"
+	other.IMAP = &endpoint
+	if other, err = accounts.NewStore(paths).UpsertWithRetirement(ctx, other, 0, nil); err != nil {
+		b.Fatal(err)
+	}
+	otherCatalog, err := buildMirrorCatalog([]transport.MailboxInfo{{WireName: "INBOX", DisplayPath: []string{"INBOX"}}}, other.MailboxPolicy)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := store.writeMirrorCatalog(ctx, other, otherCatalog, 100); err != nil {
+		b.Fatal(err)
+	}
 	for _, mailbox := range []struct {
+		account  string
 		name     string
 		validity uint32
 		count    int
 		offset   int
-	}{{"INBOX", 71, messages, 0}, {"Private Drafts", 72, archived, messages}} {
-		box := mirrorFixtureMailbox(b, store, profile.ID, mailbox.name, mailbox.validity)
+	}{{profile.ID, "INBOX", 71, messages, 0}, {profile.ID, "Private Drafts", 72, archived, messages},
+		{other.ID, "INBOX", 73, archived, messages + archived}} {
+		box := mirrorFixtureMailbox(b, store, mailbox.account, mailbox.name, mailbox.validity)
 		headers := make([]LinuxMirrorHeader, 0, LinuxMirrorInventoryBatch)
 		sources := make([][]byte, 0, LinuxMirrorInventoryBatch)
 		flush := func(last bool) {
@@ -109,19 +142,24 @@ func BenchmarkLinuxMirrorScale(b *testing.B) {
 		}
 		flush(true)
 	}
-	paths, err := statepaths.Default()
-	if err != nil {
-		b.Fatal(err)
-	}
-	// Each refresh indexes a bounded number of documents.
-	indexed := 0
-	for rebuild := true; indexed < messages+archived; rebuild = false {
-		count, _, err := store.RefreshSearchIndex(ctx, paths, profile, rebuild)
-		if err != nil || count == 0 {
-			b.Fatalf("indexed=%d of %d, last refresh=%d error=%v", indexed, messages+archived, count, err)
+	// Each refresh indexes a bounded number of documents. A rebuild starts a
+	// new generation for every account, so only the first refresh asks for it.
+	rebuild := true
+	indexStarted := time.Now()
+	for _, account := range []struct {
+		profile accounts.Account
+		count   int
+	}{{profile, messages + archived}, {other, archived}} {
+		indexed := 0
+		for ; indexed < account.count; rebuild = false {
+			count, _, err := store.RefreshSearchIndex(ctx, paths, account.profile, rebuild)
+			if err != nil || count == 0 {
+				b.Fatalf("indexed=%d of %d, last refresh=%d error=%v", indexed, account.count, count, err)
+			}
+			indexed += count
 		}
-		indexed += count
 	}
+	indexDuration := time.Since(indexStarted)
 	if _, err := store.database.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		b.Fatal(err)
 	}
@@ -130,28 +168,89 @@ func BenchmarkLinuxMirrorScale(b *testing.B) {
 		for b.Loop() {
 		}
 		reportMirrorScaleStorage(b, store, rawBytes)
+		var pairs int
+		if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_pairs").Scan(&pairs); err != nil {
+			b.Fatal(err)
+		}
+		b.Logf("refresh_search_index=%s documents=%d search_pairs=%d", indexDuration, messages+2*archived, pairs)
 	})
 	// Five rounds over one seeded mirror give five samples per query without
 	// seeding again; run with -benchtime 1x for single-search samples.
+	accountRef, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		b.Fatal(err)
+	}
 	for round := range 5 {
-		mirrorScaleSearches(b, reader, messages, round)
+		mirrorScaleSearches(b, reader, mirrorScaleCases(accountRef), fmt.Sprint(messages), round)
+	}
+	// Memberships without a current index document stay candidates: 64
+	// unindexed messages, one indexer batch, are added to INBOX.
+	inbox, err := store.Mailbox(ctx, profile.ID, "INBOX")
+	if err != nil {
+		b.Fatal(err)
+	}
+	headers := make([]LinuxMirrorHeader, 0, 64)
+	sources := make([][]byte, 0, 64)
+	for uid := messages + 1; uid <= messages+64; uid++ {
+		date := int64(1_700_000_000 + messages + uid)
+		message := searchCorpusMessage{subject: fmt.Sprintf("scale-unindexed-%07d", uid), received: &date,
+			content: "Content-Type: text/plain; charset=utf-8\r\n\r\n" + mirrorScaleBody(uid)}
+		raw := []byte(searchCorpusRFC(message))
+		end := bytes.Index(raw, []byte("\r\n\r\n"))
+		headers = append(headers, LinuxMirrorHeader{UID: uint32(uid), InternalDate: message.received,
+			Headers: raw[:end+4], MessageID: "<" + message.subject + "@example.invalid>"})
+		sources = append(sources, raw)
+	}
+	if err := store.CommitInventory(ctx, inbox, headers, &LinuxMirrorInventory{Complete: true}); err != nil {
+		b.Fatal(err)
+	}
+	for index, raw := range sources {
+		if _, err := store.CommitSource(ctx, mirrorFixtureKey(inbox, headers[index].UID), inbox.Revision,
+			bytes.NewReader(raw), int64(len(raw)), 0); err != nil {
+			b.Fatal(err)
+		}
+	}
+	var unindexed []mirrorScaleCase
+	for _, test := range mirrorScaleCases(accountRef) {
+		if strings.Contains(test.name, "rare") || strings.Contains(test.name, "absent") {
+			unindexed = append(unindexed, test)
+		}
+	}
+	for round := range 5 {
+		mirrorScaleSearches(b, reader, unindexed, fmt.Sprintf("%d-64-unindexed", messages), round)
 	}
 }
 
-func mirrorScaleSearches(b *testing.B, reader *LinuxReadGateway, messages, round int) {
+type mirrorScaleCase struct{ name, account, mailbox, text string }
+
+// mirrorScaleCases binds the cases of one account to accountRef, so a second
+// account changes only the unscoped all-accounts cases.
+func mirrorScaleCases(accountRef string) []mirrorScaleCase {
+	return []mirrorScaleCase{
+		{"ascii-fts", accountRef, "inbox", "needle"},
+		{"non-ascii-present", accountRef, "inbox", "grüße"},
+		{"non-ascii-absent", accountRef, "inbox", "ñandú"},
+		{"two-character", accountRef, "inbox", "zx"},
+		{"two-character-absent", accountRef, "inbox", "qj"},
+		{"two-character-rare", accountRef, "inbox", "qy"},
+		{"rare-fts", accountRef, "inbox", "rarity"},
+		{"absent-fts", accountRef, "inbox", "quokka"},
+		{"all-mailboxes-ascii-fts", accountRef, "", "needle"},
+		{"all-mailboxes-non-ascii-absent", accountRef, "", "ñandú"},
+		{"all-mailboxes-two-character", accountRef, "", "zx"},
+		{"all-mailboxes-rare-fts", accountRef, "", "rarity"},
+		{"all-mailboxes-absent-fts", accountRef, "", "quokka"},
+		{"all-accounts-ascii-fts", "", "", "needle"},
+		{"all-accounts-rare-fts", "", "", "rarity"},
+		{"all-accounts-absent-fts", "", "", "quokka"},
+	}
+}
+
+func mirrorScaleSearches(b *testing.B, reader *LinuxReadGateway, cases []mirrorScaleCase, scale string, round int) {
 	ctx := b.Context()
-	for _, test := range []struct{ name, mailbox, text string }{
-		{"ascii-fts", "inbox", "needle"},
-		{"non-ascii-present", "inbox", "grüße"},
-		{"non-ascii-absent", "inbox", "ñandú"},
-		{"two-character", "inbox", "zx"},
-		{"two-character-absent", "inbox", "qj"},
-		{"all-mailboxes-ascii-fts", "", "needle"},
-		{"all-mailboxes-non-ascii-absent", "", "ñandú"},
-		{"all-mailboxes-two-character", "", "zx"},
-	} {
-		b.Run(fmt.Sprintf("%s-%d-round%d", test.name, messages, round), func(b *testing.B) {
-			prepared, err := mail.PrepareQuery(mail.Query{MailboxRef: test.mailbox, Text: test.text, Limit: 20})
+	for _, test := range cases {
+		b.Run(fmt.Sprintf("%s-%s-round%d", test.name, scale, round), func(b *testing.B) {
+			prepared, err := mail.PrepareQuery(mail.Query{AccountRef: test.account, MailboxRef: test.mailbox, Text: test.text, Limit: 20})
 			if err != nil {
 				b.Fatal(err)
 			}

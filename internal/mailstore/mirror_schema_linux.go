@@ -19,7 +19,9 @@ const (
 	mirrorTriggerCleanupVersion = 11
 	mirrorSearchColumnsVersion  = 12
 	mirrorFlagTriggerVersion    = 13
-	mirrorSchemaVersion         = mirrorFlagTriggerVersion
+	mirrorSearchMarkerVersion   = 14
+	mirrorSearchPairsVersion    = 15
+	mirrorSchemaVersion         = mirrorSearchPairsVersion
 	mirrorApplicationID         = 0x4d434c49
 	// mirrorSearchFoldVersion marks rows whose stored search columns hold the
 	// current fold; rows with another value are refolded by the backfill.
@@ -288,6 +290,70 @@ UPDATE mirror_memberships SET flag_bits = %s
 WHERE account_id = NEW.account_id AND mailbox_id = NEW.mailbox_id AND uid_validity = NEW.uid_validity AND uid = NEW.uid; END;
 PRAGMA user_version = 13;`, mirrorSearchFoldVersion, mirrorSearchColumnsUpdateSQL, mirrorFlagBitsSQL)
 
+// Schema 14 keeps the search marker exact: a membership whose
+// index_generation is the current generation is qualified for the index.
+// Every statement that renews an original's file stamp or changes its health
+// resets the marker of its memberships in the same statement, unless the
+// original stays verified with a document of the new stamp. A membership
+// never changes its original (a different digest is a source conflict), and
+// collection detaches it together with its marker. The migration
+// resets every marker that is set without a qualified document once. A search
+// then finds every membership without a current document through
+// mirror_memberships_search_marker, and the memberships of an index hit
+// through mirror_memberships_source, which also serves the indexer, the
+// foreign-key check of a deleted original and the collection of removed
+// memberships; it covers both partial source indexes it replaces.
+//
+// A reset alone no longer advances the account's search revision: it only
+// follows a change that already ended the qualification (a renewed stamp, a
+// health change that advances the revision itself) or comes with other
+// changed columns, so a stamp renewal still keeps search cursors valid.
+const mirrorSearchMarkerSchemaSQL = `
+DROP INDEX mirror_memberships_retired_source;
+DROP INDEX mirror_memberships_search_source;
+CREATE INDEX mirror_memberships_source ON mirror_memberships(account_id, source_hash)
+    WHERE source_hash IS NOT NULL;
+CREATE INDEX mirror_memberships_search_marker ON mirror_memberships(account_id, index_generation)
+    WHERE present = 1;
+DROP TRIGGER mirror_memberships_page_UPDATE;
+CREATE TRIGGER mirror_memberships_page_UPDATE AFTER UPDATE ON mirror_memberships
+WHEN OLD.mailbox_id IS NOT NEW.mailbox_id OR OLD.uid_validity IS NOT NEW.uid_validity OR OLD.uid IS NOT NEW.uid
+OR OLD.internal_date IS NOT NEW.internal_date OR OLD.flags IS NOT NEW.flags OR OLD.message_id IS NOT NEW.message_id
+OR OLD.provider_object_id IS NOT NEW.provider_object_id OR OLD.headers IS NOT NEW.headers
+OR OLD.source_hash IS NOT NEW.source_hash OR OLD.raw_state IS NOT NEW.raw_state OR OLD.parse_state IS NOT NEW.parse_state
+OR OLD.index_generation IS NOT NEW.index_generation AND NEW.index_generation <> 0
+OR OLD.present IS NOT NEW.present OR OLD.declared_octets IS NOT NEW.declared_octets OR OLD.header_partial IS NOT NEW.header_partial
+BEGIN UPDATE mirror_accounts SET search_revision=search_revision+1 WHERE id=NEW.account_id; END;
+CREATE TRIGGER mirror_sources_search_marker_UPDATE AFTER UPDATE OF file_stamp, health ON mirror_sources
+WHEN OLD.file_stamp IS NOT NEW.file_stamp OR OLD.health IS NOT NEW.health BEGIN
+UPDATE mirror_memberships SET index_generation = 0
+WHERE account_id = NEW.account_id AND source_hash = NEW.sha256 AND index_generation <> 0
+AND (NEW.health <> 'verified' OR NOT EXISTS (SELECT 1 FROM mirror_search_documents d
+ WHERE d.account_id = NEW.account_id AND d.source_hash = NEW.sha256 AND d.file_stamp = NEW.file_stamp)); END;
+UPDATE mirror_memberships SET index_generation = 0 WHERE index_generation <> 0 AND NOT EXISTS (
+SELECT 1 FROM mirror_identity i
+JOIN mirror_sources s ON s.account_id = mirror_memberships.account_id AND s.sha256 = mirror_memberships.source_hash
+JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256
+WHERE i.index_generation = mirror_memberships.index_generation AND s.health = 'verified' AND d.state = 'complete'
+AND d.generation = i.index_generation AND d.file_stamp = s.file_stamp
+AND EXISTS (SELECT 1 FROM mirror_search_fts_docsize p WHERE p.id = d.id));
+PRAGMA user_version = 14;`
+
+// Schema 15 records every folded character and pair of adjacent characters
+// that occurs in a complete indexed document, so a search term of one or two
+// characters that no document contains is answered without reading the
+// documents. A document's entries are written in the transaction that writes
+// the document; a document written before the upgrade keeps pairs = 0 until a
+// bounded backfill reads its stored text. The table only grows: an entry
+// whose documents are gone costs a scan, never a missed message. The partial
+// index of complete documents lets a search count them against the FTS rows.
+const mirrorSearchPairsSchemaSQL = `
+CREATE TABLE mirror_search_pairs (pair TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+ALTER TABLE mirror_search_documents ADD COLUMN pairs INTEGER NOT NULL DEFAULT 0 CHECK (pairs IN (0, 1));
+CREATE INDEX mirror_search_documents_pairs_pending ON mirror_search_documents(account_id) WHERE pairs = 0;
+CREATE INDEX mirror_search_documents_complete ON mirror_search_documents(id) WHERE state = 'complete';
+PRAGMA user_version = 15;`
+
 // A renewed file stamp re-proves the same hashed content, so it no longer
 // advances the account's search revision and keeps search cursors valid.
 const mirrorSourceStampTriggerSQL = `
@@ -421,6 +487,18 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 	}
 	if version == mirrorSearchColumnsVersion {
 		if _, err := transaction.ExecContext(ctx, mirrorFlagTriggerSchemaSQL); err != nil {
+			return err
+		}
+		version = mirrorFlagTriggerVersion
+	}
+	if version == mirrorFlagTriggerVersion {
+		if _, err := transaction.ExecContext(ctx, mirrorSearchMarkerSchemaSQL); err != nil {
+			return err
+		}
+		version = mirrorSearchMarkerVersion
+	}
+	if version == mirrorSearchMarkerVersion {
+		if _, err := transaction.ExecContext(ctx, mirrorSearchPairsSchemaSQL); err != nil {
 			return err
 		}
 	}
