@@ -487,6 +487,9 @@ func FindAccountBinding(
 type fileAccountBindingStore struct {
 	path            string
 	publicationHook func(accountBindingPublicationBoundary) error
+	// lockWait bounds the wait for the binding lock; zero means
+	// accountBindingLockWait.
+	lockWait time.Duration
 
 	// memo keeps the last decoded document with the identity of the file it
 	// came from, so repeated loads of an unchanged file skip the read and
@@ -651,7 +654,11 @@ func (s *fileAccountBindingStore) UpdateAccountBindings(ctx context.Context, upd
 	if err != nil {
 		return err
 	}
-	lease, err := acquireAccountBindingLease(ctx, path)
+	wait := s.lockWait
+	if wait == 0 {
+		wait = accountBindingLockWait
+	}
+	lease, err := acquireAccountBindingLease(ctx, path, wait)
 	if err != nil {
 		return err
 	}
@@ -692,8 +699,8 @@ func accountBindingPublicationStatus(err error) AccountBindingPublicationStatus 
 	return AccountBindingPublicationNone
 }
 
-func acquireAccountBindingLease(ctx context.Context, path string) (*accountBindingLease, error) {
-	lockContext, cancel := context.WithTimeout(ctx, accountBindingLockWait)
+func acquireAccountBindingLease(ctx context.Context, path string, wait time.Duration) (*accountBindingLease, error) {
+	lockContext, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	return acquireAccountBindingLeaseWithContext(lockContext, path)
 }

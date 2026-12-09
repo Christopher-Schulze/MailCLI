@@ -445,7 +445,7 @@ func TestAccountBindingTemporarySweepRejectsPinnedReplacement(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(directory, "account-bindings.json")
-			lease, err := acquireAccountBindingLease(context.Background(), path)
+			lease, err := acquireAccountBindingLease(context.Background(), path, accountBindingLockWait)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -650,6 +650,9 @@ func TestAccountBindingBusyAndCanceledUpdatesPreserveDocument(t *testing.T) {
 	}
 	expectAccountBindingLockTimeout(t, store, path)
 	expectCanceledAccountBindingUpdate(t, store)
+	// The lock is free now; a stall of the loaded runner must not exhaust the
+	// production wait before the rejected update reaches its callback.
+	store.(*fileAccountBindingStore).lockWait = time.Minute
 	expectRejectedAccountBindingUpdate(t, store)
 	after, err := os.ReadFile(path)
 	if err != nil {
@@ -1054,7 +1057,7 @@ func TestAccountBindingNewLockBlocksAndPreservesUnsafePaths(t *testing.T) {
 
 func TestAccountBindingReleaseFailureRetainsPublishedStatus(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "account-bindings.json")
-	lease, err := acquireAccountBindingLease(context.Background(), path)
+	lease, err := acquireAccountBindingLease(context.Background(), path, accountBindingLockWait)
 	if err != nil {
 		t.Fatal(err)
 	}
