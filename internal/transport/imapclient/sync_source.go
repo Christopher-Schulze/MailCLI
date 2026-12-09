@@ -27,7 +27,9 @@ func (read mirrorSourceRead) Read(buffer []byte) (int, error) { return read(buff
 // ends with a chunk shorter than requested, an empty one, or a NIL section
 // after the first chunk, whatever size was advertised. An empty or NIL chunk
 // after the first one ends the message only when the UID still exists after
-// NOOP; otherwise the read fails with CodeIMAPMessageNotFound.
+// NOOP; otherwise the read fails with CodeIMAPMessageNotFound. An empty first
+// chunk of a message that advertises bytes is never the whole message and
+// fails with CodeIMAPMessageNotFound without a further command.
 func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, length int64) (io.Reader, error) {
 	if mailbox.session == nil || uid == 0 || uid >= mailbox.selection.UIDNext || length < 0 {
 		return nil, &transport.TransportError{Code: transport.CodeIMAPInvalidValue, Message: "invalid IMAP mirrored source request"}
@@ -60,6 +62,10 @@ func (mailbox *MirrorMailbox) SourceReader(ctx context.Context, uid uint32, leng
 				}
 				complete = true
 				return 0, io.EOF
+			}
+			if offset == 0 && length > 0 && err == nil && len(data) == 0 {
+				return 0, &transport.TransportError{Code: transport.CodeIMAPMessageNotFound,
+					Message: "IMAP FETCH returned an empty source for a message that advertises bytes"}
 			}
 			if err != nil {
 				return 0, err
@@ -103,8 +109,8 @@ type MirrorSourceBatch struct {
 // reported in Cut. The UID count times the cut stays within
 // MirrorSourceBatchBufferBytes, the response budget, so a response within the
 // request always completes. A failed response read returns the bodies read
-// before it with its error. A UID without a returned literal body is absent
-// from the result.
+// before it with its error. A UID without a returned body, or with an empty
+// body although it advertises bytes, is absent from the result.
 func (mailbox *MirrorMailbox) SourceBatch(ctx context.Context, lengths map[uint32]int64) (MirrorSourceBatch, error) {
 	mailbox.previousFirstUID = 0
 	sess, client := mailbox.session, mailbox.client
@@ -197,7 +203,8 @@ func (c *Client) readSourceBatch(ctx context.Context, sess *session, tag string,
 		if len(parsed.sections) != 1 || parsed.sections[0].name != "BODY[]<0>" {
 			return MirrorSourceBatch{}, mirrorResponseMalformed(sess, errors.New("IMAP FETCH did not return the exact requested BODY section"))
 		}
-		if !parsed.bodyLiteral {
+		// An empty body is never the whole of a message that advertises bytes.
+		if !parsed.bodyLiteral || len(parsed.body) == 0 && lengths[parsed.uid] > 0 {
 			continue
 		}
 		// The literal limit is the cut, so a body is never longer.

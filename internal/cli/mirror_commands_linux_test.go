@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -208,6 +209,36 @@ func TestLinuxMirrorCLIResumesAndReconcilesStandaloneMail(t *testing.T) {
 				}
 				if _, err := store.RawSource(t.Context(), fixtureMirrorKey(inbox, 1022)); !errors.Is(err, mailstore.ErrLinuxMirrorSourceMissing) {
 					t.Fatalf("incomplete literal was treated as a committed source: %v", err)
+				}
+			})
+			// Three bodies answer empty as a literal, a quoted string and NIL
+			// although they advertise bytes: the sync stores none of them and
+			// sends no NOOP (the fixture rejects one), it records them as
+			// unavailable, and they stay queued for the next sync.
+			fixture.mu.Lock()
+			fixture.emptyNext, fixture.emptied = []string{"{0}\r\n", `""`, "NIL"}, map[int]string{}
+			fixture.mu.Unlock()
+			emptied := invoke(0, "sync")
+			fixture.mu.Lock()
+			emptiedUIDs := slices.Sorted(maps.Keys(fixture.emptied))
+			fixture.emptyNext, fixture.emptied = nil, nil
+			fixture.mu.Unlock()
+			if emptied.Data.SyncResult == nil || len(emptiedUIDs) != 3 {
+				t.Fatalf("the sync with empty bodies of UIDs %v lost its evidence: %+v", emptiedUIDs, emptied.Error)
+			}
+			readMirror(func(store *mailstore.LinuxMirror) {
+				inbox, err := store.Mailbox(t.Context(), accountID.AccountID, "INBOX")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, uid := range emptiedUIDs {
+					item, err := store.Membership(t.Context(), fixtureMirrorKey(inbox, uint32(uid)))
+					if err != nil || item.RawState != mailstore.LinuxMirrorRawUnavailable {
+						t.Fatalf("UID %d answered empty is %+v, %v, want unavailable", uid, item.RawState, err)
+					}
+					if _, err := store.RawSource(t.Context(), fixtureMirrorKey(inbox, uint32(uid))); !errors.Is(err, mailstore.ErrLinuxMirrorSourceMissing) {
+						t.Fatalf("UID %d answered empty was stored: %v", uid, err)
+					}
 				}
 			})
 			// Two bodies far longer than advertised come first in a batch and
@@ -1066,8 +1097,13 @@ type linuxMirrorFixture struct {
 	truncateNext bool
 	// growNext grows the source of that many next INBOX bodies it writes far
 	// beyond their advertised size; grown records their UIDs.
-	growNext     int
-	grown        []int
+	growNext int
+	grown    []int
+	// emptyNext answers the next INBOX bodies at offset zero with these empty
+	// values although they advertise bytes; emptied keeps the value of each
+	// such UID for every later request until it is cleared.
+	emptyNext    []string
+	emptied      map[int]string
 	partialList  bool
 	pause        *mirrorFixturePause
 	uidPause     *mirrorFixturePause
@@ -1692,11 +1728,20 @@ func (fixture *linuxMirrorFixture) writeSourceBody(writer *bufio.Writer, name st
 			item.source += strings.Repeat("x", 8192)
 			fixture.boxes[name].messages[index].source = item.source
 		}
+		empty := fixture.emptied[uid]
+		if empty == "" && len(fixture.emptyNext) > 0 && offset == 0 && name == "INBOX" {
+			empty, fixture.emptyNext = fixture.emptyNext[0], fixture.emptyNext[1:]
+			fixture.emptied[uid] = empty
+		}
 		var pause *mirrorFixturePause
-		if fixture.watching != nil {
+		if fixture.watching != nil && empty == "" {
 			pause, fixture.watching.rawPause = fixture.watching.rawPause, nil
 		}
 		fixture.mu.Unlock()
+		if empty != "" {
+			_, err := fmt.Fprintf(writer, "* %d FETCH (UID %d BODY[]<0> %s)\r\n", index+1, uid, empty)
+			return err
+		}
 		literal := item.source[offset : offset+min(count, len(item.source)-offset)]
 		if _, err := fmt.Fprintf(writer, "* %d FETCH (UID %d BODY[]<%d> {%s}\r\n", index+1, uid, offset, strconv.Itoa(len(literal))); err != nil {
 			return err

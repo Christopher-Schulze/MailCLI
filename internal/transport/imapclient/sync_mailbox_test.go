@@ -257,6 +257,49 @@ func TestMirrorIMAPSourceUsesVerifiedEmptyAndExactChunkBoundaries(t *testing.T) 
 	}
 }
 
+// An empty first answer of a message that advertises bytes fails as not
+// found in every form, without NOOP or UID SEARCH, and nothing is read.
+func TestMirrorIMAPSourceEmptyFirstAnswerOfAdvertisedMessageIsNotFound(t *testing.T) {
+	for _, value := range []string{`""`, "{0}\r\n", "NIL"} {
+		t.Run(value, func(t *testing.T) {
+			commands := make(chan string, 2)
+			client, config := mirrorProtocolServer(t, "IMAP4rev1", 1, func(w *bufio.Writer, tag, verb string, args []string) error {
+				if verb == "EXAMINE" {
+					_, err := fmt.Fprintf(w, "* 1 EXISTS\r\n* OK [UIDVALIDITY 303]\r\n* OK [UIDNEXT 11]\r\n%s OK [READ-ONLY] selected\r\n", tag)
+					return err
+				}
+				select {
+				case commands <- strings.Join(append([]string{verb}, args...), " "):
+				default:
+					return errors.New("source reader sent more than two commands")
+				}
+				if verb != "UID" || !slices.Equal(args, []string{"FETCH", "8", "(BODY.PEEK[]<0.33>)"}) {
+					return fmt.Errorf("unexpected source command %s %v", verb, args)
+				}
+				_, err := fmt.Fprintf(w, "* 1 FETCH (UID 8 BODY[]<0> %s)\r\n%s OK source complete\r\n", value, tag)
+				return err
+			})
+			err := client.WithMirrorMailbox(t.Context(), config, "INBOX", MirrorObserveOnly, MirrorCheckpoint{}, func(mailbox *MirrorMailbox) error {
+				reader, err := mailbox.SourceReader(t.Context(), 8, 32)
+				if err != nil {
+					return err
+				}
+				copied, err := io.Copy(io.Discard, reader)
+				if copied != 0 || transport.ErrorCode(err) != transport.CodeIMAPMessageNotFound {
+					return fmt.Errorf("empty first answer read %d bytes with %v, want %s", copied, err, transport.CodeIMAPMessageNotFound)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(commands) != 1 {
+				t.Fatalf("source reader sent %d commands, want the one FETCH", len(commands))
+			}
+		})
+	}
+}
+
 func TestMirrorIMAPSourceBatchReadsSeveralUIDsWithOneFetch(t *testing.T) {
 	sources := map[uint32]string{3: "Subject: three\r\n\r\nthree", 5: "", 9: "Subject: nine\r\n\r\nnine body"}
 	lengths := map[uint32]int64{3: int64(len(sources[3])), 5: 0, 9: int64(len(sources[9])), 10: 4}
@@ -296,6 +339,14 @@ func TestMirrorIMAPSourceBatchReadsSeveralUIDsWithOneFetch(t *testing.T) {
 		{"a body beyond the requested cut fails the read and keeps the bodies read before it",
 			body(9, sources[9]) + body(5, atCut("y")+"y") + body(3, sources[3]), transport.CodeIMAPRawSourceTooLarge,
 			map[uint32]string{9: sources[9]}, nil},
+		// An empty body of a message that advertises bytes is absent in every
+		// form, while the empty UID 5 that advertises none is delivered.
+		{"an empty literal body of an advertised message is absent",
+			body(9, sources[9]) + body(10, "") + body(5, ""), "", map[uint32]string{5: "", 9: sources[9]}, nil},
+		{"an empty quoted body of an advertised message is absent",
+			body(9, sources[9]) + "* 10 FETCH (UID 10 BODY[]<0> \"\")\r\n" + body(5, ""), "", map[uint32]string{5: "", 9: sources[9]}, nil},
+		{"a NIL body of an advertised message is absent",
+			body(9, sources[9]) + "* 10 FETCH (UID 10 BODY[]<0> NIL)\r\n" + body(5, ""), "", map[uint32]string{5: "", 9: sources[9]}, nil},
 		{"a duplicate body", body(3, sources[3]) + body(3, sources[3]), transport.CodeIMAPResponseMalformed, map[uint32]string{}, nil},
 		{"another section", "* 1 FETCH (UID 3 BODY[]<1> {1}\r\nx)\r\n", transport.CodeIMAPResponseMalformed, map[uint32]string{}, nil},
 	} {
