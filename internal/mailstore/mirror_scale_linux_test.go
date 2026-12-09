@@ -69,6 +69,9 @@ func mirrorScaleBody(index int) string {
 	if index%4096 == 9 {
 		body.WriteString(" qy")
 	}
+	if index%4096 == 11 {
+		body.WriteString(" ŧ")
+	}
 	// The hit series of the hit-driven start: about 128, 256, 512, 1,024 and
 	// 2,048 hits at 50,000 messages, and a term rare in INBOX that the
 	// second account holds in every message (mirrorScaleElsewhere).
@@ -193,11 +196,11 @@ func BenchmarkLinuxMirrorScale(b *testing.B) {
 		for b.Loop() {
 		}
 		reportMirrorScaleStorage(b, store, rawBytes)
-		var pairs int
-		if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_pairs").Scan(&pairs); err != nil {
+		var untailed int
+		if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_documents WHERE tail IS NULL").Scan(&untailed); err != nil {
 			b.Fatal(err)
 		}
-		b.Logf("refresh_search_index=%s documents=%d search_pairs=%d", indexDuration, messages+2*archived, pairs)
+		b.Logf("refresh_search_index=%s documents=%d without_tail=%d", indexDuration, messages+2*archived, untailed)
 		for _, term := range append(mirrorScaleSeriesTerms(), "needle", "rarity") {
 			var hits int
 			if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_fts WHERE mirror_search_fts MATCH ?",
@@ -323,7 +326,8 @@ func mirrorScaleHitStartChecks(b *testing.B, store *LinuxMirror, inbox LinuxMirr
 			err = transaction.QueryRowContext(b.Context(), "SELECT index_generation FROM mirror_identity").Scan(&generation)
 			if err == nil {
 				start, err = mirrorSearchHitStart(b.Context(), transaction, mirrorSearchHits{boxes: fmt.Sprintf("[%d]", inbox.ID),
-					accounts: fmt.Sprintf("[%q]", account), generation: generation, fts: `"rarity"`}, mirrorSearchHitLimit, mirrorSearchStaleLimit)
+					accounts: fmt.Sprintf("[%q]", account), generation: generation, documents: mirrorSearchFTSDocuments, documentArgs: []any{`"rarity"`}},
+					mirrorSearchHitLimit, mirrorSearchStaleLimit)
 			}
 			if err := errors.Join(err, transaction.Rollback()); err != nil {
 				b.Fatal(err)
@@ -345,6 +349,10 @@ func mirrorScaleCases(accountRef string) []mirrorScaleCase {
 		{"two-character", accountRef, "inbox", "zx"},
 		{"two-character-absent", accountRef, "inbox", "qj"},
 		{"two-character-rare", accountRef, "inbox", "qy"},
+		{"two-character-frequent", accountRef, "inbox", "re"},
+		{"one-character", accountRef, "inbox", "x"},
+		{"one-character-rare", accountRef, "inbox", "ŧ"},
+		{"one-character-absent", accountRef, "inbox", "ŋ"},
 		{"rare-fts", accountRef, "inbox", "rarity"},
 		{"absent-fts", accountRef, "inbox", "quokka"},
 		{"all-mailboxes-ascii-fts", accountRef, "", "needle"},

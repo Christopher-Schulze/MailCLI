@@ -215,11 +215,11 @@ func TestLinuxMirrorIndexGroupRollback(t *testing.T) {
 	if err == nil || n != 0 || !pending {
 		t.Fatalf("partial group published count=%d pending=%v error=%v", n, pending, err)
 	}
-	// The first document's character pairs share its rolled-back transaction.
-	var rows, pairs int
-	if err := store.database.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM mirror_search_documents), (SELECT count(*) FROM mirror_search_pairs)").
-		Scan(&rows, &pairs); err != nil || rows != 0 || pairs != 0 {
-		t.Fatalf("partial documents=%d pairs=%d %v", rows, pairs, err)
+	// The first document's FTS row shares its rolled-back transaction.
+	var rows, postings int
+	if err := store.database.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM mirror_search_documents), (SELECT count(*) FROM mirror_search_fts_docsize)").
+		Scan(&rows, &postings); err != nil || rows != 0 || postings != 0 {
+		t.Fatalf("partial documents=%d FTS rows=%d %v", rows, postings, err)
 	}
 	if _, err := store.database.ExecContext(ctx, "DROP TRIGGER fail_second"); err != nil {
 		t.Fatal(err)
@@ -228,8 +228,9 @@ func TestLinuxMirrorIndexGroupRollback(t *testing.T) {
 	if err != nil || n != 4 {
 		t.Fatalf("retry indexed %d documents: %v", n, err)
 	}
-	if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_pairs").Scan(&pairs); err != nil || pairs == 0 {
-		t.Fatalf("retry recorded %d pairs: %v", pairs, err)
+	var untailed int
+	if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_documents WHERE tail IS NULL").Scan(&untailed); err != nil || untailed != 0 {
+		t.Fatalf("retry left %d documents without a tail: %v", untailed, err)
 	}
 }
 
@@ -1347,7 +1348,8 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 		if err != nil || len(parts) != test.parts {
 			t.Fatalf("%s: %d parts, %v; want %d", test.name, len(parts), err, test.parts)
 		}
-		keys, args := mirrorSearchKeys(parts, mirrorSearchSourceJoins, mirrorSearchFTSFilter, []any{`"oob"`}, mail.DefaultSearchMaxMessages+1)
+		keys, args := mirrorSearchKeys(parts, mirrorSearchSourceJoins, mirrorSearchDocumentFilter(mirrorSearchFTSDocuments), []any{`"oob"`},
+			mail.DefaultSearchMaxMessages+1)
 		explained := explainMirrorSearchSQL(t, connection, mirrorSearchStatement("ordered.membership_key", keys, mirrorSearchSourceJoins), args)
 		if !strings.Contains(explained, test.index) || strings.Contains(explained, "USE TEMP B-TREE FOR ORDER BY") ||
 			strings.Contains(explained, "MATERIALIZE") || (test.parts > 1) != strings.Contains(explained, "MERGE (UNION ALL)") {
@@ -1362,7 +1364,8 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hits := &mirrorSearchHits{boxes: scope, accounts: fmt.Sprintf("[%q]", box.AccountID), generation: 1, fts: `"oob"`}
+	accounts := fmt.Sprintf("[%q]", box.AccountID)
+	hits := &mirrorSearchHits{boxes: scope, accounts: accounts, generation: 1, documents: mirrorSearchFTSDocuments, documentArgs: []any{`"oob"`}}
 	keys, args := mirrorSearchKeys([]mirrorSearchPlan{newMirrorSearchPlan(text, scope, nil, "", hits)}, mirrorSearchSourceJoins, "", nil, 21)
 	explained := explainMirrorSearchSQL(t, connection, keys, args)
 	for _, index := range []string{"mirror_memberships_source", "mirror_memberships_search_marker"} {
@@ -1378,12 +1381,37 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	if mirrorPlanScans(explained, "m", "h", "mirror_memberships") {
 		t.Fatalf("hit-driven start scans memberships:\n%s", explained)
 	}
+	// The documents of a short term come from the vocabulary range and the
+	// tail indexes, never from a scan of the documents.
+	for _, term := range []string{"q", "qy"} {
+		high := term + "\xff"
+		documents, documentArgs := mirrorSearchShortDocuments, []any{term, high, term, high, accounts}
+		want := []string{"mirror_search_documents_tail ", "mirror_search_documents_tail_pending"}
+		if term == "q" {
+			documents, documentArgs = documents+mirrorSearchShortLastDocuments, append(documentArgs, term)
+			want = append(want, "mirror_search_documents_tail_last")
+		}
+		explained := explainMirrorSearchSQL(t, connection, documents, documentArgs)
+		for _, index := range want {
+			if !strings.Contains(explained+" ", index) {
+				t.Fatalf("documents of %q without %s:\n%s", term, index, explained)
+			}
+		}
+		if mirrorPlanScans(explained, "d", "mirror_search_documents") || !strings.Contains(explained, "VIRTUAL TABLE") {
+			t.Fatalf("documents of %q scan the documents or skip the vocabulary:\n%s", term, explained)
+		}
+		hits := &mirrorSearchHits{boxes: scope, accounts: accounts, generation: 1, documents: documents, documentArgs: documentArgs}
+		keys, args := mirrorSearchKeys([]mirrorSearchPlan{newMirrorSearchPlan(text, scope, nil, "", hits)}, mirrorSearchSourceJoins, "", nil, 21)
+		if explained := explainMirrorSearchSQL(t, connection, keys, args); mirrorPlanScans(explained, "m", "h", "hd", "d", "mirror_memberships", "mirror_search_documents") {
+			t.Fatalf("hit-driven start of %q scans memberships or documents:\n%s", term, explained)
+		}
+	}
 	// Its precondition counts complete documents without reading their text.
 	if explained := explainMirrorSearchSQL(t, connection, mirrorSearchPostingsSQL, nil); !strings.Contains(explained, "mirror_search_documents_complete") {
 		t.Fatalf("the posting check reads the documents:\n%s", explained)
 	}
 	// The scoped hit count looks memberships up by original.
-	if explained := explainMirrorSearchSQL(t, connection, mirrorSearchScopedHitsSQL, []any{`"oob"`, fmt.Sprintf("[%d]", box.ID), 2560, 640}); !strings.Contains(explained, "mirror_memberships_source") ||
+	if explained := explainMirrorSearchSQL(t, connection, mirrorSearchScopedHitsSQL(mirrorSearchFTSDocuments), []any{`"oob"`, 2560, fmt.Sprintf("[%d]", box.ID), 640}); !strings.Contains(explained, "mirror_memberships_source") ||
 		mirrorPlanScans(explained, "h", "mirror_memberships") {
 		t.Fatalf("the scoped hit count does not look memberships up by original:\n%s", explained)
 	}
@@ -1412,6 +1440,69 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 
 // mirrorPlanScans reports whether a query plan scans one of the tables
 // with these aliases instead of searching it.
+// mirrorShortTermDocuments returns the complete documents a short term's
+// documents query selects.
+func mirrorShortTermDocuments(t *testing.T, tx *sql.Tx, documents string, args []any) map[int64]bool {
+	t.Helper()
+	return mirrorDocumentSet(t, tx, `SELECT x.id FROM (`+documents+`) x CROSS JOIN mirror_search_documents d ON d.id = x.id WHERE d.state = 'complete'`, args...)
+}
+
+// mirrorShortTermTruth returns the complete documents whose folded text
+// contains term, by reading every text.
+func mirrorShortTermTruth(t *testing.T, tx *sql.Tx, term string) map[int64]bool {
+	t.Helper()
+	rows, err := tx.QueryContext(t.Context(), "SELECT id, original FROM mirror_search_documents WHERE state = 'complete'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		var original string
+		if err := rows.Scan(&id, &original); err != nil {
+			t.Fatal(errors.Join(err, rows.Close()))
+		}
+		if strings.Contains(foldSearchText(original), term) {
+			found[id] = true
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// mirrorShortTermInstances counts the vocabulary instances of the trigrams
+// that start with term.
+func mirrorShortTermInstances(t *testing.T, tx *sql.Tx, term string) int {
+	t.Helper()
+	var instances int
+	if err := tx.QueryRowContext(t.Context(), "SELECT count(*) FROM mirror_search_vocab WHERE term >= ? AND term < ?", term, term+"\xff").Scan(&instances); err != nil {
+		t.Fatal(err)
+	}
+	return instances
+}
+
+func mirrorDocumentSet(t *testing.T, tx *sql.Tx, query string, args ...any) map[int64]bool {
+	t.Helper()
+	rows, err := tx.QueryContext(t.Context(), query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(errors.Join(err, rows.Close()))
+		}
+		found[id] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
 func mirrorPlanScans(explained string, aliases ...string) bool {
 	for line := range strings.SplitSeq(explained, "\n") {
 		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "SCAN" && slices.Contains(aliases, fields[1]) {
@@ -1820,9 +1911,23 @@ func TestLinuxMirrorStoredSearchColumnsMatchPerRowEvaluation(t *testing.T) {
 	}
 }
 
+// revertMirrorSearchTail returns a store to the schema 15 shape.
+func revertMirrorSearchTail(t *testing.T, database *sql.DB) {
+	t.Helper()
+	for _, statement := range []string{"DROP TABLE mirror_search_vocab", "DROP INDEX mirror_search_documents_tail", "DROP INDEX mirror_search_documents_tail_last",
+		"DROP INDEX mirror_search_documents_tail_pending", "ALTER TABLE mirror_search_documents DROP COLUMN tail",
+		"CREATE TABLE mirror_search_pairs (pair TEXT PRIMARY KEY) STRICT, WITHOUT ROWID",
+		"CREATE INDEX mirror_search_documents_pairs_pending ON mirror_search_documents(account_id) WHERE pairs = 0", "PRAGMA user_version = 15"} {
+		if _, err := database.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+}
+
 // revertMirrorSearchPairs returns a store to the schema 14 shape.
 func revertMirrorSearchPairs(t *testing.T, database *sql.DB) {
 	t.Helper()
+	revertMirrorSearchTail(t, database)
 	for _, statement := range []string{"DROP TABLE mirror_search_pairs", "DROP INDEX mirror_search_documents_pairs_pending", "DROP INDEX mirror_search_documents_complete",
 		"ALTER TABLE mirror_search_documents DROP COLUMN pairs", "PRAGMA user_version = 14"} {
 		if _, err := database.ExecContext(t.Context(), statement); err != nil {
@@ -2175,23 +2280,30 @@ AND present = 1 AND index_generation <> ?`, box.AccountID, box.ID, generation).S
 		{"", scope(boxes[1]), mirrorSearchHitLimit, drafts, false},
 		{"", scope(boxes[0]), mirrorSearchHitLimit, stale(boxes[0]), false},
 	} {
-		start, err := mirrorSearchHitStart(ctx, transaction, mirrorSearchHits{boxes: test.boxes, accounts: fmt.Sprintf("[%q,%q]", a.ID, b.ID),
-			generation: generation, fts: test.fts}, test.hitLimit, test.staleLt)
+		hits := mirrorSearchHits{boxes: test.boxes, accounts: fmt.Sprintf("[%q,%q]", a.ID, b.ID), generation: generation}
+		if test.fts != "" {
+			hits.documents, hits.documentArgs = mirrorSearchFTSDocuments, []any{test.fts}
+		}
+		start, err := mirrorSearchHitStart(ctx, transaction, hits, test.hitLimit, test.staleLt)
 		if err != nil || start != test.want {
 			t.Fatalf("hit-driven start for %s in %s with limits %d and %d = %t, %v; want %t", test.fts, test.boxes, test.hitLimit, test.staleLt, start, err, test.want)
 		}
 	}
-	// A short term absent from every indexed document leaves only the
-	// memberships without a current marker; a present one or a long term
-	// does not decide absence.
-	for _, test := range []struct {
-		terms []string
-		want  bool
-	}{{[]string{"qz"}, true}, {[]string{"ü"}, true}, {[]string{"wq"}, true}, {[]string{"commonterm", "qz"}, true}, {[]string{"ra"}, false},
-		{[]string{"x"}, false}, {[]string{"absentterm"}, false}, {[]string{"ra", "x"}, false}} {
-		absent, err := mirrorSearchPairsAbsent(ctx, transaction, fmt.Sprintf("[%q,%q]", a.ID, b.ID), test.terms)
-		if err != nil || absent != test.want {
-			t.Fatalf("pairs absence of %q = %t, %v; want %t", test.terms, absent, err, test.want)
+	// The documents of a short term are exactly the complete documents whose
+	// folded text contains it, whether it occurs in a trigram or only at the
+	// end, and a term with as many vocabulary instances as the limit has none.
+	for _, term := range []string{"qz", "ü", "wq", "ra", "x", "r", "y", "ty", "z", "e"} {
+		documents, documentArgs, err := mirrorSearchShortCandidates(ctx, transaction, term, fmt.Sprintf("[%q,%q]", a.ID, b.ID), 1<<30)
+		if err != nil || documents == "" {
+			t.Fatalf("documents of %q: %q, %v", term, documents, err)
+		}
+		if got, want := mirrorShortTermDocuments(t, transaction, documents, documentArgs), mirrorShortTermTruth(t, transaction, term); !maps.Equal(got, want) {
+			t.Fatalf("documents of %q = %v, want %v", term, slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
+		}
+		if instances := mirrorShortTermInstances(t, transaction, term); instances > 0 {
+			if documents, _, err := mirrorSearchShortCandidates(ctx, transaction, term, fmt.Sprintf("[%q]", a.ID), instances); err != nil || documents != "" {
+				t.Fatalf("documents of %q at its %d instances = %q, %v; want the date walk", term, instances, documents, err)
+			}
 		}
 	}
 	if err := transaction.Rollback(); err != nil {
@@ -2461,9 +2573,6 @@ FROM (SELECT uid, index_generation FROM mirror_memberships ORDER BY uid) m CROSS
 	}
 }
 
-// A document records each folded character and each pair of adjacent
-// characters without white space, ASCII, non-ASCII and mixed, once; a known
-// entry is not written again and a rolled-back one is written again.
 // The stale and hit counts of the hit-driven start stop at their read bounds
 // of mirrorSearchStaleReadFactor and mirrorSearchHitReadFactor x limit, so
 // stale memberships and hits of other mailboxes bound their cost without
@@ -2497,8 +2606,11 @@ func TestLinuxMirrorSearchHitStartReadBounds(t *testing.T) {
 				break
 			}
 			var start bool
-			start, err = mirrorSearchHitStart(ctx, transaction, mirrorSearchHits{boxes: test.boxes, accounts: fmt.Sprintf("[%q]", profile.ID),
-				generation: generation, fts: fts}, test.hitLimit, test.staleLimit)
+			hits := mirrorSearchHits{boxes: test.boxes, accounts: fmt.Sprintf("[%q]", profile.ID), generation: generation}
+			if fts != "" {
+				hits.documents, hits.documentArgs = mirrorSearchFTSDocuments, []any{fts}
+			}
+			start, err = mirrorSearchHitStart(ctx, transaction, hits, test.hitLimit, test.staleLimit)
 			if err == nil && start != test.want {
 				err = fmt.Errorf("%s: hit-driven start in %s with limits %d and %d = %t, want %t", phase, test.boxes, test.hitLimit, test.staleLimit, start, test.want)
 			}
@@ -2534,89 +2646,53 @@ func TestLinuxMirrorSearchHitStartReadBounds(t *testing.T) {
 	})
 }
 
-func TestLinuxMirrorSearchPairsEntries(t *testing.T) {
-	ctx := t.Context()
-	store, _, _ := seedLinuxReadStore(t)
-	for _, test := range []struct {
-		name, folded string
-		commit       bool
-		want         []string
-	}{
-		{"ascii", "ab b\ta", true, []string{"a", "ab", "b"}},
-		// SQLite orders the entries by their bytes; U+00A0 is white space.
-		{"mixed", "aé\u00a0ñ\x7f", true, []string{"a", "ab", "aé", "b", "\x7f", "é", "ñ", "ñ\x7f"}},
-		{"rolled back", "zq", false, []string{"a", "ab", "aé", "b", "\x7f", "é", "ñ", "ñ\x7f"}},
-		{"after rollback", "zq ab", true, []string{"a", "ab", "aé", "b", "q", "z", "zq", "\x7f", "é", "ñ", "ñ\x7f"}},
+// The tail is the last two code points of the folded text, all of it when
+// shorter. Folding the whole text first matters where normalization joins
+// the last characters: the folded last two raw characters would keep one
+// character too few.
+func TestLinuxMirrorSearchTail(t *testing.T) {
+	for _, test := range []struct{ name, text, want string }{
+		{"empty", "", ""},
+		{"one character", "Q", "q"},
+		{"two characters", "Qy", "qy"},
+		{"ascii", "commonterm QZ", "qz"},
+		{"non-ascii", "grüße aus kÖln", "ln"},
+		{"combining accent", "café", "fé"},
+		{"two combining sequences", "ZéÉ", "éé"},
 	} {
-		pairs, err := loadMirrorSearchPairs(ctx, store.database)
-		if err != nil {
-			t.Fatal(err)
+		if got := mirrorSearchTail(foldSearchText(test.text)); got != test.want {
+			t.Fatalf("%s: tail of %q = %q, want %q", test.name, test.text, got, test.want)
 		}
-		statements := 0
-		err = store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			pairs.begin()
-			if err := pairs.write(ctx, tx, test.folded); err != nil {
-				return err
-			}
-			statements = len(pairs.pending)
-			if !test.commit {
-				return errors.New("fixture rollback")
-			}
-			return nil
-		})
-		if test.commit != (err == nil) {
-			t.Fatalf("%s: write error %v", test.name, err)
-		}
-		if test.commit {
-			pairs.commit()
-		}
-		rows, err := store.database.QueryContext(ctx, "SELECT pair FROM mirror_search_pairs ORDER BY pair")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for rows.Next() {
-			var pair string
-			if err := rows.Scan(&pair); err != nil {
-				t.Fatal(err)
-			}
-			got = append(got, pair)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(got, test.want) {
-			t.Fatalf("%s: entries %q, want %q", test.name, got, test.want)
-		}
-		for _, pair := range got {
-			if test.commit && !pairs.has(pair) {
-				t.Fatalf("%s: committed entry %q is not known", test.name, pair)
-			}
-		}
-		if test.name == "after rollback" && statements != 3 {
-			t.Fatalf("%s: wrote %d new entries, want z, q and zq", test.name, statements)
+		raw := []rune(test.text)
+		if cut := foldSearchText(string(raw[max(len(raw)-2, 0):])); strings.Contains(test.name, "combining") && cut == test.want {
+			t.Fatalf("%s: the folded raw cut %q equals the tail, so the case proves nothing", test.name, cut)
 		}
 	}
 }
 
-// A schema 14 store migrates with every document unrecorded; until the
-// bounded backfill records them, a short term keeps the literal scan, and
-// afterwards an absent short term visits no indexed message. Both searches
-// return the date walk's pages throughout.
-func TestLinuxMirrorSearchPairsMigrateAndBackfill(t *testing.T) {
+// The texts and tails of TestLinuxMirrorSearchTailMigrateAndBackfill.
+var mirrorTailFixture = []struct{ body, tail string }{
+	{"commonterm tok1x", "1x"},
+	{"commonterm tok2x qz", "qz"},
+	{"commonterm tok3x café", "fé"},
+	{"commonterm tok4x ZéÉ", "éé"},
+}
+
+// A schema 15 store migrates with every document without a tail; until the
+// bounded backfill records them, each is a candidate of every short term,
+// and afterwards an absent short term visits no indexed message while a
+// short term that only ends a text, also after a combining accent, finds it.
+// Every search returns the date walk's pages throughout.
+func TestLinuxMirrorSearchTailMigrateAndBackfill(t *testing.T) {
 	ctx := t.Context()
 	store, reader, profile := seedLinuxReadStore(t)
 	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
-	for uid := uint32(1); uid <= 4; uid++ {
-		date := int64(uid)
-		body := fmt.Sprintf("commonterm tok%dx", uid)
-		if uid == 2 {
-			body += " qz"
-		}
-		commitMirrorSearchFixture(t, store, box, uid, mirrorHitFixtureMessage(fmt.Sprintf("pairs-%d", uid), &date, body), true)
+	for index, item := range mirrorTailFixture {
+		date := int64(index + 1)
+		commitMirrorSearchFixture(t, store, box, uint32(index+1), mirrorHitFixtureMessage(fmt.Sprintf("tail-%d", index+1), &date, item.body), true)
 	}
 	indexMirrorFixtureAccount(t, store, profile)
-	revertMirrorSearchPairs(t, store.database)
+	revertMirrorSearchTail(t, store.database)
 	paths, err := statepaths.Default()
 	if err != nil {
 		t.Fatal(err)
@@ -2632,20 +2708,34 @@ func TestLinuxMirrorSearchPairsMigrateAndBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(phase string, wantAbsent bool, wantCandidates int) {
+	pending := func() int {
+		t.Helper()
+		var count int
+		if err := store.database.QueryRowContext(ctx, "SELECT count(*) FROM mirror_search_documents WHERE tail IS NULL").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	check := func(phase string, wantCandidates int) {
 		t.Helper()
 		transaction, err := store.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		absent, err := mirrorSearchPairsAbsent(ctx, transaction, fmt.Sprintf("[%q]", profile.ID), []string{"qj"})
-		// The pending documents of this account never hide the entries of
-		// another account, so there qj stays decidably absent.
-		elsewhere, elsewhereErr := mirrorSearchPairsAbsent(ctx, transaction, fmt.Sprintf("[%q]", mirrorFixtureAccountB), []string{"qj"})
-		if err := errors.Join(err, elsewhereErr, transaction.Rollback()); err != nil || absent != wantAbsent || !elsewhere {
-			t.Fatalf("%s: absence of qj = %t here and %t in another account, %v; want %t and true", phase, absent, elsewhere, err, wantAbsent)
+		// The documents without a tail of this account are no candidates in
+		// another account.
+		var candidates [2]int
+		for index, account := range []string{profile.ID, mirrorFixtureAccountB} {
+			documents, args, err := mirrorSearchShortCandidates(ctx, transaction, "qj", fmt.Sprintf("[%q]", account), 1<<30)
+			if err != nil {
+				t.Fatal(errors.Join(err, transaction.Rollback()))
+			}
+			candidates[index] = len(mirrorShortTermDocuments(t, transaction, documents, args))
 		}
-		for _, text := range []string{"qj", "qz", "commonterm qj"} {
+		if err := transaction.Rollback(); err != nil || candidates != [2]int{wantCandidates, 0} {
+			t.Fatalf("%s: qj has %v candidate documents here and in another account, %v; want %d and 0", phase, candidates, err, wantCandidates)
+		}
+		for _, text := range []string{"qj", "qz", "fé", "é", "z", "commonterm qj", "x"} {
 			query := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: text, Limit: 2}
 			walk := mirrorSearchPages(t, reader, query, 0)
 			hits := mirrorSearchPages(t, reader, query, mirrorSearchHitLimit)
@@ -2656,8 +2746,10 @@ func TestLinuxMirrorSearchPairsMigrateAndBackfill(t *testing.T) {
 			for _, page := range hits {
 				found += len(page.Messages)
 			}
-			if text == "qz" {
-				want = 1
+			for _, item := range mirrorTailFixture {
+				if match, _ := containsAllSearchTerms(item.body, normalizedSearchTerms(text)); match {
+					want++
+				}
 			}
 			if found != want {
 				t.Fatalf("%s: %s found %d messages, want %d", phase, text, found, want)
@@ -2667,19 +2759,50 @@ func TestLinuxMirrorSearchPairsMigrateAndBackfill(t *testing.T) {
 			t.Fatalf("%s: qj visited %d messages, want %d", phase, page.Coverage.CandidateMessages, wantCandidates)
 		}
 	}
-	var version, pending, entries int
-	if err := store.database.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version),
-(SELECT count(*) FROM mirror_search_documents WHERE pairs = 0), (SELECT count(*) FROM mirror_search_pairs)`).Scan(&version, &pending, &entries); err != nil ||
-		version != mirrorSchemaVersion || pending != 4 || entries != 0 {
-		t.Fatalf("migrated version %d with %d unrecorded documents and %d entries, %v", version, pending, entries, err)
+	var version int
+	if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != mirrorSchemaVersion || pending() != len(mirrorTailFixture) {
+		t.Fatalf("migrated version %d with %d documents without a tail, %v", version, pending(), err)
 	}
-	check("unrecorded", false, 4)
-	if remaining, err := store.backfillMirrorSearchPairs(ctx, profile.ID, 1); err != nil || remaining {
-		t.Fatalf("bounded backfill: remaining %t, %v", remaining, err)
+	check("unrecorded", len(mirrorTailFixture))
+	// A transaction stops at its document bound and after the document that
+	// reaches its byte bound; documents then remain.
+	for _, bounds := range []struct{ documents, bytes, left int }{{2, 1 << 30, 2}, {10, 1, 1}} {
+		if remaining, err := store.backfillMirrorSearchTails(ctx, profile.ID, 1, bounds.documents, bounds.bytes); err != nil || !remaining || pending() != bounds.left {
+			t.Fatalf("backfill bounded by %d documents and %d bytes: remaining %t with %d left, %v; want %d", bounds.documents, bounds.bytes, remaining, pending(), err, bounds.left)
+		}
 	}
-	if err := store.database.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM mirror_search_documents WHERE pairs = 0), (SELECT count(*) FROM mirror_search_pairs WHERE pair IN ('q', 'qz', 'z'))").
-		Scan(&pending, &entries); err != nil || pending != 0 || entries != 3 {
-		t.Fatalf("backfill left %d unrecorded documents and %d of q, qz, z, %v", pending, entries, err)
+	check("partly recorded", 1)
+	if remaining, err := store.backfillMirrorSearchTails(ctx, profile.ID, 1, mirrorSearchTailBatch, mirrorSearchTailBytes); err != nil || remaining || pending() != 0 {
+		t.Fatalf("bounded backfill: remaining %t with %d left, %v", remaining, pending(), err)
 	}
-	check("recorded", true, 0)
+	for index, item := range mirrorTailFixture {
+		var tail string
+		if err := store.database.QueryRowContext(ctx, `SELECT d.tail FROM mirror_memberships m CROSS JOIN mirror_search_documents d
+ON d.account_id = m.account_id AND d.source_hash = m.source_hash WHERE m.account_id = ? AND m.uid = ?`, profile.ID, index+1).Scan(&tail); err != nil || tail != item.tail {
+			t.Fatalf("UID %d has tail %q, %v; want %q", index+1, tail, err, item.tail)
+		}
+	}
+	check("recorded", 0)
+	// A document removed from the index leaves the vocabulary in the same
+	// statement, so it is no candidate of a term in its trigrams any more.
+	var removed int64
+	if err := store.database.QueryRowContext(ctx, `SELECT d.id FROM mirror_memberships m CROSS JOIN mirror_search_documents d
+ON d.account_id = m.account_id AND d.source_hash = m.source_hash WHERE m.account_id = ? AND m.uid = 1`, profile.ID).Scan(&removed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.database.ExecContext(ctx, "DELETE FROM mirror_search_fts WHERE rowid = ?", removed); err != nil {
+		t.Fatal(err)
+	}
+	transaction, err := store.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	documents, args, err := mirrorSearchShortCandidates(ctx, transaction, "co", fmt.Sprintf("[%q]", profile.ID), 1<<30)
+	if err != nil {
+		t.Fatal(errors.Join(err, transaction.Rollback()))
+	}
+	got, want := mirrorShortTermDocuments(t, transaction, documents, args), mirrorShortTermTruth(t, transaction, "co")
+	if err := transaction.Rollback(); err != nil || len(want) != len(mirrorTailFixture) || got[removed] || len(got) != len(want)-1 {
+		t.Fatalf("documents of co after removing %d from the index: %v of %v, %v", removed, slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)), err)
+	}
 }

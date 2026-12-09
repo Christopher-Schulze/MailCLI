@@ -11,7 +11,6 @@ import (
 	stdmail "net/mail"
 	"os"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -126,7 +125,7 @@ UPDATE mirror_identity SET index_generation = index_generation + 1, search_revis
 		if _, err := store.backfillMirrorSearchColumns(ctx, profile.ID, mirrorSearchBackfillBatches); err != nil {
 			return err
 		}
-		if _, err := store.backfillMirrorSearchPairs(ctx, profile.ID, mirrorSearchBackfillBatches); err != nil {
+		if _, err := store.backfillMirrorSearchTails(ctx, profile.ID, mirrorSearchBackfillBatches, mirrorSearchTailBatch, mirrorSearchTailBytes); err != nil {
 			return err
 		}
 		var err error
@@ -192,10 +191,6 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 	if err != nil || len(jobs) == 0 {
 		return 0, false, err
 	}
-	pairs, err := loadMirrorSearchPairs(ctx, store.database)
-	if err != nil {
-		return 0, true, err
-	}
 	completed := 0
 	pending := len(jobs) > mirrorSearchBatch
 	type preparedDocument struct {
@@ -216,7 +211,6 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 			err := store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 				// A busy writer may restart this entire transaction.
 				committed, taken, stale = 0, 0, false
-				pairs.begin()
 				var filesystem unix.Statfs_t
 				if err := statfs(int(store.root.Fd()), &filesystem); err != nil {
 					return err
@@ -240,7 +234,7 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 					if item.source.linkOnly {
 						write = linkMirrorSearchDocument
 					}
-					if err := write(ctx, tx, item.source, item.document, pairs); errors.Is(err, ErrLinuxMirrorStale) {
+					if err := write(ctx, tx, item.source, item.document); errors.Is(err, ErrLinuxMirrorStale) {
 						stale = true
 					} else if err != nil {
 						return err
@@ -253,7 +247,6 @@ func (store *LinuxMirror) indexMirrorSearchBatchWithSpace(ctx context.Context, p
 			if err != nil {
 				return err
 			}
-			pairs.commit()
 			completed += committed
 			pending = pending || stale
 			clear(group[:taken])
@@ -410,7 +403,7 @@ ORDER BY s.sha256 LIMIT ?2`
 	return jobs, rows.Err()
 }
 
-func writeMirrorSearchDocument(ctx context.Context, tx *sql.Tx, source mirrorSearchSource, document mirrorSearchDocument, pairs *mirrorSearchPairs) error {
+func writeMirrorSearchDocument(ctx context.Context, tx *sql.Tx, source mirrorSearchSource, document mirrorSearchDocument) error {
 	var current bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_sources s CROSS JOIN mirror_identity i
 WHERE s.account_id = ? AND s.sha256 = ? AND s.file_stamp = ? AND s.octet_length = ? AND s.health = 'verified' AND i.index_generation = ?)`,
@@ -426,17 +419,21 @@ WHERE account_id = ? AND sha256 = ?`, document.stamp, source.account, source.has
 			return err
 		}
 	}
+	tail := ""
+	if document.state == "complete" {
+		tail = mirrorSearchTail(document.folded)
+	}
 	var id int64
 	if err := tx.QueryRowContext(ctx, `INSERT INTO mirror_search_documents
-(account_id, source_hash, file_stamp, generation, original, body_start, attachment_count, state, pairs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+(account_id, source_hash, file_stamp, generation, original, body_start, attachment_count, state, tail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (account_id, source_hash) DO UPDATE SET file_stamp = excluded.file_stamp, generation = excluded.generation,
-original = excluded.original, body_start = excluded.body_start, attachment_count = excluded.attachment_count, state = excluded.state, pairs = 1
+original = excluded.original, body_start = excluded.body_start, attachment_count = excluded.attachment_count, state = excluded.state, tail = excluded.tail
 WHERE (file_stamp,generation,original,body_start,attachment_count,state) IS NOT
 (excluded.file_stamp,excluded.generation,excluded.original,excluded.body_start,excluded.attachment_count,excluded.state) RETURNING id`,
-		source.account, source.hash, document.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state).Scan(&id); errors.Is(err, sql.ErrNoRows) {
-		// The unchanged document of an older schema gets its entries below.
-		if err := tx.QueryRowContext(ctx, "UPDATE mirror_search_documents SET pairs = 1 WHERE account_id=? AND source_hash=? RETURNING id",
-			source.account, source.hash).Scan(&id); err != nil {
+		source.account, source.hash, document.stamp, source.generation, document.text, document.bodyStart, document.attachments, document.state, tail).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+		// The unchanged document of an older schema gets its tail here.
+		if err := tx.QueryRowContext(ctx, "UPDATE mirror_search_documents SET tail = ? WHERE account_id=? AND source_hash=? RETURNING id",
+			tail, source.account, source.hash).Scan(&id); err != nil {
 			return err
 		}
 		if document.state == "complete" {
@@ -455,178 +452,79 @@ WHERE (file_stamp,generation,original,body_start,attachment_count,state) IS NOT
 		if _, err := tx.ExecContext(ctx, `INSERT INTO mirror_search_fts (rowid, folded) VALUES (?, ?)`, id, document.folded); err != nil {
 			return err
 		}
-		if err := pairs.write(ctx, tx, document.folded); err != nil {
-			return err
-		}
 		generation = source.generation
 	}
 	_, err := tx.ExecContext(ctx, mirrorSearchMarkSQL, document.state, generation, source.account, source.hash, document.state, generation)
 	return err
 }
 
-// mirrorSearchPairs holds the entries of mirror_search_pairs: every folded
-// character and pair of adjacent characters of a complete document that a
-// search term can be (terms never contain white space). known holds the
-// committed entries, ASCII ones in a table and the rest in a map;
-// pending holds the entries the current transaction inserts, which become
-// known only after it commits.
-type mirrorSearchPairs struct {
-	ascii   [128][129]bool
-	known   map[string]struct{}
-	pending map[string]struct{}
-}
-
-func loadMirrorSearchPairs(ctx context.Context, database *sql.DB) (_ *mirrorSearchPairs, resultErr error) {
-	pairs := &mirrorSearchPairs{known: make(map[string]struct{}), pending: make(map[string]struct{})}
-	rows, err := database.QueryContext(ctx, "SELECT pair FROM mirror_search_pairs")
-	if err != nil {
-		return nil, classifyMirrorError(err)
-	}
-	defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(rows.Close())) }()
-	for rows.Next() {
-		var pair string
-		if err := rows.Scan(&pair); err != nil {
-			return nil, err
+// mirrorSearchTail returns the last two code points of a folded text, all of
+// it when shorter: the only occurrences of a term of one or two code points
+// that no trigram of the text starts.
+func mirrorSearchTail(folded string) string {
+	start := len(folded)
+	for range 2 {
+		if start == 0 {
+			break
 		}
-		pairs.remember(pair)
+		_, size := utf8.DecodeLastRuneInString(folded[:start])
+		start -= size
 	}
-	return pairs, rows.Err()
+	return folded[start:]
 }
 
-// asciiSlot returns the table slot of an entry of one or two ASCII bytes.
-func (pairs *mirrorSearchPairs) asciiSlot(pair string) (*bool, bool) {
-	switch {
-	case len(pair) == 1 && pair[0] < utf8.RuneSelf:
-		return &pairs.ascii[pair[0]][0], true
-	case len(pair) == 2 && pair[0] < utf8.RuneSelf && pair[1] < utf8.RuneSelf:
-		return &pairs.ascii[pair[0]][pair[1]+1], true
-	}
-	return nil, false
-}
+// One tail backfill transaction reads at most mirrorSearchTailBatch documents
+// and stops after the one that reaches mirrorSearchTailBytes of stored text,
+// so a transaction of large texts stays short; one invocation runs at most
+// mirrorSearchBackfillBatches of them.
+const (
+	mirrorSearchTailBatch = 1024
+	mirrorSearchTailBytes = 32 << 20
+)
 
-func (pairs *mirrorSearchPairs) has(pair string) bool {
-	if slot, ok := pairs.asciiSlot(pair); ok {
-		return *slot
-	}
-	_, ok := pairs.known[pair]
-	return ok
-}
-
-func (pairs *mirrorSearchPairs) remember(pair string) {
-	if slot, ok := pairs.asciiSlot(pair); ok {
-		*slot = true
-		return
-	}
-	pairs.known[strings.Clone(pair)] = struct{}{}
-}
-
-// begin discards the entries of a transaction that did not commit; commit
-// makes the entries of a committed one known.
-func (pairs *mirrorSearchPairs) begin() { clear(pairs.pending) }
-
-func (pairs *mirrorSearchPairs) commit() {
-	for pair := range pairs.pending {
-		pairs.remember(pair)
-	}
-	clear(pairs.pending)
-}
-
-// write inserts the entries of the folded text of a complete document that
-// are not known yet, in the caller's transaction.
-func (pairs *mirrorSearchPairs) write(ctx context.Context, tx *sql.Tx, folded string) error {
-	insert := func(pair string) error {
-		if pairs.has(pair) {
-			return nil
-		}
-		if _, ok := pairs.pending[pair]; ok {
-			return nil
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO mirror_search_pairs (pair) VALUES (?)", pair); err != nil {
-			return err
-		}
-		pairs.pending[strings.Clone(pair)] = struct{}{}
-		return nil
-	}
-	previous := -1
-	for offset := 0; offset < len(folded); {
-		r, size := utf8.DecodeRuneInString(folded[offset:])
-		if unicode.IsSpace(r) {
-			previous = -1
-		} else {
-			if err := insert(folded[offset : offset+size]); err != nil {
-				return err
-			}
-			if previous >= 0 {
-				if err := insert(folded[previous : offset+size]); err != nil {
-					return err
-				}
-			}
-			previous = offset
-		}
-		offset += size
-	}
-	return nil
-}
-
-// mirrorSearchPairsBatch bounds the documents one backfill transaction reads,
-// so one invocation records at most mirrorSearchBackfillBatches times as many.
-const mirrorSearchPairsBatch = 256
-
-// backfillMirrorSearchPairs records the entries of the account's documents
-// written before schema 15 from their stored text, in bounded transactions,
-// and reports whether documents remain.
-func (store *LinuxMirror) backfillMirrorSearchPairs(ctx context.Context, account string, batches int) (bool, error) {
-	var pending bool
-	if err := store.database.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM mirror_search_documents WHERE account_id = ? AND pairs = 0)",
-		account).Scan(&pending); err != nil {
-		return false, classifyMirrorError(err)
-	}
-	if !pending {
-		return false, nil
-	}
-	pairs, err := loadMirrorSearchPairs(ctx, store.database)
-	if err != nil {
-		return false, err
-	}
+// backfillMirrorSearchTails records the tail of the account's documents
+// written before schema 16 from their stored text, in at most batches
+// transactions of at most documents documents that stop after the one
+// reaching bytes of text, and reports whether documents remain. It folds the
+// whole text with the indexer's fold, since normalization can join a
+// character with the one before it.
+func (store *LinuxMirror) backfillMirrorSearchTails(ctx context.Context, account string, batches, documents, bytes int) (bool, error) {
 	for range batches {
-		var documents int
+		var remaining bool
 		err := store.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			pairs.begin()
-			ids, err := mirrorSearchPairsPending(ctx, tx, account)
+			ids, err := mirrorSearchTailsPending(ctx, tx, account, documents)
 			if err != nil {
 				return err
 			}
-			documents = len(ids)
+			// A busy writer may restart the transaction.
+			remaining = len(ids) == documents
+			read := 0
 			for _, id := range ids {
-				var state, original string
-				if err := tx.QueryRowContext(ctx, "SELECT state, CASE state WHEN 'complete' THEN original ELSE '' END FROM mirror_search_documents WHERE id = ?",
-					id).Scan(&state, &original); err != nil {
+				if read >= bytes {
+					remaining = true
+					break
+				}
+				var original string
+				if err := tx.QueryRowContext(ctx, "SELECT CASE state WHEN 'complete' THEN original ELSE '' END FROM mirror_search_documents WHERE id = ?",
+					id).Scan(&original); err != nil {
 					return err
 				}
-				if state == "complete" {
-					if err := pairs.write(ctx, tx, foldSearchText(original)); err != nil {
-						return err
-					}
-				}
-				if _, err := tx.ExecContext(ctx, "UPDATE mirror_search_documents SET pairs = 1 WHERE id = ?", id); err != nil {
+				if _, err := tx.ExecContext(ctx, "UPDATE mirror_search_documents SET tail = ? WHERE id = ?", mirrorSearchTail(foldSearchText(original)), id); err != nil {
 					return err
 				}
+				read += len(original)
 			}
 			return nil
 		})
-		if err != nil {
+		if err != nil || !remaining {
 			return false, err
-		}
-		pairs.commit()
-		if documents < mirrorSearchPairsBatch {
-			return false, nil
 		}
 	}
 	return true, nil
 }
 
-func mirrorSearchPairsPending(ctx context.Context, tx *sql.Tx, account string) (_ []int64, resultErr error) {
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM mirror_search_documents WHERE account_id = ? AND pairs = 0 LIMIT ?", account, mirrorSearchPairsBatch)
+func mirrorSearchTailsPending(ctx context.Context, tx *sql.Tx, account string, documents int) (_ []int64, resultErr error) {
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM mirror_search_documents WHERE account_id = ? AND tail IS NULL LIMIT ?", account, documents)
 	if err != nil {
 		return nil, err
 	}
@@ -655,7 +553,7 @@ WHERE account_id = ? AND source_hash = ? AND (parse_state <> 'complete' OR index
 // complete document, without reading or parsing the original again. A document
 // that stopped being current in the meantime reports ErrLinuxMirrorStale, so
 // the next batch takes the full path.
-func linkMirrorSearchDocument(ctx context.Context, tx *sql.Tx, source mirrorSearchSource, _ mirrorSearchDocument, _ *mirrorSearchPairs) error {
+func linkMirrorSearchDocument(ctx context.Context, tx *sql.Tx, source mirrorSearchSource, _ mirrorSearchDocument) error {
 	var current bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror_sources s CROSS JOIN mirror_identity i
 JOIN mirror_search_documents d ON d.account_id = s.account_id AND d.source_hash = s.sha256
