@@ -1097,9 +1097,8 @@ const (
 // filter when its matches so far forecast a full page within
 // mirrorSearchForecastFactor times the bounds of the first stage; it then
 // reads at most mirrorSearchFurtherFactor times those bounds. At 20,000
-// messages a term in 5 % of them fills a page of 20 in 18 ms that way and in
-// 39 to 50 ms by narrowing first. If only the newest messages match, the
-// longer walk costs 30 ms for nothing.
+// messages a term in 5 % of them fills a page of 20 in 18 ms that way. If
+// only the newest messages match, the longer walk costs 30 ms for nothing.
 const (
 	mirrorSearchForecastFactor = 2
 	mirrorSearchFurtherFactor  = 3

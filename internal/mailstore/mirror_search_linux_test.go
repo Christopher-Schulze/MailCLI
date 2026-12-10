@@ -1382,7 +1382,13 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 		t.Fatalf("hit-driven start scans memberships:\n%s", explained)
 	}
 	// The documents of a short term come from the vocabulary range and the
-	// tail indexes, never from a scan of the documents.
+	// tail indexes, never from a scan of the documents or of the whole
+	// vocabulary. The plan shows the bounds that reach the vocabulary only in
+	// its index number, which also depends on the columns read, so a plain
+	// range over the same column supplies the expected line.
+	vocabularyRange := func(column string) string {
+		return explainMirrorSearchSQL(t, connection, "SELECT "+column+" FROM mirror_search_vocab WHERE term >= ? AND term < ?", []any{"q", "q\xff"})
+	}
 	for _, term := range []string{"q", "qy"} {
 		high := term + "\xff"
 		documents, documentArgs := mirrorSearchShortDocuments, []any{term, high, term, high, accounts}
@@ -1397,8 +1403,8 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 				t.Fatalf("documents of %q without %s:\n%s", term, index, explained)
 			}
 		}
-		if mirrorPlanScans(explained, "d", "mirror_search_documents") || !strings.Contains(explained, "VIRTUAL TABLE") {
-			t.Fatalf("documents of %q scan the documents or skip the vocabulary:\n%s", term, explained)
+		if mirrorPlanScans(explained, "d", "mirror_search_documents") || !strings.Contains(explained, vocabularyRange("doc")) {
+			t.Fatalf("documents of %q scan the documents or miss the vocabulary range:\n%s", term, explained)
 		}
 		hits := &mirrorSearchHits{boxes: scope, accounts: accounts, generation: 1, documents: documents, documentArgs: documentArgs}
 		keys, args := mirrorSearchKeys([]mirrorSearchPlan{newMirrorSearchPlan(text, scope, nil, "", hits)}, mirrorSearchSourceJoins, "", nil, 21)
@@ -1412,8 +1418,8 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 				t.Fatalf("occurrences of %q without %s:\n%s", term, index, explained)
 			}
 		}
-		if mirrorPlanScans(explained, "mirror_search_documents") || !strings.Contains(explained, "VIRTUAL TABLE") {
-			t.Fatalf("occurrences of %q scan the documents or skip the vocabulary:\n%s", term, explained)
+		if mirrorPlanScans(explained, "mirror_search_documents") || !strings.Contains(explained, vocabularyRange("1")) {
+			t.Fatalf("occurrences of %q scan the documents or miss the vocabulary range:\n%s", term, explained)
 		}
 	}
 	// Its precondition counts complete documents without reading their text.
