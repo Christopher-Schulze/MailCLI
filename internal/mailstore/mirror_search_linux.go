@@ -129,10 +129,11 @@ func mirrorSearchShortTerms(terms []string) []string {
 // mirrorSearchDocuments chooses the query of the documents that may match
 // every term, with its arguments: the intersection of the documents of every
 // short term below shortLimit occurrences and, while fewer than longLimit of
-// the index match them, of the terms of at least three code points. Without such a short term it returns the documents of the longer
-// terms however many they are, and without longer terms "": the search then
-// begins without a document filter. The longer terms are counted only beside
-// a short term that narrows the search.
+// the index match them, of the terms of at least three code points. Without
+// such a short term it returns the documents of the longer terms however many
+// they are, and without longer terms "": the search then begins without a
+// document filter. The longer terms are counted only beside a short term that
+// narrows the search.
 func mirrorSearchDocuments(ctx context.Context, tx *sql.Tx, terms []string, short bool, accounts string, longLimit, shortLimit int) (string, []any, error) {
 	var queries []string
 	var args []any
@@ -212,13 +213,12 @@ func mirrorSearchShortCandidates(ctx context.Context, tx *sql.Tx, term, accounts
 
 // mirrorSearchHitLimit is the default bound of the index hits of the
 // hit-driven start in the searched mailboxes. The hit-driven start costs time
-// per hit alone, 21 to 28 ms at 1,024 hits and 38 to 47 ms at 2,048 among
-// 20,000 messages. The date walk depends on where the hits lie: below 10 ms
-// when they spread evenly over the dates, but 164 to 172 ms when only old
-// messages hold them, growing with the mailbox since it reads everything
-// newer first. The limit therefore lies above the point where both meet for
-// evenly spread hits (about 400 there, 680 among 50,000 messages): it gives
-// up at most some 40 ms to avoid that walk.
+// per hit alone, 8 ms at 303 hits and 17 ms at 1,429 among 20,000 messages.
+// The date walk depends on where the hits lie: below 10 ms when they spread
+// evenly over the dates, but 164 to 172 ms when only old messages hold them,
+// growing with the mailbox since it reads everything newer first. The limit
+// therefore lies above the point where both meet for evenly spread hits: it
+// gives up a little there to avoid that walk.
 const mirrorSearchHitLimit = 2048
 
 // mirrorSearchHitReadLimit bounds the hits read in the whole index, a quarter
@@ -232,9 +232,9 @@ func mirrorSearchHitReadLimit(hitLimit int) int {
 // searched mailboxes without a current search marker: the hit-driven start
 // reads every one of them, the date walk only those before its page is full,
 // which at 50,000 messages made the hit-driven start cheaper for a rare term
-// at every measured count up to 5,000 and at most a third dearer for a term
-// with 1,000 hits. The count reads at most mirrorSearchStaleReadFactor x
-// limit rows of the scoped accounts, so stale rows elsewhere bound its cost.
+// at every measured count up to 5,000. The count reads at most
+// mirrorSearchStaleReadFactor x limit rows of the scoped accounts, so stale
+// rows elsewhere bound its cost.
 const (
 	mirrorSearchStaleLimit      = 8192
 	mirrorSearchStaleReadFactor = 4
@@ -243,7 +243,8 @@ const (
 // The candidates of the hit-driven start are the only memberships that can
 // satisfy "NOT qualified OR d.id IN (documents)": a membership with a current
 // marker is qualified (schema 14), so every other candidate is a membership
-// of an index hit. mirrorSearchHitCandidates reaches the memberships of the
+// of an index hit. Every candidate satisfies it as well, so the start needs no
+// document filter. mirrorSearchHitCandidates reaches the memberships of the
 // documents through mirror_memberships_source, binding the documents'
 // arguments and then the accounts; mirrorSearchStaleCandidates reads the
 // memberships without a current marker as two ranges of
@@ -989,6 +990,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 			}
 			if start {
 				parts = []mirrorSearchPlan{newMirrorSearchPlan(prepared, hits.boxes, nil, "", &hits)}
+				filter, filterArgs = "", nil
 				preselected = true
 			}
 		}
@@ -1041,14 +1043,15 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 				if err != nil {
 					return walk.page, classifyMirrorError(err)
 				}
-				// The few documents of a start need no second filter; a date
-				// walk keeps the one of the longer terms, so it never reads
-				// more texts than without the short terms.
+				// The few candidates of a start need no filter; a date walk
+				// keeps the one of the longer terms, so it never reads more
+				// texts than without the short terms.
 				if start {
 					parts = []mirrorSearchPlan{newMirrorSearchPlan(prepared, hits.boxes, nil, "", &hits)}
 					filter, filterArgs = "", nil
+				} else {
+					filter, filterArgs = filter+mirrorSearchDocumentFilter(documents), append(slices.Clone(filterArgs), documentArgs...)
 				}
-				filter, filterArgs = filter+mirrorSearchDocumentFilter(documents), append(slices.Clone(filterArgs), documentArgs...)
 				walk.page.Coverage.Backend = "linux_fts5"
 				preselected = true
 			}

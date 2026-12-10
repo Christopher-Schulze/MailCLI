@@ -1405,6 +1405,16 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 		if explained := explainMirrorSearchSQL(t, connection, keys, args); mirrorPlanScans(explained, "m", "h", "hd", "d", "mirror_memberships", "mirror_search_documents") {
 			t.Fatalf("hit-driven start of %q scans memberships or documents:\n%s", term, explained)
 		}
+		// Counting its occurrences reads the same ranges.
+		explained = explainMirrorSearchSQL(t, connection, mirrorSearchShortInstancesSQL, []any{term, high, mirrorSearchShortInstanceLimit})
+		for _, index := range []string{"mirror_search_documents_tail ", "mirror_search_documents_tail_last "} {
+			if !strings.Contains(explained, index) {
+				t.Fatalf("occurrences of %q without %s:\n%s", term, index, explained)
+			}
+		}
+		if mirrorPlanScans(explained, "mirror_search_documents") || !strings.Contains(explained, "VIRTUAL TABLE") {
+			t.Fatalf("occurrences of %q scan the documents or skip the vocabulary:\n%s", term, explained)
+		}
 	}
 	// Its precondition counts complete documents without reading their text.
 	if explained := explainMirrorSearchSQL(t, connection, mirrorSearchPostingsSQL, nil); !strings.Contains(explained, "mirror_search_documents_complete") {
@@ -1438,8 +1448,6 @@ func TestLinuxMirrorSearchSQLWork(t *testing.T) {
 	}
 }
 
-// mirrorPlanScans reports whether a query plan scans one of the tables
-// with these aliases instead of searching it.
 // mirrorShortTermDocuments returns the complete documents a short term's
 // documents query selects.
 func mirrorShortTermDocuments(t *testing.T, tx *sql.Tx, documents string, args []any) map[int64]bool {
@@ -1506,6 +1514,8 @@ func mirrorDocumentSet(t *testing.T, tx *sql.Tx, query string, args ...any) map[
 	return found
 }
 
+// mirrorPlanScans reports whether a query plan scans one of the tables
+// with these aliases instead of searching it.
 func mirrorPlanScans(explained string, aliases ...string) bool {
 	for line := range strings.SplitSeq(explained, "\n") {
 		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "SCAN" && slices.Contains(aliases, fields[1]) {
