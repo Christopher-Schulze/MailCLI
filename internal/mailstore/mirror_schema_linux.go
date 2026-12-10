@@ -22,7 +22,8 @@ const (
 	mirrorSearchMarkerVersion   = 14
 	mirrorSearchPairsVersion    = 15
 	mirrorSearchTailVersion     = 16
-	mirrorSchemaVersion         = mirrorSearchTailVersion
+	mirrorPairsDropVersion      = 17
+	mirrorSchemaVersion         = mirrorPairsDropVersion
 	mirrorApplicationID         = 0x4d434c49
 	// mirrorSearchFoldVersion marks rows whose stored search columns hold the
 	// current fold; rows with another value are refolded by the backfill.
@@ -361,9 +362,7 @@ PRAGMA user_version = 15;`
 // is the only place no trigram starts. A document keeps tail NULL until the
 // indexer or a bounded backfill records it, and every short term counts such
 // a document of the searched accounts as a candidate. It replaces the
-// character pairs of schema 15. Their pairs column stays unused: dropping
-// it rewrites every document, 7 s and the documents' size in WAL at 50,000
-// messages.
+// character pairs of schema 15.
 const mirrorSearchTailSchemaSQL = `
 DROP INDEX mirror_search_documents_pairs_pending;
 DROP TABLE mirror_search_pairs;
@@ -373,6 +372,12 @@ CREATE INDEX mirror_search_documents_tail_last ON mirror_search_documents(substr
 CREATE INDEX mirror_search_documents_tail_pending ON mirror_search_documents(account_id) WHERE tail IS NULL;
 CREATE VIRTUAL TABLE mirror_search_vocab USING fts5vocab(mirror_search_fts, instance);
 PRAGMA user_version = 16;`
+
+// Schema 17 drops the pairs column that schema 16 left unused. It rewrites
+// every document, about 7 s at 50,000 messages, in a store that has some.
+const mirrorSearchPairsDropSchemaSQL = `
+ALTER TABLE mirror_search_documents DROP COLUMN pairs;
+PRAGMA user_version = 17;`
 
 // A renewed file stamp re-proves the same hashed content, so it no longer
 // advances the account's search revision and keeps search cursors valid.
@@ -525,6 +530,12 @@ func initializeLinuxMirror(ctx context.Context, transaction *sql.Tx, storeID str
 	}
 	if version == mirrorSearchPairsVersion {
 		if _, err := transaction.ExecContext(ctx, mirrorSearchTailSchemaSQL); err != nil {
+			return err
+		}
+		version = mirrorSearchTailVersion
+	}
+	if version == mirrorSearchTailVersion {
+		if _, err := transaction.ExecContext(ctx, mirrorSearchPairsDropSchemaSQL); err != nil {
 			return err
 		}
 	}

@@ -325,7 +325,7 @@ func mirrorScaleHitStartChecks(b *testing.B, store *LinuxMirror, inbox LinuxMirr
 			var generation int64
 			err = transaction.QueryRowContext(b.Context(), "SELECT index_generation FROM mirror_identity").Scan(&generation)
 			if err == nil {
-				start, err = mirrorSearchHitStart(b.Context(), transaction, mirrorSearchHits{boxes: fmt.Sprintf("[%d]", inbox.ID),
+				start, _, err = mirrorSearchHitStart(b.Context(), transaction, mirrorSearchHits{boxes: fmt.Sprintf("[%d]", inbox.ID),
 					accounts: fmt.Sprintf("[%q]", account), generation: generation, documents: mirrorSearchFTSDocuments, documentArgs: []any{`"rarity"`}},
 					mirrorSearchHitLimit, mirrorSearchStaleLimit)
 			}
@@ -350,6 +350,9 @@ func mirrorScaleCases(accountRef string) []mirrorScaleCase {
 		{"two-character-absent", accountRef, "inbox", "qj"},
 		{"two-character-rare", accountRef, "inbox", "qy"},
 		{"two-character-frequent", accountRef, "inbox", "re"},
+		{"two-characters-frequent-and-rare", accountRef, "inbox", "re qy"},
+		{"frequent-fts-and-two-character-rare", accountRef, "inbox", "ordinary qy"},
+		{"frequent-fts", accountRef, "inbox", "ordinary"},
 		{"one-character", accountRef, "inbox", "x"},
 		{"one-character-rare", accountRef, "inbox", "ŧ"},
 		{"one-character-absent", accountRef, "inbox", "ŋ"},
@@ -435,8 +438,9 @@ func mirrorThresholdTerms(body *strings.Builder, scope, position, count, share, 
 // BenchmarkLinuxMirrorHitThresholds measures where the hit-driven start and
 // the date walk meet: each hit level has its own term per searched scope and
 // distribution of the hits over the dates, and every term runs once through
-// each path. It also measures the size count of each scope and the count of
-// the hits in the scope.
+// each path. It also measures the size count of each scope, the count of the
+// hits in the scope and, for terms beyond the hit count's bound, the bounds
+// of the newest messages read before the hits.
 func BenchmarkLinuxMirrorHitThresholds(b *testing.B) {
 	messages := mirrorScaleMessages(b)
 	store, reader, profile := seedLinuxReadStore(b)
@@ -539,6 +543,24 @@ CROSS JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id 
 				}
 			}
 		}
+		for _, bound := range []struct{ messages, bytes int }{{0, 0}, {64, 1 << 20}, {256, 1 << 18}, {256, 1 << 20}, {1024, 1 << 20}, {1024, 1 << 22}} {
+			mode := fmt.Sprintf("newest-%d-%dKiB", bound.messages, bound.bytes>>10)
+			reader.searchNewestMessages, reader.searchNewestBytes = bound.messages, bound.bytes
+			for scope, searched := range mirrorThresholdScopes[2:] {
+				cases := []mirrorScaleCase{{searched.name + "-every", accountRef, searched.selector, "ordinary"},
+					{searched.name + "-every-and-rare-short", accountRef, searched.selector, "ordinary qy"}}
+				for distribution, name := range mirrorThresholdDistributions {
+					for level, hits := range mirrorThresholdLevels {
+						if hits >= mirrorSearchHitReadLimit(mirrorSearchHitLimit) {
+							cases = append(cases, mirrorScaleCase{fmt.Sprintf("%s-%s-%d", searched.name, name, hits), accountRef, searched.selector,
+								mirrorThresholdTerm(scope+2, distribution, level)})
+						}
+					}
+				}
+				mirrorScaleSearches(b, reader, cases, mode, round)
+			}
+		}
+		reader.searchNewestMessages, reader.searchNewestBytes = mirrorSearchNewestMessages, mirrorSearchNewestBytes
 	}
 }
 

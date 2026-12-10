@@ -40,6 +40,14 @@ type LinuxReadGateway struct {
 	// memberships of the hit-driven start of a search; zero keeps the date
 	// walk.
 	searchHitLimit, searchStaleLimit int
+	// searchLongLimit and searchShortLimit bound the documents of a query's
+	// longer terms and the vocabulary instances of a short one when a search
+	// chooses between them.
+	searchLongLimit, searchShortLimit int
+	// searchNewestMessages and searchNewestBytes bound the newest messages a
+	// search for very frequent terms reads before their index hits; zero
+	// starts with the hits.
+	searchNewestMessages, searchNewestBytes int
 
 	// catalog shares the decoded account catalog between the gateway's load
 	// and its profile verifications.
@@ -57,7 +65,9 @@ type LinuxReadGateway struct {
 // One invocation owns the gateway and closes it after all its readers exit.
 func NewLinuxReadGateway(configure func(context.Context, statepaths.Paths, accounts.Account) (transport.ImapConfig, error)) *LinuxReadGateway {
 	return &LinuxReadGateway{configure: configure, readSearchDocument: readMirrorSearchDocument, searchPrefixBytes: maximumRFCSourceBytes,
-		searchHitLimit: mirrorSearchHitLimit, searchStaleLimit: mirrorSearchStaleLimit}
+		searchHitLimit: mirrorSearchHitLimit, searchStaleLimit: mirrorSearchStaleLimit,
+		searchLongLimit: mirrorSearchHitLimit, searchShortLimit: mirrorSearchShortInstanceLimit,
+		searchNewestMessages: mirrorSearchNewestMessages, searchNewestBytes: mirrorSearchNewestBytes}
 }
 
 func (gateway *LinuxReadGateway) Close() error {

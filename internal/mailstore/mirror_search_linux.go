@@ -95,21 +95,56 @@ const mirrorSearchShortInstanceLimit = 2560
 // trigrams that start with a short term.
 const mirrorSearchShortInstancesSQL = `SELECT count(*) FROM (SELECT 1 FROM mirror_search_vocab WHERE term >= ?1 AND term < ?2 LIMIT ?3)`
 
-// mirrorSearchShortTerm returns the term of one or two code points whose
-// documents a search reads, preferring two code points; "" when the query
-// has none.
-func mirrorSearchShortTerm(terms []string) string {
-	chosen := ""
-	for _, term := range terms {
-		count := utf8.RuneCountInString(term)
-		if count > 2 || strings.ContainsRune(term, 0) {
-			continue
-		}
-		if chosen == "" || count == 2 && utf8.RuneCountInString(chosen) == 1 {
-			chosen = term
+// mirrorSearchShortTermLimit bounds the short terms of one query whose
+// vocabulary instances a search counts.
+const mirrorSearchShortTermLimit = 8
+
+// mirrorSearchShortTerms returns up to mirrorSearchShortTermLimit terms of
+// one or two code points whose documents a search may read, those of two code
+// points first.
+func mirrorSearchShortTerms(terms []string) []string {
+	var short []string
+	for _, length := range []int{2, 1} {
+		for _, term := range terms {
+			if len(short) < mirrorSearchShortTermLimit && utf8.RuneCountInString(term) == length && !strings.ContainsRune(term, 0) {
+				short = append(short, term)
+			}
 		}
 	}
-	return chosen
+	return short
+}
+
+// mirrorSearchDocuments chooses the query of the documents that may match
+// every term, with its arguments: those of the terms of at least three code
+// points while fewer than longLimit of the index match them, else those of
+// the first short term below shortLimit vocabulary instances, else those of
+// the longer terms however many they are. Without any it returns "", and the
+// search reads every message. The longer terms are counted only when a short
+// term could replace them.
+func mirrorSearchDocuments(ctx context.Context, tx *sql.Tx, terms []string, short bool, accounts string, longLimit, shortLimit int) (string, []any, error) {
+	var shortTerms []string
+	if short {
+		shortTerms = mirrorSearchShortTerms(terms)
+	}
+	long := mirrorSearchFTSExpression(terms)
+	if long != "" && len(shortTerms) > 0 {
+		var matched int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+mirrorSearchFTSDocuments+` LIMIT ?)`, long, longLimit).Scan(&matched); err != nil {
+			return "", nil, err
+		}
+		if matched < longLimit {
+			shortTerms = nil
+		}
+	}
+	for _, term := range shortTerms {
+		if documents, args, err := mirrorSearchShortCandidates(ctx, tx, term, accounts, shortLimit); err != nil || documents != "" {
+			return documents, args, err
+		}
+	}
+	if long == "" {
+		return "", nil, nil
+	}
+	return mirrorSearchFTSDocuments, []any{long}, nil
 }
 
 // mirrorSearchShortCandidates returns the documents query of a short term
@@ -218,10 +253,11 @@ const mirrorSearchPostingsSQL = `SELECT (SELECT count(*) FROM mirror_search_fts_
 // present memberships of the scoped mailboxes lack a current marker, found
 // among fewer than mirrorSearchStaleReadFactor x staleLimit present
 // memberships without one in the scoped accounts. Otherwise the date walk
-// stops at the page limit sooner.
-func mirrorSearchHitStart(ctx context.Context, tx *sql.Tx, hits mirrorSearchHits, hitLimit, staleLimit int) (bool, error) {
+// stops at the page limit sooner. frequent reports that the documents reached
+// mirrorSearchHitReadLimit(hitLimit).
+func mirrorSearchHitStart(ctx context.Context, tx *sql.Tx, hits mirrorSearchHits, hitLimit, staleLimit int) (start, frequent bool, _ error) {
 	if hitLimit <= 0 || staleLimit <= 0 {
-		return false, nil
+		return false, false, nil
 	}
 	// The checks run from the one that rejects a frequent term to the one
 	// that only a search about to start from its hits needs.
@@ -230,20 +266,20 @@ func mirrorSearchHitStart(ctx context.Context, tx *sql.Tx, hits mirrorSearchHits
 		hitReadLimit := mirrorSearchHitReadLimit(hitLimit)
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+hits.documents+` LIMIT ?)`,
 			append(slices.Clone(hits.documentArgs), hitReadLimit)...).Scan(&matched); err != nil || matched >= hitReadLimit {
-			return false, err
+			return false, err == nil, err
 		}
 		// A term frequent elsewhere may still be rare in the scope.
 		if matched >= hitLimit {
 			args := append(slices.Clone(hits.documentArgs), hitReadLimit, hits.boxes, hitLimit)
 			if err := tx.QueryRowContext(ctx, mirrorSearchScopedHitsSQL(hits.documents), args...).Scan(&matched); err != nil || matched >= hitLimit {
-				return false, err
+				return false, false, err
 			}
 		}
 	}
 	readLimit := mirrorSearchStaleReadFactor * staleLimit
 	if err := tx.QueryRowContext(ctx, mirrorSearchStaleCountSQL, hits.accounts, hits.boxes, hits.generation, readLimit).Scan(&read, &stale); err != nil ||
 		read >= readLimit || stale >= staleLimit {
-		return false, err
+		return false, false, err
 	}
 	// A complete document owns exactly one FTS row, written and deleted with
 	// it. A complete document without one is not qualified although its
@@ -252,7 +288,7 @@ func mirrorSearchHitStart(ctx context.Context, tx *sql.Tx, hits mirrorSearchHits
 	// restores the rows.
 	var postings bool
 	err := tx.QueryRowContext(ctx, mirrorSearchPostingsSQL).Scan(&postings)
-	return postings, err
+	return postings, false, err
 }
 
 // mirrorSearchAccountParts returns one plan per account of the scope, each
@@ -632,21 +668,26 @@ ELSE NOT EXISTS (SELECT 1 FROM json_each(m.flags) f WHERE lower(f.value) = '\del
 			" ELSE (SELECT "+strings.Join(flags, " AND ")+" FROM json_each(m.flags) f) END")
 		plan.args = append(append(plan.args, flagArgs...), flagArgs...)
 	}
-	if cursor := prepared.Cursor; cursor != nil {
-		operator := "<"
-		if cursor.Inclusive {
-			operator = "<="
-		}
-		if cursor.ReceivedAtNull {
-			where = append(where, "m.internal_date IS NULL AND m.rowid "+operator+" ?")
-			plan.args = append(plan.args, cursor.RowID)
-		} else {
-			where = append(where, "((m.internal_date, m.rowid) "+operator+" (?, ?) OR m.internal_date IS NULL)")
-			plan.args = append(plan.args, cursor.ReceivedAt, cursor.RowID)
-		}
+	if prepared.Cursor != nil {
+		after, args := mirrorSearchAfter(*prepared.Cursor)
+		where = append(where, after)
+		plan.args = append(plan.args, args...)
 	}
 	plan.where = " WHERE " + strings.Join(where, " AND ")
 	return plan
+}
+
+// mirrorSearchAfter keeps the memberships behind the cursor's position in
+// the order of a date walk, dates descending and missing dates last.
+func mirrorSearchAfter(cursor mail.SearchCursor) (string, []any) {
+	operator := "<"
+	if cursor.Inclusive {
+		operator = "<="
+	}
+	if cursor.ReceivedAtNull {
+		return "m.internal_date IS NULL AND m.rowid " + operator + " ?", []any{cursor.RowID}
+	}
+	return "((m.internal_date, m.rowid) " + operator + " (?, ?) OR m.internal_date IS NULL)", []any{cursor.ReceivedAt, cursor.RowID}
 }
 
 // mirrorStoredSearchColumns opens a CASE whose THEN branch may read the
@@ -805,31 +846,38 @@ func mirrorSearchSenderMatches(author mail.Recipient, term string) bool {
 // it. Shorter terms have no trigram, and a term with a NUL byte matches no
 // indexed document, so both stay with the scan.
 func mirrorSearchFTSExpression(terms []string) string {
+	eligible := mirrorSearchFTSTerms(terms)
+	if len(eligible) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(eligible))
+	for index, term := range eligible {
+		quoted[index] = `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
+	}
+	return strings.Join(quoted, " AND ")
+}
+
+// mirrorSearchFTSTerms returns the terms of the MATCH expression.
+func mirrorSearchFTSTerms(terms []string) []string {
 	var longest string
-	var eligible [mirrorSearchFTSTermLimit]string
-	count := 0
+	var eligible []string
 	for _, term := range terms {
 		if utf8.RuneCountInString(term) < 3 || strings.ContainsRune(term, 0) {
 			continue
 		}
-		term = strings.ReplaceAll(term, `"`, `""`)
 		if len(term) > len(longest) {
 			longest = term
 		}
-		if count < len(eligible) {
-			eligible[count] = term
-			count++
+		if len(eligible) < mirrorSearchFTSTermLimit {
+			eligible = append(eligible, term)
 		}
-	}
-	if count == 0 {
-		return ""
 	}
 	// Keep the most selective length candidate from the previous path even
 	// when a long query contains more terms than the bounded MATCH expression.
-	if !slices.Contains(eligible[:count], longest) {
-		eligible[count-1] = longest
+	if len(eligible) > 0 && !slices.Contains(eligible, longest) {
+		eligible[len(eligible)-1] = longest
 	}
-	return `"` + strings.Join(eligible[:count], `" AND "`) + `"`
+	return eligible
 }
 
 func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.Tx, prepared mail.PreparedQuery,
@@ -859,6 +907,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 	// preselected marks a page whose candidates an index narrowed, so its
 	// candidate count is a lower bound.
 	preselected := false
+	var newest *mirrorSearchNewest
 	if sourceScan {
 		qualifiedID := "CASE WHEN " + mirrorSearchQualified + " THEN d.id ELSE 0 END"
 		columns += `, COALESCE(s.sha256, ''), COALESCE(s.file_stamp, ''), COALESCE(s.octet_length, 0), COALESCE(s.health, ''),
@@ -869,16 +918,13 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 			columns += `, COALESCE((SELECT original FROM mirror_search_documents WHERE id = ` + qualifiedID + `), '')`
 		}
 		joins = mirrorSearchSourceJoins
-		var documents string
-		var documentArgs []any
-		if fts := mirrorSearchFTSExpression(terms); fts != "" {
-			documents, documentArgs = mirrorSearchFTSDocuments, []any{fts}
-		} else if term := mirrorSearchShortTerm(terms); plans.short && term != "" {
-			var err error
-			documents, documentArgs, err = mirrorSearchShortCandidates(ctx, tx, term, plans.hits.accounts, mirrorSearchShortInstanceLimit)
-			if err != nil {
-				return page, classifyMirrorError(err)
-			}
+		accounts := ""
+		if plans.hits != nil {
+			accounts = plans.hits.accounts
+		}
+		documents, documentArgs, err := mirrorSearchDocuments(ctx, tx, terms, plans.short, accounts, gateway.searchLongLimit, gateway.searchShortLimit)
+		if err != nil {
+			return page, classifyMirrorError(err)
 		}
 		if documents != "" {
 			filter, filterArgs = mirrorSearchDocumentFilter(documents), documentArgs
@@ -888,9 +934,12 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 		if plans.hits != nil && documents != "" {
 			hits := *plans.hits
 			hits.documents, hits.documentArgs = documents, documentArgs
-			start, err := mirrorSearchHitStart(ctx, tx, hits, gateway.searchHitLimit, gateway.searchStaleLimit)
+			start, frequent, err := mirrorSearchHitStart(ctx, tx, hits, gateway.searchHitLimit, gateway.searchStaleLimit)
 			if err != nil {
 				return page, classifyMirrorError(err)
+			}
+			if frequent && documents == mirrorSearchFTSDocuments && min(gateway.searchNewestMessages, gateway.searchNewestBytes) > 0 {
+				newest = &mirrorSearchNewest{terms: mirrorSearchFTSTerms(terms), messages: gateway.searchNewestMessages, bytes: gateway.searchNewestBytes}
 			}
 			if start {
 				parts = []mirrorSearchPlan{newMirrorSearchPlan(prepared, hits.boxes, nil, "", &hits)}
@@ -902,24 +951,107 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 	if sourceScan {
 		maximum = query.MaxMessages
 	}
-	// Sort only the membership keys, then read each row and its text while
-	// the page consumes it: the ordered keys drive the outer loop, so a full
-	// page leaves later rows and texts unread.
-	keys, args := mirrorSearchKeys(parts, joins, filter, filterArgs, maximum+1)
-	rows, err := tx.QueryContext(ctx, mirrorSearchStatement(columns, keys, joins), args...)
+	walk := mirrorSearchWalk{query: query, scope: scope, terms: terms, sourceScan: sourceScan, maximum: maximum, page: page}
+	if newest != nil {
+		keys, args := mirrorSearchKeys(parts, joins, "", nil, newest.messages)
+		if err := gateway.readMirrorSearchRows(ctx, tx, mirrorSearchStatement(columns, keys, joins), args, &walk, newest); err != nil {
+			return walk.page, err
+		}
+		after, afterArgs := mirrorSearchAfter(newest.last)
+		filter, filterArgs = filter+" AND "+after, append(slices.Clone(filterArgs), afterArgs...)
+	}
+	if newest == nil || newest.reachedBound() && !walk.more {
+		keys, args := mirrorSearchKeys(parts, joins, filter, filterArgs, maximum+1-walk.processed)
+		if err := gateway.readMirrorSearchRows(ctx, tx, mirrorSearchStatement(columns, keys, joins), args, &walk, nil); err != nil {
+			return walk.page, err
+		}
+	}
+	page = walk.page
+	page.Coverage.CandidateMessages, page.Coverage.CandidateMessagesExact = walk.visited, !walk.more && !preselected
+	if query.ExactCount {
+		page.Coverage.CandidateMessages, page.Coverage.CandidateMessagesExact = count, true
+	}
+	page.Coverage.Complete = page.Coverage.SourcesComplete && !previousGap && (!sourceScan || !walk.more)
+	if walk.more {
+		if previousGap || !page.Coverage.SourcesComplete {
+			prepared.IndexRevision += ".partial"
+		}
+		var err error
+		if walk.inclusive {
+			page.NextCursor, err = searchCursorForInclusive(walk.last, prepared.Fingerprint, gateway.identity.StoreID, prepared.IndexRevision)
+		} else {
+			page.NextCursor, err = searchCursorFor(walk.last, prepared.Fingerprint, gateway.identity.StoreID, prepared.IndexRevision)
+		}
+		return page, err
+	}
+	return page, nil
+}
+
+// mirrorSearchNewestMessages and mirrorSearchNewestBytes bound the messages
+// and the indexed text the first stage of a date walk reads.
+const (
+	mirrorSearchNewestMessages = 256
+	mirrorSearchNewestBytes    = 1 << 20
+)
+
+// mirrorSearchNewest is the first stage of a date walk for terms so frequent
+// that reading all their index hits costs more than filling a page from the
+// newest messages. It reads those without the document filter and skips the
+// messages the filter drops, so the page and its counters stay the same.
+type mirrorSearchNewest struct {
+	terms           []string // those of the filter's MATCH expression
+	messages, bytes int      // the bounds
+	read, readBytes int
+	last            mail.SearchCursor // the last message read, skipped or not
+}
+
+// skips records a message as read and reports whether the document filter
+// drops it: it has a current index entry that lacks one of the terms.
+func (newest *mirrorSearchNewest) skips(item messageRecord, documentID int64, text string) bool {
+	newest.read++
+	newest.readBytes += len(text)
+	newest.last = mail.SearchCursor{ReceivedAt: item.DateReceived, ReceivedAtNull: item.DateReceivedNull, RowID: item.RowID}
+	if documentID == 0 {
+		return false
+	}
+	found, _ := containsAllSearchTerms(text, newest.terms)
+	return !found
+}
+
+// reachedBound reports whether older messages may follow.
+func (newest *mirrorSearchNewest) reachedBound() bool {
+	return newest.read >= newest.messages || newest.readBytes >= newest.bytes
+}
+
+// mirrorSearchWalk is the state of a search over the stages of its walk.
+type mirrorSearchWalk struct {
+	query      mail.Query
+	scope      map[int64]LinuxMirrorMailbox
+	terms      []string
+	sourceScan bool
+	maximum    int
+
+	page               mail.SearchPage
+	last               messageRecord
+	processed, visited int
+	more, inclusive    bool
+}
+
+// readMirrorSearchRows reads the ordered rows of statement into the walk
+// until its page is full and another candidate follows, a budget ends it, the
+// bounds of newest are reached or no row is left. The statement sorts only
+// the membership keys and reads each row and its text while the page consumes
+// it: the ordered keys drive the outer loop, so a full page leaves later rows
+// and texts unread.
+func (gateway *LinuxReadGateway) readMirrorSearchRows(ctx context.Context, tx *sql.Tx, statement string, args []any,
+	walk *mirrorSearchWalk, newest *mirrorSearchNewest) (resultErr error) {
+	rows, err := tx.QueryContext(ctx, statement, args...)
 	if err != nil {
-		return page, classifyMirrorError(err)
+		return classifyMirrorError(err)
 	}
 	defer func() { resultErr = errors.Join(resultErr, classifyMirrorError(rows.Close())) }()
-	var last messageRecord
-	processed, visited := 0, 0
-	more, inclusive := false, false
-	for rows.Next() {
-		visited++
-		if processed == maximum || len(page.Messages) == query.Limit {
-			more = true
-			break
-		}
+	query, page := walk.query, &walk.page
+	for (newest == nil || newest.readBytes < newest.bytes) && rows.Next() {
 		var item messageRecord
 		var headerState int
 		extra := []any{&item.RowID, &headerState}
@@ -927,50 +1059,60 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 		var health string
 		var documentID int64
 		var indexed mirrorSearchDocument
-		if sourceScan {
+		if walk.sourceScan {
 			extra = append(extra, &source.hash, &source.stamp, &source.octets, &health, &documentID, &indexed.attachments, &indexed.bodyStart, &indexed.text)
 		}
 		member, err := readMirrorRow(rows, extra...)
-		if err != nil {
-			return page, classifyMirrorError(err)
-		}
 		item.DateReceivedNull = member.Header.InternalDate == nil
 		if !item.DateReceivedNull {
 			item.DateReceived = *member.Header.InternalDate
 		}
+		if newest != nil && newest.skips(item, documentID, indexed.text) {
+			continue
+		}
+		// The candidate after a full page only shows that one follows, so an
+		// error reading it does not fail the page.
+		walk.visited++
+		if walk.processed == walk.maximum || len(page.Messages) == query.Limit {
+			walk.more = true
+			break
+		}
+		if err != nil {
+			return classifyMirrorError(err)
+		}
 		match, snippet := headerState == 1, ""
 		if headerState != 1 {
 			page.Coverage.SourcesComplete = false
-		} else if sourceScan {
+		} else if walk.sourceScan {
 			source.account = member.Key.AccountID
-			if documentID > 0 && len(terms) > 0 && !validSearchBodyStart(indexed.text, indexed.bodyStart) {
+			if documentID > 0 && len(walk.terms) > 0 && !validSearchBodyStart(indexed.text, indexed.bodyStart) {
 				documentID = 0
 			}
 			if documentID == 0 && health == "verified" {
 				needed, err := gateway.searchSourceBytes(ctx, source)
 				if err != nil {
 					page.Coverage.SourcesComplete, page.Coverage.Complete, page.Coverage.CandidateMessagesExact = false, false, false
-					page.Coverage.CandidateMessages = visited
-					return page, err
+					page.Coverage.CandidateMessages = walk.visited
+					return err
 				}
 				if needed > query.MaxBytes-page.Coverage.ScannedBytes-page.Coverage.VerifiedBytes {
-					if processed == 0 {
+					if walk.processed == 0 {
 						required, ok := roundSearchBudgetBytes(needed)
 						if !ok {
-							return page, operationError("search_budget_too_small", "required search byte budget cannot be represented")
+							return operationError("search_budget_too_small", "required search byte budget cannot be represented")
 						}
-						return page, &searchBudgetTooSmallError{requiredBytes: required, maximumBytes: query.MaxBytes}
+						return &searchBudgetTooSmallError{requiredBytes: required, maximumBytes: query.MaxBytes}
 					}
-					last, more, inclusive = item, true, true
+					walk.last, walk.more, walk.inclusive = item, true, true
 					break
 				}
 			}
-			scan, err := gateway.scanMirrorSearchSource(ctx, query, terms, source, health, documentID, indexed)
+			scan, err := gateway.scanMirrorSearchSource(ctx, query, walk.terms, source, health, documentID, indexed)
 			if err != nil {
 				page.Coverage.ScannedBytes += scan.bytes
 				page.Coverage.SourcesComplete, page.Coverage.Complete, page.Coverage.CandidateMessagesExact = false, false, false
-				page.Coverage.CandidateMessages = visited
-				return page, err
+				page.Coverage.CandidateMessages = walk.visited
+				return err
 			}
 			mergeSearchCoverage(&page.Coverage, scan)
 			match, snippet = scan.match, scan.snippet
@@ -978,37 +1120,17 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 				member.AttachmentCount = &scan.attachments
 			}
 		}
-		processed++
-		last = item
+		walk.processed++
+		walk.last = item
 		if match {
-			summary, err := gateway.memberSummary(scope[member.Key.MailboxID], member)
+			summary, err := gateway.memberSummary(walk.scope[member.Key.MailboxID], member)
 			if err != nil {
-				return page, err
+				return err
 			}
 			page.Messages = append(page.Messages, mail.SearchMessage{Summary: summary, Snippet: snippet})
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return page, classifyMirrorError(err)
-	}
-	page.Coverage.CandidateMessages, page.Coverage.CandidateMessagesExact = visited, !more && !preselected
-	if query.ExactCount {
-		page.Coverage.CandidateMessages, page.Coverage.CandidateMessagesExact = count, true
-	}
-	page.Coverage.Complete = page.Coverage.SourcesComplete && !previousGap && (!sourceScan || !more)
-	if more {
-		if previousGap || !page.Coverage.SourcesComplete {
-			prepared.IndexRevision += ".partial"
-		}
-		var err error
-		if inclusive {
-			page.NextCursor, err = searchCursorForInclusive(last, prepared.Fingerprint, gateway.identity.StoreID, prepared.IndexRevision)
-		} else {
-			page.NextCursor, err = searchCursorFor(last, prepared.Fingerprint, gateway.identity.StoreID, prepared.IndexRevision)
-		}
-		return page, err
-	}
-	return page, nil
+	return classifyMirrorError(rows.Err())
 }
 
 // searchSourceBytes is the I/O reading one source costs: its prefix, or the

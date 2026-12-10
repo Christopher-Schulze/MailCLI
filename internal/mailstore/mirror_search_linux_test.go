@@ -1911,9 +1911,22 @@ func TestLinuxMirrorStoredSearchColumnsMatchPerRowEvaluation(t *testing.T) {
 	}
 }
 
+// revertMirrorPairsDrop returns a store to the schema 16 shape, with the
+// unused column set as schema 15 left it for recorded documents.
+func revertMirrorPairsDrop(t *testing.T, database *sql.DB) {
+	t.Helper()
+	for _, statement := range []string{"ALTER TABLE mirror_search_documents ADD COLUMN pairs INTEGER NOT NULL DEFAULT 0 CHECK (pairs IN (0, 1))",
+		"UPDATE mirror_search_documents SET pairs = 1", "PRAGMA user_version = 16"} {
+		if _, err := database.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+}
+
 // revertMirrorSearchTail returns a store to the schema 15 shape.
 func revertMirrorSearchTail(t *testing.T, database *sql.DB) {
 	t.Helper()
+	revertMirrorPairsDrop(t, database)
 	for _, statement := range []string{"DROP TABLE mirror_search_vocab", "DROP INDEX mirror_search_documents_tail", "DROP INDEX mirror_search_documents_tail_last",
 		"DROP INDEX mirror_search_documents_tail_pending", "ALTER TABLE mirror_search_documents DROP COLUMN tail",
 		"CREATE TABLE mirror_search_pairs (pair TEXT PRIMARY KEY) STRICT, WITHOUT ROWID",
@@ -2289,7 +2302,7 @@ AND present = 1 AND index_generation <> ?`, box.AccountID, box.ID, generation).S
 		if test.fts != "" {
 			hits.documents, hits.documentArgs = mirrorSearchFTSDocuments, []any{test.fts}
 		}
-		start, err := mirrorSearchHitStart(ctx, transaction, hits, test.hitLimit, test.staleLt)
+		start, _, err := mirrorSearchHitStart(ctx, transaction, hits, test.hitLimit, test.staleLt)
 		if err != nil || start != test.want {
 			t.Fatalf("hit-driven start for %s in %s with limits %d and %d = %t, %v; want %t", test.fts, test.boxes, test.hitLimit, test.staleLt, start, err, test.want)
 		}
@@ -2615,7 +2628,7 @@ func TestLinuxMirrorSearchHitStartReadBounds(t *testing.T) {
 			if fts != "" {
 				hits.documents, hits.documentArgs = mirrorSearchFTSDocuments, []any{fts}
 			}
-			start, err = mirrorSearchHitStart(ctx, transaction, hits, test.hitLimit, test.staleLimit)
+			start, _, err = mirrorSearchHitStart(ctx, transaction, hits, test.hitLimit, test.staleLimit)
 			if err == nil && start != test.want {
 				err = fmt.Errorf("%s: hit-driven start in %s with limits %d and %d = %t, want %t", phase, test.boxes, test.hitLimit, test.staleLimit, start, test.want)
 			}
@@ -2682,6 +2695,317 @@ var mirrorTailFixture = []struct{ body, tail string }{
 	{"commonterm tok2x qz", "qz"},
 	{"commonterm tok3x café", "fé"},
 	{"commonterm tok4x ZéÉ", "éé"},
+}
+
+// A search of several terms reads the documents of its longer terms while
+// they are few, else those of its first rare short term, whatever the order
+// of the terms and whether it starts from its hits or walks the dates; it
+// finds the same messages either way. The messages without a current index
+// entry stay candidates.
+func TestLinuxMirrorSearchChoosesRareTerm(t *testing.T) {
+	ctx := t.Context()
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	const messages, unindexed = 12, 3
+	commit := func(uid uint32, extra string) {
+		t.Helper()
+		date := int64(uid)
+		commitMirrorSearchFixture(t, store, box, uid, mirrorHitFixtureMessage(fmt.Sprintf("choice-%d", uid), &date, "commonterm rent"+extra+" end"), true)
+	}
+	// Every message holds "commonterm" and "re"; two of the oldest hold
+	// "qz" and "ŧ", and the third "midterm" only, like the fourth.
+	for uid := uint32(1); uid <= messages; uid++ {
+		commit(uid, map[uint32]string{1: " qz ŧ midterm", 2: " qz ŧ", 3: " midterm", 4: " midterm"}[uid])
+	}
+	indexMirrorFixtureAccount(t, store, profile)
+	for uid := uint32(messages + 1); uid <= messages+unindexed; uid++ {
+		commit(uid, map[uint32]string{messages + 1: " qz"}[uid])
+	}
+	aref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transaction, err := store.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := transaction.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			t.Error(err)
+		}
+	}()
+	const all = 1 << 30
+	frequent := mirrorShortTermInstances(t, transaction, "re")
+	if rare := mirrorShortTermInstances(t, transaction, "qz"); rare == 0 || rare >= frequent {
+		t.Fatalf("qz has %d vocabulary instances and re %d; want some, and fewer", rare, frequent)
+	}
+	for _, test := range []struct {
+		text                  string
+		short                 bool
+		longLimit, shortLimit int
+		documents             string // the first argument of the chosen query
+	}{
+		{"qz re", true, all, frequent, "qz"},
+		{"re qz", true, all, frequent, "qz"},
+		{"re", true, all, frequent, ""},
+		{"re", true, all, frequent + 1, "re"},
+		// Two code points come first, and one is tried after them.
+		{"ŧ qz", true, all, frequent, "qz"},
+		{"ŧ re", true, all, frequent, "ŧ"},
+		{"commonterm qz", true, messages + 1, frequent, `"commonterm"`},
+		{"commonterm qz", true, messages, frequent, "qz"},
+		{"qz commonterm re", true, messages, frequent, "qz"},
+		{"commonterm re", true, messages, frequent, `"commonterm"`},
+		{"commonterm", true, messages, frequent, `"commonterm"`},
+		{"commonterm midterm qz", true, messages, frequent, `"commonterm" AND "midterm"`},
+		// Before schema 16 no short term has documents.
+		{"commonterm qz", false, messages, frequent, `"commonterm"`},
+		{"qz", false, messages, frequent, ""},
+	} {
+		documents, args, err := mirrorSearchDocuments(ctx, transaction, normalizedSearchTerms(test.text), test.short, fmt.Sprintf("[%q]", profile.ID), test.longLimit, test.shortLimit)
+		if err != nil || (documents == "") != (test.documents == "") || documents != "" && args[0] != test.documents {
+			t.Fatalf("documents of %q with limits %d and %d: %q %q, %v; want those of %q", test.text, test.longLimit, test.shortLimit, documents, args, err, test.documents)
+		}
+	}
+	many := strings.Fields("a b c d e f g h i j ab cd xyz \x00a")
+	if got, want := mirrorSearchShortTerms(many), strings.Fields("ab cd a b c d e f"); !slices.Equal(got, want) {
+		t.Fatalf("short terms of %q = %q, want %q", many, got, want)
+	}
+	if err := transaction.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	subjects := func(pages []mail.SearchPage) []string {
+		var found []string
+		for _, page := range pages {
+			for _, message := range page.Messages {
+				found = append(found, message.Summary.Subject)
+			}
+		}
+		return found
+	}
+	for _, test := range []struct {
+		text       string
+		want       []string
+		candidates int
+	}{
+		{"commonterm qz", []string{"choice-13", "choice-2", "choice-1"}, 2 + unindexed},
+		{"qz commonterm", []string{"choice-13", "choice-2", "choice-1"}, 2 + unindexed},
+		{"re qz", []string{"choice-13", "choice-2", "choice-1"}, 2 + unindexed},
+		{"commonterm midterm qz", []string{"choice-1"}, 3 + unindexed},
+	} {
+		query := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: test.text, Limit: 20}
+		// Without a hit-driven start, because it is off or because too many
+		// messages are unindexed, the same documents filter the date walk.
+		for _, start := range []struct{ hits, stale int }{{mirrorSearchHitLimit, mirrorSearchStaleLimit}, {0, mirrorSearchStaleLimit}, {mirrorSearchHitLimit, 1}} {
+			reader.searchStaleLimit, reader.searchLongLimit, reader.searchShortLimit = start.stale, messages, frequent
+			pages := mirrorSearchPages(t, reader, query, start.hits)
+			if found := subjects(pages); len(pages) != 1 || !slices.Equal(found, test.want) || pages[0].Coverage.CandidateMessages != test.candidates ||
+				pages[0].Coverage.Backend != "linux_fts5" || pages[0].Coverage.CandidateMessagesExact || !pages[0].Coverage.Complete {
+				t.Fatalf("%s with start limits %+v found %v among %+v; want %v among %d candidates", test.text, start, found, pages[0].Coverage, test.want, test.candidates)
+			}
+		}
+		// With the longer terms' documents the search finds the same.
+		reader.searchStaleLimit, reader.searchLongLimit, reader.searchShortLimit = mirrorSearchStaleLimit, all, frequent
+		if found := subjects(mirrorSearchPages(t, reader, query, mirrorSearchHitLimit)); !slices.Equal(found, test.want) {
+			t.Fatalf("%s with the documents of its longer terms found %v, want %v", test.text, found, test.want)
+		}
+	}
+	// A frequent short term alone reads every message and counts it exactly.
+	reader.searchShortLimit = frequent
+	if page := mirrorSearchPages(t, reader, mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "re", Limit: 20}, mirrorSearchHitLimit)[0]; page.Coverage.Backend != "linux_mirror" ||
+		!page.Coverage.CandidateMessagesExact || page.Coverage.CandidateMessages != messages+unindexed || len(page.Messages) != messages+unindexed {
+		t.Fatalf("re found %d messages among %+v", len(page.Messages), page.Coverage)
+	}
+}
+
+// A search for very frequent terms reads the newest messages before the index
+// hits of its terms. Its pages equal those of the walk that reads only the
+// hits, in results, order, cursors and coverage, wherever the first stage
+// ends: over indexed messages that lack one of the terms, messages without an
+// index entry, and missing and equal dates.
+func TestLinuxMirrorSearchNewestFirstMatchesFilteredWalk(t *testing.T) {
+	ctx := t.Context()
+	store, reader, a := seedLinuxReadStore(t)
+	if err := reader.load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b := a
+	b.ID = mirrorFixtureAccountB
+	reader.profiles.Accounts = append(reader.profiles.Accounts, b)
+	catalog, err := buildMirrorCatalog([]transport.MailboxInfo{{WireName: "INBOX", DisplayPath: []string{"INBOX"}}}, b.MailboxPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.writeMirrorCatalog(ctx, b, catalog, 100); err != nil {
+		t.Fatal(err)
+	}
+	boxes := []LinuxMirrorMailbox{mirrorFixtureMailbox(t, store, a.ID, "INBOX", 71), mirrorFixtureMailbox(t, store, a.ID, "Private Drafts", 72),
+		mirrorFixtureMailbox(t, store, b.ID, "INBOX", 73)}
+	// The MATCH expression of nine terms leaves out the eighth, "manyhh".
+	const many = "manyaa manybb manycc manydd manyee manyff manygg manyhh manylongest"
+	// In each mailbox the newest message, the last of those without a date and
+	// one between them lack the terms but have an index entry; message 5 lacks
+	// them without one.
+	lacking, unindexed := []uint32{4, 5, 10, 13}, []uint32{5, 6, 11, 12}
+	commit := func(box int, uid uint32) {
+		t.Helper()
+		date := int64(1000 + uid/2)
+		received := &date
+		if uid == 4 || uid == 7 {
+			received = nil
+		}
+		body := "plain"
+		if !slices.Contains(lacking, uid) {
+			body += " commonterm " + strings.Replace(many, " manyhh", "", 1)
+		}
+		if uid%3 == 0 {
+			body += " re manyhh"
+		}
+		message := mirrorHitFixtureMessage(fmt.Sprintf("newest-%d-%d", box, uid), received, body)
+		if uid%4 == 1 {
+			message.content = "Content-Type: multipart/mixed; boundary=edge\r\n\r\n--edge\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + body +
+				"\r\n--edge\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=data.bin\r\n\r\ndata\r\n--edge--\r\n"
+		}
+		commitMirrorSearchFixture(t, store, boxes[box], uid, message, true)
+	}
+	for _, indexed := range []bool{true, false} {
+		for box := range boxes {
+			for uid := uint32(1); uid <= 13; uid++ {
+				if slices.Contains(unindexed, uid) != indexed {
+					commit(box, uid)
+				}
+			}
+		}
+		if indexed {
+			indexMirrorFixtureAccount(t, store, a)
+			indexMirrorFixtureAccount(t, store, b)
+		}
+	}
+	aref, err := mailref.EncodeAccount(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hitLimit = 4
+	attached := true
+	// The short term and the count of the longer ones never narrow these
+	// searches, so every one takes the documents of its longer terms.
+	reader.searchLongLimit, reader.searchShortLimit = 1, 1
+	texts := []mail.Query{{Text: "commonterm"}, {Text: "commonterm re"}, {Text: many}, {Text: "commonterm", HasAttachment: &attached}}
+	for _, query := range texts {
+		var matched int
+		if err := store.database.QueryRowContext(ctx, `SELECT count(*) FROM (`+mirrorSearchFTSDocuments+`)`,
+			mirrorSearchFTSExpression(normalizedSearchTerms(query.Text))).Scan(&matched); err != nil || matched < mirrorSearchHitReadLimit(hitLimit) {
+			t.Fatalf("%q has %d hits, %v; want at least %d", query.Text, matched, err, mirrorSearchHitReadLimit(hitLimit))
+		}
+	}
+	bounds := []struct{ messages, bytes int }{{1, 1 << 20}, {5, 1 << 20}, {1000, 1 << 20}, {1000, 600}}
+	compare := func(query mail.Query) []mail.SearchPage {
+		t.Helper()
+		reader.searchNewestMessages = 0
+		want := mirrorSearchPages(t, reader, query, hitLimit)
+		for _, bound := range bounds {
+			reader.searchNewestMessages, reader.searchNewestBytes = bound.messages, bound.bytes
+			if got := mirrorSearchPages(t, reader, query, hitLimit); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%+v with a first stage of %+v:\n%+v\nwant\n%+v", query, bound, got, want)
+			}
+		}
+		return want
+	}
+	for _, scope := range []mail.Query{{AccountRef: aref, MailboxRef: "inbox"}, {AccountRef: aref}, {}} {
+		for _, text := range texts {
+			query := scope
+			query.Text, query.HasAttachment, query.Limit = text.Text, text.HasAttachment, 100
+			whole := compare(query)
+			hits := len(whole[0].Messages)
+			if len(whole) != 1 || hits < 2 || whole[0].Coverage.Backend != "linux_fts5" || hits >= whole[0].Coverage.CandidateMessages {
+				t.Fatalf("%+v found %d messages among %+v; want some candidates that do not match", query, hits, whole[0].Coverage)
+			}
+			// A page that holds exactly the hits continues only for a further
+			// candidate.
+			query.Limit = hits
+			compare(query)
+			query.Limit, query.ExactCount = 2, true
+			compare(query)
+			query.ExactCount, query.MaxMessages = false, 3
+			compare(query)
+			// One page reads one or two of the originals without an index entry.
+			query.MaxMessages, query.MaxBytes = 0, 1200
+			if pages := compare(query); len(pages) < 2 {
+				t.Fatalf("%+v fits one page: %+v", query, pages)
+			}
+		}
+	}
+	// The first stage decides by the stored text and not by the index: without
+	// the term in the text only the messages without an index entry are left.
+	if _, err := store.database.ExecContext(ctx, `UPDATE mirror_search_documents SET original = replace(original, 'manyaa', 'onlytext')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, messages := range []int{0, 1000} {
+		reader.searchNewestMessages, reader.searchNewestBytes = messages, 1<<20
+		page := mirrorSearchPages(t, reader, mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "manyaa", Limit: 100}, hitLimit)[0]
+		if onlyUnindexed := page.Coverage.CandidateMessages == len(unindexed); onlyUnindexed != (messages > 0) {
+			t.Fatalf("a first stage of %d messages left %d candidates, of which %d have no index entry", messages, page.Coverage.CandidateMessages, len(unindexed))
+		}
+	}
+}
+
+// Schema 17 drops the column that schema 16 left unused and keeps every
+// document with its tail; a new store never has it.
+func TestLinuxMirrorPairsDropMigration(t *testing.T) {
+	ctx := t.Context()
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	for index, item := range mirrorTailFixture {
+		date := int64(index + 1)
+		commitMirrorSearchFixture(t, store, box, uint32(index+1), mirrorHitFixtureMessage(fmt.Sprintf("tail-%d", index+1), &date, item.body), true)
+	}
+	indexMirrorFixtureAccount(t, store, profile)
+	state := func() string {
+		t.Helper()
+		var version, columns int
+		var documents string
+		if err := store.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.database.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM pragma_table_info('mirror_search_documents') WHERE name = 'pairs'),
+(SELECT group_concat(id || ':' || state || ':' || tail || ':' || original, '|') FROM (SELECT * FROM mirror_search_documents ORDER BY id))`).Scan(&columns, &documents); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("version %d, %d pairs columns: %s", version, columns, documents)
+	}
+	fresh := state()
+	if !strings.HasPrefix(fresh, fmt.Sprintf("version %d, 0 pairs columns: ", mirrorSchemaVersion)) {
+		t.Fatalf("new store: %s", fresh)
+	}
+	revertMirrorPairsDrop(t, store.database)
+	if reverted := state(); !strings.HasPrefix(reverted, "version 16, 1 pairs columns: ") {
+		t.Fatalf("reverted store: %s", reverted)
+	}
+	paths, err := statepaths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := OpenLinuxMirror(ctx, paths, LinuxMirrorCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); got != fresh {
+		t.Fatalf("migrated store:\n%s\nwant\n%s", got, fresh)
+	}
+	aref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := int64(9)
+	commitMirrorSearchFixture(t, store, box, 9, mirrorHitFixtureMessage("tail-9", &date, "commonterm qz"), true)
+	indexMirrorFixtureAccount(t, store, profile)
+	if pages := mirrorSearchPages(t, reader, mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "qz", Limit: 5}, mirrorSearchHitLimit); len(pages[0].Messages) != 2 ||
+		pages[0].Coverage.CandidateMessages != 2 {
+		t.Fatalf("qz after the migration and a new document: %+v", pages)
+	}
 }
 
 // A schema 15 store migrates with every document without a tail; until the
@@ -2761,8 +3085,9 @@ func TestLinuxMirrorSearchTailMigrateAndBackfill(t *testing.T) {
 				t.Fatalf("%s: %s found %d messages, want %d", phase, text, found, want)
 			}
 		}
-		if page := mirrorSearchPages(t, reader, mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "qj", Limit: 2}, mirrorSearchHitLimit)[0]; page.Coverage.CandidateMessages != wantCandidates {
-			t.Fatalf("%s: qj visited %d messages, want %d", phase, page.Coverage.CandidateMessages, wantCandidates)
+		if page := mirrorSearchPages(t, reader, mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "qj", Limit: 2}, mirrorSearchHitLimit)[0]; page.Coverage.CandidateMessages != wantCandidates ||
+			page.Coverage.CandidateMessagesExact || page.Coverage.Backend != "linux_fts5" {
+			t.Fatalf("%s: qj visited %d messages, want %d as a lower bound from linux_fts5: %+v", phase, page.Coverage.CandidateMessages, wantCandidates, page.Coverage)
 		}
 	}
 	var version int
