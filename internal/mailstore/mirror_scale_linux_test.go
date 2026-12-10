@@ -592,6 +592,130 @@ CROSS JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id 
 	}
 }
 
+// mirrorShortTermSeries are the terms of BenchmarkLinuxMirrorShortTerms: a
+// mailbox holds each in one message of every, among its oldest messages or,
+// when negative, its newest ones; 0 spans the mailbox.
+var mirrorShortTermSeries = []struct {
+	mailbox, term          string
+	every, repeats, within int
+}{{"INBOX", "jb", 20, 10, 0}, {"INBOX", "jc", 20, 40, 0}, {"INBOX", "jd", 40, 80, 0}, {"INBOX", "jf", 4, 8, 0}, {"INBOX", "jg", 2, 4, 0},
+	{"INBOX", "jh", 1, 1, 0}, {"INBOX", "jk", 1, 3000, 1}, {"INBOX", "jl", 1, 300, -14}, {"INBOX", "jm", 23, 10, 0},
+	{"INBOX", "jn", 10, 1, 0}, {"INBOX", "jp", 1, 50, 1}, {"INBOX", "mediumterm", 14, 1, 0},
+	{"Archive", "vb", 20, 40, 0}, {"Archive", "vc", 10, 20, 0}, {"Archive", "vd", 5, 10, 0}}
+
+// BenchmarkLinuxMirrorShortTerms measures searches for short terms that
+// spread evenly over the dates, that only the oldest or the newest messages
+// hold, and for several terms in both orders, at different page sizes, in
+// INBOX with messages of about 2.6 KB and in Archive with a tenth as many of
+// about 20 KB. The mode "walk" never narrows after the newest messages.
+func BenchmarkLinuxMirrorShortTerms(b *testing.B) {
+	messages := mirrorScaleMessages(b)
+	store, reader, profile := seedLinuxReadStore(b)
+	ctx := b.Context()
+	paths, err := statepaths.Default()
+	if err != nil {
+		b.Fatal(err)
+	}
+	var listed []transport.MailboxInfo
+	for _, name := range []string{"INBOX", "Archive"} {
+		listed = append(listed, transport.MailboxInfo{WireName: name, Delimiter: "/", DisplayPath: []string{name}})
+	}
+	catalog, err := buildMirrorCatalog(listed, profile.MailboxPolicy)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := store.writeMirrorCatalog(ctx, profile, catalog, 101); err != nil {
+		b.Fatal(err)
+	}
+	seeded := 0
+	for _, mailbox := range []struct {
+		name          string
+		validity      uint32
+		count, bodies int
+	}{{"INBOX", 71, messages, 1}, {"Archive", 73, messages / 10, 8}} {
+		box := mirrorFixtureMailbox(b, store, profile.ID, mailbox.name, mailbox.validity)
+		for start := 0; start < mailbox.count; start += LinuxMirrorInventoryBatch {
+			var headers []LinuxMirrorHeader
+			var sources [][]byte
+			for position := start; position < min(mailbox.count, start+LinuxMirrorInventoryBatch); position++ {
+				var body strings.Builder
+				for part := range mailbox.bodies {
+					body.WriteString(mirrorScaleBody(seeded + part))
+				}
+				for _, series := range mirrorShortTermSeries {
+					within := series.within == 0 || series.within > 0 && position < series.within || series.within < 0 && position >= mailbox.count+series.within
+					if series.mailbox == mailbox.name && within && position%series.every == 0 {
+						body.WriteString(strings.Repeat(series.term+" ", series.repeats))
+					}
+				}
+				date := int64(1_700_000_000 + position)
+				message := searchCorpusMessage{subject: fmt.Sprintf("short-%07d", seeded), received: &date,
+					content: "Content-Type: text/plain; charset=utf-8\r\n\r\n" + body.String() + "\r\n"}
+				raw := []byte(searchCorpusRFC(message))
+				end := bytes.Index(raw, []byte("\r\n\r\n"))
+				headers = append(headers, LinuxMirrorHeader{UID: uint32(position + 1), InternalDate: &date,
+					Headers: raw[:end+4], MessageID: "<" + message.subject + "@example.invalid>"})
+				sources = append(sources, raw)
+				seeded++
+			}
+			if err := store.CommitInventory(ctx, box, headers, &LinuxMirrorInventory{Complete: start+len(headers) == mailbox.count}); err != nil {
+				b.Fatal(err)
+			}
+			for index, raw := range sources {
+				if _, err := store.CommitSource(ctx, mirrorFixtureKey(box, headers[index].UID), box.Revision,
+					bytes.NewReader(raw), int64(len(raw)), 0); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	}
+	for indexed := 0; indexed < seeded; {
+		count, _, err := store.RefreshSearchIndex(ctx, paths, profile, indexed == 0)
+		if err != nil || count == 0 {
+			b.Fatalf("indexed=%d of %d, last refresh=%d error=%v", indexed, seeded, count, err)
+		}
+		indexed += count
+	}
+	if _, err := store.database.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		b.Fatal(err)
+	}
+	accountRef, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for round := range 3 {
+		for _, test := range []struct {
+			mailbox, text string
+			limits        []int
+		}{{"inbox", "jb", []int{20, 100, 200}}, {"inbox", "jc", []int{20, 100}}, {"inbox", "jd", []int{20, 100}}, {"inbox", "jf", []int{100, 200}},
+			{"inbox", "jg", []int{20, 200}}, {"inbox", "jh", []int{20}}, {"inbox", "jk", []int{20}}, {"inbox", "jl", []int{20}},
+			{"inbox", "jh jk", []int{20}}, {"inbox", "jk jh", []int{20}}, {"inbox", "jh jb", []int{20}}, {"inbox", "jb jm", []int{20}},
+			{"inbox", "jn jp", []int{20}}, {"inbox", "jp jn", []int{20}}, {"inbox", "mediumterm jp", []int{20}}, {"inbox", "mediumterm re", []int{20}},
+			{"inbox", "mediumterm jn", []int{20}}, {"inbox", "ordinary jb", []int{20}}, {"inbox", "ordinary jk", []int{20}}, {"inbox", "ordinary", []int{20, 100}},
+			{"Archive", "vb", []int{10, 20}}, {"Archive", "vc", []int{20, 40}}, {"Archive", "vd", []int{20, 40, 80}}} {
+			for _, limit := range test.limits {
+				prepared, err := mail.PrepareQuery(mail.Query{AccountRef: accountRef, MailboxRef: test.mailbox, Text: test.text, Limit: limit})
+				if err != nil {
+					b.Fatal(err)
+				}
+				for mode, bound := range map[string]int{"walk": 0, "default": mirrorSearchShortSharedLimit} {
+					b.Run(fmt.Sprintf("%s-page%d-%s-round%d", strings.ReplaceAll(test.text, " ", "-"), limit, mode, round), func(b *testing.B) {
+						reader.searchShortSharedLimit = bound
+						var page mail.SearchPage
+						for b.Loop() {
+							if page, err = reader.SearchMessages(ctx, prepared); err != nil {
+								b.Fatal(err)
+							}
+						}
+						b.ReportMetric(float64(len(page.Messages)), "results")
+						b.ReportMetric(float64(page.Coverage.CandidateMessages), "candidates")
+					})
+				}
+			}
+		}
+	}
+}
+
 // BenchmarkLinuxMirrorScaleMetadata measures header and flag filters that
 // match nothing, so each scans every row, and the unread totals of the
 // mailbox list, on an inventory without sources.

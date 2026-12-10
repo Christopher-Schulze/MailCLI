@@ -87,24 +87,28 @@ UNION SELECT d.id FROM json_each(?) a CROSS JOIN mirror_search_documents d ON d.
 UNION SELECT id FROM mirror_search_documents WHERE substr(tail, -1) = ?`
 )
 
-// mirrorSearchShortInstanceLimit bounds the vocabulary instances a short
-// term may have for its documents to filter the search from its first row.
+// mirrorSearchShortInstanceLimit bounds the occurrences a short term may
+// have for its documents to filter the search from its first row.
 const mirrorSearchShortInstanceLimit = 2560
 
-// mirrorSearchShortSharedLimit bounds the vocabulary instances of the short
-// terms of one query together once the newest messages did not fill its page.
-// Each term has an equal share, so their order does not decide whether a term
-// that few messages repeat often is found beside a frequent one. At 20,000
-// messages a term beyond the bound costs 7 ms more; with 200,000 instances a
-// term in all but the newest 1,024 messages took 108 ms instead of 41.
+// mirrorSearchShortSharedLimit bounds the occurrences of the short terms of
+// one query together once the newest messages did not fill its page. Each
+// term has an equal share and every term within it narrows the search, so
+// their order does not matter. At 20,000 messages a term beyond the bound
+// costs 7 ms more; with 200,000 occurrences a term in all but the newest
+// 1,024 messages took 108 ms instead of 41.
 const mirrorSearchShortSharedLimit = 50_000
 
-// mirrorSearchShortInstancesSQL reads up to ?3 vocabulary instances of
-// trigrams that start with a short term.
-const mirrorSearchShortInstancesSQL = `SELECT count(*) FROM (SELECT 1 FROM mirror_search_vocab WHERE term >= ?1 AND term < ?2 LIMIT ?3)`
+// mirrorSearchShortInstancesSQL reads up to ?3 occurrences of a short term:
+// the vocabulary instances of the trigrams that start with it and the tails
+// that hold it, where no trigram starts. Without the tails a term that ends
+// most messages would pass as a rare one.
+const mirrorSearchShortInstancesSQL = `SELECT count(*) FROM (SELECT 1 FROM mirror_search_vocab WHERE term >= ?1 AND term < ?2
+UNION ALL SELECT 1 FROM mirror_search_documents WHERE tail >= ?1 AND tail < ?2
+UNION ALL SELECT 1 FROM mirror_search_documents WHERE substr(tail, -1) = ?1 LIMIT ?3)`
 
 // mirrorSearchShortTermLimit bounds the short terms of one query whose
-// vocabulary instances a search counts.
+// occurrences a search counts.
 const mirrorSearchShortTermLimit = 8
 
 // mirrorSearchShortTerms returns up to mirrorSearchShortTermLimit terms of
@@ -123,50 +127,76 @@ func mirrorSearchShortTerms(terms []string) []string {
 }
 
 // mirrorSearchDocuments chooses the query of the documents that may match
-// every term, with its arguments: those of the terms of at least three code
-// points while fewer than longLimit of the index match them, else those of
-// the first short term below shortLimit vocabulary instances, else those of
-// the longer terms however many they are. Without any it returns "", and the
-// search reads every message. The longer terms are counted only when a short
-// term could replace them.
+// every term, with its arguments: the intersection of the documents of every
+// short term below shortLimit occurrences and, while fewer than longLimit of
+// the index match them, of the terms of at least three code points. Without such a short term it returns the documents of the longer
+// terms however many they are, and without longer terms "": the search then
+// begins without a document filter. The longer terms are counted only beside
+// a short term that narrows the search.
 func mirrorSearchDocuments(ctx context.Context, tx *sql.Tx, terms []string, short bool, accounts string, longLimit, shortLimit int) (string, []any, error) {
-	var shortTerms []string
+	var queries []string
+	var args []any
 	if short {
-		shortTerms = mirrorSearchShortTerms(terms)
+		var err error
+		if queries, args, err = mirrorSearchRareShortTerms(ctx, tx, mirrorSearchShortTerms(terms), accounts, shortLimit); err != nil {
+			return "", nil, err
+		}
 	}
 	long := mirrorSearchFTSExpression(terms)
-	if long != "" && len(shortTerms) > 0 {
+	if len(queries) == 0 {
+		if long == "" {
+			return "", nil, nil
+		}
+		return mirrorSearchFTSDocuments, []any{long}, nil
+	}
+	if long != "" {
 		var matched int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+mirrorSearchFTSDocuments+` LIMIT ?)`, long, longLimit).Scan(&matched); err != nil {
 			return "", nil, err
 		}
 		if matched < longLimit {
-			shortTerms = nil
+			queries, args = append(queries, mirrorSearchFTSDocuments), append(args, long)
 		}
 	}
-	if documents, args, err := mirrorSearchFirstShortCandidates(ctx, tx, shortTerms, accounts, shortLimit); err != nil || documents != "" {
-		return documents, args, err
+	if len(queries) == 1 {
+		return queries[0], args, nil
 	}
-	if long == "" {
-		return "", nil, nil
-	}
-	return mirrorSearchFTSDocuments, []any{long}, nil
+	return mirrorSearchIntersection(ctx, tx, queries, args)
 }
 
-// mirrorSearchFirstShortCandidates returns the documents query of the first
-// of the short terms with fewer than limit vocabulary instances, else "".
-func mirrorSearchFirstShortCandidates(ctx context.Context, tx *sql.Tx, shortTerms []string, accounts string, limit int) (string, []any, error) {
+// mirrorSearchRareShortTerms returns the documents queries of the short terms
+// with fewer than limit occurrences and their joined arguments.
+func mirrorSearchRareShortTerms(ctx context.Context, tx *sql.Tx, shortTerms []string, accounts string, limit int) ([]string, []any, error) {
+	var queries []string
+	var args []any
 	for _, term := range shortTerms {
-		if documents, args, err := mirrorSearchShortCandidates(ctx, tx, term, accounts, limit); err != nil || documents != "" {
-			return documents, args, err
+		documents, documentArgs, err := mirrorSearchShortCandidates(ctx, tx, term, accounts, limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		if documents != "" {
+			queries, args = append(queries, documents), append(args, documentArgs...)
 		}
 	}
-	return "", nil, nil
+	return queries, args, nil
+}
+
+// mirrorSearchIntersection reads the documents that each of the documents
+// queries returns and returns the query of that list, so a search that uses
+// it several times reads the index once. A message matches a search only if
+// it holds every term, so no list of a single term is shorter.
+func mirrorSearchIntersection(ctx context.Context, tx *sql.Tx, queries []string, args []any) (string, []any, error) {
+	var documents string
+	if err := tx.QueryRowContext(ctx, "SELECT json_group_array(id) FROM (SELECT id FROM ("+
+		strings.Join(queries, ") INTERSECT SELECT id FROM (")+"))", args...).Scan(&documents); err != nil {
+		return "", nil, err
+	}
+	return "SELECT value AS id FROM json_each(?)", []any{documents}, nil
 }
 
 // mirrorSearchShortCandidates returns the documents query of a short term
-// for the accounts, a JSON array, unless limit or more vocabulary instances
-// start with it: reading them could cost more than the date walk saves.
+// for the accounts, a JSON array, unless it has limit or more occurrences:
+// reading them could cost more than the date walk saves.
 func mirrorSearchShortCandidates(ctx context.Context, tx *sql.Tx, term, accounts string, limit int) (string, []any, error) {
 	high := term + "\xff"
 	var instances int
@@ -977,16 +1007,34 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 		if err := gateway.readMirrorSearchRows(ctx, tx, mirrorSearchStatement(columns, keys, joins), args, &walk, newest); err != nil {
 			return walk.page, err
 		}
-		if plans.short && newest.reachedBound() && !walk.more && !walk.full() {
-			// Reading the newest messages was not enough, so more instances
+		var shortTerms []string
+		if plans.short {
+			shortTerms = mirrorSearchShortTerms(terms)
+		}
+		unfinished := func() bool {
+			return len(shortTerms) > 0 && newest.reachedBound() && !walk.more && !walk.full()
+		}
+		if unfinished() && newest.fillsSoon(len(walk.page.Messages), query.Limit) {
+			after, afterArgs := mirrorSearchAfter(newest.last)
+			newest = &mirrorSearchNewest{terms: newest.terms, messages: mirrorSearchFurtherFactor * newest.messages,
+				bytes: mirrorSearchFurtherFactor * newest.bytes, last: newest.last}
+			keys, args := mirrorSearchKeys(parts, joins, " AND "+after, afterArgs, newest.messages)
+			if err := gateway.readMirrorSearchRows(ctx, tx, mirrorSearchStatement(columns, keys, joins), args, &walk, newest); err != nil {
+				return walk.page, err
+			}
+		}
+		if unfinished() {
+			// Reading the newest messages was not enough, so more occurrences
 			// of the short terms are worth reading.
-			shortTerms := mirrorSearchShortTerms(terms)
-			documents, documentArgs, err := mirrorSearchFirstShortCandidates(ctx, tx, shortTerms, plans.hits.accounts,
-				gateway.searchShortSharedLimit/max(len(shortTerms), 1))
+			queries, queryArgs, err := mirrorSearchRareShortTerms(ctx, tx, shortTerms, plans.hits.accounts, gateway.searchShortSharedLimit/len(shortTerms))
 			if err != nil {
 				return walk.page, classifyMirrorError(err)
 			}
-			if documents != "" {
+			if len(queries) > 0 {
+				documents, documentArgs, err := mirrorSearchIntersection(ctx, tx, queries, queryArgs)
+				if err != nil {
+					return walk.page, classifyMirrorError(err)
+				}
 				hits := *plans.hits
 				hits.documents, hits.documentArgs = documents, documentArgs
 				start, _, err := mirrorSearchHitStart(ctx, tx, hits, gateway.searchHitLimit, gateway.searchStaleLimit)
@@ -995,7 +1043,7 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 				}
 				// The few documents of a start need no second filter; a date
 				// walk keeps the one of the longer terms, so it never reads
-				// more texts than without the short term.
+				// more texts than without the short terms.
 				if start {
 					parts = []mirrorSearchPlan{newMirrorSearchPlan(prepared, hits.boxes, nil, "", &hits)}
 					filter, filterArgs = "", nil
@@ -1042,11 +1090,24 @@ const (
 	mirrorSearchNewestBytes    = 1 << 20
 )
 
+// A search with short terms reads further before it looks for a document
+// filter when its matches so far forecast a full page within
+// mirrorSearchForecastFactor times the bounds of the first stage; it then
+// reads at most mirrorSearchFurtherFactor times those bounds. At 20,000
+// messages a term in 5 % of them fills a page of 20 in 18 ms that way and in
+// 39 to 50 ms by narrowing first. If only the newest messages match, the
+// longer walk costs 30 ms for nothing.
+const (
+	mirrorSearchForecastFactor = 2
+	mirrorSearchFurtherFactor  = 3
+)
+
 // mirrorSearchNewest is the first stage of a date walk for terms so frequent
 // that reading all their index hits costs more than filling a page from the
 // newest messages. It reads those without the document filter and skips the
 // messages the filter drops, so the page and its counters stay the same. For
-// short terms without a filter it only marks where to look for one.
+// short terms without a filter it only marks where to look for one. The
+// messages read further form another such stage with larger bounds.
 type mirrorSearchNewest struct {
 	terms           []string // those of the filter's MATCH expression, if any
 	messages, bytes int      // the bounds
@@ -1070,6 +1131,14 @@ func (newest *mirrorSearchNewest) skips(item messageRecord, documentID int64, te
 // reachedBound reports whether older messages may follow.
 func (newest *mirrorSearchNewest) reachedBound() bool {
 	return newest.read >= newest.messages || newest.readBytes >= newest.bytes
+}
+
+// fillsSoon forecasts whether a page of limit with this many matches so far
+// fills within mirrorSearchForecastFactor times the bounds when the matches
+// continue as densely as in the messages read.
+func (newest *mirrorSearchNewest) fillsSoon(matches, limit int) bool {
+	missing, forecast := limit-matches, mirrorSearchForecastFactor*matches
+	return missing*newest.read <= forecast*newest.messages && missing*newest.readBytes <= forecast*newest.bytes
 }
 
 // mirrorSearchWalk is the state of a search over the stages of its walk.

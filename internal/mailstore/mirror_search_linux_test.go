@@ -1472,15 +1472,18 @@ func mirrorShortTermTruth(t *testing.T, tx *sql.Tx, term string) map[int64]bool 
 	return found
 }
 
-// mirrorShortTermInstances counts the vocabulary instances of the trigrams
-// that start with term.
+// mirrorShortTermInstances counts the occurrences of a short term: the
+// vocabulary instances of the trigrams that start with it and the text ends
+// that start or end with it.
 func mirrorShortTermInstances(t *testing.T, tx *sql.Tx, term string) int {
 	t.Helper()
-	var instances int
-	if err := tx.QueryRowContext(t.Context(), "SELECT count(*) FROM mirror_search_vocab WHERE term >= ? AND term < ?", term, term+"\xff").Scan(&instances); err != nil {
+	var instances, starting, ending int
+	if err := tx.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM mirror_search_vocab WHERE substr(term, 1, length(?1)) = ?1),
+(SELECT count(*) FROM mirror_search_documents WHERE substr(tail, 1, length(?1)) = ?1),
+(SELECT count(*) FROM mirror_search_documents WHERE length(?1) = 1 AND substr(tail, -1) = ?1)`, term).Scan(&instances, &starting, &ending); err != nil {
 		t.Fatal(err)
 	}
-	return instances
+	return instances + starting + ending
 }
 
 func mirrorDocumentSet(t *testing.T, tx *sql.Tx, query string, args ...any) map[int64]bool {
@@ -2309,7 +2312,8 @@ AND present = 1 AND index_generation <> ?`, box.AccountID, box.ID, generation).S
 	}
 	// The documents of a short term are exactly the complete documents whose
 	// folded text contains it, whether it occurs in a trigram or only at the
-	// end, and a term with as many vocabulary instances as the limit has none.
+	// end, and a term with as many occurrences as the limit has none. The
+	// occurrences at the end of a text count too.
 	for _, term := range []string{"qz", "ü", "wq", "ra", "x", "r", "y", "ty", "z", "e"} {
 		documents, documentArgs, err := mirrorSearchShortCandidates(ctx, transaction, term, fmt.Sprintf("[%q,%q]", a.ID, b.ID), 1<<30)
 		if err != nil || documents == "" {
@@ -2318,9 +2322,10 @@ AND present = 1 AND index_generation <> ?`, box.AccountID, box.ID, generation).S
 		if got, want := mirrorShortTermDocuments(t, transaction, documents, documentArgs), mirrorShortTermTruth(t, transaction, term); !maps.Equal(got, want) {
 			t.Fatalf("documents of %q = %v, want %v", term, slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
 		}
-		if instances := mirrorShortTermInstances(t, transaction, term); instances > 0 {
-			if documents, _, err := mirrorSearchShortCandidates(ctx, transaction, term, fmt.Sprintf("[%q]", a.ID), instances); err != nil || documents != "" {
-				t.Fatalf("documents of %q at its %d instances = %q, %v; want the date walk", term, instances, documents, err)
+		instances := mirrorShortTermInstances(t, transaction, term)
+		for _, limit := range []int{instances, instances + 1} {
+			if documents, _, err := mirrorSearchShortCandidates(ctx, transaction, term, fmt.Sprintf("[%q]", a.ID), limit); err != nil || (documents != "") != (limit > instances) {
+				t.Fatalf("documents of %q with %d occurrences at limit %d = %q, %v", term, instances, limit, documents, err)
 			}
 		}
 	}
@@ -2697,11 +2702,11 @@ var mirrorTailFixture = []struct{ body, tail string }{
 	{"commonterm tok4x ZéÉ", "éé"},
 }
 
-// A search of several terms reads the documents of its longer terms while
-// they are few, else those of its first rare short term, whatever the order
-// of the terms and whether it starts from its hits or walks the dates; it
-// finds the same messages either way. The messages without a current index
-// entry stay candidates.
+// A search of several terms reads only the documents that hold every rare
+// short term and, while they are few, its longer terms, whatever the order of
+// the terms and whether it starts from its hits or walks the dates; it finds
+// the same messages either way. The messages without a current index entry
+// stay candidates.
 func TestLinuxMirrorSearchChoosesRareTerm(t *testing.T) {
 	ctx := t.Context()
 	store, reader, profile := seedLinuxReadStore(t)
@@ -2712,10 +2717,10 @@ func TestLinuxMirrorSearchChoosesRareTerm(t *testing.T) {
 		date := int64(uid)
 		commitMirrorSearchFixture(t, store, box, uid, mirrorHitFixtureMessage(fmt.Sprintf("choice-%d", uid), &date, "commonterm rent"+extra+" end"), true)
 	}
-	// Every message holds "commonterm" and "re"; two of the oldest hold
-	// "qz" and "ŧ", and the third "midterm" only, like the fourth.
+	// Every message holds "commonterm" and "re"; the rare terms meet only in
+	// the oldest one.
 	for uid := uint32(1); uid <= messages; uid++ {
-		commit(uid, map[uint32]string{1: " qz ŧ midterm", 2: " qz ŧ", 3: " midterm", 4: " midterm"}[uid])
+		commit(uid, map[uint32]string{1: " qz ŧ midterm", 2: " qz", 3: " ŧ midterm", 4: " midterm"}[uid])
 	}
 	indexMirrorFixtureAccount(t, store, profile)
 	for uid := uint32(messages + 1); uid <= messages+unindexed; uid++ {
@@ -2739,32 +2744,44 @@ func TestLinuxMirrorSearchChoosesRareTerm(t *testing.T) {
 	if rare := mirrorShortTermInstances(t, transaction, "qz"); rare == 0 || rare >= frequent {
 		t.Fatalf("qz has %d vocabulary instances and re %d; want some, and fewer", rare, frequent)
 	}
+	const unfiltered, every = "no filter", "1 2 3 4 5 6 7 8 9 10 11 12"
 	for _, test := range []struct {
 		text                  string
 		short                 bool
 		longLimit, shortLimit int
-		documents             string // the first argument of the chosen query
+		messages              string // the UIDs of the chosen documents
 	}{
-		{"qz re", true, all, frequent, "qz"},
-		{"re qz", true, all, frequent, "qz"},
-		{"re", true, all, frequent, ""},
-		{"re", true, all, frequent + 1, "re"},
-		// Two code points come first, and one is tried after them.
-		{"ŧ qz", true, all, frequent, "qz"},
-		{"ŧ re", true, all, frequent, "ŧ"},
-		{"commonterm qz", true, messages + 1, frequent, `"commonterm"`},
-		{"commonterm qz", true, messages, frequent, "qz"},
-		{"qz commonterm re", true, messages, frequent, "qz"},
-		{"commonterm re", true, messages, frequent, `"commonterm"`},
-		{"commonterm", true, messages, frequent, `"commonterm"`},
-		{"commonterm midterm qz", true, messages, frequent, `"commonterm" AND "midterm"`},
+		{"qz re", true, all, frequent, "1 2"},
+		{"re qz", true, all, frequent, "1 2"},
+		{"re", true, all, frequent, unfiltered},
+		{"re", true, all, frequent + 1, every},
+		{"re qz", true, all, frequent + 1, "1 2"},
+		{"ŧ re", true, all, frequent, "1 3"},
+		{"ŧ qz", true, all, frequent, "1"},
+		{"qz ŧ", true, all, frequent, "1"},
+		// The longer terms take part only while they are few.
+		{"midterm qz", true, 4, frequent, "1"},
+		{"qz midterm", true, 4, frequent, "1"},
+		{"midterm qz", true, 3, frequent, "1 2"},
+		{"commonterm qz", true, messages + 1, frequent, "1 2"},
+		{"commonterm qz", true, messages, frequent, "1 2"},
+		{"qz commonterm re", true, messages, frequent, "1 2"},
+		{"commonterm re", true, messages, frequent, every},
+		{"commonterm", true, messages, frequent, every},
+		{"commonterm midterm re", true, messages, frequent, "1 3 4"},
+		{"commonterm midterm qz", true, messages, frequent, "1"},
 		// Before schema 16 no short term has documents.
-		{"commonterm qz", false, messages, frequent, `"commonterm"`},
-		{"qz", false, messages, frequent, ""},
+		{"midterm qz", false, all, frequent, "1 3 4"},
+		{"qz", false, messages, frequent, unfiltered},
 	} {
 		documents, args, err := mirrorSearchDocuments(ctx, transaction, normalizedSearchTerms(test.text), test.short, fmt.Sprintf("[%q]", profile.ID), test.longLimit, test.shortLimit)
-		if err != nil || (documents == "") != (test.documents == "") || documents != "" && args[0] != test.documents {
-			t.Fatalf("documents of %q with limits %d and %d: %q %q, %v; want those of %q", test.text, test.longLimit, test.shortLimit, documents, args, err, test.documents)
+		chosen := unfiltered
+		if err == nil && documents != "" {
+			err = transaction.QueryRowContext(ctx, `SELECT COALESCE(group_concat(uid, ' '), '') FROM (SELECT m.uid FROM (`+documents+`) x
+JOIN mirror_search_documents d ON d.id = x.id JOIN mirror_memberships m ON m.account_id = d.account_id AND m.source_hash = d.source_hash ORDER BY m.uid)`, args...).Scan(&chosen)
+		}
+		if err != nil || chosen != test.messages {
+			t.Fatalf("documents of %q with limits %d and %d belong to messages %q, %v; want %q", test.text, test.longLimit, test.shortLimit, chosen, err, test.messages)
 		}
 	}
 	many := strings.Fields("a b c d e f g h i j ab cd xyz \x00a")
@@ -2791,7 +2808,9 @@ func TestLinuxMirrorSearchChoosesRareTerm(t *testing.T) {
 		{"commonterm qz", []string{"choice-13", "choice-2", "choice-1"}, 2 + unindexed},
 		{"qz commonterm", []string{"choice-13", "choice-2", "choice-1"}, 2 + unindexed},
 		{"re qz", []string{"choice-13", "choice-2", "choice-1"}, 2 + unindexed},
-		{"commonterm midterm qz", []string{"choice-1"}, 3 + unindexed},
+		{"commonterm midterm qz", []string{"choice-1"}, 1 + unindexed},
+		{"ŧ qz", []string{"choice-1"}, 1 + unindexed},
+		{"qz ŧ", []string{"choice-1"}, 1 + unindexed},
 	} {
 		query := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: test.text, Limit: 20}
 		// Without a hit-driven start, because it is off or because too many
@@ -2804,7 +2823,7 @@ func TestLinuxMirrorSearchChoosesRareTerm(t *testing.T) {
 				t.Fatalf("%s with start limits %+v found %v among %+v; want %v among %d candidates", test.text, start, found, pages[0].Coverage, test.want, test.candidates)
 			}
 		}
-		// With the longer terms' documents the search finds the same.
+		// With the longer terms always taking part the search finds the same.
 		reader.searchStaleLimit, reader.searchLongLimit, reader.searchShortLimit = mirrorSearchStaleLimit, all, frequent
 		if found := subjects(mirrorSearchPages(t, reader, query, mirrorSearchHitLimit)); !slices.Equal(found, test.want) {
 			t.Fatalf("%s with the documents of its longer terms found %v, want %v", test.text, found, test.want)
@@ -2950,8 +2969,8 @@ func TestLinuxMirrorSearchNewestFirstMatchesFilteredWalk(t *testing.T) {
 }
 
 // A search for short terms with too many occurrences for a filter reads the
-// newest messages as before. When they do not end its page, the documents of
-// the first term within its share of a higher bound narrow the rest, by a
+// newest messages as before. When they do not end its page, the documents that
+// hold every term within its share of a higher bound narrow the rest, by a
 // start from them or by a filter of the date walk, whatever the order of the
 // terms. It finds the same messages in the same order and reads fewer.
 func TestLinuxMirrorSearchShortTermsBeyondNewest(t *testing.T) {
@@ -3051,6 +3070,9 @@ func TestLinuxMirrorSearchShortTermsBeyondNewest(t *testing.T) {
 		{"qz re", []string{"inbox-2"}, newest + 2, newest + 2},
 		{"ty", []string{"inbox-2"}, newest + 2, newest + 2},
 		{"kf", []string{"inbox-14", "inbox-1"}, newest + 2, newest + 2},
+		// Both are within their shares and only message 1 holds both.
+		{"wj kf", []string{"inbox-1"}, newest + 2, newest + 2},
+		{"kf wj", []string{"inbox-1"}, newest + 2, newest + 2},
 		// Only the other mailbox holds it.
 		{"vx", nil, newest + 1, newest + 1},
 		// Beyond the share of one of two terms and beyond the whole bound.
@@ -3091,11 +3113,117 @@ func TestLinuxMirrorSearchShortTermsBeyondNewest(t *testing.T) {
 			}
 		}
 	}
-	// A page filled by the last message of the first stage only looks for one
-	// more message and stays the same.
-	full := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "kf", Limit: 1}
-	if want, got := today(full, startLimit)[0], narrowed(full, startLimit, 1)[0]; want.NextCursor == "" || !reflect.DeepEqual(got, want) {
-		t.Fatalf("a page full at the end of the first stage:\n%+v\nwant\n%+v", got, want)
+	// A page that ends with the last message of the first stage, by its results
+	// or by its message budget, only looks for one more message and stays the
+	// same.
+	for _, full := range []mail.Query{{Limit: 1}, {Limit: 100, MaxMessages: 1}} {
+		full.AccountRef, full.MailboxRef, full.Text = aref, "inbox", "kf"
+		if want, got := today(full, startLimit)[0], narrowed(full, startLimit, 1)[0]; want.NextCursor == "" || !reflect.DeepEqual(got, want) {
+			t.Fatalf("a page full at the end of the first stage:\n%+v\nwant\n%+v", got, want)
+		}
+	}
+	// So does one whose byte budget ends there: the second message has no
+	// index entry, and its original does not fit.
+	budget := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "kf", Limit: 100, MaxBytes: 1}
+	reader.searchHitLimit, reader.searchNewestMessages, reader.searchShortSharedLimit = startLimit, 0, 0
+	want := runMirrorFixtureSearch(t, reader, budget)
+	reader.searchNewestMessages, reader.searchShortSharedLimit = 2, sharedLimit
+	if got := runMirrorFixtureSearch(t, reader, budget); want.NextCursor == "" || !reflect.DeepEqual(got, want) {
+		t.Fatalf("a page over its byte budget at the end of the first stage:\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// A search with short terms whose newest messages forecast a full page reads
+// further before it narrows the rest. A page that ends there equals the page
+// without narrowing; the search narrows at once when the messages or the text
+// forecast for the rest exceed twice the bounds of the first stage, and after
+// three times those bounds when the forecast was wrong.
+func TestLinuxMirrorSearchReadsFurtherBeforeNarrowing(t *testing.T) {
+	ctx := t.Context()
+	store, reader, profile := seedLinuxReadStore(t)
+	box := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	const messages, newest = 20, 4
+	// The four newest messages hold "wj" and "kf" twice. "wj" goes on as
+	// densely, "kf" returns only in message 2, where "qz" is.
+	held := map[uint32]string{20: "wj kf", 18: "wj kf", 16: "wj", 14: "wj", 12: "wj", 10: "wj", 8: "wj", 6: "wj", 2: "wj kf qz"}
+	for uid := uint32(1); uid <= messages; uid++ {
+		date := int64(1000 + uid)
+		body := "commonterm "
+		for term := range strings.FieldsSeq(held[uid]) {
+			body += strings.Repeat(term+" ", 6)
+		}
+		// Every text has the same length.
+		body += strings.Repeat("x", 100-len(body))
+		commitMirrorSearchFixture(t, store, box, uid, mirrorHitFixtureMessage(fmt.Sprintf("further-%02d", uid), &date, body), true)
+	}
+	indexMirrorFixtureAccount(t, store, profile)
+	var shortest, longest int
+	if err := store.database.QueryRowContext(ctx, "SELECT min(length(CAST(original AS BLOB))), max(length(CAST(original AS BLOB))) FROM mirror_search_documents").Scan(&shortest, &longest); err != nil ||
+		shortest != longest {
+		t.Fatalf("texts of %d to %d bytes, %v; want one length", shortest, longest, err)
+	}
+	aref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := func(text string, limit, hitLimit, newest, newestBytes int) []mail.SearchPage {
+		t.Helper()
+		reader.searchLongLimit, reader.searchShortLimit, reader.searchShortSharedLimit = 1, 5, 1000
+		reader.searchNewestMessages, reader.searchNewestBytes = newest, newestBytes
+		return mirrorSearchPages(t, reader, mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: text, Limit: limit}, hitLimit)
+	}
+	subjects := func(pages []mail.SearchPage) []string {
+		var found []string
+		for _, page := range pages {
+			for _, message := range page.Messages {
+				found = append(found, message.Summary.Subject)
+			}
+		}
+		return found
+	}
+	const unbounded = 1 << 20
+	for _, test := range []struct {
+		text         string
+		limit, bytes int
+		// The messages the first page reads; 0 reads the page without
+		// narrowing.
+		read int
+	}{
+		// Two matches in four messages forecast eight more messages for four
+		// missing matches, the bound, and ten for five.
+		{"wj", 6, unbounded, 0},
+		{"wj", 7, unbounded, newest + 6},
+		// The same for the text of eight messages.
+		{"wj", 6, newest * longest, 0},
+		{"wj", 6, newest*longest - 1, newest + 5},
+		// The forecast is wrong: twelve messages further the search narrows.
+		{"kf", 6, unbounded, newest + 12 + 1},
+		{"kf", 6, newest * longest, newest + 12 + 1},
+		{"kf", 7, unbounded, newest + 1},
+		// No match forecasts nothing.
+		{"qz", 1, unbounded, newest + 1},
+		{"qz", 6, unbounded, newest + 1},
+		// Beside a longer term in every message.
+		{"commonterm wj", 6, unbounded, 0},
+		{"commonterm wj", 7, unbounded, newest + 6},
+		{"commonterm kf", 6, unbounded, newest + 12 + 1},
+	} {
+		// The documents of "wj" start the search or filter its date walk.
+		for _, hitLimit := range []int{10, 2} {
+			// The newest messages alone cover the mailbox.
+			want := search(test.text, test.limit, hitLimit, 1000, unbounded)
+			got := search(test.text, test.limit, hitLimit, newest, test.bytes)
+			if len(subjects(want)) == 0 || !slices.Equal(subjects(got), subjects(want)) {
+				t.Fatalf("%+v at hit limit %d found %v, want %v", test, hitLimit, subjects(got), subjects(want))
+			}
+			if test.read == 0 {
+				if !reflect.DeepEqual(got[0], want[0]) {
+					t.Fatalf("%+v at hit limit %d:\n%+v\nwant\n%+v", test, hitLimit, got[0], want[0])
+				}
+			} else if coverage := got[0].Coverage; coverage.CandidateMessages != test.read || coverage.Backend != "linux_fts5" || coverage.CandidateMessagesExact {
+				t.Fatalf("%+v at hit limit %d read %+v", test, hitLimit, coverage)
+			}
+		}
 	}
 }
 

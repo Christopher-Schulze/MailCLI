@@ -41,13 +41,13 @@ type LinuxReadGateway struct {
 	// walk.
 	searchHitLimit, searchStaleLimit int
 	// searchLongLimit and searchShortLimit bound the documents of a query's
-	// longer terms and the vocabulary instances of a short one when a search
-	// chooses between them.
+	// longer terms and the occurrences of a short one that narrow a search
+	// from its first row.
 	searchLongLimit, searchShortLimit int
 	// searchNewestMessages and searchNewestBytes bound the newest messages a
 	// search for very frequent terms reads before their index hits; zero
-	// starts with the hits. searchShortSharedLimit bounds the vocabulary
-	// instances of all short terms read after those messages.
+	// starts with the hits. searchShortSharedLimit bounds the occurrences of
+	// all short terms read after those messages.
 	searchNewestMessages, searchNewestBytes, searchShortSharedLimit int
 
 	// catalog shares the decoded account catalog between the gateway's load
