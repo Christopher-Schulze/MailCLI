@@ -89,7 +89,7 @@ UNION SELECT id FROM mirror_search_documents WHERE substr(tail, -1) = ?`
 
 // mirrorSearchShortInstanceLimit bounds the vocabulary instances a short
 // term may have for its documents to filter the search.
-const mirrorSearchShortInstanceLimit = mirrorSearchHitReadFactor * mirrorSearchHitLimit
+const mirrorSearchShortInstanceLimit = 2560
 
 // mirrorSearchShortInstancesSQL reads up to ?3 vocabulary instances of
 // trigrams that start with a short term.
@@ -130,14 +130,22 @@ func mirrorSearchShortCandidates(ctx context.Context, tx *sql.Tx, term, accounts
 }
 
 // mirrorSearchHitLimit is the default bound of the index hits of the
-// hit-driven start in the searched mailboxes. Measured at 50,000 messages,
-// the hit-driven start costs about 6.5 ms + 23.5 us per hit and the date walk
-// about 15 s / hits, so both meet near 680 hits. Hits beyond the scope count
-// as well until mirrorSearchHitReadFactor x limit hits were read.
-const (
-	mirrorSearchHitLimit      = 640
-	mirrorSearchHitReadFactor = 4
-)
+// hit-driven start in the searched mailboxes. The hit-driven start costs time
+// per hit alone, 21 to 28 ms at 1,024 hits and 38 to 47 ms at 2,048 among
+// 20,000 messages. The date walk depends on where the hits lie: below 10 ms
+// when they spread evenly over the dates, but 164 to 172 ms when only old
+// messages hold them, growing with the mailbox since it reads everything
+// newer first. The limit therefore lies above the point where both meet for
+// evenly spread hits (about 400 there, 680 among 50,000 messages): it gives
+// up at most some 40 ms to avoid that walk.
+const mirrorSearchHitLimit = 2048
+
+// mirrorSearchHitReadLimit bounds the hits read in the whole index, a quarter
+// above the limit of the searched mailboxes: hits beyond the scope leave the
+// decision to the count in the scope until that many were read.
+func mirrorSearchHitReadLimit(hitLimit int) int {
+	return hitLimit + hitLimit/4
+}
 
 // mirrorSearchStaleLimit is the default bound of the memberships of the
 // searched mailboxes without a current search marker: the hit-driven start
@@ -206,7 +214,7 @@ const mirrorSearchPostingsSQL = `SELECT (SELECT count(*) FROM mirror_search_fts_
 // mirrorSearchHitStart reports whether a search starts from its index hits:
 // fewer than hitLimit documents are among its documents, if any, or fewer
 // than hitLimit of them in the scoped mailboxes among fewer than
-// mirrorSearchHitReadFactor x hitLimit matches; and fewer than staleLimit
+// mirrorSearchHitReadLimit(hitLimit) matches; and fewer than staleLimit
 // present memberships of the scoped mailboxes lack a current marker, found
 // among fewer than mirrorSearchStaleReadFactor x staleLimit present
 // memberships without one in the scoped accounts. Otherwise the date walk
@@ -219,7 +227,7 @@ func mirrorSearchHitStart(ctx context.Context, tx *sql.Tx, hits mirrorSearchHits
 	// that only a search about to start from its hits needs.
 	var matched, read, stale int
 	if hits.documents != "" {
-		hitReadLimit := mirrorSearchHitReadFactor * hitLimit
+		hitReadLimit := mirrorSearchHitReadLimit(hitLimit)
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+hits.documents+` LIMIT ?)`,
 			append(slices.Clone(hits.documentArgs), hitReadLimit)...).Scan(&matched); err != nil || matched >= hitReadLimit {
 			return false, err

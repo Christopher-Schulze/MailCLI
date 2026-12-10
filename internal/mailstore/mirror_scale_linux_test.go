@@ -389,6 +389,159 @@ func mirrorScaleSearches(b *testing.B, reader *LinuxReadGateway, cases []mirrorS
 	}
 }
 
+// mirrorThresholdScopes are the searched scopes of the threshold benchmark:
+// three mailboxes holding sixteenths of the fixture, and the account, which
+// covers every mailbox of the index.
+var mirrorThresholdScopes = []struct {
+	name, selector, server string
+	validity               uint32
+	sixteenths             int
+}{{"small", "drafts", "Private Drafts", 72, 1}, {"middle", "Archive", "Archive", 73, 4},
+	{"large", "inbox", "INBOX", 71, 11}, {"whole", "", "", 0, 16}}
+
+var mirrorThresholdLevels = []int{128, 256, 512, 1024, 2048, 4096, 8192}
+
+var mirrorThresholdDistributions = []string{"uniform", "new", "old"}
+
+// mirrorThresholdTerm names the term of one scope, distribution and hit
+// level. Every term has the same length, so none contains another.
+func mirrorThresholdTerm(scope, distribution, level int) string {
+	return "qz" + string([]byte{'a' + byte(scope), 'a' + byte(distribution), 'a' + byte(level)}) + "vx"
+}
+
+// mirrorThresholdTerms returns the terms of message position, counted from
+// the oldest of count messages of one mailbox, for a scope whose hits in this
+// mailbox are share/total of each level.
+func mirrorThresholdTerms(body *strings.Builder, scope, position, count, share, total int) {
+	for level, hits := range mirrorThresholdLevels {
+		hits = min(hits*share/total, count)
+		for distribution, name := range mirrorThresholdDistributions {
+			var holds bool
+			switch name {
+			case "uniform":
+				holds = position*hits/count != (position+1)*hits/count
+			case "new":
+				holds = position >= count-hits
+			case "old":
+				holds = position < hits
+			}
+			if holds {
+				body.WriteString(mirrorThresholdTerm(scope, distribution, level) + " ")
+			}
+		}
+	}
+}
+
+// BenchmarkLinuxMirrorHitThresholds measures where the hit-driven start and
+// the date walk meet: each hit level has its own term per searched scope and
+// distribution of the hits over the dates, and every term runs once through
+// each path. It also measures the size count of each scope and the count of
+// the hits in the scope.
+func BenchmarkLinuxMirrorHitThresholds(b *testing.B) {
+	messages := mirrorScaleMessages(b)
+	store, reader, profile := seedLinuxReadStore(b)
+	ctx := b.Context()
+	paths, err := statepaths.Default()
+	if err != nil {
+		b.Fatal(err)
+	}
+	var listed []transport.MailboxInfo
+	for _, scope := range mirrorThresholdScopes[:3] {
+		listed = append(listed, transport.MailboxInfo{WireName: scope.server, Delimiter: "/", DisplayPath: []string{scope.server}})
+	}
+	catalog, err := buildMirrorCatalog(listed, profile.MailboxPolicy)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := store.writeMirrorCatalog(ctx, profile, catalog, 101); err != nil {
+		b.Fatal(err)
+	}
+	boxes := make([]string, len(mirrorThresholdScopes))
+	var ids []string
+	seeded := 0
+	for scope, mailbox := range mirrorThresholdScopes[:3] {
+		box := mirrorFixtureMailbox(b, store, profile.ID, mailbox.server, mailbox.validity)
+		boxes[scope] = fmt.Sprintf("[%d]", box.ID)
+		ids = append(ids, strconv.FormatInt(box.ID, 10))
+		count := messages * mailbox.sixteenths / 16
+		for start := 0; start < count; start += LinuxMirrorInventoryBatch {
+			var headers []LinuxMirrorHeader
+			var sources [][]byte
+			for position := start; position < min(count, start+LinuxMirrorInventoryBatch); position++ {
+				var body strings.Builder
+				body.WriteString(mirrorScaleBody(seeded))
+				mirrorThresholdTerms(&body, scope, position, count, 1, 1)
+				mirrorThresholdTerms(&body, 3, position, count, mailbox.sixteenths, 16)
+				date := int64(1_700_000_000 + position*messages/count)
+				message := searchCorpusMessage{subject: fmt.Sprintf("threshold-%07d", seeded), received: &date,
+					content: "Content-Type: text/plain; charset=utf-8\r\n\r\n" + body.String() + "\r\n"}
+				raw := []byte(searchCorpusRFC(message))
+				end := bytes.Index(raw, []byte("\r\n\r\n"))
+				headers = append(headers, LinuxMirrorHeader{UID: uint32(position + 1), InternalDate: &date,
+					Headers: raw[:end+4], MessageID: "<" + message.subject + "@example.invalid>"})
+				sources = append(sources, raw)
+				seeded++
+			}
+			if err := store.CommitInventory(ctx, box, headers, &LinuxMirrorInventory{Complete: start+len(headers) == count}); err != nil {
+				b.Fatal(err)
+			}
+			for index, raw := range sources {
+				if _, err := store.CommitSource(ctx, mirrorFixtureKey(box, headers[index].UID), box.Revision,
+					bytes.NewReader(raw), int64(len(raw)), 0); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	}
+	boxes[3] = "[" + strings.Join(ids, ",") + "]"
+	for indexed := 0; indexed < seeded; {
+		count, _, err := store.RefreshSearchIndex(ctx, paths, profile, indexed == 0)
+		if err != nil || count == 0 {
+			b.Fatalf("indexed=%d of %d, last refresh=%d error=%v", indexed, seeded, count, err)
+		}
+		indexed += count
+	}
+	if _, err := store.database.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		b.Fatal(err)
+	}
+	accountRef, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		b.Fatal(err)
+	}
+	count := func(b *testing.B, query string, args ...any) {
+		var found int
+		for b.Loop() {
+			if err := store.database.QueryRowContext(b.Context(), query, args...).Scan(&found); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(float64(found), "counted")
+	}
+	unbounded := 1 << 30
+	for round := range 3 {
+		for scope, searched := range mirrorThresholdScopes {
+			for name, present := range map[string]string{"index-only": "", "present": " AND m.present = 1"} {
+				b.Run(fmt.Sprintf("scope-size-%s-%s-round%d", name, searched.name, round), func(b *testing.B) {
+					count(b, `SELECT count(*) FROM json_each(?) j CROSS JOIN mirror_mailboxes b ON b.id = j.value
+CROSS JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id = b.id AND m.uid_validity = b.uid_validity`+present, boxes[scope])
+				})
+			}
+			for distribution, name := range mirrorThresholdDistributions {
+				for level, hits := range mirrorThresholdLevels {
+					term := mirrorThresholdTerm(scope, distribution, level)
+					cases := []mirrorScaleCase{{fmt.Sprintf("%s-%s-%d", searched.name, name, hits), accountRef, searched.selector, term}}
+					mirrorScaleLimitSearches(b, reader, cases, "walk", round, 0, 0)
+					mirrorScaleLimitSearches(b, reader, cases, "hits", round, unbounded, unbounded)
+					mirrorScaleSearches(b, reader, cases, "default", round)
+					b.Run(fmt.Sprintf("scoped-hits-%s-%s-%d-round%d", searched.name, name, hits, round), func(b *testing.B) {
+						count(b, mirrorSearchScopedHitsSQL(mirrorSearchFTSDocuments), `"`+term+`"`, unbounded, boxes[scope], unbounded)
+					})
+				}
+			}
+		}
+	}
+}
+
 // BenchmarkLinuxMirrorScaleMetadata measures header and flag filters that
 // match nothing, so each scans every row, and the unread totals of the
 // mailbox list, on an inventory without sources.
