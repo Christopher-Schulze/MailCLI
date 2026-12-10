@@ -435,12 +435,21 @@ func mirrorThresholdTerms(body *strings.Builder, scope, position, count, share, 
 	}
 }
 
+// mirrorThresholdShortTerms are short terms that only the oldest messages of
+// INBOX hold, each repeated in every one of them; a negative count leaves out
+// that many of the newest messages.
+var mirrorThresholdShortTerms = []struct {
+	term              string
+	messages, repeats int
+}{{"jk", 1, 6000}, {"jv", 2, 20_000}, {"jq", 1024, 20}, {"jw", 4096, 1}, {"jx", 8192, 4}, {"jz", -1024, 10}}
+
 // BenchmarkLinuxMirrorHitThresholds measures where the hit-driven start and
 // the date walk meet: each hit level has its own term per searched scope and
 // distribution of the hits over the dates, and every term runs once through
 // each path. It also measures the size count of each scope, the count of the
 // hits in the scope and, for terms beyond the hit count's bound, the bounds
-// of the newest messages read before the hits.
+// of the newest messages read before the hits and of the occurrences of short
+// terms read after them.
 func BenchmarkLinuxMirrorHitThresholds(b *testing.B) {
 	messages := mirrorScaleMessages(b)
 	store, reader, profile := seedLinuxReadStore(b)
@@ -476,6 +485,15 @@ func BenchmarkLinuxMirrorHitThresholds(b *testing.B) {
 				body.WriteString(mirrorScaleBody(seeded))
 				mirrorThresholdTerms(&body, scope, position, count, 1, 1)
 				mirrorThresholdTerms(&body, 3, position, count, mailbox.sixteenths, 16)
+				for _, short := range mirrorThresholdShortTerms {
+					held := short.messages
+					if held < 0 {
+						held += count
+					}
+					if mailbox.server == "INBOX" && position < held {
+						body.WriteString(strings.Repeat(short.term+" ", short.repeats))
+					}
+				}
 				date := int64(1_700_000_000 + position*messages/count)
 				message := searchCorpusMessage{subject: fmt.Sprintf("threshold-%07d", seeded), received: &date,
 					content: "Content-Type: text/plain; charset=utf-8\r\n\r\n" + body.String() + "\r\n"}
@@ -561,6 +579,16 @@ CROSS JOIN mirror_memberships m ON m.account_id = b.account_id AND m.mailbox_id 
 			}
 		}
 		reader.searchNewestMessages, reader.searchNewestBytes = mirrorSearchNewestMessages, mirrorSearchNewestBytes
+		cases := []mirrorScaleCase{{"re", accountRef, "inbox", "re"}, {"re-jk", accountRef, "inbox", "re jk"}}
+		for _, short := range mirrorThresholdShortTerms {
+			cases = append(cases, mirrorScaleCase{short.term, accountRef, "inbox", short.term},
+				mirrorScaleCase{"ordinary-" + short.term, accountRef, "inbox", "ordinary " + short.term})
+		}
+		for _, limit := range []int{0, 10_000, mirrorSearchShortSharedLimit, 200_000} {
+			reader.searchShortSharedLimit = limit
+			mirrorScaleSearches(b, reader, cases, fmt.Sprintf("short-%d", limit), round)
+		}
+		reader.searchShortSharedLimit = mirrorSearchShortSharedLimit
 	}
 }
 

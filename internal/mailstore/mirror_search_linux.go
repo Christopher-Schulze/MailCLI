@@ -88,8 +88,16 @@ UNION SELECT id FROM mirror_search_documents WHERE substr(tail, -1) = ?`
 )
 
 // mirrorSearchShortInstanceLimit bounds the vocabulary instances a short
-// term may have for its documents to filter the search.
+// term may have for its documents to filter the search from its first row.
 const mirrorSearchShortInstanceLimit = 2560
+
+// mirrorSearchShortSharedLimit bounds the vocabulary instances of the short
+// terms of one query together once the newest messages did not fill its page.
+// Each term has an equal share, so their order does not decide whether a term
+// that few messages repeat often is found beside a frequent one. At 20,000
+// messages a term beyond the bound costs 7 ms more; with 200,000 instances a
+// term in all but the newest 1,024 messages took 108 ms instead of 41.
+const mirrorSearchShortSharedLimit = 50_000
 
 // mirrorSearchShortInstancesSQL reads up to ?3 vocabulary instances of
 // trigrams that start with a short term.
@@ -136,10 +144,8 @@ func mirrorSearchDocuments(ctx context.Context, tx *sql.Tx, terms []string, shor
 			shortTerms = nil
 		}
 	}
-	for _, term := range shortTerms {
-		if documents, args, err := mirrorSearchShortCandidates(ctx, tx, term, accounts, shortLimit); err != nil || documents != "" {
-			return documents, args, err
-		}
+	if documents, args, err := mirrorSearchFirstShortCandidates(ctx, tx, shortTerms, accounts, shortLimit); err != nil || documents != "" {
+		return documents, args, err
 	}
 	if long == "" {
 		return "", nil, nil
@@ -147,10 +153,20 @@ func mirrorSearchDocuments(ctx context.Context, tx *sql.Tx, terms []string, shor
 	return mirrorSearchFTSDocuments, []any{long}, nil
 }
 
+// mirrorSearchFirstShortCandidates returns the documents query of the first
+// of the short terms with fewer than limit vocabulary instances, else "".
+func mirrorSearchFirstShortCandidates(ctx context.Context, tx *sql.Tx, shortTerms []string, accounts string, limit int) (string, []any, error) {
+	for _, term := range shortTerms {
+		if documents, args, err := mirrorSearchShortCandidates(ctx, tx, term, accounts, limit); err != nil || documents != "" {
+			return documents, args, err
+		}
+	}
+	return "", nil, nil
+}
+
 // mirrorSearchShortCandidates returns the documents query of a short term
-// for the accounts, a JSON array, unless more than limit vocabulary
-// instances start with it: then the documents are too many to start from,
-// and reading them as a filter would cost more than the date walk saves.
+// for the accounts, a JSON array, unless limit or more vocabulary instances
+// start with it: reading them could cost more than the date walk saves.
 func mirrorSearchShortCandidates(ctx context.Context, tx *sql.Tx, term, accounts string, limit int) (string, []any, error) {
 	high := term + "\xff"
 	var instances int
@@ -946,6 +962,10 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 				preselected = true
 			}
 		}
+		// Short terms alone, all too frequent to filter from the first row.
+		if documents == "" && plans.short && len(mirrorSearchShortTerms(terms)) > 0 && min(gateway.searchNewestMessages, gateway.searchNewestBytes) > 0 {
+			newest = &mirrorSearchNewest{messages: gateway.searchNewestMessages, bytes: gateway.searchNewestBytes}
+		}
 	}
 	maximum := query.Limit
 	if sourceScan {
@@ -956,6 +976,34 @@ func (gateway *LinuxReadGateway) scanMirrorSearch(ctx context.Context, tx *sql.T
 		keys, args := mirrorSearchKeys(parts, joins, "", nil, newest.messages)
 		if err := gateway.readMirrorSearchRows(ctx, tx, mirrorSearchStatement(columns, keys, joins), args, &walk, newest); err != nil {
 			return walk.page, err
+		}
+		if plans.short && newest.reachedBound() && !walk.more && !walk.full() {
+			// Reading the newest messages was not enough, so more instances
+			// of the short terms are worth reading.
+			shortTerms := mirrorSearchShortTerms(terms)
+			documents, documentArgs, err := mirrorSearchFirstShortCandidates(ctx, tx, shortTerms, plans.hits.accounts,
+				gateway.searchShortSharedLimit/max(len(shortTerms), 1))
+			if err != nil {
+				return walk.page, classifyMirrorError(err)
+			}
+			if documents != "" {
+				hits := *plans.hits
+				hits.documents, hits.documentArgs = documents, documentArgs
+				start, _, err := mirrorSearchHitStart(ctx, tx, hits, gateway.searchHitLimit, gateway.searchStaleLimit)
+				if err != nil {
+					return walk.page, classifyMirrorError(err)
+				}
+				// The few documents of a start need no second filter; a date
+				// walk keeps the one of the longer terms, so it never reads
+				// more texts than without the short term.
+				if start {
+					parts = []mirrorSearchPlan{newMirrorSearchPlan(prepared, hits.boxes, nil, "", &hits)}
+					filter, filterArgs = "", nil
+				}
+				filter, filterArgs = filter+mirrorSearchDocumentFilter(documents), append(slices.Clone(filterArgs), documentArgs...)
+				walk.page.Coverage.Backend = "linux_fts5"
+				preselected = true
+			}
 		}
 		after, afterArgs := mirrorSearchAfter(newest.last)
 		filter, filterArgs = filter+" AND "+after, append(slices.Clone(filterArgs), afterArgs...)
@@ -997,9 +1045,10 @@ const (
 // mirrorSearchNewest is the first stage of a date walk for terms so frequent
 // that reading all their index hits costs more than filling a page from the
 // newest messages. It reads those without the document filter and skips the
-// messages the filter drops, so the page and its counters stay the same.
+// messages the filter drops, so the page and its counters stay the same. For
+// short terms without a filter it only marks where to look for one.
 type mirrorSearchNewest struct {
-	terms           []string // those of the filter's MATCH expression
+	terms           []string // those of the filter's MATCH expression, if any
 	messages, bytes int      // the bounds
 	read, readBytes int
 	last            mail.SearchCursor // the last message read, skipped or not
@@ -1011,7 +1060,7 @@ func (newest *mirrorSearchNewest) skips(item messageRecord, documentID int64, te
 	newest.read++
 	newest.readBytes += len(text)
 	newest.last = mail.SearchCursor{ReceivedAt: item.DateReceived, ReceivedAtNull: item.DateReceivedNull, RowID: item.RowID}
-	if documentID == 0 {
+	if documentID == 0 || len(newest.terms) == 0 {
 		return false
 	}
 	found, _ := containsAllSearchTerms(text, newest.terms)
@@ -1035,6 +1084,11 @@ type mirrorSearchWalk struct {
 	last               messageRecord
 	processed, visited int
 	more, inclusive    bool
+}
+
+// full reports whether the next candidate only continues the search.
+func (walk *mirrorSearchWalk) full() bool {
+	return walk.processed == walk.maximum || len(walk.page.Messages) == walk.query.Limit
 }
 
 // readMirrorSearchRows reads the ordered rows of statement into the walk
@@ -1073,7 +1127,7 @@ func (gateway *LinuxReadGateway) readMirrorSearchRows(ctx context.Context, tx *s
 		// The candidate after a full page only shows that one follows, so an
 		// error reading it does not fail the page.
 		walk.visited++
-		if walk.processed == walk.maximum || len(page.Messages) == query.Limit {
+		if walk.full() {
 			walk.more = true
 			break
 		}

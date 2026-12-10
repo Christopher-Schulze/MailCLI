@@ -2889,7 +2889,7 @@ func TestLinuxMirrorSearchNewestFirstMatchesFilteredWalk(t *testing.T) {
 	attached := true
 	// The short term and the count of the longer ones never narrow these
 	// searches, so every one takes the documents of its longer terms.
-	reader.searchLongLimit, reader.searchShortLimit = 1, 1
+	reader.searchLongLimit, reader.searchShortLimit, reader.searchShortSharedLimit = 1, 1, 0
 	texts := []mail.Query{{Text: "commonterm"}, {Text: "commonterm re"}, {Text: many}, {Text: "commonterm", HasAttachment: &attached}}
 	for _, query := range texts {
 		var matched int
@@ -2946,6 +2946,156 @@ func TestLinuxMirrorSearchNewestFirstMatchesFilteredWalk(t *testing.T) {
 		if onlyUnindexed := page.Coverage.CandidateMessages == len(unindexed); onlyUnindexed != (messages > 0) {
 			t.Fatalf("a first stage of %d messages left %d candidates, of which %d have no index entry", messages, page.Coverage.CandidateMessages, len(unindexed))
 		}
+	}
+}
+
+// A search for short terms with too many occurrences for a filter reads the
+// newest messages as before. When they do not end its page, the documents of
+// the first term within its share of a higher bound narrow the rest, by a
+// start from them or by a filter of the date walk, whatever the order of the
+// terms. It finds the same messages in the same order and reads fewer.
+func TestLinuxMirrorSearchShortTermsBeyondNewest(t *testing.T) {
+	ctx := t.Context()
+	store, reader, profile := seedLinuxReadStore(t)
+	inbox := mirrorFixtureMailbox(t, store, profile.ID, "INBOX", 71)
+	drafts := mirrorFixtureMailbox(t, store, profile.ID, "Private Drafts", 72)
+	const messages = 14
+	// Every message repeats "re"; all but 14 and 5 hold "commonterm". Message
+	// 4 has no date and is therefore the last one.
+	held := map[uint32]string{1: "wj kf", 2: "wj qz ty", 3: "wj", 4: "wj", 5: "wj", 6: "wj", 14: "kf"}
+	repeats := map[string]int{"wj": 2, "kf": 6, "qz": 40, "ty": 150, "vx": 6}
+	commit := func(box LinuxMirrorMailbox, uid uint32, name, terms string) {
+		t.Helper()
+		date := int64(1000 + uid)
+		received := &date
+		if uid == 4 {
+			received = nil
+		}
+		body := strings.Repeat("re ", 20)
+		if uid != 14 && uid != 5 {
+			body += "commonterm "
+		}
+		for term := range strings.FieldsSeq(terms) {
+			body += strings.Repeat(term+" ", repeats[term])
+		}
+		commitMirrorSearchFixture(t, store, box, uid, mirrorHitFixtureMessage(fmt.Sprintf("%s-%d", name, uid), received, body+"end"), true)
+	}
+	unindexed := []uint32{3, 13}
+	for uid := uint32(1); uid <= messages; uid++ {
+		if !slices.Contains(unindexed, uid) {
+			commit(inbox, uid, "inbox", held[uid])
+		}
+	}
+	for uid := uint32(1); uid <= 6; uid++ {
+		commit(drafts, uid, "drafts", "vx")
+	}
+	indexMirrorFixtureAccount(t, store, profile)
+	for _, uid := range unindexed {
+		commit(inbox, uid, "inbox", held[uid])
+	}
+	aref, err := mailref.EncodeAccount(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every short term is beyond the first bound. Alone each but "re" is
+	// within the shared one, and beside a second term "ty" is not.
+	const firstLimit, sharedLimit, newest = 5, 200, 3
+	transaction, err := store.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for term, want := range map[string][2]int{"wj": {firstLimit, sharedLimit / 2}, "kf": {firstLimit, sharedLimit / 2}, "qz": {firstLimit, sharedLimit / 2},
+		"vx": {firstLimit, sharedLimit / 2}, "ty": {sharedLimit / 2, sharedLimit}, "re": {sharedLimit, 1 << 30}} {
+		if instances := mirrorShortTermInstances(t, transaction, term); instances < want[0] || instances >= want[1] {
+			t.Fatalf("%s has %d vocabulary instances, want %d to %d", term, instances, want[0], want[1]-1)
+		}
+	}
+	if err := transaction.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	reader.searchLongLimit, reader.searchShortLimit = 1, firstLimit
+	today := func(query mail.Query, hitLimit int) []mail.SearchPage {
+		t.Helper()
+		reader.searchNewestMessages, reader.searchShortSharedLimit = 0, 0
+		return mirrorSearchPages(t, reader, query, hitLimit)
+	}
+	narrowed := func(query mail.Query, hitLimit, newest int) []mail.SearchPage {
+		t.Helper()
+		reader.searchNewestMessages, reader.searchShortSharedLimit = newest, sharedLimit
+		return mirrorSearchPages(t, reader, query, hitLimit)
+	}
+	subjects := func(pages []mail.SearchPage) []string {
+		var found []string
+		for _, page := range pages {
+			for _, message := range page.Messages {
+				found = append(found, message.Summary.Subject)
+			}
+		}
+		return found
+	}
+	// With startLimit every chosen term starts from its documents, with
+	// walkLimit those of more than one message filter the date walk.
+	const startLimit, walkLimit = 8, 2
+	for _, test := range []struct {
+		text string
+		want []string
+		// The messages read by a page that holds every result, for the start
+		// and for the filtered walk; 0 reads what it read before.
+		start, walk int
+	}{
+		// The three newest messages, the documents of the term and message 3,
+		// which has no index entry.
+		{"qz", []string{"inbox-2"}, newest + 2, newest + 2},
+		{"wj", []string{"inbox-6", "inbox-5", "inbox-3", "inbox-2", "inbox-1", "inbox-4"}, newest + 6, newest + 6},
+		{"re qz", []string{"inbox-2"}, newest + 2, newest + 2},
+		{"qz re", []string{"inbox-2"}, newest + 2, newest + 2},
+		{"ty", []string{"inbox-2"}, newest + 2, newest + 2},
+		{"kf", []string{"inbox-14", "inbox-1"}, newest + 2, newest + 2},
+		// Only the other mailbox holds it.
+		{"vx", nil, newest + 1, newest + 1},
+		// Beyond the share of one of two terms and beyond the whole bound.
+		{"re ty", []string{"inbox-2"}, 0, 0},
+		{"re", []string{"inbox-14", "inbox-13", "inbox-12", "inbox-11", "inbox-10", "inbox-9", "inbox-8", "inbox-7", "inbox-6", "inbox-5", "inbox-3",
+			"inbox-2", "inbox-1", "inbox-4"}, 0, 0},
+		// The longer term skips message 14 of the first stage; the filtered
+		// walk keeps its filter too and so does not read message 5.
+		{"commonterm qz", []string{"inbox-2"}, newest + 1, newest + 1},
+		{"commonterm wj", []string{"inbox-6", "inbox-3", "inbox-2", "inbox-1", "inbox-4"}, newest + 5, newest + 4},
+	} {
+		for hitLimit, read := range map[int]int{startLimit: test.start, walkLimit: test.walk} {
+			query := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: test.text, Limit: 100}
+			want, got := today(query, hitLimit), narrowed(query, hitLimit, newest)
+			if !slices.Equal(subjects(want), test.want) || !slices.Equal(subjects(got), test.want) {
+				t.Fatalf("%s at hit limit %d found %v, before %v; want %v", test.text, hitLimit, subjects(got), subjects(want), test.want)
+			}
+			if read == 0 {
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s at hit limit %d without a chosen term:\n%+v\nwant\n%+v", test.text, hitLimit, got, want)
+				}
+			} else if coverage := got[0].Coverage; len(got) != 1 || coverage.CandidateMessages != read || read >= want[0].Coverage.CandidateMessages ||
+				coverage.Backend != "linux_fts5" || coverage.CandidateMessagesExact || !coverage.Complete {
+				t.Fatalf("%s at hit limit %d read %d messages, before %d; want %d: %+v", test.text, hitLimit, coverage.CandidateMessages,
+					want[0].Coverage.CandidateMessages, read, coverage)
+			}
+			// A first stage that covers the mailbox changes nothing.
+			if got := narrowed(query, hitLimit, 1000); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s at hit limit %d within the first stage:\n%+v\nwant\n%+v", test.text, hitLimit, got, want)
+			}
+			for _, scope := range []string{"inbox", ""} {
+				for _, paged := range []mail.Query{{Limit: 1}, {Limit: 2}, {Limit: 2, ExactCount: true}, {Limit: 100, MaxMessages: 4}, {Limit: 100, MaxBytes: 1500}} {
+					paged.AccountRef, paged.MailboxRef, paged.Text = aref, scope, test.text
+					if want, got := subjects(today(paged, hitLimit)), subjects(narrowed(paged, hitLimit, newest)); !slices.Equal(got, want) {
+						t.Fatalf("%+v at hit limit %d found %v over its pages, want %v", paged, hitLimit, got, want)
+					}
+				}
+			}
+		}
+	}
+	// A page filled by the last message of the first stage only looks for one
+	// more message and stays the same.
+	full := mail.Query{AccountRef: aref, MailboxRef: "inbox", Text: "kf", Limit: 1}
+	if want, got := today(full, startLimit)[0], narrowed(full, startLimit, 1)[0]; want.NextCursor == "" || !reflect.DeepEqual(got, want) {
+		t.Fatalf("a page full at the end of the first stage:\n%+v\nwant\n%+v", got, want)
 	}
 }
 

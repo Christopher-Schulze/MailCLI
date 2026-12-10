@@ -46,8 +46,9 @@ type LinuxReadGateway struct {
 	searchLongLimit, searchShortLimit int
 	// searchNewestMessages and searchNewestBytes bound the newest messages a
 	// search for very frequent terms reads before their index hits; zero
-	// starts with the hits.
-	searchNewestMessages, searchNewestBytes int
+	// starts with the hits. searchShortSharedLimit bounds the vocabulary
+	// instances of all short terms read after those messages.
+	searchNewestMessages, searchNewestBytes, searchShortSharedLimit int
 
 	// catalog shares the decoded account catalog between the gateway's load
 	// and its profile verifications.
@@ -67,7 +68,8 @@ func NewLinuxReadGateway(configure func(context.Context, statepaths.Paths, accou
 	return &LinuxReadGateway{configure: configure, readSearchDocument: readMirrorSearchDocument, searchPrefixBytes: maximumRFCSourceBytes,
 		searchHitLimit: mirrorSearchHitLimit, searchStaleLimit: mirrorSearchStaleLimit,
 		searchLongLimit: mirrorSearchHitLimit, searchShortLimit: mirrorSearchShortInstanceLimit,
-		searchNewestMessages: mirrorSearchNewestMessages, searchNewestBytes: mirrorSearchNewestBytes}
+		searchNewestMessages: mirrorSearchNewestMessages, searchNewestBytes: mirrorSearchNewestBytes,
+		searchShortSharedLimit: mirrorSearchShortSharedLimit}
 }
 
 func (gateway *LinuxReadGateway) Close() error {
