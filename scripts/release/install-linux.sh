@@ -557,7 +557,10 @@ for stale in "$STATE_DIR"/linux-update-skill-*; do
   fi
   [ "$receipt_mode" != managed ] || discard_stale stale_claim "$STATE_DIR/linux-update-skill-owner-$(sha256_string "$receipt_skill")"
   discard_stale stale_receipt "$stale"
-  printf 'Removed the receipt %s of a deleted MailCLI installation\n' "$stale" >&2
+  # Report the receipt only if this run moved it, not one that a parallel run
+  # removed or replaced first.
+  [ ! -e "$RECEIPT_STAGE/stale/${stale##*/}" ] ||
+    printf 'Removed the receipt %s of a deleted MailCLI installation\n' "$stale" >&2
 done
 [ "$INSTALL_SKILL" -eq 0 ] || discard_stale stale_claim "$OWNER_CLAIM"
 if [ "$INSTALL_SKILL" -eq 1 ]; then

@@ -22,7 +22,6 @@ import (
 const (
 	mailboxAttributeDrafts      = 1 << 12
 	mailboxAttributeSent        = 1 << 15
-	sendObservationWindow       = 10 * time.Second
 	sendObservationInitialDelay = 200 * time.Millisecond
 	sendObservationMaximumDelay = time.Second
 	// A sent observation reads candidates in pages of this size and examines
@@ -79,13 +78,6 @@ type attachmentFingerprint struct {
 	Name   string
 	Size   int64
 	SHA256 string
-}
-
-func (s *Store) captureSendBaseline(ctx context.Context) (sendBaseline, error) {
-	return s.captureMailboxBaseline(
-		ctx, mailboxAttributeSent, "sent_store_unavailable",
-		"no active Sent mailbox is available in the local Mail store",
-	)
 }
 
 func (s *Store) captureMailboxBaseline(

@@ -987,6 +987,28 @@ for replaced in claim receipt; do
   test ! -e "${DELETED_SKILL}"
 done
 
+# A run reports only the receipt that it removed itself, not one that a
+# parallel run removed first.
+for removed in here elsewhere; do
+  deleted_setup "removed-${removed}"
+  rm -r "${DELETED_BIN}" "${DELETED_SKILL}"
+  [[ "${removed}" == here ]] ||
+    deleted_mv_shim "removed-${removed}" "${DELETED_RECEIPT}" "$(command -v rm) '${DELETED_RECEIPT}'"
+  env -i HOME="${DELETED_HOME}" PATH="${DELETED_PATH}" sh "${PACKAGE}/install.sh" \
+    >"${DELETED_HOME}.out" 2>"${DELETED_HOME}.err"
+  REMOVED_REPORTS="$(grep -Fxc "Removed the receipt ${DELETED_RECEIPT} of a deleted MailCLI installation" "${DELETED_HOME}.err" || true)"
+  if [[ "${REMOVED_REPORTS}" != "$([[ "${removed}" == here ]] && echo 1 || echo 0)" ]]; then
+    cat "${DELETED_HOME}.err" >&2
+    printf 'Expected the removal report only for a receipt this run removed (%s)\n' "${removed}" >&2
+    exit 1
+  fi
+  cmp "${BIN}" "${DELETED_BIN}"
+  diff -qr "${PACKAGE}/skills/mailcli" "${DELETED_SKILL}"
+  grep -Fxq managed "${DELETED_RECEIPT}"
+  test -f "${DELETED_CLAIM}/journal"
+  test -z "$(find "${DELETED_HOME}" -name '.mailcli-*')"
+done
+
 # Two simultaneous runs after a deletion leave exactly one installation.
 for folder in same separate; do
   for round in 1 2 3 4 5; do

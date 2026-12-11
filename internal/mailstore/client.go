@@ -690,17 +690,6 @@ func (c *Client) SendDraft(ctx context.Context, draft mail.Draft) (mail.Transpor
 	return mail.DeliverViaTransport(ctx, c.send, draft)
 }
 
-func (c *Client) PrepareSend(ctx context.Context, _ mail.Draft) (mail.SendObservationBaseline, error) {
-	if c.loadStore() == nil {
-		return mail.SendObservationBaseline{}, c.safeWriteUnavailableError()
-	}
-	baseline, err := c.loadStore().captureSendBaseline(ctx)
-	if err != nil {
-		return mail.SendObservationBaseline{}, err
-	}
-	return *c.loadStore().exportSendBaseline(baseline), nil
-}
-
 func (c *Client) ReconcileSend(
 	ctx context.Context,
 	draft mail.Draft,

@@ -251,10 +251,7 @@ func TestSentObservationUsesSpecialUseMailboxAndNewRowIdentity(t *testing.T) {
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
 	installSentMailboxFixture(t, store)
-	baseline, err := store.captureSendBaseline(context.Background())
-	if err != nil {
-		t.Fatalf("captureSendBaseline() error = %v", err)
-	}
+	baseline := captureSentBaseline(t, store)
 	insertSentMessageFixture(t, store, 104)
 	draft := observedDraft("Body")
 	message, found, err := store.findSentCandidate(context.Background(), baseline, draft)
@@ -267,10 +264,7 @@ func TestSentObservationUsesCompleteMIMEWhenAttachmentCatalogLags(t *testing.T) 
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
 	installSentMailboxFixture(t, store)
-	baseline, err := store.captureSendBaseline(context.Background())
-	if err != nil {
-		t.Fatalf("captureSendBaseline() error = %v", err)
-	}
+	baseline := captureSentBaseline(t, store)
 	attachmentBytes := []byte("exact attachment bytes")
 	insertSentMessageFixtureWithDetails(t, store, 104, sentMessageFixture{
 		Body: "Reviewed body", RecipientTypes: []int{0},
@@ -416,10 +410,7 @@ func TestSentObservationFindsSubjectlessMessage(t *testing.T) {
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
 	installSentMailboxFixture(t, store)
-	baseline, err := store.captureSendBaseline(context.Background())
-	if err != nil {
-		t.Fatalf("captureSendBaseline() error = %v", err)
-	}
+	baseline := captureSentBaseline(t, store)
 	insertSentMessageFixtureWithDetails(t, store, 104, sentMessageFixture{Body: "Body", RecipientTypes: []int{0}, Subjectless: true})
 	draft := observedDraft("Body")
 	draft.Subject = ""
@@ -433,10 +424,7 @@ func TestSentObservationFailsClosedWhenCandidatesAreAmbiguous(t *testing.T) {
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
 	installSentMailboxFixture(t, store)
-	baseline, err := store.captureSendBaseline(context.Background())
-	if err != nil {
-		t.Fatalf("captureSendBaseline() error = %v", err)
-	}
+	baseline := captureSentBaseline(t, store)
 	insertSentMessageFixture(t, store, 104)
 	insertSentMessageFixture(t, store, 105)
 	_, found, err := store.findSentCandidate(context.Background(), baseline, mail.Draft{
@@ -456,10 +444,7 @@ func TestSentObservationStopsReadingAtTheSecondMatch(t *testing.T) {
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
 	installSentMailboxFixture(t, store)
-	baseline, err := store.captureSendBaseline(context.Background())
-	if err != nil {
-		t.Fatalf("captureSendBaseline() error = %v", err)
-	}
+	baseline := captureSentBaseline(t, store)
 	for _, rowID := range []int64{104, 105, 106} {
 		insertSentMessageFixture(t, store, rowID)
 	}
@@ -489,10 +474,7 @@ func TestSentObservationRejectsDuplicateRecipientAcrossRoles(t *testing.T) {
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
 	installSentMailboxFixture(t, store)
-	baseline, err := store.captureSendBaseline(context.Background())
-	if err != nil {
-		t.Fatalf("captureSendBaseline() error = %v", err)
-	}
+	baseline := captureSentBaseline(t, store)
 	insertSentMessageFixtureWithDetails(t, store, 104, sentMessageFixture{
 		Body: "Body", RecipientTypes: []int{0, 1, 2},
 	})
@@ -549,10 +531,7 @@ func TestSentObservationRejectsIncompleteFingerprint(t *testing.T) {
 			store, _ := newSearchFixture(t)
 			closeTestResource(t, store, "test store")
 			installSentMailboxFixture(t, store)
-			baseline, err := store.captureSendBaseline(context.Background())
-			if err != nil {
-				t.Fatalf("captureSendBaseline() error = %v", err)
-			}
+			baseline := captureSentBaseline(t, store)
 			test.fixture.RecipientTypes = []int{0}
 			insertSentMessageFixtureWithDetails(t, store, 104, test.fixture)
 			draft := observedDraft(test.draftBody)
@@ -576,10 +555,7 @@ func TestSentObservationSelectsOnlyExactParallelFingerprint(t *testing.T) {
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
 	installSentMailboxFixture(t, store)
-	baseline, err := store.captureSendBaseline(context.Background())
-	if err != nil {
-		t.Fatalf("captureSendBaseline() error = %v", err)
-	}
+	baseline := captureSentBaseline(t, store)
 	correctBytes := []byte("expected")
 	wrongBytes := []byte("rejected")
 	insertSentMessageFixtureWithDetails(t, store, 104, sentMessageFixture{
@@ -612,10 +588,7 @@ func TestSentObservationRevalidatesMailboxMembership(t *testing.T) {
 	store, _ := newSearchFixture(t)
 	closeTestResource(t, store, "test store")
 	installSentMailboxFixture(t, store)
-	baseline, err := store.captureSendBaseline(context.Background())
-	if err != nil {
-		t.Fatalf("captureSendBaseline() error = %v", err)
-	}
+	baseline := captureSentBaseline(t, store)
 	draft := observedDraft("Body")
 	insertSentMessageFixture(t, store, 104)
 	candidate := firstMailboxCandidate(t, store, baseline, draft)
@@ -662,6 +635,20 @@ func firstMailboxCandidate(
 		t.Fatalf("scan mailbox candidate: %v", err)
 	}
 	return record
+}
+
+// captureSentBaseline captures the Sent mailbox baseline that an early Mail.app
+// send recorded with its attempt; drafts reconcile still settles such attempts.
+func captureSentBaseline(t *testing.T, store *Store) sendBaseline {
+	t.Helper()
+	baseline, err := store.captureMailboxBaseline(
+		context.Background(), mailboxAttributeSent, "sent_mailbox_missing",
+		"the fixture has no active Sent mailbox",
+	)
+	if err != nil {
+		t.Fatalf("capture Sent baseline: %v", err)
+	}
+	return baseline
 }
 
 func installSentMailboxFixture(t *testing.T, store *Store) {
@@ -971,10 +958,7 @@ func TestSentObservationExaminesCandidatesBeyondOnePage(t *testing.T) {
 			store, _ := newSearchFixture(t)
 			closeTestResource(t, store, "test store")
 			installSentMailboxFixture(t, store)
-			baseline, err := store.captureSendBaseline(context.Background())
-			if err != nil {
-				t.Fatalf("captureSendBaseline() error = %v", err)
-			}
+			baseline := captureSentBaseline(t, store)
 			rowID := int64(104)
 			insertSentMessageFixtureWithDetails(t, store, rowID, exact)
 			for range test.fillers {

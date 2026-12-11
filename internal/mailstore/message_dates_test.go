@@ -132,10 +132,7 @@ func TestObservedMessageDatesPreserveNullAndEpoch(t *testing.T) {
 				store, _ := newSearchFixture(t)
 				closeTestResource(t, store, "observation date store")
 				installSentMailboxFixture(t, store)
-				baseline, err := store.captureSendBaseline(context.Background())
-				if err != nil {
-					t.Fatal(err)
-				}
+				baseline := captureSentBaseline(t, store)
 				insertSentMessageFixture(t, store, 104)
 				updateFixtureMessage(t, store, fmt.Sprintf("UPDATE messages SET date_received = %s, date_sent = %s WHERE ROWID = 104", received.sql, sent.sql))
 				baseline.CapturedUnix = 1

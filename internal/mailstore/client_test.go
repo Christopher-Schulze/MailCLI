@@ -2870,10 +2870,7 @@ func TestClientReconcilesPreparedSendFromStoreOnly(t *testing.T) {
 		From: "alice@example.com", To: []mail.Recipient{{Address: "christopher@example.com"}},
 		Subject: "Observed send", Body: "Body",
 	}
-	baseline, err := client.PrepareSend(context.Background(), draft)
-	if err != nil {
-		t.Fatalf("PrepareSend() error = %v", err)
-	}
+	baseline := *store.exportSendBaseline(captureSentBaseline(t, store))
 	insertSentMessageFixture(t, store, 104)
 	evidence, err := client.ReconcileSend(context.Background(), draft, mail.SendAttempt{
 		InvocationStarted: true, ObservationBaseline: &baseline,
