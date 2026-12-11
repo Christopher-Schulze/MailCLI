@@ -79,3 +79,8 @@ var commandDataFields = map[string][]string{
 	"vault.lock":                 {"vault"},
 	"vault.generate-service-key": {"vault"},
 }
+
+// failureDataFields are the envelope-layer fields that only a failed envelope
+// carries. The success view --output-schema leaves them out, and with them the
+// error definitions that nothing else references.
+var failureDataFields = []string{"finalization", "required_bytes", "limit_bytes", "measured"}

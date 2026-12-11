@@ -432,7 +432,7 @@ func runCapabilities(args []string, stdout io.Writer, stderr io.Writer) int {
 	limitsOnly := flags.Bool("limits", false, "print the full limit set without command contracts")
 	includeSchemas := flags.Bool("schemas", false, "include complete parameter schemas with --for")
 	includeOutputs := flags.Bool("outputs", false, "include schema.output trees and shared $defs; implies inline schemas")
-	outputSchema := flags.Bool("output-schema", false, "include selected data output schemas and reachable $defs; requires --for; implies inline schemas")
+	outputSchema := flags.Bool("output-schema", false, "include selected success data schemas and reachable $defs; requires --for; implies inline schemas")
 	errorLookup := flags.String("errors", "", "look up these error codes (comma list) in the error catalog without the other contracts; --for restricts the commands")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
 	if code := parseFlags(flags, args, stdout, stderr); code >= 0 {

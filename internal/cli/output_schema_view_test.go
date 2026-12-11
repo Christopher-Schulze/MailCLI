@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,16 +81,29 @@ func TestCapabilityOutputSchemaViewPreservesReachableContracts(t *testing.T) {
 			if len(closure) != len(narrow.OutputDefinitions) {
 				t.Fatalf("unreachable definitions: reachable=%d published=%d", len(closure), len(narrow.OutputDefinitions))
 			}
+			failureOnly := []string{"finalization", "required_bytes", "limit_bytes", "measured"}
 			for key, definition := range narrow.OutputDefinitions {
-				if !reflect.DeepEqual(definition, full.OutputDefinitions[key]) {
+				want := full.OutputDefinitions[key]
+				if strings.HasPrefix(key, "data.") {
+					complete := len(want.Fields)
+					want.Fields = slices.DeleteFunc(slices.Clone(want.Fields), func(field outputNode) bool {
+						return slices.Contains(failureOnly, field.Name)
+					})
+					if complete-len(want.Fields) != len(failureOnly) {
+						t.Fatalf("full view lost failure-only fields of %s", key)
+					}
+				}
+				if !reflect.DeepEqual(definition, want) {
 					t.Fatalf("data definition changed: %s", key)
 				}
 			}
-			if _, exists := narrow.OutputDefinitions["finalization_data"]; !exists {
-				t.Fatal("data finalization evidence was removed")
-			}
-			if _, exists := narrow.OutputDefinitions["error_data"]; !exists {
-				t.Fatal("referenced error evidence was removed")
+			for _, failure := range []string{"finalization_data", "error_data"} {
+				if _, exists := full.OutputDefinitions[failure]; !exists {
+					t.Fatalf("full view lost %s", failure)
+				}
+				if _, exists := narrow.OutputDefinitions[failure]; exists {
+					t.Fatalf("success view includes %s", failure)
+				}
 			}
 			if selector == "messages.list" && len(narrowBytes)*4 > len(fullBytes)*3 {
 				t.Fatalf("narrow list view saves less than 25%%: full=%d narrow=%d", len(fullBytes), len(narrowBytes))
@@ -167,8 +181,13 @@ func TestCapabilityOutputSchemaValidatesActualDataIncludingFinalization(t *testi
 				json.Unmarshal(finalized.Bytes(), &response) != nil {
 				t.Fatalf("missing finalized data: %s", &finalized)
 			}
-			if err := validateFixtureNode(response.Data, *schema.Output, manifest.OutputDefinitions, "data"); err != nil {
-				t.Fatalf("finalization data did not resolve: %v", err)
+			_, _, complete := captureCapabilitiesJSON(t, "--for", response.Command, "--outputs", "--json")
+			if err := validateFixtureNode(response.Data, *schema.Output, complete.Data.Capabilities.OutputDefinitions, "data"); err != nil {
+				t.Fatalf("finalization data did not resolve in --outputs: %v", err)
+			}
+			err := validateFixtureNode(response.Data, *schema.Output, manifest.OutputDefinitions, "data")
+			if err == nil || err.Error() != "data: undeclared finalization" {
+				t.Fatalf("success view differs from finalized data by more than finalization: %v", err)
 			}
 		})
 	}

@@ -31,7 +31,7 @@
       "name": "--output-schema",
       "value_type": "boolean",
       "takes_value": false,
-      "description": "include selected data output schemas and reachable $defs; requires --for; implies inline schemas"
+      "description": "include selected success data schemas and reachable $defs; requires --for; implies inline schemas"
     },
     {
       "name": "--errors",

@@ -84,7 +84,9 @@ type outputJSONInput struct {
 }
 
 type outputSchemaBuilder struct {
-	platform    platformContract
+	platform platformContract
+	// successOnly leaves failureDataFields out of the command data.
+	successOnly bool
 	definitions map[string]outputNode
 	// definitionTypes proves each public $defs key names exactly one Go type.
 	definitionTypes map[string]reflect.Type
@@ -421,7 +423,7 @@ func (builder *outputSchemaBuilder) commandData(command string) error {
 		if !builder.platform.isLinux() && command == "send.setup" && name == "account_change" {
 			continue
 		}
-		if !slices.Contains(allowed, name) {
+		if !slices.Contains(allowed, name) || builder.successOnly && slices.Contains(failureDataFields, name) {
 			continue
 		}
 		fieldType := outputFieldType(value, name, field.Type)
@@ -467,7 +469,10 @@ func publishOutputDefinitions(manifest *capabilityManifest) error {
 }
 
 func (platform platformContract) publishOutputDefinitions(manifest *capabilityManifest) error {
-	builder := outputSchemaBuilder{platform: platform, definitions: map[string]outputNode{}, definitionTypes: map[string]reflect.Type{}}
+	builder := outputSchemaBuilder{
+		platform: platform, successOnly: manifest.outputDataOnly,
+		definitions: map[string]outputNode{}, definitionTypes: map[string]reflect.Type{},
+	}
 	if !schemasIncludeOutput(manifest.Commands) {
 		return nil
 	}

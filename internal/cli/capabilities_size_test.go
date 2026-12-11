@@ -6,14 +6,15 @@ import (
 )
 
 // The capability views are what an agent pays for in tokens. Each budget is
-// about half of the size before generic descriptions and default-valued
-// markers were dropped and the unfiltered call became an index.
+// at most about half of the size before generic descriptions and
+// default-valued markers were dropped and the unfiltered call became an index.
+// The one-command output view also has no room for the shared error types.
 func TestCapabilityViewsStayWithinTheirTokenBudgets(t *testing.T) {
 	for _, test := range []struct {
 		args   []string
 		budget int
 	}{
-		{args: []string{"--for", "messages.get", "--output-schema", "--json"}, budget: 22_000},
+		{args: []string{"--for", "messages.get", "--output-schema", "--json"}, budget: 18_000},
 		{args: []string{"--json"}, budget: 30_000},
 		{args: []string{"--outputs", "--json"}, budget: 300_000},
 	} {

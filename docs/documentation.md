@@ -45,7 +45,7 @@ Help remains human text; machines discover the contract through `capabilities`.
 ## For agents
 
 1. `mailcli capabilities --for <id> --json` returns the effects, confirmations, dependencies, result states and limits of the commands a workflow needs.
-2. `mailcli capabilities --for <id> --output-schema --json` adds full parameter schemas, `schema.output` trees and their reachable definitions for parsing data. Use `--outputs` for the additional envelope/error definitions and command error catalog.
+2. `mailcli capabilities --for <id> --output-schema --json` adds full parameter schemas, `schema.output` trees and their reachable definitions for parsing the data of a successful command. Use `--outputs` for the additional failure-only data fields, envelope/error definitions and command error catalog.
 3. The error catalog `data.capabilities.error_codes` (published with `--outputs`) gives each code's meaning, emitting commands and guidance: `phase`, `effect_certainty`, `retryability`, `replay_allowed` and the recommended `next` action.
    A live envelope's `error.guidance` and `next` stay authoritative.
 4. Cache the contract per `data.capabilities.contract_sha256`.
@@ -121,7 +121,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
 ### Discovery and maintenance
 
 - `capabilities`: discover contracts; main flags `--for`, `--schemas`, `--output-schema`, `--outputs`, `--errors`, `--limits`.
-  `--output-schema` requires `--for` and returns inline parameters, output/field variants and only reachable data definitions; it excludes `--outputs`, `--errors` and `--limits`.
+  `--output-schema` requires `--for` and returns inline parameters, output/field variants and only the definitions that success data reaches; it excludes `--outputs`, `--errors` and `--limits`.
   `--outputs` adds every selected command's `schema.output` tree, shared `$defs` and the error catalog.
   `--errors CODE[,CODE]` returns only the catalog entries of those codes (about 1 KB per code instead of the roughly 60 KB of `--outputs` for one command); `--for` restricts the commands inside each entry, and an unknown code, or one the selected commands cannot emit, is an `invalid_argument` error naming it.
   Example: `mailcli capabilities --for messages.get --json`.
@@ -466,7 +466,7 @@ Scoped output keeps effects, dependencies, confirmations and result states, incl
 Scoped discovery and the unfiltered index publish `schema_ref.resolve` argv instead of inline parameter schemas; run it with the same binary, or request `--for IDS --schemas` to inline them (`--schemas` requires `--for`).
 `--outputs`, with or without `--for`, adds each command's `schema.output` tree with `$ref` pointers into `data.capabilities.$defs` (including `$defs.error` and `$defs.envelope`); with `--for` it also adds the selected commands' error catalog. The whole catalog is `capabilities --errors all --json`.
 Output nodes omit default values: `data.capabilities.output_defaults` declares them once (`nullable:false`, `always_present:false` and the serialization rule for a node without `description`), and a description appears only where it adds information.
-`--for IDS --output-schema` includes the same inline parameter contracts, data output trees and projection variants with only their transitively reachable `$defs`. It omits the command error catalog and unconditional shared envelope/error roots; referenced error, finalization and partial-result evidence types remain. `--for` is required; `--outputs`, `--errors` and `--limits` are incompatible, while `--schemas` is redundant. Recursive output types remain supported, and the full-contract digest is the same as in every other view.
+`--for IDS --output-schema` includes the same inline parameter contracts, data output trees and projection variants with only their transitively reachable `$defs`. It describes success data: it omits the command error catalog, the shared envelope/error roots and the data fields that only a failed envelope carries (`finalization`, `required_bytes`, `limit_bytes`, `measured`) with the error types only they reference; `--outputs` publishes all of them. Evidence types that a command's own data references remain. `--for` is required; `--outputs`, `--errors` and `--limits` are incompatible, while `--schemas` is redundant. Recursive output types remain supported, and the full-contract digest is the same as in every other view.
 
 The error catalog `data.capabilities.error_codes` has one entry per code with `code`, `meaning`, `commands` and `guidance` groups (`commands`, `phase`, `effect_certainty`, `retryability`, `replay_allowed`, `next`); with `--for` it is restricted to the selected commands. `--errors CODE[,CODE...]` looks up single codes and `--errors all` returns every code.
 Each platform's catalog lists only codes its runtime can return: the Linux catalogs omit the Mail.app, Keychain, Mail store and macOS send-binding codes.
