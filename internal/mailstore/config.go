@@ -377,7 +377,7 @@ func ambiguousGenerationError(mailRoot string, candidates []storeGenerationCandi
 	return operationError(
 		"ambiguous_mail_store_generation",
 		fmt.Sprintf(
-			"automatic Mail store selection under %s is ambiguous; candidates: %s; %s; configure MailStorePath with an exact supported V10 directory after verifying the active generation",
+			"automatic Mail store selection under %s is ambiguous; candidates: %s; %s; open Mail.app, let it finish loading, then run `mailcli doctor --json` again",
 			mailRoot, generationCandidatesMessage(candidates), activeDetail,
 		),
 	)
@@ -391,7 +391,7 @@ func unsupportedGenerationError(candidates []storeGenerationCandidate, active st
 	return operationError(
 		"unsupported_mail_store_schema",
 		fmt.Sprintf(
-			"Mail store contains an unsupported newer generation; supported generation is V10.%s Candidates: %s. Upgrade MailCLI for the newer generation or configure an exact supported V10 directory.",
+			"Mail store contains an unsupported newer generation; supported generation is V10.%s Candidates: %s. Run `mailcli update`. A newer release may support this generation.",
 			activeDetail, generationCandidatesMessage(candidates),
 		),
 	)

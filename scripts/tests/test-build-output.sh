@@ -3,7 +3,7 @@ set -euo pipefail
 
 # The macOS build keeps the previous binary until a verified candidate
 # replaces it in one rename, and leaves no stage behind. Both build branches
-# ignore an ambient GOFLAGS.
+# ignore an ambient GOFLAGS, and the macOS build an ambient deployment target.
 MAILCLI_ROOT="${MAILCLI_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/mailcli-build-output-test.XXXXXX")"
 cleanup() {
@@ -58,7 +58,8 @@ fi
 require_no_stage 'a failed build'
 
 rm "${SOURCE_ROOT}/cmd/mailcli/broken_build_test_fixture.go"
-build_ignoring_ambient_goflags
+MACOSX_DEPLOYMENT_TARGET=14.0 build_ignoring_ambient_goflags
+[[ "$(otool -l "${OUTPUT}" | awk '$1 == "minos" { print $2 }')" == 15.0 ]] || fail 'the built binary must support macOS 15.0 as its oldest version'
 [[ "$(shasum -a 256 "${OUTPUT}" | awk '{print $1}')" != "${PREVIOUS_DIGEST}" ]] || fail 'a successful build kept the previous binary'
 otool -l "${OUTPUT}" | awk '$1 == "cmd" && $2 == "LC_UUID" { count++ } END { exit(count != 1) }' ||
   fail 'the built binary must retain exactly one Mach-O LC_UUID'

@@ -18,7 +18,7 @@ Search your mail, save attachments, and review replies before sending them. Use 
 /bin/bash -o pipefail -c 'curl -fsSL --proto-redir =https https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/install-latest.sh | bash'
 ```
 
-The first install trusts GitHub over HTTPS and checks the archive against the release's `SHA256SUMS`. Every later `mailcli update` verifies the release's Ed25519 signature with the key built into the binary. To check that signature before the first run, verify the downloaded release files with OpenSSL 3 as described in [the installer documentation](docs/documentation.md#installer).
+The first install trusts GitHub over HTTPS. Every later `mailcli update` also verifies the release signature. [Check the signature before the first install](docs/documentation.md#installer)
 
 ### Install for Linux
 
@@ -26,7 +26,7 @@ The first install trusts GitHub over HTTPS and checks the archive against the re
 sh -c 'installer=$(curl -q -fsSL --proto =https --proto-redir =https --max-time 30 --max-filesize 65536 https://raw.githubusercontent.com/Christopher-Schulze/MailCLI/main/scripts/release/verify-install-linux.sh) && sh -c "$installer" mailcli-install --latest'
 ```
 
-If the signed release has no archive for your CPU, the Linux installer builds that release's tag from source instead (needs git, Go and a C compiler; the source is not covered by the release signature); add `--binary-only` after `--latest` to fail instead.
+If the signed release has no archive for your CPU, the installer builds that release from source. This needs git, Go and a C compiler, and the release signature doesn't cover the source.
 
 [macOS installer details](docs/documentation.md#installer) · [Linux install options](docs/documentation.md#linux-installation-and-updates)
 
@@ -40,9 +40,11 @@ cd MailCLI
 ./scripts/build/install-local.sh
 ```
 
-The installers include the agent skill by default. Linux also supports a CLI-only install with `--no-skill`. Add `~/.local/bin` to your `PATH` if needed. Run `mailcli update --check` to check for an update or `mailcli update` to install it. [Install options and updates](docs/documentation.md#install-and-update)
+The installers include the agent skill. Add `~/.local/bin` to your `PATH` if needed. Run `mailcli update --check` to check for an update or `mailcli update` to install it. [Install options and updates](docs/documentation.md#install-and-update) · [Uninstall](docs/documentation.md#uninstall)
 
 ## First run
+
+For Gmail and iCloud, use an app-specific password, not your normal one. On macOS you need it only for sending, mailbox changes and other direct server access. On Linux you need it for everything.
 
 **macOS.** Run `mailcli doctor --json`. If you haven't set up Apple Mail yet, add your account there and let it download your mail. If the check reports missing Full Disk Access, grant it to the terminal or app that runs MailCLI, then rerun the check. For sending and mailbox changes, run `mailcli send setup --from you@example.com` with your own address. [macOS setup and permissions](docs/documentation.md#setup)
 
@@ -63,15 +65,25 @@ Search for an invoice and show up to five matches.
 mailcli messages search --query "invoice" --limit 5
 ```
 
-- **Read and organize.** Open a conversation, save its attachments, or mark, move, and copy messages across folders.
-- **Compose and review.** Reply, reply all, or forward with attachments. Write in plain text, Markdown, or HTML and use a signature for each sender.
+Reply to a message, review the draft and send exactly that version.
+
+```sh
+mailcli messages reply REF --body "Thanks, the invoice is paid."
+mailcli drafts preview DRAFT
+mailcli drafts send DRAFT --expected-revision REVISION --confirm
+```
+
+`REF` comes from the search, `DRAFT` from the reply and `REVISION` from the preview. Nothing is sent before the last command.
+
+- **Read and organize.** Open a conversation, save its attachments, or mark, move and copy messages across folders.
+- **Compose and review.** Reply, reply all or forward with attachments. Write in plain text, Markdown or HTML and use a signature for each sender.
 - **Send the reviewed version.** Creating or editing a draft never sends mail. Preview it first. Sending requires the reviewed revision and explicit confirmation. If the server accepts the message but the Sent copy is interrupted, `mailcli drafts reconcile` can finish the copy without sending again.
 
 [Reading and search](docs/documentation.md#reading-and-search) · [Drafts and signatures](docs/documentation.md#drafts-and-composition) · [Sending](docs/documentation.md#sending)
 
 ## Agent skill
 
-The installer puts the skill for your platform in `~/.agents/skills/mailcli`. Start a new agent session so your host can discover it. Agents can request JSON with `--json` and look up a command with `mailcli capabilities --for messages.search --json`. [Skill setup for your agent](docs/documentation.md#agent-skill) · [Capability discovery](docs/documentation.md#capability-discovery)
+The installer puts the skill for your platform in `~/.agents/skills/mailcli`. Start a new agent session so your agent finds it. Agents can request JSON with `--json` and look up a command with `mailcli capabilities --for messages.search --json`. [Skill setup for your agent](docs/documentation.md#agent-skill) · [Capability discovery](docs/documentation.md#capability-discovery)
 
 ## Architecture
 
@@ -95,24 +107,21 @@ flowchart LR
     end
     Mac -->|Read and search| Store
     Mac -->|Sync or open a draft| App
-    Mac -->|Fetch missing content| IMAP
     Linux -->|Read and search offline| Mirror
     Linux -->|Sync the mirror| IMAP
-    Both -->|"Check and organize mail<br/>File Sent copies"| IMAP
+    Both -->|"Check and organize mail<br/>Fetch missing content<br/>File Sent copies"| IMAP
     Both -->|Send a reviewed draft| SMTP
 ```
 
-**Apple Mail.** MailCLI reads the Envelope Index and original `.emlx` files. On macOS, direct reads and mutations add no work to the Mail.app process. The bounded integrations use Apple Events for sync, fallback listing and live checks, and AppKit to open a visible draft. MailCLI can fetch a missing body or attachment directly over IMAP using credentials from the Keychain.
+On macOS, MailCLI reads Apple Mail's local store. It talks to Mail.app only for `sync` without `--check`, `doctor --live`, a fallback listing when the mail store can't be opened, and to open a draft in a compose window. On Linux, it reads its own local copy, which `sync` updates. Server checks, mailbox changes and sending go directly to your mail provider. [Architecture and data flow](docs/documentation.md#data-flow)
 
-**Linux mirror.** Sync saves its progress as it downloads messages and attachments. Offline search uses a local SQLite database with an FTS5 index. Identical originals can share one file per account. Run `sync --watch` to keep the mirror current in the foreground. Credentials live in Secret Service or the encrypted vault.
-
-**Direct server access.** On either platform, `messages new` checks for new mail and `sync --check` compares local and server mailboxes. Marking, moving, copying and deleting messages also use IMAP. Sending a reviewed draft requires confirmation. SMTP submits it, then MailCLI checks Sent over IMAP and files a copy if needed. [Architecture and data flow](docs/documentation.md#architecture)
+MailCLI has no telemetry. [Which servers it contacts](docs/documentation.md#network-connections)
 
 ## Compatibility
 
-- **macOS:** Apple silicon and a supported Apple Mail store. Local search sees new mail after Apple Mail downloads it. [Supported Mail stores](docs/documentation.md#store-access)
+- **macOS:** macOS 15 or later on Apple silicon. Local search sees new mail after Apple Mail downloads it. [Supported Mail stores](docs/documentation.md#store-access)
 - **Linux:** AMD64 and ARM64. Offline reads cover messages and attachments already synced to the machine. [Offline reading](docs/documentation.md#linux-offline-reading)
-- **Providers:** Reading from the server uses IMAP and sending uses SMTP. Direct server operations require credentials and protocols allowed by your provider. [Providers and authentication](docs/documentation.md#providers-and-authentication)
+- **Providers:** Reading from the server uses IMAP and sending uses SMTP. Gmail and iCloud work directly. Other domains may need their server settings. Outlook.com and Microsoft 365 need OAuth, which MailCLI supports on Linux with a registered application ID. On macOS you can read these accounts through Apple Mail, but not send from them with MailCLI. [Providers and authentication](docs/documentation.md#providers-and-authentication)
 
 ## License
 

@@ -62,9 +62,14 @@ mkdir -p "$(dirname "${MAILCLI_BINARY_OUTPUT}")"
 # previous binary usable until the candidate is verified.
 MACOS_STAGE="$(mktemp -d "$(dirname "${MAILCLI_BINARY_OUTPUT}")/.mailcli-build.XXXXXXXX")"
 trap 'rm -rf -- "${MACOS_STAGE}"' EXIT
+# The oldest supported macOS is fixed here; otherwise it follows the build host.
+# Setting the cgo flags replaces Go's default -O2 -g, so both are repeated.
+MACOS_MINIMUM_VERSION=15.0
+MACOS_CGO_FLAGS="-O2 -g -mmacosx-version-min=${MACOS_MINIMUM_VERSION}"
 # Retain compiler inlining for hot paths; stripping and native dead-code removal
 # keep the executable small.
-GOFLAGS=' ' CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go -C "${MAILCLI_ROOT}" build \
+GOFLAGS=' ' CGO_ENABLED=1 CGO_CFLAGS="${MACOS_CGO_FLAGS}" CGO_LDFLAGS="${MACOS_CGO_FLAGS}" \
+  GOOS=darwin GOARCH=arm64 go -C "${MAILCLI_ROOT}" build \
   -buildvcs=false \
   -ldflags='-s -w -extldflags=-dead_strip' \
   -mod=readonly \
@@ -77,6 +82,10 @@ strip "${MACOS_STAGE}/mailcli"
 if [[ "$(file -b "${MACOS_STAGE}/mailcli")" != *'Mach-O 64-bit executable arm64'* ]] ||
   ! MAILCLI_OUTPUT=human "${MACOS_STAGE}/mailcli" version >/dev/null; then
   printf 'The candidate is not a launchable macOS arm64 MailCLI executable.\n' >&2
+  exit 1
+fi
+if [[ "$(otool -l "${MACOS_STAGE}/mailcli" | awk '$1 == "minos" { print $2 }')" != "${MACOS_MINIMUM_VERSION}" ]]; then
+  printf 'The candidate does not support macOS %s as its oldest version.\n' "${MACOS_MINIMUM_VERSION}" >&2
   exit 1
 fi
 mv -f -- "${MACOS_STAGE}/mailcli" "${MAILCLI_BINARY_OUTPUT}"

@@ -296,7 +296,7 @@ func TestDiscoverVersionRootRefusesAmbiguousNewerStore(t *testing.T) {
 	if errorCodeForTest(err) != "ambiguous_mail_store_generation" {
 		t.Fatalf("discoverVersionRoot() error = %v, want ambiguous_mail_store_generation", err)
 	}
-	for _, value := range []string{"V10", "V11", "PersistenceInfo.plist"} {
+	for _, value := range []string{"V10", "V11", "PersistenceInfo.plist", "open Mail.app", "`mailcli doctor --json`"} {
 		if !strings.Contains(err.Error(), value) {
 			t.Fatalf("discoverVersionRoot() error = %v, want %q", err, value)
 		}
@@ -342,8 +342,8 @@ func TestDiscoverVersionRootRejectsActiveNewerStore(t *testing.T) {
 	if errorCodeForTest(err) != "unsupported_mail_store_schema" {
 		t.Fatalf("discoverVersionRoot() error = %v, want unsupported_mail_store_schema", err)
 	}
-	if !strings.Contains(err.Error(), "V11") {
-		t.Fatalf("discoverVersionRoot() error = %v, want active V11 detail", err)
+	if !strings.Contains(err.Error(), "V11") || !strings.Contains(err.Error(), "`mailcli update`") {
+		t.Fatalf("discoverVersionRoot() error = %v, want active V11 detail and the update step", err)
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 
 const manualTopics = "Overview|For agents|Install and update|Setup|Commands|Workflows|Output contract|Errors and recovery|Limits|" +
 	"Reading and search|Drafts and composition|Sending|Visible handoff|Mailbox mutations and batch|Accounts and bindings|" +
-	"Mail.app integration|Security|Platform and compatibility|Release and distribution|Architecture|Development"
+	"Mail.app integration|Security|Linux|Platform and compatibility|Release and distribution|Architecture|Development"
 
 func validateManualStructure(content string, commands []string) error {
 	var headings []string

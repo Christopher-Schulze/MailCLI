@@ -659,7 +659,6 @@ var documentedBounds = []documentedBound{
 		checks: []documentedBoundCheck{
 			boundCheck("README.md", "`--limit` values from 1 through ([\\d,]+)", 1),
 			boundCheck("docs/documentation.md", "`--limit` values from 1 through ([\\d,]+)", 1),
-			boundCheck("docs/documentation.md", `limits list pages to (\d+) items`, 1),
 			boundCheck("docs/documentation.md", "`--limit` accepts 1 through (\\d+)", 1),
 		}},
 	{name: "default list page size", expected: mail.DefaultPageLimit, unit: "items",
@@ -704,7 +703,7 @@ var documentedBounds = []documentedBound{
 		checks: []documentedBoundCheck{
 			boundCheck("docs/documentation.md", `(\d+) MiB message cap`, 1<<20),
 			boundCheck("docs/documentation.md", `through the (\d+) MiB maximum`, 1<<20),
-			boundCheck("docs/documentation.md", `raw fallback to (\d+) MiB`, 1<<20),
+			boundCheck("docs/documentation.md", `Raw source \| (\d+) MiB per message`, 1<<20),
 			boundCheck("docs/documentation.md", `same (\d+) MiB cap`, 1<<20),
 		}},
 	{name: "external attachment directory entry limit", expected: 10_000, unit: "entries",
@@ -820,25 +819,39 @@ var documentedBounds = []documentedBound{
 		checks: []documentedBoundCheck{
 			boundCheck("docs/documentation.md", "([\\w]+) minutes for `drafts prune`", 60),
 		}},
-	{name: "draft edit operation budget", expected: 15, unit: "seconds",
+	{name: "draft save and discard operation budget", expected: int64(draftDiscardTimeout / time.Second), unit: "seconds",
 		checks: []documentedBoundCheck{
-			boundCheck("docs/documentation.md", "([\\d]+) seconds for `drafts edit`", 1),
+			boundCheck("docs/documentation.md", "([\\d]+) seconds for `drafts discard`, `drafts handoff-reconcile` and saving after `drafts edit`", 1),
+		}},
+	{name: "mailbox change operation budget", expected: int64(readTimeout / time.Second), unit: "seconds",
+		checks: []documentedBoundCheck{
+			boundCheck("docs/documentation.md", "([\\d]+) seconds for `messages mark`", 1),
+		}},
+	{name: "new message operation budget", expected: int64(newMessagesTimeout / time.Second), unit: "seconds",
+		checks: []documentedBoundCheck{
+			boundCheck("docs/documentation.md", "([\\d]+) seconds for `messages new`", 1),
+		}},
+	{name: "batch operation budget", expected: int64(batchTimeout / time.Second), unit: "seconds",
+		checks: []documentedBoundCheck{
+			boundCheck("docs/documentation.md", `([\d]+) minutes for the whole batch`, 60),
+		}},
+	{name: "update operation budget", expected: int64(updateTimeout / time.Second), unit: "seconds",
+		checks: []documentedBoundCheck{
+			boundCheck("docs/documentation.md", `(\w+) minutes for the whole update`, 60),
 		}},
 	{name: "sender identity default scan", expected: mail.DefaultSenderIdentityScanLimit, unit: "messages",
 		checks: []documentedBoundCheck{
 			boundCheck("docs/documentation.md", `defaulting to ([\d,]+) messages`, 1),
-			boundCheck("docs/documentation.md", `default of ([\d,]+)`, 1),
-			boundCheck("docs/documentation.md", `default limit is ([\d,]+)`, 1),
+			boundCheck("docs/documentation.md", `Sender identity scan \| ([\d,]+) Sent messages`, 1),
 		}},
 	{name: "sender identity maximum scan", expected: mail.MaximumSenderIdentityScanLimit, unit: "messages",
 		checks: []documentedBoundCheck{
 			boundCheck("docs/documentation.md", `maximum of ([\d,]+)`, 1),
-			boundCheck("docs/documentation.md", `hard ([\d,]+) maximum`, 1),
 		}},
 	{name: "draft body cap", expected: mail.MaximumDraftBodyBytes, unit: "bytes",
 		checks: []documentedBoundCheck{
 			boundCheck("docs/documentation.md", `each bounded at (\d+) MiB`, 1<<20),
-			boundCheck("docs/documentation.md", `bodies to (\d+) MiB`, 1<<20),
+			boundCheck("docs/documentation.md", `(\d+) MiB reviewed body`, 1<<20),
 		}},
 	{name: "draft content node limit", expected: 65536, unit: "nodes",
 		checks: []documentedBoundCheck{
@@ -866,19 +879,19 @@ var documentedBounds = []documentedBound{
 		}},
 	{name: "draft subject cap", expected: mail.MaximumDraftSubjectBytes, unit: "bytes",
 		checks: []documentedBoundCheck{
-			boundCheck("docs/documentation.md", `subjects to (\d+) KiB`, 1<<10),
+			boundCheck("docs/documentation.md", `Drafts \| (\d+) KiB subject`, 1<<10),
 		}},
 	{name: "draft recipient limit", expected: mail.MaximumDraftRecipients, unit: "recipients",
 		checks: []documentedBoundCheck{
-			boundCheck("docs/documentation.md", `recipients to (\d+)`, 1),
+			boundCheck("docs/documentation.md", `reviewed body, (\d+) recipients`, 1),
 		}},
 	{name: "draft attachment limit", expected: mail.MaximumDraftAttachments, unit: "attachments",
 		checks: []documentedBoundCheck{
-			boundCheck("docs/documentation.md", `attachments to (\d+)`, 1),
+			boundCheck("docs/documentation.md", `recipients, (\d+) attachments`, 1),
 		}},
 	{name: "draft attachment byte cap", expected: mail.MaximumDraftAttachmentBytes, unit: "bytes",
 		checks: []documentedBoundCheck{
-			boundCheck("docs/documentation.md", `attachment bytes to (\d+) MiB`, 1<<20),
+			boundCheck("docs/documentation.md", `(\d+) MiB attachment bytes`, 1<<20),
 		}},
 	{name: "prune stale threshold", expected: 30, unit: "days",
 		checks: []documentedBoundCheck{
@@ -933,10 +946,10 @@ func parseDocumentedNumber(token string) (int64, bool) {
 	return value, ok
 }
 
-// The Mail.app work claim must stay qualified: direct reads and mutations add
-// no work to the Mail process, but the bounded Apple Events integrations
-// (targeted fallback reads, sync, live doctor, visible handoff) still address
-// it. An absolute "zero work" claim would hide those callers.
+// The Mail.app work claim must stay qualified: direct reads and mutations use
+// no Mail process, but sync, live doctor, targeted fallback reads and visible
+// handoff still address it. An absolute "zero work" claim would hide those
+// callers, so the README must name each of them.
 func assertQualifiedMailAppClaim(t *testing.T, artifacts map[string]string) {
 	t.Helper()
 	for name, content := range artifacts {
@@ -946,8 +959,9 @@ func assertQualifiedMailAppClaim(t *testing.T, artifacts map[string]string) {
 	}
 	readme := artifacts["README.md"]
 	for _, qualified := range []string{
-		"On macOS, direct reads and mutations add no work to the Mail.app process",
-		"bounded integrations",
+		"It talks to Mail.app only for `sync` without `--check`, `doctor --live`",
+		"a fallback listing when the mail store can't be opened",
+		"to open a draft in a compose window",
 	} {
 		if !strings.Contains(readme, qualified) {
 			t.Errorf("README.md lost the qualified Mail.app claim %q", qualified)

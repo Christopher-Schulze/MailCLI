@@ -2,7 +2,7 @@
 
 This manual is the complete reference for MailCLI.
 The first chapters cover installation and daily use; the later chapters specify each subsystem's contract.
-`mailcli capabilities --json` remains the machine-readable authority for commands, schemas, limits and error codes.
+`mailcli capabilities` is the machine-readable authority. `--json` alone lists commands and limits, `--for ID --schemas` adds parameters, and `--errors all` returns every error code.
 
 - [Overview](#overview)
 - [For agents](#for-agents)
@@ -21,6 +21,16 @@ The first chapters cover installation and daily use; the later chapters specify 
 - [Accounts and bindings](#accounts-and-bindings)
 - [Mail.app integration](#mailapp-integration)
 - [Security](#security)
+- [Linux](#linux)
+  - [Installation and updates](#linux-installation-and-updates)
+  - [Account setup](#linux-account-setup)
+  - [OAuth authorization](#linux-oauth-authorization)
+  - [Mail storage](#linux-mail-storage)
+  - [Backup and recovery](#linux-backup-and-recovery)
+  - [Synchronization](#linux-synchronization)
+  - [Foreground synchronization and diagnostics](#linux-foreground-synchronization-and-diagnostics)
+  - [Offline reading](#linux-offline-reading)
+  - [Search](#linux-search)
 - [Platform and compatibility](#platform-and-compatibility)
 - [Release and distribution](#release-and-distribution)
 - [Architecture](#architecture)
@@ -35,7 +45,7 @@ MailCLI reads accounts configured in Apple Mail on macOS. On Linux, it connects 
 - Missing content can require targeted IMAP hydration; local inbox coverage does not prove remote freshness.
 - Mark, move, copy and delete run over IMAP and return typed server evidence.
 - Reviewed drafts are sent over SMTP with a Sent copy over IMAP; an accepted submission is never repeated.
-- On macOS, MailCLI reads Apple's Envelope Index and keeps a mail-derived cache of IMAP-fetched excerpts of at most 1,000 runes. On Linux, it keeps its own SQLite mirror and can run a foreground watcher by explicit invocation.
+- On macOS, MailCLI has no mail index of its own. It caches excerpts fetched over IMAP, at most 1,000 runes each. On Linux, it keeps its own SQLite mirror, and `sync --watch` updates it in the foreground.
 - Every data-bearing command returns one versioned JSON envelope with typed errors; `next` is present when a follow-up step exists (every failure and the successful states listed under [Next action and guidance](#next-action-and-guidance)).
 
 JSON is the default for pipes and files, human text for terminals.
@@ -46,11 +56,11 @@ Help remains human text; machines discover the contract through `capabilities`.
 
 1. `mailcli capabilities --for <id> --json` returns the effects, confirmations, dependencies, result states and limits of the commands a workflow needs.
 2. `mailcli capabilities --for <id> --output-schema --json` adds full parameter schemas, `schema.output` trees and their reachable definitions for parsing the data of a successful command. Use `--outputs` for the additional failure-only data fields, envelope/error definitions and command error catalog.
-3. The error catalog `data.capabilities.error_codes` (published with `--outputs`) gives each code's meaning, emitting commands and guidance: `phase`, `effect_certainty`, `retryability`, `replay_allowed` and the recommended `next` action.
+3. The error catalog `data.capabilities.error_codes` (published with `--for ID --outputs`, or complete with `--errors all`) gives each code's meaning, emitting commands and guidance: `phase`, `effect_certainty`, `retryability`, `replay_allowed` and the recommended `next` action.
    A live envelope's `error.guidance` and `next` stay authoritative.
 4. Cache the contract per `data.capabilities.contract_sha256`.
    `mailcli version --json` returns the same digest without the contract, so a cache check costs one small read; reread the contract when it differs.
-   `mailcli capabilities --outputs --json` is the complete export of every command.
+   `mailcli capabilities --outputs --json` exports the output contract of every command. The error catalog comes separately from `--errors all`.
 5. Reply matching: `mailcli messages search --after 2026-09-01 --with-threading --json`, follow `data.page.next_cursor`, and match each sent Message-ID against `summary.in_reply_to[]` and `summary.references[]`. Add `--with-excerpt` only when the IDs leave a relation open or content is requested.
    The sender domain is only a candidate; `threading_complete:false` means unknown.
 
@@ -73,7 +83,7 @@ See [Linux installation and updates](#linux-installation-and-updates) for standa
 
 The macOS skill source is `skills/mailcli`. The standalone Linux skill source is `skills/mailcli-linux`. Each package has a `SKILL.md` entrypoint, platform-specific agent metadata and local operational guides.
 Agents read the guide for the current action and request `capabilities --for COMMAND_ID --json` for one command or `capabilities --for ID,ID,... --json` for a known multi-command workflow; family discovery is for an unknown command set.
-Both installers put the matching skill in `~/.agents/skills/mailcli` by default. On Linux, `--no-skill` opts out. Start a new agent session after installation. Hosts that discover this directory, including Codex, can use the installed skill directly.
+Both installers put the matching skill in `~/.agents/skills/mailcli` by default. On Linux, `--no-skill` skips it (see [Linux installation and updates](#linux-installation-and-updates)). Start a new agent session after installation. Hosts that discover this directory, including Codex, can use the installed skill directly.
 
 For Claude Code, create a link to the installed skill in its personal skill directory. This command checks that the target skill exists and the Claude entry is unused.
 
@@ -88,9 +98,24 @@ test -f "$HOME/.agents/skills/mailcli/SKILL.md" &&
 The link follows updates to the installed skill. macOS self-update refreshes the canonical skill when MailCLI manages it; a locally edited skill stops the update before any change (see [Installer](#installer)). Linux self-update refreshes an unchanged managed skill and preserves a binary-only installation or a locally edited skill. See [Linux installation and updates](#linux-installation-and-updates) for custom paths and recovery.
 `./scripts/tests/report-skill-drift.sh` compares the default installation with the checkout's skill for the current host. Use `--repository PATH --installed PATH` for a specific package or installation. The comparison reports match, missing, mismatch or unstable state.
 
+### Uninstall
+
+Keep this order. MailCLI's data records which credentials belong to which account, so delete the credentials first. On Linux, stop any `sync --watch` process or service before you start.
+
+1. Delete the stored credentials.
+   On macOS, run `mailcli send setup --account ACCOUNT_REF --from ADDRESS --remove` for each stored password.
+   On Linux, run `mailcli accounts remove --account ACCOUNT_REF --confirm` for each account. If it reports `account_credential_retirement_pending`, finish that cleanup as described in [Linux account setup](#linux-account-setup) before you continue.
+2. Delete MailCLI's data. This also deletes drafts you haven't sent.
+   On macOS, delete `~/Library/Application Support/MailCLI` and `~/Library/Caches/MailCLI`.
+   On Linux, delete `~/.config/mailcli`, `~/.local/share/mailcli`, `~/.local/state/mailcli` and `~/.cache/mailcli`, or the `mailcli` folders in your own XDG directories. The local mail copy can hold messages that no longer exist at your provider.
+3. Delete the program and the skill: `~/.local/bin/mailcli`, `~/.agents/skills/mailcli` and any link to the skill, such as `~/.claude/skills/mailcli`.
+4. Revoke the app-specific password or the OAuth access at your provider, if nothing else uses it. MailCLI deletes credentials only on your computer.
+
+To keep your accounts, mail and drafts for a later installation, do only step 3.
+
 ## Setup
 
-The steps in this section require macOS on Apple silicon, `/System/Applications/Mail.app`, `/usr/bin/osascript` and at least one account already configured in Mail.app. For native Linux profiles, see [Linux account setup](#linux-account-setup).
+The steps in this section require macOS 15 or later on Apple silicon, `/System/Applications/Mail.app`, `/usr/bin/osascript` and at least one account already configured in Mail.app. For native Linux profiles, see [Linux account setup](#linux-account-setup).
 
 The installer creates missing binary and skill directories, including `~/.agents/skills`; it installs no SQL database and does not configure Mail accounts or grant permissions. On first use, the bundled skill directs the agent to its setup guide and `mailcli doctor --json`. An absent Mail directory or a readable directory without a generation returns `mail_store_not_initialized` with `next.do:ask_user`: ask the user to open Mail.app, configure the intended account and finish its initial download, then rerun doctor. Inaccessible directories, incomplete stores and unsupported generations keep their distinct failure evidence. Let the user choose among discovered accounts when their intent is ambiguous; never create Apple's store or guess account settings. Existing working installations need no setup rerun.
 
@@ -122,7 +147,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
 
 - `capabilities`: discover contracts; main flags `--for`, `--schemas`, `--output-schema`, `--outputs`, `--errors`, `--limits`.
   `--output-schema` requires `--for` and returns inline parameters, output/field variants and only the definitions that success data reaches; it excludes `--outputs`, `--errors` and `--limits`.
-  `--outputs` adds every selected command's `schema.output` tree, shared `$defs` and the error catalog.
+  `--outputs` adds every selected command's `schema.output` tree and shared `$defs`. With `--for`, it also adds the error catalog of those commands.
   `--errors CODE[,CODE]` returns only the catalog entries of those codes (about 1 KB per code instead of the 8 to 55 KB of `--outputs` for one command); `--for` restricts the commands inside each entry, and an unknown code, or one the selected commands cannot emit, is an `invalid_argument` error naming it.
   Example: `mailcli capabilities --for messages.get --json`.
   Output: `capabilities`.
@@ -175,32 +200,36 @@ All commands share the [Output contract](#output-contract); the selected capabil
 
 - `messages.list`: page the unified inbox or a selected mailbox without loading bodies; main flags `--account`, `--mailbox`, `--limit`, `--cursor`, `--fields`.
   Example: `mailcli messages list --limit 20 --json`. Output: `page`.
-- `messages.filter`: apply typed metadata filters and bounded attachment scans through the local store; main flags `--mailbox`, `--sender`, `--subject`, `--read`, `--attachment`, `--max-messages`, `--max-scan-bytes`, `--exact-count`, `--cursor`.
+- `messages.filter`: apply typed metadata filters and bounded attachment scans through the local store; main flags `--mailbox`, `--sender`, `--recipient`, `--subject`, `--read`, `--attachment`, `--max-messages`, `--max-scan-bytes`, `--exact-count`, `--cursor`.
   Example: `mailcli messages filter --subject invoice --json`. Output: `page`.
-- `messages.search`: search metadata and bounded local bodies across the selected scope; main flags `--query`, `--max-messages`, `--max-scan-bytes`, `--exact-count`, `--cursor`.
+- `messages.search`: search metadata and bounded local bodies across the selected scope; main flags `--query`, `--recipient`, `--max-messages`, `--max-scan-bytes`, `--exact-count`, `--cursor`.
   Example: `mailcli messages search --query invoice --json`. Output: `page`.
 - Reply metadata on list, filter and search pages is opt-in and read-only.
-  `--with-threading` fills `summary.in_reply_to[]`, `summary.references[]` (bracketed msg-ids in header order), `summary.from{name,address}` and `summary.threading_complete` from the bounded header block (local or IMAP `BODY.PEEK[HEADER]`).
-  `--with-excerpt` fills `summary.excerpt`, `summary.excerpt_complete` and `summary.excerpt_source` (`local`, `imap-partial`, `unavailable`); `--excerpt-length` defaults to 240 runes (1 to 1000) and takes effect only when an excerpt is requested (`--with-excerpt` for pages, `--fields excerpt` for `messages get`); alone it is accepted and changes nothing, and search recovery arguments name it only together with `--with-excerpt`.
-  The reply-metadata and excerpt keys appear only when their flag asked for them; without the flag they are absent, not empty. Naming one in page `--fields` without its flag (`--with-threading` for `in_reply_to`, `references`, `from` and `threading_complete`, `--with-excerpt` for the excerpt keys) fails with `invalid_argument`; `--fields all` stays valid without either flag. `message_id` is omitted while unknown.
-  Human output shows the same data: with either flag, list, filter and search print one tab-separated row per message followed by indented `excerpt:` (one paragraph, with `source=` and `incomplete` qualifiers), `thread:` (`in_reply_to` and the `references` count) and `enrichment_error:` lines instead of a table. Without the flags the output is unchanged.
-- Excerpts prefer text/plain over HTML text, drop `>` quote lines and a signature after an exact `-- ` line, collapse whitespace and cut at a rune boundary.
-  HTML-only excerpts use the context-aware incoming HTML limits with at most 256 KiB of rendered text. Conversion failures set `excerpt_complete:false` and `enrichment_error`, keep source provenance and are never cached; valid empty HTML remains distinguishable. Existing plain alternatives retain precedence, and separate inline parts retain a text boundary. Cache entries from older text-decoding or completeness policies are ignored.
-  Each reads 256 KiB of local RFC source or less; only when the local source is partial or missing does it fetch over IMAP the `MIME-Version`, `Content-Type` and `Content-Transfer-Encoding` header fields plus a 64 KiB `BODY.PEEK[TEXT]` prefix, never the full body. Larger sources report `excerpt_complete:false`.
-  A page selects each account mailbox once and fetches all of its IMAP excerpts with one `UID FETCH`; a message the server does not return gets `enrichment_error:"imap_message_not_found"`.
-  Excerpts use the server UID from the local Mail store without a server search; when the local mailbox has no UIDVALIDITY, the fetched `Message-ID` must equal the local one, otherwise the row keeps its local result with `enrichment_error:"imap_message_uid_mismatch"`. The account's mailbox list is loaded once per page.
-  A successful IMAP excerpt is cached for 30 days under `~/Library/Caches/MailCLI/excerpts` (owner-only versioned files, keyed by local store identity, server UID and UIDVALIDITY when known, at most 1,000 runes each; entries without the current version and typed excerpt/complete fields, or exceeding the rune bound, are ignored and overwritten); later pages serve it with `excerpt_source:"imap-partial"` without contacting the server; the cache is asked as soon as the local source is known to be partial and before any of its bytes are read, and a complete local source never uses it.
-  Cache reads accept only a bounded regular file containing one complete JSON document with the current version; trailing whitespace is allowed. Symlinks, FIFOs, expired or corrupt entries are cache misses, and FIFO opens never wait for a writer.
+  `--with-threading` fills `summary.in_reply_to[]`, `summary.references[]`, `summary.from{name,address}` and `summary.threading_complete`. Message IDs keep their brackets and header order. The values come from the bounded header block, read locally or with IMAP `BODY.PEEK[HEADER]`.
+  `--with-excerpt` fills `summary.excerpt`, `summary.excerpt_complete` and `summary.excerpt_source` (`local`, `imap-partial`, `unavailable`).
+  `--excerpt-length` defaults to 240 runes (1 to 1000). It takes effect only when an excerpt is requested: with `--with-excerpt` on pages and `--fields excerpt` on `messages get`. Alone it is accepted and changes nothing. Search recovery arguments name it only together with `--with-excerpt`.
+  The reply-metadata and excerpt keys appear only when their flag asked for them. Without the flag they are absent, not empty. `message_id` is omitted while unknown.
+  Naming such a key in page `--fields` without its flag fails with `invalid_argument`: `in_reply_to`, `references`, `from` and `threading_complete` need `--with-threading`, the excerpt keys need `--with-excerpt`. `--fields all` stays valid without either flag.
+  Human output shows the same data. With either flag, list, filter and search print one tab-separated row per message instead of a table. Indented lines follow: `excerpt:` (one paragraph, with `source=` and `incomplete` qualifiers), `thread:` (`in_reply_to` and the `references` count) and `enrichment_error:`. Without the flags the output is unchanged.
+- Excerpts prefer text/plain over HTML text. They drop `>` quote lines and a signature after an exact `-- ` line, collapse whitespace and cut at a rune boundary.
+  HTML-only excerpts use the context-aware incoming HTML limits with at most 256 KiB of rendered text. A conversion failure sets `excerpt_complete:false` and `enrichment_error`, keeps the source provenance and is never cached. Valid empty HTML remains distinguishable. Existing plain alternatives keep precedence, and separate inline parts keep a text boundary.
+  Each excerpt reads 256 KiB of local RFC source or less. Larger sources report `excerpt_complete:false`. Only when the local source is partial or missing does MailCLI fetch over IMAP, and never the full body: it fetches the `MIME-Version`, `Content-Type` and `Content-Transfer-Encoding` header fields plus a 64 KiB `BODY.PEEK[TEXT]` prefix.
+  A page loads the account's mailbox list once, selects each account mailbox once and fetches all of its IMAP excerpts with one `UID FETCH`. A message the server does not return gets `enrichment_error:"imap_message_not_found"`.
+  Excerpts use the server UID from the local Mail store without a server search. When the local mailbox has no UIDVALIDITY, the fetched `Message-ID` must equal the local one. Otherwise the row keeps its local result with `enrichment_error:"imap_message_uid_mismatch"`.
+  A successful IMAP excerpt is cached for 30 days under `~/Library/Caches/MailCLI/excerpts`, in owner-only versioned files of at most 1,000 runes. The key is the local store identity, the server UID and, when known, the UIDVALIDITY. Later pages serve the entry with `excerpt_source:"imap-partial"` without contacting the server. MailCLI asks the cache as soon as it knows that the local source is partial, before it reads any of its bytes. A complete local source never uses the cache.
+  A cache read accepts only a bounded regular file with one complete JSON document in the current version; trailing whitespace is allowed. Entries without the current version or the typed excerpt and complete fields, entries over the rune bound and entries from older text-decoding or completeness policies are ignored and overwritten. Symlinks, FIFOs, expired and corrupt entries are cache misses, and opening a FIFO never waits for a writer.
   Requested keys that stay empty or false mean unknown, not absence.
-- A malformed `In-Reply-To` or `References` value keeps every valid msg-id in source order but sets `threading_complete:false`; discarded text before, between or after IDs, malformed brackets/comments and invalid tokens cannot establish completeness. Whitespace, comma separators and balanced escaped/nested comments remain supported. A malformed present From, multiple senders or incompatible duplicate From fields also set false while retaining available valid sender evidence; absent optional fields do not imply malformed input. An empty or whitespace-only `In-Reply-To` or `References` field counts as absent (applicant-tracking systems send them); a comment-only value stays incomplete.
-  When a requested read or IMAP fetch fails, the row names the first failure code in `summary.enrichment_error` (for example `imap_timeout` or `raw_source_partial`) and the page still succeeds; the page then counts those rows in `page.enrichment_missing` (also with `--fields`) and `next` (`check_state`) points to `messages get` or a smaller `--limit`.
-  When the base list/filter/search page succeeded but optional enrichment reaches its operation deadline while the caller remains live, the page keeps its refs, order, coverage and cursor. Completed metadata remains; unfinished requests carry `operation_timeout`, incomplete evidence and an unavailable excerpt source when no source exists. No later chunk, credential lookup, remote call or cache publication starts after expiry; owned in-flight work is drained. Parent cancellation/deadline, base-read failure and invalid partial result mapping still fail the operation. Deadline partials name every requested ref in order and return the canonical deadline sentinel; unrelated or combined errors are not accepted as deadline-only evidence.
-  A page enriches at most four messages at a time in row order and charges its 8 MiB excerpt budget with the bytes actually read (every local source byte read, also when the row then goes to IMAP or fails, plus the 64 KiB bound of a planned IMAP prefix fetch; a cache hit that skipped the local read costs nothing), so a page reads up to 8 MiB plus one chunk; once the budget is used up, later rows keep their reply metadata and get `enrichment_error:"enrichment_page_budget_exhausted"` for the excerpt and can be fetched on a smaller page.
+- A malformed `In-Reply-To` or `References` value keeps every valid msg-id in source order but sets `threading_complete:false`. Discarded text before, between or after IDs, malformed brackets or comments and invalid tokens cannot establish completeness. Whitespace, comma separators and balanced escaped or nested comments remain supported.
+  A malformed present From, multiple senders or incompatible duplicate From fields also set it to false and keep the valid sender evidence. Absent optional fields do not imply malformed input. An empty or whitespace-only `In-Reply-To` or `References` field counts as absent, because applicant-tracking systems send them. A comment-only value stays incomplete.
+  When a requested read or IMAP fetch fails, the row names the first failure code in `summary.enrichment_error`, for example `imap_timeout` or `raw_source_partial`, and the page still succeeds. The page counts those rows in `page.enrichment_missing`, also with `--fields`, and `next` (`check_state`) points to `messages get` or a smaller `--limit`.
+  The optional enrichment can reach its operation deadline after the base page succeeded, while the caller remains live. The page then keeps its refs, order, coverage, cursor and completed metadata. Unfinished requests carry `operation_timeout`, incomplete evidence and, when no source exists, an unavailable excerpt source. After expiry no later chunk, credential lookup, remote call or cache publication starts, and in-flight work is drained.
+  Parent cancellation or deadline, a base-read failure and an invalid partial result mapping still fail the operation. A deadline partial names every requested ref in order and returns the canonical deadline sentinel; unrelated or combined errors do not count as deadline-only evidence.
+  A page enriches at most four messages at a time, in row order. It may read 8 MiB for excerpts, plus one last chunk. Every local byte counts, even if the row then fails or goes to IMAP. A planned IMAP fetch counts as 64 KiB. A cache hit without a local read costs nothing. When the budget is used up, later rows keep their reply metadata and report `enrichment_error:"enrichment_page_budget_exhausted"`. Fetch those excerpts with a smaller page.
 - `messages.get`: read projected metadata, recipients, body and attachment metadata; main flags `--ref`, `--view`, `--fields`, `--export`, `--max-bytes`, `--excerpt-length`.
   Its summary carries the threading fields (`get` always reads the header block); `--fields excerpt` and `--fields header_fields` (ordered, unfolded `[{name, value}]`) are opt-in, and `--view full` returns `headers` but not `header_fields`.
   Example: `mailcli messages get --ref MESSAGE_REF --view plain --json`.
   Output: `message`, conditional `content_export`.
-- `messages.raw`: return or exclusively export the exact RFC 5322 source stored by Mail.app; main flags `--ref`, `--export`, `--max-bytes`.
+- `messages.raw`: return or exclusively export the exact original message, from Apple Mail's store on macOS or the local mirror on Linux; main flags `--ref`, `--export`, `--max-bytes`.
   Example: `mailcli messages raw --ref MESSAGE_REF --json`.
   Output: `raw_source`, conditional `content_export`.
   In human mode a complete local `.emlx` source streams directly to stdout without a second in-memory copy.
@@ -222,7 +251,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
 
 ### Local drafts and review
 
-- `drafts.create`: create a local plain, Markdown or safe-HTML review draft; main flags `--input`, `--from`, `--to`, `--body-file`, `--format`, `--attach`.
+- `drafts.create`: create a local plain, Markdown or safe-HTML review draft; main flags `--input`, `--from`, `--to`, `--cc`, `--bcc`, `--body-file`, `--format`, `--attach`.
   Example: `mailcli drafts create --to recipient@example.com --body-file /absolute/message.txt --json`.
   Output: `draft`.
 - `drafts.list`: page local draft summaries; main flags `--limit`, `--cursor`, `--fields`, `--max-bytes`.
@@ -233,16 +262,16 @@ All commands share the [Output contract](#output-contract); the selected capabil
 - `drafts.preview`: render the reviewed composition without fetching remote resources; main flags `--ref`, `--preview-format`, `--export`, `--max-bytes`.
   Example: `mailcli drafts preview --ref DRAFT_REF --json`. Output: `draft_preview`, conditional `content_export`.
   `--export /absolute/new/path` writes exactly the bytes of the selected `--preview-format` view and the response then omits `body`; an oversized preview names this export command with the same view. `drafts inspect --ref DRAFT_REF --export PATH` always writes the plain body.
-- `drafts.update`: patch a reviewed local draft; main flags `--ref`, `--expected-revision`, `--input`, `--body-file`.
+- `drafts.update`: patch a reviewed local draft; main flags `--ref`, `--expected-revision`, `--input`, `--to`, `--cc`, `--bcc`, `--body-file`.
   Example: `mailcli drafts update --ref DRAFT_REF --expected-revision REVIEWED_REVISION --body-file /absolute/message.txt --json`.
   Output: `draft`.
 - `drafts.edit`: open a local draft in a human terminal editor; main flags `--ref`, `--editor`, `--editor-arg`.
   Agents use inspect and update instead.
   Example: `mailcli drafts edit --ref DRAFT_REF`. Output: `draft` in JSON mode.
-- `drafts.open`: read a store message or Mail.app draft through the same retrieval and hydration path as `messages get`, not a local `draft_*` ref; main flags `--ref`, `--view`, `--fields`, `--max-bytes`.
+- `drafts.open`: read a stored message or a draft from your mailbox through the same retrieval and hydration path as `messages get`, not a local `draft_*` ref; main flags `--ref`, `--view`, `--fields`, `--max-bytes`.
   Example: `mailcli drafts open --ref MESSAGE_REF --view plain --json`.
   Output: `message`.
-- `drafts.adopt`: copy a Mail.app store draft into a new local review draft; main flags `--ref`, `--view`, `--fields`, `--max-bytes`.
+- `drafts.adopt`: copy a draft from Apple Mail on macOS or the synchronized Drafts mailbox on Linux into a new local review draft; main flags `--ref`, `--view`, `--fields`, `--max-bytes`.
   Example: `mailcli drafts adopt --ref MESSAGE_REF --json`. Output: `draft`.
 - `drafts.discard`: remove only the selected local draft and its claims after confirmation; main flags `--ref`, `--confirm`.
   Example: `mailcli drafts discard --ref DRAFT_REF --confirm --json`.
@@ -275,10 +304,10 @@ All commands share the [Output contract](#output-contract); the selected capabil
 
 ### Reply, organization and batching
 
-- `messages.reply`: create a local reply or reply-all draft bound to the source message; main flags `--ref`, `--input`, `--all`, `--body-file`.
+- `messages.reply`: create a local reply or reply-all draft bound to the source message; main flags `--ref`, `--input`, `--all`, `--cc`, `--bcc`, `--body-file`.
   Example: `mailcli messages reply --ref MESSAGE_REF --body-file /absolute/reply.txt --json`.
   Output: `draft`.
-- `messages.forward`: create a local forward draft bound to the source message; main flags `--ref`, `--input`, `--to`, `--body-file`, `--include-original`, `--include-attachments`, `--as-attachment`.
+- `messages.forward`: create a local forward draft bound to the source message; main flags `--ref`, `--input`, `--to`, `--cc`, `--bcc`, `--body-file`, `--include-original`, `--include-attachments`, `--as-attachment`.
   Example: `mailcli messages forward --ref MESSAGE_REF --to recipient@example.com --body "FYI" --include-original --include-attachments --json`.
   Output: `draft`.
 - `messages.mark`: change read, flagged or junk state over IMAP and read back the result; main flags `--ref`, `--read`, `--flagged`, `--junk`, `--allow-draft`.
@@ -594,20 +623,21 @@ MailCLI cannot guarantee recipient delivery or close an external window.
 | Structured input | Draft and batch JSON one object of 16 MiB or less; batch 100 items. |
 | Raw source | 64 MiB per message, local or hydrated. |
 | Recovery spool | 1 GiB per accepted message. |
-| Sender identity scan | 2,000 Sent messages by default, 10,000 at most. |
+| Sender identity scan | 2,000 Sent messages. |
 
-The capability manifest limits list pages to 200 items, raw fallback to 64 MiB, reviewed draft subjects to 64 KiB, bodies to 4 MiB, recipients to 200, attachments to 100, and attachment bytes to 512 MiB.
 Wire, discovery, state, transfer and cleanup bounds are specified in their chapters; timeouts are collected in [Timeouts and budgets](#timeouts-and-budgets).
 
 ## Reading and search
 
 ### Store access
 
+This section describes macOS. On Linux, see [Linux mail storage](#linux-mail-storage).
+
 Mail's local SQLite Envelope Index is the source of truth for reads; MailCLI owns no mail index, copied corpus, refresh state or process-global mailbox cache.
 Before SQLite is opened, numeric Mail generation directories are inventoried.
 A sole supported `V10` generation is selected; beside a newer generation, `V10` is accepted only when `PersistenceInfo.plist` identifies it as active.
-Newer or ambiguous layouts fail with `unsupported_mail_store_schema` or `ambiguous_mail_store_generation`; for the latter, inspect `PersistenceInfo.plist` and pin an exact validated `Config.MailStorePath` only when the intended directory is known.
-Library callers may pin `Config.MailStorePath` to an exact `V10` directory, which is still validated for regular `MailData/Envelope Index` files.
+Newer layouts fail with `unsupported_mail_store_schema`. Run `mailcli update`; a newer release may support them.
+Ambiguous layouts fail with `ambiguous_mail_store_generation`. Open Mail.app, let it finish loading and run `mailcli doctor` again. Never delete folders in `~/Library/Mail`.
 
 The Envelope Index is opened with SQLite `mode=ro`, a private connection cache, `query_only=1` and WAL participation; `immutable`, `nolock`, journal-mode changes and every SQL write are forbidden.
 The parent directory is pinned through a descriptor-backed root; parent and database identities are recorded before connecting and compared with `PRAGMA database_list` and device/inode identities after opening.
@@ -631,8 +661,7 @@ Any other minor version or framework stamp of store version `4` degrades instead
 Whenever the invocation has opened the store, every JSON envelope carries `data.store_profile` with `state`, `minor_version`, `supported_minor_version`, `framework_version` and `supported_framework_version`; the unverified state adds `code:"store_profile_unverified"`, human output prints one warning after the command's output, and `doctor` reports the `mail-store-profile` check with the observed and verified profile and advises `mailcli update`.
 The degraded state grants no write access, no mutation relaxation and no trust in unverified layout details.
 
-In [issue #2, puster reports a real-host test of MailCLI 1.5.7](https://github.com/Christopher-Schulze/MailCLI/issues/2#issuecomment-6811600561) on macOS 27.2.1 (26B131), arm64, with Mail 16.0 build `3901.200.71.1.16`. Store checks, account/mailbox/message discovery, read-status filtering, subject search, bounded subject-and-body search and complete plain-message reads passed, with returned data compared locally against Mail.app. The reported searches reached terminal pages with `coverage.complete:true` and `sources_complete:true`.
-The successful `attachments list` returned an empty list for a message without attachments; it does not validate nonempty attachment metadata. `attachments save` was not run: all five bounded attachment candidates required server content and returned `imap_credentials_missing`. Nonempty attachment metadata and exported bytes therefore remain unvalidated on that host. These are reporter-supplied results for the stated read paths, not complete compatibility certification; the profile remains `unverified`.
+A user reported in [issue #2](https://github.com/Christopher-Schulze/MailCLI/issues/2#issuecomment-6811600561) that listing, filtering, searching and reading work on macOS 27.2.1. Saving attachments was not tested there.
 
 Capability discovery, `version`, `update`, help, unknown commands and subcommands, local draft create/list/inspect/preview/edit/update/discard/prune, sending, credential setup with `--account` or `--remove`, direct transport-claim reconciliation and visible handoff bypass Mail-store configuration, SQLite, the preference read and Mail.app initialization.
 Reply and forward creation read the source header block from the Mail store and write only local draft files; `drafts open` and `drafts adopt` use the local store with targeted IMAP hydration and no Mail Automation; legacy baseline reconciliation uses the Mail store while direct claims do not.
@@ -907,7 +936,7 @@ HTML is parsed in-process, reduced to a strict element and link allowlist with a
 | Diagnostics | Deduplicated first-seen records with codes `removed_element`, `removed_attribute`, `unsafe_attribute_removed`, `unsafe_url_removed`, `unsafe_style_removed` or `remote_resource_removed`, holding only the element and optional attribute name. |
 
 The plain alternative keeps non-redundant absolute link targets as `(URL)`, preserves `<pre>` and `<code>` whitespace, emits indented list markers and pipe-delimited table rows, and omits unsafe links and active subtrees.
-Create, update, reply and forward return and persist value-free `content_diagnostics` with the canonical body: lossless rich content stores `[]`, plain content `null`.
+Create, update, reply and forward return and persist value-free `content_diagnostics` with the canonical body. The output is `[]` when nothing was removed. Only the stored draft file of a plain-text draft contains `null`.
 Mutation gates (update, send, handoff and historical save reconciliation) re-render the stored source and require stored diagnostics to match exactly, otherwise they fail with `draft_state_error`.
 Inspection reads (`drafts inspect`, `drafts preview`) validate structure without re-rendering; omitted or null legacy diagnostics are reconstructed without rewriting the file or changing its revision.
 
@@ -1016,11 +1045,11 @@ It is change detection, not a content copy, and it never authorizes update or se
 
 ### Open and adopt
 
-`drafts open --ref` reads a store message or Mail.app draft through the same retrieval and targeted hydration path as `messages get` without opening a compose window.
+`drafts open --ref` reads a stored message or a draft from your mailbox through the same retrieval and targeted hydration path as `messages get` without opening a compose window.
 Local `draft_*` refs are not message refs; review them with `drafts inspect` or `drafts preview`.
 Mail 16 exposes no reliable headless editor for a persisted draft.
 
-`drafts adopt --ref MSG_REF` copies a Mail.app store draft into a new local draft; the original store draft is never modified.
+`drafts adopt --ref MSG_REF` copies a draft from Apple Mail on macOS or the synchronized Drafts mailbox on Linux into a new local draft; the original draft is never modified.
 Sender, recipients, subject and plain body map onto draft fields, and attachment bytes are saved into a draft-owned `<REF>.attachments` directory so the draft pins them by path and fingerprint.
 On Linux, opening or adopting a server draft requires a unique observed Drafts mailbox or a matching explicit Drafts override. Adoption preserves supported plain and sanitized HTML alternatives and verified attachment bytes. A metadata-only edit keeps the adopted alternatives.
 Limits match `drafts create`; a draft without recipients is adopted as-is, but sending still requires a recipient.
@@ -1164,7 +1193,6 @@ An SMTP AUTH reply in the 4xx range (RFC 4954 `454`) returns the transient `smtp
 A failed TCP connection to the SMTP server returns `smtp_connect_failed` with safe-retry guidance: no SMTP command was sent. A canceled or expired caller context during the dial keeps `smtp_timeout`.
 Typed transport codes surface verbatim: `smtp_auth_failed`, `smtp_auth_unavailable`, `smtp_connect_failed`, `smtp_rejected`, `smtp_tls_failed`, `smtp_timeout`, `smtp_transfer_timeout`, `smtp_data_incomplete`, `smtp_source_invalid`, `smtp_submission_unknown`, `imap_connect_failed`, `imap_auth_failed`, `imap_auth_unavailable`, `imap_protocol_unsupported`, `imap_sent_mailbox_not_found`, `imap_ambiguous_mailbox`, `imap_append_failed`, `imap_append_incomplete`, `imap_append_outcome_unknown`, `imap_ambiguous_message_id` and `imap_timeout`.
 Lookup traverses wrapped and joined causes, and an outcome-uncertain code stays public even when cleanup failures are joined.
-A controlled live send on 2026-09-08 (iCloud to Gmail with BCC, HTML and plain alternatives, reply threading and an attachment) returned `sent` with both evidence booleans, kept the attachment byte-identical and no BCC header, and refused the consumed ref with `not_found`; this is dated evidence, not a test of the current source.
 Never infer recipient failure from an empty local search right after SMTP acceptance; verify the recipient side with the exact Message-ID once available.
 
 ## Visible handoff
@@ -1187,7 +1215,6 @@ Cleanup failures return `handoff_attachment_cleanup_failed` or `handoff_claim_cl
 
 Retained attempts appear as `handoff_attempt` recovery metadata in every draft detail view, field selection, output-size fallback and export response: attempt ID, timestamps, outcome, dispatch state, snapshot retention, count and byte total, without names, paths or contents.
 A prepared retry rechecks the exact attempt ID and requires `prepared` state with dispatch not started before cleaning staging.
-A 2026-09-07 Mail 16 probe opened the expected visible compose without sending and left no residual processes.
 
 ## Mailbox mutations and batch
 
@@ -1275,14 +1302,15 @@ Mutation batches do not use this cancellation policy; their overflow keeps effec
 
 ## Accounts and bindings
 
+This chapter describes macOS. On Linux, see [Linux account setup](#linux-account-setup).
+
 ### Account catalog
 
 The account catalog separates the transport `type`, stable `display_name`, `discovered_sender_identities` and `configured_sender_aliases`; `email_addresses` remains their compatibility union.
 Account identity resolution is local-store-only.
-Sender identities come from the newest bounded Sent-history window, defaulting to 2,000 messages; supported configuration can raise that default of 2,000 only up to a maximum of 10,000.
+Sender identities come from the newest bounded Sent-history window, defaulting to 2,000 messages. This limit can't be changed from the command line. The capability manifest also publishes the built-in maximum of 10,000.
 Each account carries `identity_coverage` with `source`, `state`, `observed_messages`, `limit` and `more_available`.
 States are `complete`, `bounded` (usable identities, more Sent history outside the bound), `not_observed` (no sender inside the bound), `no_valid_sender` (history exhausted without a valid sender), `no_sent_mailbox`, `unavailable`, `not_applicable`, and `configured` with `source:"account_binding"` for a bound account without Sent history.
-The capability manifest publishes this bound: the default limit is 2,000 and the hard 10,000 maximum applies.
 
 Account listing may return a partial catalog with `data.complete:false`; `data.identity_coverage_complete:false` separately reports bounded or unavailable sender history.
 Account-local cache, special-use or sender-data failures keep the account listed with `state:"degraded"`, a stable `degraded_reason` and `degraded_remediation`; unreadable or malformed mailbox caches use `degraded_reason:"mailbox_cache_unreadable"`, while parser-level `mailbox_cache_malformed` stays an internal diagnostic.
@@ -1343,6 +1371,20 @@ Production clients reject scripted draft save and outbound attachment insertion 
 
 Complete local reads use the platform's local mail data without provider credentials. Linux stores its configured secrets in Secret Service or an encrypted age vault. The XDG data directories hold mail, drafts and retained effect evidence. See [Linux backup and recovery](#linux-backup-and-recovery) for the protection and restore boundaries.
 
+### Network connections
+
+MailCLI has no telemetry. It contacts only these servers:
+
+| Server | When |
+| --- | --- |
+| Your mail provider's IMAP and SMTP servers | Reading from the server, mailbox changes, synchronization on Linux and sending. |
+| GitHub | Installing, `mailcli update` and `mailcli update --check`. A build from source also downloads Go modules from the Go module proxy. |
+| Google or Microsoft sign-in | OAuth authorization and token renewal on Linux. |
+| DNS and your mail domain | `mailcli accounts setup` on Linux, when MailCLI doesn't know the domain. It looks up the domain's mail server records and, if they are incomplete, reads `autoconfig.DOMAIN` and the domain's `.well-known/autoconfig` address over HTTPS. |
+| `autoconfig.thunderbird.net` | Only after you agree, when your mail domain names no servers. It receives a mail domain, never your address or password. |
+
+On macOS, Apple Mail makes its own connections. MailCLI can ask it to check for mail with `sync`.
+
 ### macOS account and filesystem protection
 
 MailCLI uses the accounts and local files configured in Mail.app. Direct SMTP and IMAP use separately provisioned app-specific credentials. MailCLI never extracts Mail.app's passwords, OAuth tokens or cookies.
@@ -1362,19 +1404,18 @@ A per-binary ACL becomes feasible only with a Developer-ID signing identity with
 On macOS, MailCLI-owned review drafts, historical send and save claims, terminal send receipts, accepted-message recovery spools, account bindings and cross-process locks default to `~/Library/Application Support/MailCLI` (`os.UserConfigDir()`). The IMAP excerpt cache stores readable mail text under `~/Library/Caches/MailCLI/excerpts`; its 30-day limit governs reuse, and expired files can remain on disk until a later cache write triggers daily pruning. Temporary FETCH spools, outbound MIME spools other than `drafts send` (which composes in the draft directory) and interactive draft editor files use the process temporary directory (`TMPDIR`). Apple Mail owns its local mail store and search index.
 State directories use mode `0700`; drafts, claims, receipts and spools use mode `0600`. Only draft-writing operations create the draft directory; `drafts list`, `inspect`, `preview`, the edit read, send-receipt reads, reconciliation and `drafts prune` without `--confirm` leave a missing directory absent (empty list or dry run, `not_found` for a valid ref, `invalid_argument` for a malformed one).
 With FileVault enabled, those default storage locations receive encryption at rest when they reside on the protected macOS Data volume. Check the actual storage protection for relocated paths, external attachments, exports, temporary locations outside that volume and backup destinations. While the volume is unlocked, authorized processes running as that user can still read files according to filesystem permissions. [Apple FileVault documentation](https://support.apple.com/guide/security/volume-encryption-with-filevault-sec4c6dc1b6e/web)
-To remove all local state, delete `~/Library/Application Support/MailCLI` (its `drafts` folder holds unsent review drafts) and `~/Library/Caches/MailCLI/excerpts` (safe at any time), remove each stored password with `mailcli send setup --account ACCOUNT_REF --from ADDRESS --remove`, and delete the binary, the skill directory and any skill link.
+To remove all local state, see [Uninstall](#uninstall). The excerpt cache is safe to delete at any time.
 Structured output excludes body content unless requested, and diagnostics avoid subjects, bodies, headers, recipient lists and attachment bytes unless needed to identify the failed operation.
 Received attachment and content exports require new absolute destinations and refuse overwrites and unsafe path substitution.
 Mutations require explicit intent; send and destructive operations require confirmation and reviewed-state checks; handoff opens UI without sending.
 HTML keeps a bounded semantic allowlist, removes active and remote resources and reports value-free diagnostics (see [Rich content](#rich-content)).
 
-## Platform and compatibility
+## Linux
 
-MailCLI has a macOS Apple silicon (`darwin/arm64`) backend and a standalone Linux backend.
-The verified development host is macOS 15.6.1 with Mail 16.0 build 3826.700.81 and the exact Go version pinned in `go.mod`.
-The Linux development entry point starts without an account, graphical session or session keyring. Build it on Linux with the pinned Go toolchain and a C compiler using `scripts/build/build.sh`, then run `bin/mailcli help` and `bin/mailcli capabilities --json`. The native build links SQLite and FTS5. A cross-build selected with `GOOS=linux GOARCH=amd64` or `GOOS=linux GOARCH=arm64` provides the Go-only discovery and account setup surface.
-The native Linux development build provides account setup, synchronization, mailbox and message reads, attachment export, and draft source reads and derivation. Run `mailcli capabilities --json` for the commands available in that artifact. Known unavailable commands return `unsupported_platform` before opening the store, contacting a provider or launching an editor or compose process. The two visible Apple compose handoff commands are specific to macOS.
-Run `bash scripts/tests/run-linux-platform-tests.sh` with Go, a C compiler, Bash, jq and a terminal editor on a native Linux development host. Set `MAILCLI_TEST_MIRROR_SYSCALLS=1` with strace for the store's process-loss and syscall-failure tests. The manually dispatched [linux-platform workflow](../.github/workflows/linux-platform.yml) tests native Ubuntu amd64 and arm64, enables the Secret Service fixtures and exercises signed packages on Ubuntu and Alpine userspace. Its Go and Zig producers and its desktop test dependencies are development requirements. Run a signed release executable with the CA bundle, DNS, `/proc` and owner-private local storage.
+On Linux, MailCLI sets up accounts, synchronizes and searches mail, saves attachments, creates and sends drafts, changes mailboxes and runs batches. `sync --watch` keeps the local copy current.
+Run `mailcli capabilities --json` for the commands of your build. Known unavailable commands return `unsupported_platform` before opening the store, contacting a provider or launching an editor or compose process. The two visible Apple compose handoff commands are specific to macOS.
+Two Linux topics have their place in other chapters: [Sending on Linux](#sending-on-linux) and [Linux mailbox mutations](#linux-mailbox-mutations).
+
 Linux storage resolves a `mailcli` subdirectory under each absolute XDG root. Defaults are `~/.config`, `~/.local/share`, `~/.local/state` and `~/.cache`. MailCLI accepts trusted home and explicitly configured XDG aliases after checking their ownership and ancestry. The application subtree uses pinned directories and refuses symlink components. Private directories require mode 0700, with mode 2700 accepted for Linux setgid inheritance. Private files require mode 0600 and a single hard link.
 
 An unsafe account directory ancestor returns `linux_private_path_unsafe`. The error and `doctor` identify the directory, its mode and the reason. On a directory intended for private use, remove unintended group write access with `chmod g-w` or correct the reported ownership or other write permissions. For an intentionally shared directory, use a private XDG base outside the shared tree. For an existing account catalog, keep its binding to the original data root when moving configuration.
@@ -1387,7 +1428,23 @@ The Linux file vault keeps age-encrypted records in the user-private data root. 
 
 The Linux package names are `mailcli_VERSION_linux_amd64.tar.gz` for x86-64 and `mailcli_VERSION_linux_arm64.tar.gz` for AArch64. Install the archive for your CPU when a signed release provides it. The native binary includes its own SQLite and FTS5, and runs as an unprivileged user with the system CA bundle, DNS, `/proc` and writable private local storage. Its normal runtime needs the executable. A desktop keyring, editor or service manager participates only when you choose a workflow that uses one.
 
-The [Linux quick install](../README.md#install-for-linux) fetches the installer from GitHub over HTTPS. It uses `curl` and OpenSSL 3 to resolve the latest tag, verify its signed manifest with the pinned Ed25519 key, validate the candidate native ELF header and reported version before execution or placement, and install the matching archive for the running CPU without requiring a source toolchain. On an interactive terminal whose `sleep` supports sub-second intervals (and with `TERM` other than `dumb`), it displays the same animated step progress and `NO_COLOR` behavior as `mailcli update`; redirected stdout or a whole-second-only `sleep` degrades to plain step lines. Only if that authenticated manifest omits an archive for the running CPU does the installer enter its source branch: before cloning, it checks for `git`, `bash`, `go`, `file`, and a working native C compiler with cgo, then clones exactly the release tag `v<version>` into a private work directory over GitHub HTTPS (a missing tag stops the installation; it never falls back to `main`), verifies that the checkout's exact `HEAD` commit is the tag's commit, builds with the pinned Go toolchain and SQLite FTS5 probe, and prints the exact installed source commit separately from the release tag. The pinned Ed25519 key authenticates the release manifest only, not the separately fetched GitHub checkout or its build output. Any failed download, manifest, signature, candidate validation, or advertised archive checksum stops immediately and never triggers the source path. Pass `--binary-only` with `--latest` to accept only the signed archive: when the manifest lists none for the running CPU, the installer fails with `verification_failed` (exit 1) before any source preflight or clone.
+The [Linux quick install](../README.md#install-for-linux) fetches the installer from GitHub over HTTPS. The installer uses `curl` and OpenSSL 3. It resolves the latest tag, verifies its signed manifest with the pinned Ed25519 key and picks the archive for the running CPU. Before it runs or places the binary, it checks the native ELF header and the reported version. This needs no source toolchain.
+
+If the signed manifest lists no archive for the running CPU, and only then, the installer builds from source:
+
+1. Before cloning, it checks for `git`, `bash`, `go`, `file` and a working native C compiler with cgo.
+2. It clones exactly the release tag `v<version>` into a private work directory over GitHub HTTPS. A missing tag stops the installation; it never falls back to `main`.
+3. It verifies that the checkout's `HEAD` is the tag's commit and builds with the pinned Go toolchain and the SQLite FTS5 probe.
+4. It prints the installed source commit separately from the release tag.
+
+The pinned Ed25519 key authenticates only the release manifest, not the separately fetched GitHub checkout or its build output. A failed download, manifest, signature, candidate validation or advertised archive checksum stops the installation at once and never starts the source build.
+
+Put installer options after `--latest`, inside the closing quote of the quick-install command:
+
+- `--binary-only` accepts only the signed archive. If the manifest lists none for the running CPU, the installer fails with `verification_failed` (exit 1) before any source preflight or clone.
+- `--no-skill` installs the binary without the agent skill. `scripts/build/install-local.sh` accepts it too.
+
+On an interactive terminal, the installer shows the same animated step progress and `NO_COLOR` behavior as `mailcli update`. With redirected stdout, with `TERM=dumb` or where `sleep` supports only whole seconds, it prints plain step lines.
 
 Install `curl` before using the quick-install command. The verifier checks for OpenSSL 3 before it reads the signed manifest. Package extraction uses `tar`, `gzip` and `sha256sum`; the source route also uses `sha256sum` for the scoped skill receipt. Run the installer as the user who will use MailCLI.
 
@@ -1414,14 +1471,11 @@ On a target without OpenSSL 3, verify on a trusted workstation with the previous
 
 The Linux installer records the skill path and digest or the explicit opt-out in private state scoped to the installed binary path. `mailcli update` refreshes an unchanged managed skill and reports `skill_status` in JSON. It preserves edited and independently installed skills and respects binary-only installations. After an interrupted activation, the next update uses the selected installation's recorded binary and skill fingerprints to settle the pair under the installation lock. Keep the diagnostic paths if local changes prevent automatic settlement. Mail, drafts and credentials stay in their XDG data locations.
 
-Release production uses a clean Git checkout, the Go toolchain pinned by `go.mod`, Zig 0.17.1, GNU tar and binutils on Linux. The producer uses `CGO_ENABLED=1`, SQLite FTS5, conservative CPU targets and a static musl external link. The packaged Linux ELF uses the external linker's content-derived GNU build ID. Set `MAILCLI_RELEASE_DIRECTORY` to a new absolute directory and run `scripts/release/build-linux-release.sh VERSION`. Append `amd64` or `arm64` to build one target. An independently built Darwin archive can be included through `MAILCLI_DARWIN_RELEASE_ARCHIVE`. Public OAuth registration values may be supplied through `MAILCLI_PUBLIC_GOOGLE_CLIENT_ID`, `MAILCLI_PUBLIC_MICROSOFT_CLIENT_ID` and `MAILCLI_PUBLIC_MICROSOFT_DIRECTORY`. `BUILD-INPUTS` records the source, compiler, architecture and output identities needed for comparison.
-
-The producer hands off the unsigned archives, `SHA256SUMS` and `BUILD-INPUTS`. Compare those archive digests and the executable digests with a second producer and inspect the selected native packages before signing. On the owner signer, check the transferred archives against their manifest. Run `go run -mod=readonly ./cmd/mailcli-release-sign sign --private KEY --input SHA256SUMS --output SHA256SUMS.sig` from the trusted checkout with absolute input and output paths. Run the same tool with `verify --input SHA256SUMS --signature SHA256SUMS.sig` and verify the archived bytes against the signed manifest. The signing key stays on the owner signer. [Zig toolchain downloads and checksums](https://ziglang.org/download/index.json)
-
-Run `scripts/tests/run-linux-distribution-tests.sh` on each supported CPU to verify the packaged ELF, signature, clean installation, linked SQLite FTS5, real local TLS mail flows and update preservation. `doctor --json` reports the SQLite version and source ID and runs an in-memory FTS5 insert and query even on a fresh installation. The manual GitHub Linux workflow runs those package checks on native Ubuntu amd64 and arm64 and runs the installer with BusyBox inside an Alpine musl userspace. See [Linux backup and recovery](#linux-backup-and-recovery) for data retention and uninstall.
+`doctor --json` reports the SQLite version and source ID and runs an in-memory FTS5 insert and query even on a fresh installation. [Release steps](#release-steps) describes how the Linux archives are built and signed. See [Linux backup and recovery](#linux-backup-and-recovery) for data retention and [Uninstall](#uninstall) to remove MailCLI.
 
 ### Linux account setup
 
+Gmail and iCloud need an app-specific password, not your normal one. Gmail can use [OAuth](#linux-oauth-authorization) instead.
 Run `mailcli accounts setup` from a terminal for first setup. MailCLI checks built-in presets, IMAP and submission SRV records and the domain's HTTPS autoconfiguration. It shows the host, port, login, TLS and authentication mode before asking you to confirm the candidate. Manual setup accepts custom values and either protocol may be omitted. Port 143 for IMAP and port 587 for SMTP default to STARTTLS. Port 993 for IMAP and port 465 for SMTP default to implicit TLS. You can choose either verified TLS mode explicitly. Server certificates must match the configured host and the Linux host's CA trust. IMAP and SMTP passwords are provisioned separately unless you opt to share them.
 
 IMAP credentials are sent over verified TLS. A UTF-8 IMAP username or password requires the server to advertise `AUTH=PLAIN`.
@@ -1467,9 +1521,20 @@ Password setup saves the profile before trying its first read-only preview of up
 
 Google uses authorization code with PKCE S256 and a short-lived listener bound to `127.0.0.1` on Linux. Microsoft starts with device authorization by default. Where the tenant requires browser authorization, select `--flow loopback` and register `http://localhost/oauth/callback` for the public mobile and desktop application. MailCLI chooses an ephemeral port, binds only the Linux loopback and requests query-mode authorization with PKCE S256. On a desktop, MailCLI can open the printed URL with the available default browser. From an SSH shell, forward the printed loopback port with `ssh -L 127.0.0.1:PORT:127.0.0.1:PORT LINUX_HOST`, then open the printed URL in the local browser. `--callback-port PORT` lets you arrange the forward before starting. The callback and token exchange run on Linux. JSON mode requires `--show-challenge` to display short-lived instructions on stderr. The final JSON describes account readiness and omits the challenge and tokens. [Microsoft desktop redirect registration](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url)
 
-OAuth refresh grants use the selected Secret Service collection or encrypted vault. Linux serializes refresh for each credential and records the in-flight exchange before contacting the provider. A proven pre-dispatch failure returns the same grant to ready and reports `oauth_refresh_unsent` after the journal update is durable. The same grant can be refreshed after connectivity returns. An uncertain outcome (the request may have reached the provider, or the returned grant could not be committed) leaves the grant pending and reports `oauth_refresh_uncertain`, which read commands may simply retry (a mutation inspects its effect first); the next attempt, under the same per-credential serialization, repeats the exchange with the saved refresh token, which Google and Microsoft keep valid after use. Only a definitive provider rejection (`invalid_grant`, denial or policy) marks the grant invalid and requires `accounts authorize` again. A successful provider response has a separate three-second budget to commit the returned grant even if the caller cancels. The access token of a successful refresh is stored in the same credential item as its grant, with its expiry, its issued scopes and the profile revision, and later invocations reuse it without contacting the provider or writing the credential store, after verifying the saved profile, credential generation, authority and mail scopes. Reuse stops one minute before token expiry. Any refresh, `accounts authorize` (a new grant) and `accounts remove` replace or delete the stored token. When IMAP or SMTP rejects a reused token, MailCLI drops it, refreshes once and authenticates once more; a second rejection is reported without another attempt. Renewal reuses a vault the invocation already unlocked, whether through `--unlock-fd`, the supervisor's credentials directory, the cached key or a typed passphrase, so it never prompts and never reads a descriptor twice; any other backend is opened non-interactively for the renewal. Access tokens never appear in output, logs, errors or the mirror. A record holding a stored access token is rejected as invalid by MailCLI builds without this field, which then need `accounts authorize`. Local mail and drafts remain available during reauthorization. For online OAuth capabilities, the token service appears under `oauth-provider` with condition `if-oauth-online`. Generic password and app-password accounts continue to use `accounts setup`.
+OAuth refresh grants use the selected Secret Service collection or encrypted vault. Linux serializes refresh for each credential and records the in-flight exchange before contacting the provider. A refresh ends in one of these ways:
 
-Provider availability depends on a registered public client and the provider's consent policy. Use the packaged registration or place a mode-0600 `oauth-registrations.json` in the MailCLI configuration directory, normally `~/.config/mailcli` or `$XDG_CONFIG_HOME/mailcli`, with mode 0700. Set `schema_version` to `1` and supply `google.client_id`, `microsoft.client_id` or both. Use a Google Desktop app client ID or a Microsoft public application ID. The optional `microsoft.directory` accepts `common`, `consumers`, `organizations` or a tenant UUID. A configured provider entry takes precedence over its packaged ID. The file carries registration metadata only. It is read for authorization and later refreshes. Changing the effective client ID or tenant requires a fresh grant. For Microsoft refresh, valid client and tenant UUIDs that differ only in ASCII hex case identify the same registration. Refresh preserves the saved spelling, and the authority and tenant aliases must still match exactly. A missing or invalid registration reports `oauth_registration_unavailable` before any request to the provider. Release builders can use the [public registration build settings](#linux-installation-and-updates) for approved packaged registrations.
+- A proven pre-dispatch failure returns the same grant to ready and reports `oauth_refresh_unsent` after the journal update is durable. The same grant can be refreshed after connectivity returns.
+- An uncertain outcome leaves the grant pending and reports `oauth_refresh_uncertain`: the request may have reached the provider, or the returned grant could not be committed. Read commands can simply be retried; for a mutation, inspect its effect first. The next attempt repeats the exchange with the saved refresh token, which Google and Microsoft keep valid after use.
+- Only a definitive provider rejection (`invalid_grant`, denial or policy) marks the grant invalid and requires `accounts authorize` again.
+- A successful provider response has a separate three-second budget to commit the returned grant even if the caller cancels.
+
+The access token of a successful refresh is stored in the same credential item as its grant, with its expiry, its issued scopes and the profile revision. Later invocations verify the saved profile, credential generation, authority and mail scopes, then reuse the token without contacting the provider or writing the credential store. Reuse stops one minute before token expiry. Any refresh, `accounts authorize` (a new grant) and `accounts remove` replace or delete the stored token. When IMAP or SMTP rejects a reused token, MailCLI drops it, refreshes once and authenticates once more. A second rejection is reported without another attempt.
+
+Renewal reuses a vault that the invocation already unlocked through `--unlock-fd`, the supervisor's credentials directory, the cached key or a typed passphrase. It never prompts and never reads a descriptor twice. Any other backend is opened non-interactively for the renewal. Access tokens never appear in output, logs, errors or the mirror. A MailCLI build that doesn't store access tokens rejects a record that holds one as invalid and then needs `accounts authorize`.
+
+Local mail and drafts remain available during reauthorization. For online OAuth capabilities, the token service appears under `oauth-provider` with condition `if-oauth-online`. Generic password and app-password accounts continue to use `accounts setup`.
+
+Provider availability depends on a registered public client and the provider's consent policy. Use the packaged registration or place a mode-0600 `oauth-registrations.json` in the MailCLI configuration directory, normally `~/.config/mailcli` or `$XDG_CONFIG_HOME/mailcli`, with mode 0700. Set `schema_version` to `1` and supply `google.client_id`, `microsoft.client_id` or both. Use a Google Desktop app client ID or a Microsoft public application ID. The optional `microsoft.directory` accepts `common`, `consumers`, `organizations` or a tenant UUID. A configured provider entry takes precedence over its packaged ID. The file carries registration metadata only. It is read for authorization and later refreshes. Changing the effective client ID or tenant requires a fresh grant. For Microsoft refresh, valid client and tenant UUIDs that differ only in ASCII hex case identify the same registration. Refresh preserves the saved spelling, and the authority and tenant aliases must still match exactly. A missing or invalid registration reports `oauth_registration_unavailable` before any request to the provider. Release builders can use the [public registration build settings](#release-steps) for approved packaged registrations.
 
 Gmail IMAP and SMTP require the full mail scope and the associated Google verification for a public application. A deployment that accesses restricted data on or through a third-party server must also meet Google's security-assessment requirements. Microsoft uses delegated IMAP or SMTP submission scopes with offline access. Tenant policy may permit IMAP and block SMTP AUTH for the same profile. [Google mail OAuth](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol) · [Google restricted-scope requirements](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification) · [Microsoft mail OAuth](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)
 
@@ -1503,17 +1568,43 @@ After checking a selected historical account and allowing its network access, ru
 
 Recovered drafts stay available for inspection. An old unsent revision may have been delivered after the backup was taken. `mailcli drafts reconcile REF --observe-only --json` can show a retained terminal receipt locally or verify the exact Sent copy for a retained claim after account clearance. This operation preserves the claim, draft and spool, so a confirmed copy reports `reconciled:false` with `sent_copy_observed:true`; `next` then asks the user before `drafts reconcile --ref REF --json` finalizes the claim and draft as sent without resubmitting SMTP or appending to Sent. That finalization verifies the exact Sent copy again and writes the receipt in the active recovery epoch; without that proof the draft keeps `restore_quarantine` and no file changes. A send result that is already recorded as sent while its claim and draft are retained gets the same `next`. When no match is provable, the outcome stays uncertain and recovery keeps `--observe-only`. Compose and review a new draft for an intended new submission. Historical unresolved mailbox operations fence their affected source membership. `drafts prune` in a restored store selects stale unclaimed drafts and expired receipts of the current epoch. Historical documents and unscoped artifacts remain preserved.
 
-To uninstall the Linux executable, remove the exact installed binary and any separately installed agent skill. Keep the XDG roots to retain the profiles, message store, drafts, encrypted slots and effect records. Removing those roots deliberately erases that local recovery state, including drafts and source bytes that may no longer exist at the provider.
+To remove MailCLI from Linux, see [Uninstall](#uninstall).
 
 ### Linux synchronization
 
 Run `mailcli sync --account REF --json` to advance the selected account. Omit `--account` to synchronize enabled IMAP accounts; JSON mode synchronizes up to three accounts at once and human mode one at a time, and the report keeps the catalog order. The profile's `mailbox_policy.include` and `exclude` accept exact server names or decoded paths. The default selects all selectable mailboxes, with the inbox first and Sent next. Each invocation bounds its inventory and raw-source work and retains separate checkpoints for new UIDs and historical mail. An interrupted invocation can be resumed by running the same command; a caller cancellation reports `operation_canceled` and an elapsed deadline `operation_timeout`, both keeping committed progress. `--max-seconds N` (1 to 600) starts further bounded rounds for an account while its inventory, source or index work is pending, each round made progress and the budget is not spent; a started round always finishes within its own bound. The report's `complete` is true only when every selected account and mailbox ended without a gap. An incomplete result that another run can advance sets `next.do` to `retry` with the same account and budget; a gap that needs disk space, a server change or the user keeps the coverage check. For a headless service vault, use the configured supervisor credential or pass `--unlock-fd FD` with one explicit `--account`.
 
-Synchronization authenticates over TLS, selects mailboxes with IMAP EXAMINE, and requests headers and original message bytes with BODY.PEEK. Original bytes are fetched in verified chunks no larger than 8 MiB. Up to 32 consecutive originals that fit 8 MiB together, within the disk reserve and within the account's source budget share one UID FETCH: their objects are synced each, their directories once, and one transaction attaches them, so an interrupted batch leaves either none or all of its originals attached and the next sync repeats it without duplicates. A batch also stays within 16 MiB when each of its originals is counted at the largest size of the batch plus one byte. The size a server advertises plans the fetch only; an original is stored with the bytes the server delivers. Every request asks for a bounded cut of bytes, and an answer shorter than the cut ends the message, except an empty first answer of an original that advertises bytes: it stores nothing and records the original as unavailable, as a `NIL` answer does, and the next sync fetches it again. An original that fills its cut in a batch is fetched again in chunks in the same sync, until a chunk is shorter than requested, empty or `NIL`. Because a server answers an expunged message the same way, an empty or `NIL` chunk ends the original only when `UID SEARCH` still finds its UID after a `NOOP`; otherwise the original is recorded as unavailable and nothing is stored. An original that advertises more than 1 GiB is recorded as `oversize` without a download. One that delivers more than 1 GiB also ends as `oversize`. The free-space reserve and the account's source budget apply to the delivered bytes and defer an original that crosses them; an original over the budget is still attached when an identical stored original exists. An original that already advertises more than the remaining budget is downloaded for that comparison only when a stored original has the advertised size. A complete catalog can retire a missing mailbox from active coverage. A partial catalog leaves earlier mailbox evidence in place. Negotiated CONDSTORE and QRESYNC reduce repeated inventory work when the last complete identity is still qualified. A server that advertises ESEARCH locates each inventory UID bound with one `UID SEARCH RETURN (COUNT)` instead of a binary search of single-message FETCH commands; one that rejects that form falls back to the binary search for the rest of the session.
+Synchronization authenticates over TLS, selects mailboxes with IMAP EXAMINE, and requests headers and original message bytes with BODY.PEEK.
+
+Original bytes are fetched in verified chunks no larger than 8 MiB. Up to 32 consecutive originals share one UID FETCH when they fit 8 MiB together and stay within the disk reserve and the account's source budget. A batch also stays within 16 MiB when each of its originals is counted at the largest size of the batch plus one byte. Each object is synced, their directories once, and one transaction attaches the batch. An interrupted batch therefore leaves either none or all of its originals attached, and the next sync repeats it without duplicates.
+
+The size a server advertises only plans the fetch; an original is stored with the bytes the server delivers. Every request asks for a bounded cut of bytes, and these answers decide how it continues:
+
+- An answer shorter than the cut ends the message.
+- An empty or `NIL` first answer of an original that advertises bytes stores nothing. The original is recorded as unavailable, and the next sync fetches it again.
+- An original that fills its cut in a batch is fetched again in chunks in the same sync, until a chunk is shorter than requested, empty or `NIL`.
+- An empty or `NIL` chunk ends the original only when `UID SEARCH` still finds its UID after a `NOOP`, because a server answers an expunged message the same way. Otherwise the original is recorded as unavailable and nothing is stored.
+
+An original that advertises more than 1 GiB is recorded as `oversize` without a download. One that delivers more than 1 GiB also ends as `oversize`. The free-space reserve and the account's source budget apply to the delivered bytes and defer an original that crosses them. An original over the budget is still attached when an identical stored original exists. If it already advertises more than the remaining budget, it is downloaded for that comparison only when a stored original has the advertised size.
+
+A complete catalog can retire a missing mailbox from active coverage. A partial catalog leaves earlier mailbox evidence in place. Negotiated CONDSTORE and QRESYNC reduce repeated inventory work when the last complete identity is still qualified. With a server that advertises ESEARCH, one `UID SEARCH RETURN (COUNT)` locates each inventory UID bound instead of a binary search of single-message FETCH commands. If the server rejects that form, MailCLI uses the binary search for the rest of the session.
 
 When a complete delta is unavailable, synchronization verifies existing UIDs, flags and deletions in bounded windows. It reuses a selected mailbox for up to two windows and carries the observed sequence boundary into the next adjacent window. It fetches headers for new UIDs, unfinished initial history and a verification window where a local header is missing. Historical verification resumes from its own saved cursor and captures the starting modification sequence when the server supplies one. The completed sweep retains that sequence so a later delta can still pick up changes made between windows. With baseline IMAP, each window describes its own observation and recurring sync picks up changes made after that window.
 
-`sync --check --require-complete` compares account, mailbox, UIDVALIDITY, counts and a bounded set of UIDs, using zero raw body reads. It closes the SQLite read snapshot before fetching server UIDs and verifies the local revision before publishing the comparison. Compare `counts_match` and per-mailbox `identity_matches` independently. An incomplete check with `--require-complete` returns exit 3 with its comparison evidence. One invocation compares at most 64 windows of 256 UIDs (16,384 UIDs) per mailbox, newest first. Every selected mailbox row reports `linux.compared_upper_uid` (UIDNEXT - 1 of the first call) and `linux.compared_through_uid`: the UIDs from `compared_through_uid` through `compared_upper_uid` were confirmed identical, 0 means none was; a mailbox that changes before the final confirmation at the base reports 0. A comparison is complete only at `compared_through_uid` 1. A mailbox empty on both sides compares completely with `compared_through_uid` 1; at UIDNEXT 1 its `compared_upper_uid` is 0, an empty interval. A `server_only` mailbox (gap `local_inventory_empty`) reports `compared_through_uid` 0 because nothing local was compared. A row stopped only by this bound fails with `uid_comparison_incomplete` and carries `linux.resume_cursor`; `next` names `sync --check --mailbox MAILBOX_REF --cursor RESUME_CURSOR --json`. `--mailbox` takes a mailbox ref, role or exact path like `messages new`; a role or path needs `--account` when several accounts are enabled, and a mailbox ref must agree with `--account`. `--mailbox` requires `--check` and `--cursor` requires `--mailbox`. A continuation compares exactly the UIDs below the cursor's position (still checking total counts) and keeps the first call's upper bound; mail that arrives above that bound needs a new check without `--cursor`. The cursor is a fixed 70-byte value bound to its version, the account, mailbox, UIDVALIDITY and the account and mailbox check revision; a cursor that no longer matches fails with a plain `invalid_argument` without `data.sync_check`, and the check restarts without `--cursor`. An undecodable cursor or one for another account fails before any IMAP command; one for another local mailbox identity fails before that mailbox's STATUS. Inaccessible, unresolved, count-mismatched or changed mailboxes and an incomplete catalog never carry a cursor; a new check succeeds once the cause is resolved. `messages new --account REF` compares the newest 100 server headers with local membership and returns server references for the missing UIDs in that window.
+`sync --check --require-complete` compares account, mailbox, UIDVALIDITY, counts and a bounded set of UIDs, using zero raw body reads. It closes the SQLite read snapshot before fetching server UIDs and verifies the local revision before publishing the comparison. Compare `counts_match` and per-mailbox `identity_matches` independently. An incomplete check with `--require-complete` returns exit 3 with its comparison evidence.
+
+One invocation compares at most 64 windows of 256 UIDs (16,384 UIDs) per mailbox, newest first. Every selected mailbox row reports two bounds:
+
+- `linux.compared_upper_uid` is UIDNEXT - 1 of the first call.
+- `linux.compared_through_uid` is the lowest confirmed UID. The UIDs from there through `compared_upper_uid` were confirmed identical. 0 means none was.
+
+A comparison is complete only at `compared_through_uid` 1. A mailbox empty on both sides compares completely with that value; at UIDNEXT 1 its `compared_upper_uid` is 0, an empty interval. Two cases report `compared_through_uid` 0: a mailbox that changes before the final confirmation at the base, and a `server_only` mailbox (gap `local_inventory_empty`), where nothing local was compared.
+
+A row stopped only by the window limit fails with `uid_comparison_incomplete` and carries `linux.resume_cursor`. `next` then names `sync --check --mailbox MAILBOX_REF --cursor RESUME_CURSOR --json`. `--mailbox` takes a mailbox ref, role or exact path like `messages new`. A role or path needs `--account` when several accounts are enabled, and a mailbox ref must agree with `--account`. `--mailbox` requires `--check`, and `--cursor` requires `--mailbox`.
+
+A continuation compares exactly the UIDs below the cursor's position, still checks the total counts and keeps the first call's upper bound. Mail that arrives above that bound needs a new check without `--cursor`. The cursor is a fixed 70-byte value bound to its version, the account, mailbox, UIDVALIDITY and the account and mailbox check revision. A cursor that no longer matches fails with a plain `invalid_argument` without `data.sync_check`; restart the check without `--cursor`. An undecodable cursor or one for another account fails before any IMAP command. One for another local mailbox identity fails before that mailbox's STATUS. Inaccessible, unresolved, count-mismatched or changed mailboxes and an incomplete catalog never carry a cursor; a new check succeeds once the cause is resolved.
+
+`messages new --account REF` compares the newest 100 server headers with local membership and returns server references for the missing UIDs in that window.
 
 The Linux sync report exposes inventory completion, raw-source states and indexed counts separately. It tracks local missing, inaccessible and corrupt objects when checked, and reports the bounded number of source objects inspected during the invocation. A disk-space reserve defaults to 256 MiB and can be set through `mailbox_policy.free_space_reserve_bytes`. The optional `maximum_stored_bytes` account budget counts unique retained bytes. A source that exceeds the current budget is deferred before reading its body. The same pass can still fetch eligible smaller messages. Later passes give deferred sources a bounded retry budget.
 
@@ -1572,23 +1663,27 @@ A `srv_` ref from `messages new` can fetch its exact server message before it ap
 
 `mailcli messages search --query TEXT --json` and `mailcli messages filter --json` read only the Linux mirror, including optional excerpts and threading fields. The default scope includes every selected mailbox of enabled IMAP accounts. `--account` narrows the account, and `--mailbox` accepts a mailbox reference, exact path or role. Received timestamps, flags, names and addresses use the same filters as on macOS. Identical originals can share a derived document while physically distinct deliveries keep their own references.
 
-Search applies NFC and simple Unicode lowercase to literal AND-substrings across the subject, sender, recipients, decoded body and attachment names. Complete local documents use the SQLite FTS5 trigram index for a bounded conjunction of folded terms of at least three code points, including non-ASCII letters and punctuation, and verify every term with the shared matcher. A term of one or two code points uses the vocabulary of the same index within the bounds described below; a more frequent one and incomplete index evidence keep the literal scan. Attachment-only queries can use a verified attachment count without reading the RFC source. Binary attachment contents are excluded.
+Search applies NFC and simple Unicode lowercase to literal AND-substrings across the subject, sender, recipients, decoded body and attachment names. Complete local documents use the SQLite FTS5 trigram index for a bounded conjunction of folded terms of at least three code points, including non-ASCII letters and punctuation, and verify every term with the shared matcher. A term of one or two code points uses the vocabulary of the same index while it is rare enough; a more frequent one and incomplete index evidence keep the literal scan. Attachment-only queries can use a verified attachment count without reading the RFC source. Binary attachment contents are excluded.
 
-A search walks the date index of its mailbox or account newest first and stops at the page limit; a search over several accounts merges one such walk per account. When every complete document has its index row, fewer than 2,048 documents of the searched mailboxes match the indexed terms (counted among at most 2,560 matching documents of the mirror) and fewer than 8,192 messages of the searched mailboxes lack a current index entry (counted among at most 32,768 such messages of the searched accounts), the search instead starts from the matching documents and those messages, so a rare or absent term no longer reads every message of its scope; results, order, cursors and coverage are the same on both paths. Since mirror schema 14 every change of an original's file stamp or health clears the index mark of its messages in the same statement, so a message without a current document is never skipped.
-
-Since mirror schema 16 a term of one or two code points is answered from the trigram vocabulary of the index, the trigrams that start with the term, plus the last two folded code points of each complete document, stored with it, which no trigram starts with. When a short term occurs fewer than 2,560 times in the mirror, counting the trigrams that start with it and the text ends that hold it, the documents holding them, the documents ending with the term and the documents of the searched accounts without a stored text end decide the hit-driven start like the matches of a longer term; a more frequent short term begins with the date walk.
-
-A search of several terms reads only the documents that hold every rare one of them: each short term with fewer than 2,560 occurrences, among at most eight and those of two code points before those of one, and, beside such a term, the longer terms together when fewer than 2,048 documents of the mirror match them. Without a rare short term it uses the matches of the longer terms however many they are. The chosen documents also limit a date walk, so rare terms narrow the search wherever they stand in the query.
-
-When the longer terms match at least 2,560 documents, a date walk first reads its newest messages, at most 256 and no further once it has read 1 MiB of their indexed text, without collecting those matches; it skips the messages that hold no such match and collects the matches only if the page is not full by then, with the same results, order, cursors and coverage. A search whose only terms are short and all too frequent reads its newest messages within the same bounds and counts them all. When a page with short terms is not full after these messages but their matches forecast that it fills within 512 more messages and 2 MiB more text, the walk reads on in the same way, at most 768 messages and no further once it has read 3 MiB. When the page is still not full, or without such a forecast, the short terms share 50,000 occurrences equally, and the documents that hold every one below its share decide the rest of the page: by the hit-driven start, or as a filter of the date walk beside the one of the longer terms. The results and their order stay the same, while the page reads and counts fewer messages. Without such a term the date walk continues as before.
-
-Mirror schema 17 drops a column that schema 16 left unused, which rewrites the documents of an existing mirror once. Each `sync` and `sync --index-only` records the text end of at most 16,384 documents per account written before schema 16, in transactions of at most 1,024 documents that stop once they have read 32 MiB of text; the fold covers the whole text, since normalization can join the last character with the one before it.
+Search reads the newest messages first and stops when the page is full. Rare words come from the index, so searching for them doesn't read every message. Results, order, cursors and coverage are the same either way. [Linux search planning](#linux-search-planning) describes how a search chooses.
 
 The private database has an 8 MiB canonical text limit per document. Documents that overflow, lack current postings or have incomplete MIME evidence use the bounded original-source matcher. The per-document source read limit is 128 MiB. Search counts those bytes toward `--max-scan-bytes` and reports unknown coverage if it cannot finish classifying the source. An indexed match uses zero original-source bytes. `--max-messages`, `--exact-count`, the output byte bound, page sizes and budget retry follow the search contract. A page whose candidates the index narrowed, by terms of at least three code points or by a term of one or two, names the `backend` `linux_fts5`; any other page names `linux_mirror`. Without `--exact-count`, a page from `linux_fts5` reports an observed lower bound for the pre-search metadata candidates, even when the terminal page has conclusive search evidence.
 
 Coverage describes the last materialized local observation. `sources_complete` covers the current page and its mailbox inventory. `complete` on a terminal body-search page requires conclusive evidence on every page of the continuation. An incomplete earlier page stays recorded in the cursor. Continuations bind the query and the SQLite search revision. Changes to the observed inventory, source health or index invalidate them. Use `sync --check` for an explicit live comparison of the mirror with the provider.
 
-Normal `sync` advances up to 64 previously unclassified documents per selected mailbox. `mailcli sync --index-only --json` advances up to 64 documents per enabled account from retained originals, with no provider or credential access. Use this command after upgrading an existing mirror before the first search; until then `doctor` reports `search_index` as `warn` with code `linux_mail_store_unavailable` and names this command, and search fails with the same instruction. `--rebuild-index` with `--index-only` resets the derived postings across the installation, invalidates older generations atomically and starts a new pass. Continue with `--index-only` to finish the rebuild; `next` names that continuation, scoped to the account only when exactly one account reports `index_pending`. Original mail, the profile catalog and drafts are retained. `indexed_documents` counts complete documents refreshed by that invocation. Since mirror schema 12, every change of a membership's headers stores its folded sender, subject and recipient values and its `\Seen`, `\Flagged` and `\Deleted` bits, and since schema 13 a change of its flags renews only the bits, so name, address, subject and flag filters and the unread counts of `mailboxes list` no longer parse headers or expand flags per row. Rows written before the upgrade get these columns from each `sync` and `sync --index-only`, at most 32,768 rows per account and invocation; until then those rows are evaluated as before, with identical results. An original that already has a current complete document is linked to its new mailbox membership without reading or parsing it again. A gap of `index_pending` means another bounded pass can make progress. Missing or corrupt originals become eligible again after successful verification. The `sync` capability reports IMAP and credential dependencies under `if-sync-remote` for normal sync and `--check`.
+Normal `sync` keeps the index current. It advances up to 64 previously unclassified documents per selected mailbox. `mailcli sync --index-only --json` continues pending index work without contacting the provider or reading credentials: it advances up to 64 documents per enabled account from retained originals. A gap of `index_pending` means another bounded pass can make progress.
+
+`--rebuild-index` with `--index-only` rebuilds the index from the stored originals. It resets the derived postings across the installation, invalidates older generations atomically and starts a new pass. Continue with `--index-only` to finish the rebuild; `next` names that continuation, scoped to the account only when exactly one account reports `index_pending`. Original mail, the profile catalog and drafts are retained.
+
+`indexed_documents` counts complete documents refreshed by that invocation. An original that already has a current complete document is linked to its new mailbox membership without reading or parsing it again. Missing or corrupt originals become eligible again after successful verification. The `sync` capability reports IMAP and credential dependencies under `if-sync-remote` for normal sync and `--check`.
+
+## Platform and compatibility
+
+MailCLI has a macOS Apple silicon (`darwin/arm64`) backend and a standalone [Linux](#linux) backend.
+The macOS binary runs on macOS 15 or later. `scripts/build/build.sh` fixes that version, so it doesn't depend on the build host.
+The verified development host is macOS 15.6.1 with Mail 16.0 build 3826.700.81 and the exact Go version pinned in `go.mod`.
+The Linux development entry point starts without an account, graphical session or session keyring. Build it on Linux with the pinned Go toolchain and a C compiler using `scripts/build/build.sh`, then run `bin/mailcli help` and `bin/mailcli capabilities --json`. The native build links SQLite and FTS5. A cross-build selected with `GOOS=linux GOARCH=amd64` or `GOOS=linux GOARCH=arm64` provides the Go-only discovery and account setup surface.
+Run `bash scripts/tests/run-linux-platform-tests.sh` with Go, a C compiler, Bash, jq and a terminal editor on a native Linux development host. Set `MAILCLI_TEST_MIRROR_SYSCALLS=1` with strace for the store's process-loss and syscall-failure tests. The manually dispatched [linux-platform workflow](../.github/workflows/linux-platform.yml) tests native Ubuntu amd64 and arm64, enables the Secret Service fixtures and exercises signed packages on Ubuntu and Alpine userspace. Its Go and Zig producers and its desktop test dependencies are development requirements. Run a signed release executable with the CA bundle, DNS, `/proc` and owner-private local storage.
 
 ### macOS compatibility
 
@@ -1630,7 +1725,8 @@ On Linux, [account setup](#linux-account-setup) configures access to an existing
 
 ### Release artifacts
 
-Each release `vX.Y.Z` publishes `mailcli_X.Y.Z_darwin_arm64.tar.gz`, `SHA256SUMS` and `SHA256SUMS.sig`.
+Each release `vX.Y.Z` publishes one archive each for macOS arm64, Linux amd64 and Linux arm64, one `SHA256SUMS` that lists all three, and `SHA256SUMS.sig`.
+The archives are named `mailcli_X.Y.Z_darwin_arm64.tar.gz`, `mailcli_X.Y.Z_linux_amd64.tar.gz` and `mailcli_X.Y.Z_linux_arm64.tar.gz`. [Release steps](#release-steps) describes the order.
 The signature covers the exact checksum-manifest bytes with Ed25519; the public key is pinned in source and the updater, and the mode-0600 private key stays outside the repository.
 `mailcli-release-sign` opens that key through a pinned parent descriptor, rejects symlinks, replacements, non-regular files and group- or world-readable permissions, and keeps decoded key material only for the signing operation.
 The archive contains `bin/mailcli`, the complete `skills/mailcli` package, `install.sh`, `README.md`, `LICENSE` and this manual as `docs/documentation.md`. Both release builders run `scripts/release/check-package-links.sh` on the staged package and fail when a relative `README.md` link does not resolve inside it.
@@ -1653,6 +1749,32 @@ The three final paths do not form one filesystem-atomic transaction.
 Releases are published only on an explicit owner instruction naming the exact version and action.
 Committing, building, packaging into an isolated directory, installing into an isolated home and reading release state never authorize a version change, push, tag, GitHub release or asset upload.
 The repository has no publication script or release workflow.
+
+### Release steps
+
+1. On the Mac, run `scripts/release/build-release.sh VERSION`. It writes the macOS archive with its own signed `SHA256SUMS`. `MAILCLI_RELEASE_SIGNING_KEY` selects the signing key; the default is `~/Library/Application Support/MailCLI/release-signing-key`. Keep a copy of the key outside that folder, because [Uninstall](#uninstall) deletes the folder.
+2. On Linux, build the Linux archives and one list for all three. The Linux build refuses to run while `MAILCLI_RELEASE_SIGNING_KEY` is set, because the key stays on the Mac.
+
+   ```sh
+   MAILCLI_ZIG=/absolute/path/zig \
+   MAILCLI_RELEASE_DIRECTORY=/absolute/new/directory \
+   MAILCLI_DARWIN_RELEASE_ARCHIVE=/absolute/path/mailcli_VERSION_darwin_arm64.tar.gz \
+     scripts/release/build-linux-release.sh VERSION
+   ```
+
+3. Compare the archive and executable digests with a second build and inspect the Linux packages. Copy the output to the Mac, check it with `shasum -a 256 -c SHA256SUMS` and sign the list from the trusted checkout:
+
+   ```sh
+   go run -mod=readonly ./cmd/mailcli-release-sign sign --private KEY --input /absolute/path/SHA256SUMS --output /absolute/path/SHA256SUMS.sig
+   go run -mod=readonly ./cmd/mailcli-release-sign verify --input /absolute/path/SHA256SUMS --signature /absolute/path/SHA256SUMS.sig
+   ```
+
+4. Publish the three archives, this `SHA256SUMS` and its signature. Never publish the `SHA256SUMS` of the macOS build. It lists only the macOS archive, so the Linux installer would build from source and `mailcli update` would fail on Linux.
+
+The Linux build needs a clean Git checkout, the Go toolchain pinned by `go.mod`, Zig 0.17.1, GNU tar and binutils. It uses `CGO_ENABLED=1`, SQLite FTS5, conservative CPU targets and a static musl external link. The packaged ELF uses the external linker's content-derived GNU build ID. Append `amd64` or `arm64` to the command to build one target. `BUILD-INPUTS` records the source, compiler, architecture and output identities needed for the comparison. [Zig toolchain downloads and checksums](https://ziglang.org/download/index.json)
+`MAILCLI_PUBLIC_GOOGLE_CLIENT_ID`, `MAILCLI_PUBLIC_MICROSOFT_CLIENT_ID` and `MAILCLI_PUBLIC_MICROSOFT_DIRECTORY` can supply public OAuth registration values for the Linux build.
+
+Run `scripts/tests/run-linux-distribution-tests.sh` on each supported CPU to verify the packaged ELF, signature, clean installation, linked SQLite FTS5, real local TLS mail flows and update preservation. The manual GitHub Linux workflow runs those package checks on native Ubuntu amd64 and arm64 and runs the installer with BusyBox inside an Alpine musl userspace.
 
 ### Installer
 
@@ -1728,6 +1850,14 @@ A shared version string does not establish artifact identity: HEAD, `origin/main
 
 ## Architecture
 
+### Data flow
+
+On macOS, MailCLI reads Apple Mail's Envelope Index and the original `.emlx` files. These reads don't involve the Mail.app process. MailCLI uses Apple Events only for `sync` without `--check`, `doctor --live` and a fallback listing when the mail store can't be opened, and AppKit only to open a draft in a compose window. It fetches a missing body or attachment directly over IMAP with credentials from the Keychain.
+
+On Linux, `sync` copies messages and attachments into a local mirror and saves its progress as it downloads. Offline search uses the mirror's SQLite database with an FTS5 index. Identical originals can share one file per account. `sync --watch` keeps the mirror current in the foreground. When you are online, a read can fetch content the mirror doesn't hold yet over IMAP. Credentials live in Secret Service or the encrypted vault.
+
+Both platforms connect directly to the server. `messages new` checks for new mail, and `sync --check` compares local and server mailboxes. Marking, moving, copying and deleting messages use IMAP. Sending a reviewed draft requires confirmation. SMTP submits it, then MailCLI checks Sent over IMAP and files a copy if needed.
+
 ### Package boundaries
 
 1. `cmd/mailcli` owns process startup, resource finalization and process-level output routing.
@@ -1790,6 +1920,22 @@ APPEND consumes 100 untagged responses or fewer before continuation within a cum
 Generic tagged-completion readers share the flag-response limits: at most 1,024 physical lines and 4 MiB including ignored responses and CRLF. Exhaustion returns `imap_resource_limit_exceeded` and discards the session; retained COPYUID evidence stays bounded and comes only from a leading response code on an untagged status or the matching completion tag, never prose or FETCH text. An invalid tagged status is rejected before completion is reported; APPEND after its terminator and dispatched COPY/MOVE without a valid final reply remain outcome-unknown.
 Local command-line validation writes no bytes; interrupted I/O discards the session.
 
+### Linux search planning
+
+A search on the Linux mirror either walks the messages of its scope newest first, or it starts from the documents that the index names. Results, order, cursors and coverage are the same on both paths.
+
+The search starts from the index when all of these are true:
+
+- Every complete document has its index row.
+- Fewer than 2,048 documents of the searched mailboxes match the indexed terms, counted among at most 2,560 matching documents of the mirror.
+- Fewer than 8,192 messages of the searched mailboxes lack a current index entry, counted among at most 32,768 such messages of the searched accounts. The search reads these messages too.
+
+A term of one or two code points is answered from the index trigrams that start with it and from the last two folded code points stored with each document. It counts as rare when it occurs fewer than 2,560 times in the mirror. Up to eight rare short terms narrow the documents, and the longer terms narrow them further when fewer than 2,048 documents match them.
+
+When the longer terms match at least 2,560 documents, or when all terms are short and frequent, the walk first reads only the newest messages: at most 256, or 1 MiB of indexed text. With short terms in the query, it reads on to at most 768 messages or 3 MiB if the matches so far forecast that the page fills. Only when the page is still not full does it collect the index matches. The short terms then share 50,000 occurrences equally, and the documents that hold every term below its share decide the rest of the page.
+
+Each membership stores its folded sender, subject and recipient values and its `\Seen`, `\Flagged` and `\Deleted` bits, so filters and unread counts parse no headers. A change of an original's file stamp or health clears the index mark of its messages in the same statement, so a message without a current document is never skipped.
+
 ### Timeouts and budgets
 
 | Operation | Budget |
@@ -1799,7 +1945,13 @@ Local command-line validation writes no bytes; interrupted I/O discards the sess
 | CLI hydration window | The outer CLI hydration command window is 254 seconds: 60 local read, 60 resolution, 124 hydration and a 10-second parse margin |
 | SMTP and IMAP commands | Short protocol commands and final replies use a 30-second budget |
 | SMTP DATA and IMAP APPEND | 30 seconds plus one second per MiB at a 1 MiB/s throughput floor, capped at 15 minutes |
-| Draft commands | 15 minutes for `drafts send` and `drafts reconcile`, two minutes for `drafts prune`, 15 seconds for `drafts edit` and `drafts discard` |
+| Mailbox changes | 60 seconds for `messages mark`, `messages move`, `messages copy` and `messages delete` |
+| Server checks | 30 seconds for `messages new` and `sync --check` |
+| `sync` | 30 seconds on macOS; two minutes plus `--max-seconds` on Linux. `sync --watch` runs until you stop it |
+| `batch` | 15 minutes for the whole batch |
+| `doctor` | 15 seconds on macOS; 30 seconds on Linux, with `--live` another 30 seconds per account |
+| `update` | five minutes for the whole update |
+| Draft commands | 15 minutes for `drafts send` and `drafts reconcile`, two minutes for `drafts prune`, 15 seconds for `drafts discard`, `drafts handoff-reconcile` and saving after `drafts edit`. The editor itself has no limit |
 | Draft update and handoff staging | 30 seconds plus one second per attachment MiB at the same floor, with the same 15-minute cap |
 | Handoff dispatch | fixed 10-second deadline |
 | Draft lock | two-second BSD `flock` per command and per prune candidate |
