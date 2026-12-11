@@ -1136,6 +1136,51 @@ if [[ -n "$(find "${CRASH_HOME}" -name '.mailcli-*')" ]]; then
 fi
 printf 'crash_recovery_opt_out=passed\n'
 
+# A --no-skill installation after a run with the skill was stopped before its
+# binary is no leftover of that run: a run with the skill names --skill-only,
+# --skill-only names what the stopped run left, and neither changes anything.
+for crash_state in claim skill; do
+  CRASH_HOME="${VERIFIER_827}/home-crash-later-${crash_state}"
+  mkdir -m 0700 "${CRASH_HOME}"
+  CRASH_SKILL="${CRASH_HOME}/.agents/skills/mailcli"
+  CRASH_BIN="${CRASH_HOME}/.local/bin/mailcli"
+  CRASH_SKILL_KEY="$(printf '%s' "${CRASH_SKILL}" | sha256sum)"
+  CRASH_CLAIM="${CRASH_HOME}/.local/state/mailcli/linux-update-skill-owner-${CRASH_SKILL_KEY%% *}"
+  case "${crash_state}" in
+    claim) crash_install "${CRASH_HOME}" mv "${CRASH_SKILL}" "${VERIFIER_827}/path-crash-later-${crash_state}" ;;
+    skill) crash_install "${CRASH_HOME}" ln "${CRASH_BIN}" "${VERIFIER_827}/path-crash-later-${crash_state}" ;;
+  esac
+  test -f "${CRASH_CLAIM}/journal"
+  test ! -e "${CRASH_BIN}"
+  env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
+    sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" --no-skill \
+    >"${VERIFIER_827}/crash-later-${crash_state}.out" 2>"${VERIFIER_827}/crash-later-${crash_state}.err"
+  jq -e '.ok == true' "${VERIFIER_827}/crash-later-${crash_state}.out" >/dev/null
+  cmp "${BIN}" "${CRASH_BIN}"
+  for crash_option in --with-skill --skill-only; do
+    if [[ "${crash_option}" == --with-skill ]]; then
+      CRASH_TEXT="is already installed at ${CRASH_BIN} without the skill; add the skill with --skill-only"
+    elif [[ "${crash_state}" == claim ]]; then
+      CRASH_TEXT="Another MailCLI installation already manages ${CRASH_SKILL} (claim ${CRASH_CLAIM})"
+    else
+      CRASH_TEXT="Skill destination is occupied or unsafe (${CRASH_SKILL})"
+    fi
+    CRASH_BEFORE="$(find "${CRASH_HOME}" -printf '%i %m %s %P\n' | LC_ALL=C sort)"
+    CRASH_STATUS=0
+    env -i HOME="${CRASH_HOME}" PATH="${VERIFIER_827}/path-sleep" \
+      sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" "${crash_option}" \
+      >"${VERIFIER_827}/crash-later-${crash_state}${crash_option}.out" 2>"${VERIFIER_827}/crash-later-${crash_state}${crash_option}.err" || CRASH_STATUS=$?
+    if [[ "${CRASH_STATUS}" == 0 ]] || ! jq -e --arg text "${CRASH_TEXT}" '.ok == false and (.error.message | contains($text))' \
+      "${VERIFIER_827}/crash-later-${crash_state}${crash_option}.out" >/dev/null; then
+      cat "${VERIFIER_827}/crash-later-${crash_state}${crash_option}.out" >&2
+      printf 'crash_recovery_later_no_skill_%s: expected %s to report: %s\n' "${crash_state}" "${crash_option}" "${CRASH_TEXT}" >&2
+      exit 1
+    fi
+    diff <(printf '%s\n' "${CRASH_BEFORE}") <(find "${CRASH_HOME}" -printf '%i %m %s %P\n' | LC_ALL=C sort)
+  done
+  printf 'crash_recovery_later_no_skill_%s=passed\n' "${crash_state}"
+done
+
 # A leftover claim whose published skill was replaced is never touched: the
 # rerun names the foreign object and preserves it and the claim.
 CRASH_HOME="${VERIFIER_827}/home-crash-foreign"
