@@ -247,7 +247,8 @@ func readConnectionRows(connection readConnection, query string) (result [][]dri
 
 // openFirstReadConnection opens one pooled connection so the connect hook
 // verifies the database before the store is used, keeping a typed refusal
-// from the hook and classifying any other failure as unavailable.
+// from the hook, naming a damaged database and classifying any other failure
+// as unavailable.
 func openFirstReadConnection(ctx context.Context, database *sql.DB) error {
 	connection, err := database.Conn(ctx)
 	if err != nil {
@@ -256,6 +257,9 @@ func openFirstReadConnection(ctx context.Context, database *sql.DB) error {
 			error
 		}](err); ok {
 			return err
+		}
+		if damaged := damagedStoreError(err); damaged != nil {
+			return damaged
 		}
 		return operationError("mail_store_unavailable", fmt.Sprintf("open Envelope Index read-only: %v", err))
 	}

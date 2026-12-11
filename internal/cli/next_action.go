@@ -214,6 +214,9 @@ var environmentRepairWhy = map[string]string{
 	"mail_store_unavailable":             fullDiskAccessWhy,
 	"mail_store_not_initialized":         "Ask the user to set up an account in Mail.app and finish its initial download, then run `mailcli doctor --json`.",
 	"mail_store_preferences_unavailable": fullDiskAccessWhy,
+	"mail_store_version_unsupported":     "Ask the user to run `mailcli update`, then retry; if no newer release exists, stop.",
+	"ambiguous_mail_store_generation":    "Ask the user to open Mail.app and let it finish loading, then run `mailcli doctor --json`.",
+	"safe_write_unavailable":             "Run `mailcli doctor --json`, fix each failing check it reports, then retry.",
 	"safe_mailbox_listing_unavailable":   fullDiskAccessWhy,
 	"safe_search_unavailable":            fullDiskAccessWhy,
 	"safe_message_listing_unavailable":   fullDiskAccessWhy,
@@ -269,6 +272,33 @@ func linuxPreflightCorrection(command, code string) string {
 		}
 	}
 	return ""
+}
+
+// batchCommands maps a batch operation to the single command it runs.
+var batchCommands = map[mail.BatchOperation]string{
+	mail.BatchOperationRead:           "messages.get",
+	mail.BatchOperationAttachmentSave: "attachments.save",
+	mail.BatchOperationMark:           "messages.mark",
+	mail.BatchOperationMove:           "messages.move",
+	mail.BatchOperationCopy:           "messages.copy",
+	mail.BatchOperationDelete:         "messages.delete",
+}
+
+// batchItemError gives a failed item the guidance of its single command. The
+// batch publishes one next action for all items, so a step only the user can
+// take is named in the item's own instruction. An uncertain item keeps its
+// observation-first guidance, and an item that never started has no cause.
+func (platform platformContract) batchItemError(operation mail.BatchOperation, item mail.BatchItemResult) *mail.BatchItemError {
+	if item.Error == nil || item.Error.Cause == nil || item.State == mail.BatchItemUncertain {
+		return item.Error
+	}
+	single := platform.newErrorData(batchCommands[operation], responseData{}, item.Error.Cause)
+	failure, guidance := *item.Error, *single.Guidance
+	if next := platform.failureNextAction(single, nil); guidance.Recovery.Instruction == "" && next.Do == "ask_user" {
+		guidance.Recovery.Instruction = next.Why
+	}
+	failure.Guidance, failure.Retryable = &guidance, guidance.ReplayAllowed
+	return &failure
 }
 
 func environmentFailure(code string) bool {

@@ -448,6 +448,15 @@ func guidanceForKnownReadError(code string) (OperationGuidance, bool) {
 	if code == "mail_store_not_initialized" {
 		return guidanceForReadCorrection("Ask the user to open Mail.app, configure an account and let its initial download finish; then run `mailcli doctor --json`. MailCLI does not create Apple's store or choose an account for the user."), true
 	}
+	if code == "mail_store_version_unsupported" {
+		return guidanceForReadCorrection("Ask the user to run `mailcli update`, then retry the read. If no newer release exists, stop: this MailCLI cannot read this Mail store."), true
+	}
+	if code == "ambiguous_mail_store_generation" {
+		return guidanceForReadCorrection("Ask the user to open Mail.app and let it finish loading; then run `mailcli doctor --json`. Never delete folders in ~/Library/Mail."), true
+	}
+	if code == "safe_write_unavailable" {
+		return guidanceForReadCorrection("Run `mailcli doctor --json`, fix each failing check it reports, then retry the command."), true
+	}
 	if isMailStoreAvailabilityError(code) {
 		return guidanceForReadCorrection("Grant Full Disk Access to the calling app, or open Mail once to create its local store, then retry the read."), true
 	}
@@ -577,7 +586,7 @@ func guidanceForReadSourceError(code string) (string, bool) {
 
 func isTerminalReadError(code string) bool {
 	switch code {
-	case "account_catalog_incomplete", "attachment_resource_limit", "ambiguous_mail_store_generation",
+	case "account_catalog_incomplete", "attachment_resource_limit",
 		"account_reference_corrupt", "account_reference_invalid", "ambiguous_message_source",
 		"content_export_changed", "imap_flag_read_unsupported", "invalid_emlx", "invalid_mailbox_cache",
 		"invalid_message_source", "mail_store_not_read_only", "mailbox_cache_malformed",
@@ -657,7 +666,7 @@ func guidanceForAttachmentSaveCorrection(cause error, code string) (OperationGui
 		guidance.EffectCertainty = EffectNone
 		return guidance, true
 	}
-	if errors.Is(cause, fs.ErrPermission) {
+	if errors.Is(cause, fs.ErrPermission) && !isMailStoreAvailabilityError(code) {
 		return guidanceForReadCorrection("Correct access to the Mail source or output directory before retrying this attachment save."), true
 	}
 	if code == "not_found" {

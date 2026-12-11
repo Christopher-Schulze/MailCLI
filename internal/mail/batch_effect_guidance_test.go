@@ -72,7 +72,10 @@ func TestBatchMutationCancellationUsesOutcomeEvidence(t *testing.T) {
 						t.Fatalf("execute: result=%+v, error=%v", result, err)
 					}
 					got := result.Items[0]
-					if got.State != test.state || got.Error == nil || got.Error.Guidance == nil || got.Error.Guidance.EffectCertainty != test.certainty || got.Error.Retryable {
+					// Only a transfer that provably never started may repeat; mark forbids replay like its single command.
+					replay := test.name == "not started" && operation != BatchOperationMark
+					if got.State != test.state || got.Error == nil || got.Error.Guidance == nil || got.Error.Guidance.EffectCertainty != test.certainty ||
+						got.Error.Retryable != replay || got.Error.Guidance.ReplayAllowed != replay {
 						t.Fatalf("outcome and cancellation disagree: item=%+v, guidance=%+v", got, got.Error)
 					}
 					if result.Completed != 0 || result.Skipped != 0 || result.Failed+result.Uncertain != 1 ||

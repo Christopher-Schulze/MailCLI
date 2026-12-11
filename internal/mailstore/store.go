@@ -109,6 +109,9 @@ func Open(ctx context.Context, config Config) (*Store, error) {
 	capability, err := validateSchema(ctx, database)
 	if err != nil {
 		resultErr := err
+		if damaged := damagedStoreError(err); damaged != nil {
+			resultErr = damaged
+		}
 		joinCloseError(&resultErr, database, "Envelope Index database")
 		joinCloseError(&resultErr, versionDirectory, "Mail store root")
 		return nil, resultErr

@@ -632,6 +632,58 @@ func TestExecuteBatchMarkCancellationDistinguishesUncertainAndUnstarted(t *testi
 	}
 }
 
+func TestExecuteBatchUnstartedItemsNameTheirCause(t *testing.T) {
+	archive, err := mailref.EncodeMailbox("account", []string{"Archive"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, message string
+		context       func() (context.Context, context.CancelFunc)
+	}{
+		{"user cancellation", "batch was canceled before item started", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		}},
+		{"time limit", "batch time limit ended before item started", func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		}},
+	} {
+		for _, operation := range []string{
+			BatchOperationRead, BatchOperationMark, BatchOperationMove,
+			BatchOperationCopy, BatchOperationDelete, BatchOperationAttachmentSave,
+		} {
+			t.Run(test.name+"/"+operation, func(t *testing.T) {
+				ctx, cancel := test.context()
+				defer cancel()
+				item := BatchItem{ID: "queued", Ref: batchTestMessageRef(t, "queued")}
+				switch operation {
+				case BatchOperationMark:
+					item.Read = new(true)
+				case BatchOperationMove, BatchOperationCopy:
+					item.Mailbox = archive
+				case BatchOperationAttachmentSave:
+					item.AttachmentID, item.OutputPath = "1", filepath.Join(t.TempDir(), "queued.bin")
+				}
+				gateway := &batchGateway{gatewayStub: &gatewayStub{}}
+				result, err := NewService(gateway).ExecuteBatch(ctx, BatchRequest{Operation: operation, Items: []BatchItem{item}})
+				if err != nil || result.Skipped != 1 || len(result.Items) != 1 {
+					t.Fatalf("ExecuteBatch() = %+v, %v", result, err)
+				}
+				got := result.Items[0]
+				if got.State != BatchItemSkipped || got.Error == nil || got.Error.Guidance == nil {
+					t.Fatalf("unstarted item = %+v", got)
+				}
+				if got.Error.Code != "batch_canceled" || got.Error.Message != test.message || !got.Error.Retryable ||
+					!got.Error.Guidance.ReplayAllowed || got.Error.Guidance.EffectCertainty != EffectNone {
+					t.Fatalf("unstarted error = %+v, guidance = %+v", got.Error, got.Error.Guidance)
+				}
+			})
+		}
+	}
+}
+
 func TestExecuteBatchMoveMixedOutcomes(t *testing.T) {
 	gateway := &batchGateway{
 		gatewayStub: &gatewayStub{},

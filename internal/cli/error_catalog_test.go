@@ -163,7 +163,7 @@ func TestErrorCatalogEntriesAreComplete(t *testing.T) {
 
 func TestErrorCatalogScopesStoreAndReferenceCodesToTheirCommands(t *testing.T) {
 	storeAndRefCodes := []string{"not_found", "invalid_reference", "stale_reference", "unknown_command",
-		"ambiguous_mail_store_generation", "mail_store_not_read_only", "mail_store_path_mismatch", "unsupported_mail_store_schema"}
+		"ambiguous_mail_store_generation", "mail_store_not_read_only", "mail_store_path_mismatch", "mail_store_version_unsupported", "unsupported_mail_store_schema"}
 	for _, command := range []string{"version", "capabilities", "update"} {
 		for _, entry := range errorCatalogFor([]commandCapability{{ID: command}}) {
 			if slices.Contains(storeAndRefCodes, entry.Code) {

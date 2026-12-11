@@ -27,27 +27,32 @@ func TestSchemaProfileCompatibilityPolicy(t *testing.T) {
 		minor     string
 		framework string
 		mutation  string
-		failure   string // empty: accepted
+		code      string // empty: accepted
+		failure   string
 		verified  bool
 	}{
-		{"verified legacy", "4", "74003", "3826.700.81", "", "", true},
-		{"legacy writer update", "4", "74003", "9999.1", "", "", false},
-		{"reported compatible profile", "4", "90006", "3901.200.71.1.16", "", "", false},
-		{"unknown minor", "4", "99999", "3901.200.71.1.16", "", "", false},
-		{"unknown writer of a known minor", "4", "90006", "3901.200.71.1.17", "", "", false},
-		{"crossed legacy writer", "4", "90006", "3826.700.81", "", "", false},
-		{"unknown store version", "5", "90006", "3901.200.71.1.16", "", "store version", false},
-		{"missing writer", "4", "99999", "", "", "framework version", false},
-		{"malformed minor", "4", "9a006", "3901.200.71.1.16", "", "minor version", false},
-		{"overlong minor", "4", "12345678901", "3901.200.71.1.16", "", "minor version", false},
-		{"malformed writer", "4", "99999", "3901..71", "", "framework version", false},
-		{"lettered writer", "4", "99999", "3901.beta", "", "framework version", false},
-		{"missing column", "4", "99999", "3901.200.71.1.16", "ALTER TABLE server_messages DROP COLUMN forwarded", "server_messages.forwarded", false},
-		{"mistyped column", "4", "99999", "3901.200.71.1.16", "ALTER TABLE subjects RENAME COLUMN subject TO old_subject; ALTER TABLE subjects ADD COLUMN subject BLOB", "subjects.subject", false},
-		{"missing index", "4", "99999", "3901.200.71.1.16", "DROP INDEX labels_mailbox", "labels index", false},
-		{"missing server message index", "4", "99999", "3901.200.71.1.16", "DROP INDEX server_messages_message_index", "server_messages index on message", false},
-		{"invalid UUID", "4", "99999", "3901.200.71.1.16", "UPDATE properties SET value='invalid' WHERE key='UUID'", "store UUID", false},
-		{"duplicate property", "4", "99999", "3901.200.71.1.16", "INSERT INTO properties(key,value) VALUES('minor_version','90006')", "minor_version", false},
+		{"verified legacy", "4", "74003", "3826.700.81", "", "", "", true},
+		{"legacy writer update", "4", "74003", "9999.1", "", "", "", false},
+		{"reported compatible profile", "4", "90006", "3901.200.71.1.16", "", "", "", false},
+		{"unknown minor", "4", "99999", "3901.200.71.1.16", "", "", "", false},
+		{"unknown writer of a known minor", "4", "90006", "3901.200.71.1.17", "", "", "", false},
+		{"crossed legacy writer", "4", "90006", "3826.700.81", "", "", "", false},
+		{"newer store version", "5", "90006", "3901.200.71.1.16", "", "mail_store_version_unsupported", "store version", false},
+		{"older store version", "3", "90006", "3901.200.71.1.16", "", "mail_store_version_unsupported", "store version", false},
+		{"missing store version", "4", "90006", "3901.200.71.1.16", "DELETE FROM properties WHERE key='version'", "unsupported_mail_store_schema", "version", false},
+		{"empty store version", "", "90006", "3901.200.71.1.16", "", "unsupported_mail_store_schema", `store version "" is malformed`, false},
+		{"malformed store version", "4x", "90006", "3901.200.71.1.16", "", "unsupported_mail_store_schema", `store version "4x" is malformed`, false},
+		{"missing writer", "4", "99999", "", "", "unsupported_mail_store_schema", "framework version", false},
+		{"malformed minor", "4", "9a006", "3901.200.71.1.16", "", "unsupported_mail_store_schema", "minor version", false},
+		{"overlong minor", "4", "12345678901", "3901.200.71.1.16", "", "unsupported_mail_store_schema", "minor version", false},
+		{"malformed writer", "4", "99999", "3901..71", "", "unsupported_mail_store_schema", "framework version", false},
+		{"lettered writer", "4", "99999", "3901.beta", "", "unsupported_mail_store_schema", "framework version", false},
+		{"missing column", "4", "99999", "3901.200.71.1.16", "ALTER TABLE server_messages DROP COLUMN forwarded", "mail_store_version_unsupported", "server_messages.forwarded", false},
+		{"mistyped column", "4", "99999", "3901.200.71.1.16", "ALTER TABLE subjects RENAME COLUMN subject TO old_subject; ALTER TABLE subjects ADD COLUMN subject BLOB", "mail_store_version_unsupported", "subjects.subject", false},
+		{"missing index", "4", "99999", "3901.200.71.1.16", "DROP INDEX labels_mailbox", "mail_store_version_unsupported", "labels index", false},
+		{"missing server message index", "4", "99999", "3901.200.71.1.16", "DROP INDEX server_messages_message_index", "mail_store_version_unsupported", "server_messages index on message", false},
+		{"invalid UUID", "4", "99999", "3901.200.71.1.16", "UPDATE properties SET value='invalid' WHERE key='UUID'", "unsupported_mail_store_schema", "store UUID", false},
+		{"duplicate property", "4", "99999", "3901.200.71.1.16", "INSERT INTO properties(key,value) VALUES('minor_version','90006')", "unsupported_mail_store_schema", "minor_version", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -77,9 +82,9 @@ func TestSchemaProfileCompatibilityPolicy(t *testing.T) {
 			}
 			closeTestResource(t, reader, "profile reader")
 			capability, err := validateSchema(ctx, reader)
-			if test.failure != "" {
-				if nestedErrorCode(err) != "unsupported_mail_store_schema" || !strings.Contains(err.Error(), test.failure) {
-					t.Fatalf("want refusal naming %q: capability=%+v error=%v", test.failure, capability, err)
+			if test.code != "" {
+				if nestedErrorCode(err) != test.code || !strings.Contains(err.Error(), test.failure) {
+					t.Fatalf("want %s naming %q: capability=%+v error=%v", test.code, test.failure, capability, err)
 				}
 				return
 			}

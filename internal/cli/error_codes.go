@@ -31,6 +31,11 @@ var (
 	errorScopeUpdate    = []string{"update"}
 	// errorScopeMailStore lists the commands that open Mail's store.
 	errorScopeMailStore = []string{"messages.new", "doctor", "batch", "send.setup", "accounts.list", "mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "drafts.reconcile", "messages.reply", "messages.forward", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync"}
+	// errorScopeStoreWrite lists the commands that report a failed open of
+	// Mail's store as a refused write when its code would leave the effect open.
+	errorScopeStoreWrite = []string{"messages.new", "messages.raw", "messages.reply", "messages.forward", "messages.mark", "messages.move", "messages.copy", "messages.delete", "attachments.save", "drafts.reconcile", "sync", "batch"}
+	// errorScopeStoreObservation adds the commands that only observe the store.
+	errorScopeStoreObservation = append([]string{"doctor", "messages.state"}, errorScopeStoreRead...)
 	// errorScopeRefs lists the commands that take a message, draft, account,
 	// mailbox or cursor reference.
 	errorScopeRefs = []string{"messages.new", "batch", "accounts.list", "mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.state", "messages.thread", "attachments.list", "attachments.save", "drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.handoff", "drafts.update", "drafts.open", "drafts.adopt", "drafts.send", "send.setup", "drafts.reconcile", "drafts.discard", "signatures.set", "signatures.show", "signatures.remove", "messages.reply", "messages.forward", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "drafts.handoff-reconcile"}
@@ -190,9 +195,10 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"mail_store_not_initialized", "Mail's store directory is absent or has no generation; open Mail.app and configure an account.", errorScopeMailStore},
 	{"mail_store_not_read_only", "The Envelope Index connection is not query-only.", errorScopeMailStore},
 	{"mail_store_path_mismatch", "The opened Envelope Index is not the verified store path.", errorScopeMailStore},
-	{"mail_store_preferences_invalid", "Mail's account ordering preferences are invalid.", errorScopeStoreRead},
-	{"mail_store_preferences_unavailable", "Mail's account ordering preferences cannot be read.", errorScopeStoreRead},
-	{"mail_store_unavailable", "The local Mail store is unavailable, usually missing Full Disk Access.", errorScopeStoreRead},
+	{"mail_store_preferences_invalid", "Mail's account ordering preferences are invalid.", errorScopeMailStore},
+	{"mail_store_preferences_unavailable", "Mail's account ordering preferences cannot be read.", errorScopeMailStore},
+	{"mail_store_unavailable", "The local Mail store is unavailable, usually missing Full Disk Access.", errorScopeMailStore},
+	{"mail_store_version_unsupported", "Mail's store format is not supported by this MailCLI version; a newer release may support it.", errorScopeMailStore},
 	{"mailbox_cache_malformed", "A mailbox cache file is malformed (reported as degraded_reason mailbox_cache_unreadable).", []string{"accounts.list", "mailboxes.list"}},
 	{"mailbox_catalog_incomplete", "The mailbox catalog could not be read completely.", errorScopeStoreRead},
 	{"mailbox_info_malformed", "A mailbox Info.plist is malformed.", errorScopeStoreRead},
@@ -215,7 +221,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"safe_mailbox_listing_unavailable", "Mailbox listing needs the supported local store; no Apple Events scan is used.", []string{"mailboxes.list", "mailboxes.resolve"}},
 	{"safe_message_listing_unavailable", "Unified inbox and mailbox selectors need the supported local store.", []string{"messages.list"}},
 	{"safe_search_unavailable", "Search needs the supported local store; no Apple Events scan is used.", errorScopeSearch},
-	{"safe_write_unavailable", "Verified mutation needs the supported read-only local store.", errorScopeMutation},
+	{"safe_write_unavailable", "Verified mutation needs the supported read-only local store.", errorScopeStoreWrite},
 	{"search_budget_too_small", "The next source does not fit the scan budget; retry with error.required_bytes.", errorScopeSearch},
 	{"search_count_limit_exceeded", "The exact candidate count exceeds its bound; narrow the search.", errorScopeSearch},
 	{"search_cursor_stale", "The Envelope Index changed since the previous page; restart the search.", errorScopeSearch},
@@ -269,15 +275,15 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"special_use_mailbox_unresolved", "An account's special-use mailbox could not be resolved (degraded_reason).", []string{"accounts.list"}},
 	{"stale_reference", "The ref no longer matches the store; resolve a fresh ref.", errorScopeMailStoreRefs},
 	{"store_bound_reference_required", "The command needs a store-bound message ref from the local store.", []string{"messages.reply", "messages.forward", "messages.get", "batch"}},
-	{"store_changed", "The Mail store or an attachment changed during the operation.", errorScopeStoreRead},
+	{"store_changed", "The Mail store or an attachment changed during the operation.", errorScopeStoreObservation},
 	{"store_profile_unverified", "The store framework version is unverified; reads continue (data.store_profile.code).", errorScopeStoreRead},
 	{"sync_check_local_messages_unavailable", "Local counts for a mailbox are unavailable (data.sync_check.failures).", []string{"sync"}},
 	{"sync_check_missing_local_mailbox", "A server mailbox has no local counterpart (data.sync_check.failures).", []string{"sync"}},
 	{"sync_check_server_catalog_incomplete", "The server mailbox list is incomplete (data.sync_check.failures).", []string{"sync"}},
 	{"transport_unsupported_provider", "The provider has no built-in endpoints and no explicit binding hosts.", errorScopeBinding},
 	{"unknown_command", "The command or subcommand does not exist.", errorScopeSubcommandFamilies},
-	{"unsafe_message_source", "A local source or output path failed safety checks.", errorScopeStoreRead},
-	{"unsupported_mail_store_schema", "The Mail store version or schema is not supported.", errorScopeMailStore},
+	{"unsafe_message_source", "A local source or output path failed safety checks.", errorScopeStoreObservation},
+	{"unsupported_mail_store_schema", "The Mail store is damaged or has an unexpected structure.", errorScopeMailStore},
 	{"unsupported_platform", "The platform cannot provide the required safe file access.", errorScopeStatefulRuntime},
 	{"update_busy", "Another installation holds the update lock.", errorScopeUpdate},
 	{"update_check_failed", "Release metadata could not be fetched or parsed.", errorScopeUpdate},

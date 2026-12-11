@@ -49,7 +49,7 @@ var macOSOnlyErrorCodes = []string{
 	"keychain_load_failed", "keychain_store_failed", "keychain_unsupported",
 	"mail_access_gate_corrupt", "mail_access_gate_failed", "mail_access_gate_unsafe", "mail_automation_unavailable",
 	"mail_busy", "mail_not_running", "mail_recovery_required", "mail_store_not_initialized",
-	"send_materialization_invalid", "send_materialization_missing",
+	"mail_store_version_unsupported", "send_materialization_invalid", "send_materialization_missing",
 }
 
 func (platform platformContract) buildErrorCatalog() []errorCatalogEntry {

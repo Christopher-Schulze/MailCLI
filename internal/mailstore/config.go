@@ -389,7 +389,7 @@ func unsupportedGenerationError(candidates []storeGenerationCandidate, active st
 		activeDetail = fmt.Sprintf(" PersistenceInfo.plist identifies active generation %s.", active)
 	}
 	return operationError(
-		"unsupported_mail_store_schema",
+		"mail_store_version_unsupported",
 		fmt.Sprintf(
 			"Mail store contains an unsupported newer generation; supported generation is V10.%s Candidates: %s. Run `mailcli update`. A newer release may support this generation.",
 			activeDetail, generationCandidatesMessage(candidates),

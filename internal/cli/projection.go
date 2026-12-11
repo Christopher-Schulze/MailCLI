@@ -655,7 +655,7 @@ func projectBatchItem(
 		projected.DeleteResult = item.DeleteResult
 	}
 	if includeItemErrors {
-		projected.Error = item.Error
+		projected.Error = nativePlatformContract().batchItemError(operation, item)
 	}
 	if operation != mail.BatchOperationRead || (!includeReadMessages && !includeProjection) {
 		return projected, nil

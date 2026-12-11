@@ -52,7 +52,7 @@ func validateSchema(
 			actualType, exists := columns[name]
 			if !exists || (expectedType != "" && actualType != expectedType) {
 				return schemaCapability{}, operationError(
-					"unsupported_mail_store_schema",
+					"mail_store_version_unsupported",
 					fmt.Sprintf("Envelope Index lacks required capability %s.%s", table, name),
 				)
 			}
@@ -69,7 +69,7 @@ func validateSchema(
 		for _, required := range requiredIndexes[table] {
 			if !hasIndexPrefix(indexes, required) {
 				return schemaCapability{}, operationError(
-					"unsupported_mail_store_schema",
+					"mail_store_version_unsupported",
 					fmt.Sprintf("Envelope Index lacks required %s index on %s", table, strings.Join(required, ",")),
 				)
 			}
@@ -107,9 +107,12 @@ func validateStoreProfile(capability schemaCapability) error {
 		return operationError("unsupported_mail_store_schema", fmt.Sprintf(format, values...))
 	}
 	switch {
+	case !wellFormedVersion(capability.StoreVersion, maximumMinorVersionLength, false):
+		return refuse("Envelope Index store version %q is malformed", boundedProfileText(capability.StoreVersion))
 	case capability.StoreVersion != supportedStoreVersion:
-		return refuse("Envelope Index store version %q is unsupported; MailCLI reads store version %s",
-			boundedProfileText(capability.StoreVersion), supportedStoreVersion)
+		return operationError("mail_store_version_unsupported",
+			fmt.Sprintf("Envelope Index store version %q is unsupported; MailCLI reads store version %s",
+				boundedProfileText(capability.StoreVersion), supportedStoreVersion))
 	case !wellFormedVersion(capability.MinorVersion, maximumMinorVersionLength, false):
 		return refuse("Envelope Index minor version %q is malformed", boundedProfileText(capability.MinorVersion))
 	case !wellFormedVersion(capability.FrameworkVersion, maximumFrameworkVersionLength, true):

@@ -12,7 +12,7 @@ Reads default metadata. An item's `view` or `fields` overrides the read-only `de
 printf '%s' '{"operation":"read","items":[{"id":"meta","ref":"REF"},{"id":"body","ref":"REF","view":"plain"}]}' | mailcli batch --input - --json
 ```
 
-A partial batch returns `ok:false`, `batch_partial` and exit 1. Inspect every item and its `message_state`, `delete_result` or `saved_attachment`, not only the exit status.
+A partial batch returns `ok:false`, `batch_partial` and exit 1. Inspect every item and its `message_state`, `delete_result` or `saved_attachment`, not only the exit status. Follow each item's `error.guidance.recovery`, resubmit only items with `retryable:true`, and after a cancellation by the user only when the user asks for it.
 
 ## Recovery details
 

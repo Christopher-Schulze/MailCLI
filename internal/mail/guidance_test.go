@@ -250,11 +250,12 @@ func TestAttachmentSaveGuidanceRequiresClassifiedTransientCause(t *testing.T) {
 		"account_binding_stale", "account_reference_version_unsupported", "mail_store_unavailable",
 		"mail_store_preferences_unavailable", "mail_store_preferences_invalid", "safe_mailbox_listing_unavailable",
 		"safe_search_unavailable", "mail_automation_denied", "mail_not_running", "mail_recovery_required",
+		"mail_store_version_unsupported", "ambiguous_mail_store_generation", "safe_write_unavailable",
 		transport.CodeIMAPMessageUIDUnknown, transport.CodeIMAPAmbiguousMessageID,
 		transport.CodeIMAPMailboxNotFound, transport.CodeIMAPMessageNotFound, transport.CodeIMAPAmbiguousMailbox,
 	}, RetryUserInputRequired, false, RecoveryCorrect)
 	addCodes([]string{
-		"attachment_resource_limit", "account_catalog_incomplete", "ambiguous_mail_store_generation",
+		"attachment_resource_limit", "account_catalog_incomplete",
 		"account_reference_corrupt", "account_reference_invalid", "ambiguous_message_source",
 		"content_export_changed", "imap_flag_read_unsupported", "invalid_emlx", "invalid_mailbox_cache",
 		"invalid_message_source", "mail_store_not_read_only", "mailbox_cache_malformed", "mail_store_path_mismatch",
@@ -557,7 +558,8 @@ func TestGuidanceForKnownReadErrorsHasExplicitPolicy(t *testing.T) {
 		{code: "mail_store_path_mismatch", phase: OperationPhaseRead, retryability: RetryTerminal, recovery: RecoveryInspect},
 		{code: "content_export_changed", phase: OperationPhaseRead, retryability: RetryTerminal, recovery: RecoveryInspect},
 		{code: "unsupported_mail_store_schema", phase: OperationPhaseRead, retryability: RetryTerminal, recovery: RecoveryInspect},
-		{code: "ambiguous_mail_store_generation", phase: OperationPhaseRead, retryability: RetryTerminal, recovery: RecoveryInspect},
+		{code: "mail_store_version_unsupported", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "mailcli update"},
+		{code: "ambiguous_mail_store_generation", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "open Mail.app"},
 		{code: "unsafe_message_source", phase: OperationPhaseRead, retryability: RetryTerminal, recovery: RecoveryInspect},
 		{code: "raw_source_too_large", phase: OperationPhaseRead, retryability: RetryTerminal, recovery: RecoveryInspect},
 		{code: "attachment_resource_limit", phase: OperationPhaseRead, retryability: RetryTerminal, recovery: RecoveryInspect},

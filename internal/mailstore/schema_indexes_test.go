@@ -71,7 +71,7 @@ func TestSchemaIndexCompatibility(t *testing.T) {
 				closeTestResource(t, reader, "index fixture reader")
 				capability, err := validateSchema(ctx, reader)
 				if test.failure != "" {
-					if nestedErrorCode(err) != "unsupported_mail_store_schema" || !strings.Contains(err.Error(), test.failure) {
+					if nestedErrorCode(err) != "mail_store_version_unsupported" || !strings.Contains(err.Error(), test.failure) {
 						t.Fatalf("error=%v, want a typed refusal naming %q", err, test.failure)
 					}
 					return

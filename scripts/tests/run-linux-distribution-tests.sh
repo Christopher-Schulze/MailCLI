@@ -816,6 +816,211 @@ if HOME="${RACE_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_HOME}/${RACE_
 fi
 test ! -e "${RACE_HOME}/${RACE_LOSER}/bin/mailcli"
 
+# A deleted installation leaves its receipt and owner claim. They never block a
+# new installation, and whatever still exists stays untouched.
+deleted_run() {
+  DELETED_STATUS=0
+  env -i HOME="${DELETED_HOME}" PATH="${DELETED_PATH}" \
+    sh scripts/release/verify-install-linux.sh --public-key "${PUBLIC_KEY}" --json "${WORK}/assets" "${PACKAGE_NAME}.tar.gz" "$@" \
+    >"${DELETED_HOME}.out" 2>"${DELETED_HOME}.err" || DELETED_STATUS=$?
+}
+deleted_setup() {
+  DELETED_HOME="${VERIFIER_827}/home-deleted-$1"
+  DELETED_PATH="${VERIFIER_827}/path-sleep"
+  DELETED_BIN="${DELETED_HOME}/.local/bin/mailcli"
+  DELETED_SKILL="${DELETED_HOME}/.agents/skills/mailcli"
+  DELETED_STATE="${DELETED_HOME}/.local/state/mailcli"
+  local bin_key skill_key
+  bin_key="$(printf '%s' "${DELETED_BIN}" | sha256sum)"
+  skill_key="$(printf '%s' "${DELETED_SKILL}" | sha256sum)"
+  DELETED_RECEIPT="${DELETED_STATE}/linux-update-skill-${bin_key%% *}"
+  DELETED_CLAIM="${DELETED_STATE}/linux-update-skill-owner-${skill_key%% *}"
+  shift
+  mkdir -m 0700 "${DELETED_HOME}"
+  deleted_run "$@"
+  test "${DELETED_STATUS}" == 0
+  printf 'draft\n' >"${DELETED_STATE}/kept-draft"
+}
+deleted_snapshot() {
+  find "${DELETED_HOME}" -printf '%i %m %s %P\n' | LC_ALL=C sort
+}
+# deleted_installed BINARY RECEIPTS CLAIMS expects a complete installation.
+deleted_installed() {
+  jq -e --arg bin "$1" '.ok == true and .data.binary_path == $bin' "${DELETED_HOME}.out" >/dev/null
+  test "${DELETED_STATUS}" == 0
+  cmp "${BIN}" "$1"
+  [[ "$3" == 0 ]] || diff -qr "${PACKAGE}/skills/mailcli" "${DELETED_SKILL}"
+  test "$(find "${DELETED_STATE}" -type f -name 'linux-update-skill-*' | wc -l)" == "$2"
+  test "$(find "${DELETED_STATE}" -type d -name 'linux-update-skill-owner-*' | wc -l)" == "$3"
+  grep -Fxq draft "${DELETED_STATE}/kept-draft"
+  test -z "$(find "${DELETED_HOME}" -name '.mailcli-*')"
+}
+# deleted_refused TEXT ARGS... expects the one-line reason and no change.
+deleted_refused() {
+  local before text="$1"
+  shift
+  before="$(deleted_snapshot)"
+  deleted_run "$@"
+  test "${DELETED_STATUS}" != 0
+  jq -e --arg text "${text}" '.ok == false and (.error.message | contains($text))' "${DELETED_HOME}.out" >/dev/null
+  diff <(printf '%s\n' "${before}") <(deleted_snapshot)
+}
+
+deleted_setup both
+rm -r "${DELETED_BIN}" "${DELETED_SKILL}"
+deleted_run
+deleted_installed "${DELETED_BIN}" 1 1
+rm -r "${DELETED_BIN}" "${DELETED_SKILL}"
+deleted_run --prefix "${DELETED_HOME}/other"
+deleted_installed "${DELETED_HOME}/other/bin/mailcli" 1 1
+rm -r "${DELETED_HOME}/other/bin/mailcli" "${DELETED_SKILL}"
+deleted_run --no-skill --prefix "${DELETED_HOME}/other"
+deleted_installed "${DELETED_HOME}/other/bin/mailcli" 1 0
+
+deleted_setup without-skill --no-skill
+rm "${DELETED_BIN}"
+deleted_run --no-skill
+deleted_installed "${DELETED_BIN}" 1 0
+rm "${DELETED_BIN}"
+deleted_run
+deleted_installed "${DELETED_BIN}" 1 1
+
+deleted_setup without-skill-then-skill-only --no-skill
+rm "${DELETED_BIN}"
+deleted_run --skill-only
+test "${DELETED_STATUS}" == 0
+diff -qr "${PACKAGE}/skills/mailcli" "${DELETED_SKILL}"
+grep -Fxq managed "${DELETED_RECEIPT}"
+
+deleted_setup binary
+rm "${DELETED_BIN}"
+for option in --with-skill --no-skill --skill-only; do
+  deleted_refused "MailCLI is missing at ${DELETED_BIN}, but its skill ${DELETED_SKILL} is still there; delete or move the skill, then run the installer again; accounts, mail and drafts stay" "${option}"
+done
+rm -r "${DELETED_SKILL}"
+deleted_run
+deleted_installed "${DELETED_BIN}" 1 1
+
+deleted_setup skill
+rm -r "${DELETED_SKILL}"
+for option in --with-skill --skill-only; do
+  deleted_refused "MailCLI is installed at ${DELETED_BIN}, but its skill ${DELETED_SKILL} is missing; delete ${DELETED_BIN} and run the installer again; accounts, mail and drafts stay" "${option}"
+done
+deleted_run --no-skill
+jq -e '.ok == true and .data.install_status == "already_installed"' "${DELETED_HOME}.out" >/dev/null
+rm "${DELETED_BIN}"
+deleted_run
+deleted_installed "${DELETED_BIN}" 1 1
+
+# An open skill update keeps the receipt in use.
+deleted_setup pending
+rm -r "${DELETED_BIN}" "${DELETED_SKILL}"
+mkdir -m 0700 "${DELETED_RECEIPT}-pending"
+deleted_refused "requires recovery; preserving ${DELETED_RECEIPT}-pending"
+deleted_refused "Another MailCLI installation already manages ${DELETED_SKILL} (receipt ${DELETED_RECEIPT})" --prefix "${DELETED_HOME}/other"
+
+# A second installation keeps its binary and receipt, and one that still has
+# its binary keeps the skill path.
+deleted_setup second
+deleted_run --no-skill --prefix "${DELETED_HOME}/other"
+deleted_installed "${DELETED_HOME}/other/bin/mailcli" 2 1
+SECOND_KEY="$(printf '%s' "${DELETED_HOME}/other/bin/mailcli" | sha256sum)"
+SECOND_STAT="$(stat -c '%i %Y' "${DELETED_HOME}/other/bin/mailcli" "${DELETED_STATE}/linux-update-skill-${SECOND_KEY%% *}")"
+rm -r "${DELETED_BIN}" "${DELETED_SKILL}"
+deleted_run
+deleted_installed "${DELETED_BIN}" 2 1
+test "$(stat -c '%i %Y' "${DELETED_HOME}/other/bin/mailcli" "${DELETED_STATE}/linux-update-skill-${SECOND_KEY%% *}")" == "${SECOND_STAT}"
+rm -r "${DELETED_SKILL}"
+deleted_refused "Another MailCLI installation already manages ${DELETED_SKILL} (receipt ${DELETED_RECEIPT})" --prefix "${DELETED_HOME}/third"
+
+# deleted_mv_shim NAME SOURCE ACTION runs ACTION right before the installer
+# moves SOURCE away.
+deleted_mv_shim() {
+  DELETED_PATH="${VERIFIER_827}/path-deleted-$1"
+  mkdir -m 0700 "${DELETED_PATH}"
+  cp -a "${VERIFIER_827}/path-sleep/." "${DELETED_PATH}/"
+  rm "${DELETED_PATH}/mv"
+  # shellcheck disable=SC2016 # The stub expands its variables when it runs.
+  printf '#!/bin/sh\nif [ "$3" = %s ]; then %s; fi\nexec %s "$@"\n' \
+    "'$2'" "$3" "'$(readlink "${VERIFIER_827}/path-sleep/mv")'" >"${DELETED_PATH}/mv"
+  chmod 0755 "${DELETED_PATH}/mv"
+}
+
+# A hard stop between discarding the claim and its receipt is repeatable.
+deleted_setup stopped
+rm -r "${DELETED_BIN}" "${DELETED_SKILL}"
+# shellcheck disable=SC2016 # The stub expands its variables when it runs.
+deleted_mv_shim stopped "${DELETED_RECEIPT}" 'kill -9 "$PPID"; exit 1'
+deleted_run
+test "${DELETED_STATUS}" != 0
+test ! -e "${DELETED_CLAIM}"
+test -f "${DELETED_RECEIPT}"
+DELETED_PATH="${VERIFIER_827}/path-sleep"
+deleted_run
+jq -e '.ok == true' "${DELETED_HOME}.out" >/dev/null
+cmp "${BIN}" "${DELETED_BIN}"
+diff -qr "${PACKAGE}/skills/mailcli" "${DELETED_SKILL}"
+test -f "${DELETED_RECEIPT}"
+test -f "${DELETED_CLAIM}/journal"
+
+# What a parallel run publishes after this run judged the path goes back.
+for replaced in claim receipt; do
+  deleted_setup "replaced-${replaced}"
+  rm -r "${DELETED_BIN}" "${DELETED_SKILL}"
+  if [[ "${replaced}" == claim ]]; then
+    REPLACED="${DELETED_CLAIM}"
+    REPLACED_FILE="${DELETED_CLAIM}/journal"
+    deleted_mv_shim "replaced-${replaced}" "${REPLACED}" \
+      "$(command -v mv) '${REPLACED}' '${DELETED_HOME}/earlier'; $(command -v mkdir) -m 0700 '${REPLACED}'; echo parallel >'${REPLACED_FILE}'"
+  else
+    REPLACED="${DELETED_RECEIPT}"
+    REPLACED_FILE="${DELETED_RECEIPT}"
+    deleted_mv_shim "replaced-${replaced}" "${REPLACED}" \
+      "$(command -v mv) '${REPLACED}' '${DELETED_HOME}/earlier'; echo parallel >'${REPLACED_FILE}'"
+  fi
+  deleted_run
+  test "${DELETED_STATUS}" != 0
+  jq -e --arg text "Another MailCLI installation is running and just published ${REPLACED}; run the installer again after it has finished" \
+    '.ok == false and (.error.message | contains($text))' "${DELETED_HOME}.out" >/dev/null
+  grep -Fxq parallel "${REPLACED_FILE}"
+  test ! -e "${DELETED_BIN}"
+  test ! -e "${DELETED_SKILL}"
+done
+
+# Two simultaneous runs after a deletion leave exactly one installation.
+for folder in same separate; do
+  for round in 1 2 3 4 5; do
+    deleted_setup "race-${folder}-${round}"
+    rm -r "${DELETED_BIN}" "${DELETED_SKILL}"
+    RACE_FIRST="${DELETED_HOME}/.local"
+    RACE_SECOND="${DELETED_HOME}/.local"
+    [[ "${folder}" == same ]] || RACE_SECOND="${DELETED_HOME}/other"
+    HOME="${DELETED_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_FIRST}" >"${DELETED_HOME}.a" 2>&1 &
+    RACE_A=$!
+    HOME="${DELETED_HOME}" sh "${PACKAGE}/install.sh" --prefix "${RACE_SECOND}" >"${DELETED_HOME}.b" 2>&1 &
+    RACE_B=$!
+    RACE_A_STATUS=0
+    RACE_B_STATUS=0
+    wait "${RACE_A}" || RACE_A_STATUS=$?
+    wait "${RACE_B}" || RACE_B_STATUS=$?
+    # The later run of the same folder may already find the finished installation.
+    if [[ "${RACE_A_STATUS}" == "${RACE_B_STATUS}" ]] &&
+      ! { [[ "${folder}" == same && "${RACE_A_STATUS}" == 0 ]] && grep -Fq 'is already installed at' "${DELETED_HOME}.a" "${DELETED_HOME}.b"; }; then
+      cat "${DELETED_HOME}.a" "${DELETED_HOME}.b" >&2
+      printf 'Expected one installation after a deletion (%s folder)\n' "${folder}" >&2
+      exit 1
+    fi
+    mapfile -t RACE_BINARIES < <(find "${DELETED_HOME}" -type f -path '*/bin/mailcli')
+    test "${#RACE_BINARIES[@]}" == 1
+    cmp "${BIN}" "${RACE_BINARIES[0]}"
+    diff -qr "${PACKAGE}/skills/mailcli" "${DELETED_SKILL}"
+    test "$(find "${DELETED_STATE}" -type f -name 'linux-update-skill-*' | wc -l)" == 1
+    test -f "${DELETED_CLAIM}/journal"
+    test -z "$(find "${DELETED_HOME}" -name '.mailcli-*')"
+  done
+done
+printf 'deleted_installation=passed\n'
+
 # Interrupted installation recovery covers all three hard-stop states through
 # the public bootstrap: claim, claim plus skill, and claim plus skill plus
 # binary. A PATH shim kills the installer with SIGKILL immediately before the

@@ -28,15 +28,15 @@ func (platform platformContract) isLinux() bool {
 func (platform platformContract) contractSHA256() (string, error) {
 	switch platform {
 	case platformContract{operatingSystem: "darwin", architecture: "arm64"}:
-		return "3fb5683799468f3de9c677d8360458f6e1fa8eb00a07968e035cd1f85a94fe0a", nil
+		return "e32aac0e5abd859ef2b6f6de022070151eb87591c3c24260f557bcaa15d886d7", nil
 	case platformContract{operatingSystem: "linux", architecture: "arm64", mirror: true}:
-		return "ef2e65f87bdbe7483a78d4b75f680efbf668aa9eaaaf30b1fd7627d54b39a79f", nil
+		return "8cd8895b4d21550c3366cf3e72d7052ce8153863a4969505cdb49fb124443d72", nil
 	case platformContract{operatingSystem: "linux", architecture: "arm64"}:
-		return "b02a249b11c07449beaac00d177dcf2a537cb9c7358c6f703cd7dac3e7e96b6c", nil
+		return "52e5560b2c48e8deb95c2853b1075d8ac51ba8f242bf0a9b729d3865effbcd7b", nil
 	case platformContract{operatingSystem: "linux", architecture: "amd64", mirror: true}:
-		return "908dab3282d31fe47665888e6a82e0ad7a7ae6938cdb50245143c5e3bae987f5", nil
+		return "84d8d31b5495de7a9ecc34cee4cbd5b1ad0e44f58051f5b60933033cec33ec31", nil
 	case platformContract{operatingSystem: "linux", architecture: "amd64"}:
-		return "8023f7c59a201808f149d5f083a76286bca3a75877a1f79c3f437ac750365be6", nil
+		return "98e19f715153cc3290a566f72b146822f50bd7bd2218390d32cca287765b2281", nil
 	default:
 		return platform.computeContractSHA256()
 	}

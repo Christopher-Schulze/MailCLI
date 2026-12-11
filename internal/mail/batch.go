@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 
 	"mailcli/internal/mailref"
-	"mailcli/internal/statepaths"
 	"mailcli/internal/transport"
 )
 
@@ -101,6 +100,8 @@ type BatchItemError struct {
 	Message   string             `json:"message"`
 	Retryable bool               `json:"retryable,omitempty"`
 	Guidance  *OperationGuidance `json:"guidance,omitempty"`
+	// Cause lets the output boundary classify the item like its single command.
+	Cause error `json:"-"`
 }
 
 type BatchItemResult struct {
@@ -164,7 +165,8 @@ func (s *Service) ExecuteBatch(ctx context.Context, request BatchRequest) (Batch
 		result.Items[index] = BatchItemResult{
 			ID: item.ID, State: BatchItemSkipped,
 			Error: &BatchItemError{
-				Code: canceledError.Code, Message: canceledError.Message, Guidance: &canceledGuidance,
+				Code: canceledError.Code, Message: canceledError.Message,
+				Retryable: canceledGuidance.ReplayAllowed, Guidance: &canceledGuidance,
 			},
 		}
 	}
@@ -174,6 +176,13 @@ func (s *Service) ExecuteBatch(ctx context.Context, request BatchRequest) (Batch
 		defer execution.readCancel()
 	}
 	execution.run()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		for index := range result.Items {
+			if result.Items[index].State == BatchItemSkipped {
+				result.Items[index].Error.Message = "batch time limit ended before item started"
+			}
+		}
+	}
 	return result, nil
 }
 
@@ -524,23 +533,10 @@ func (run *batchExecution) itemError(err error) *BatchItemError {
 			code = "operation_failed"
 		}
 	}
-	retryable := run.request.Operation == BatchOperationRead || run.request.Operation == BatchOperationAttachmentSave
-	if retryable {
-		switch {
-		case transport.IsTransientReadFailure(err):
-		case code == "operation_timeout" || code == "operation_canceled":
-		default:
-			retryable = false
-		}
-	}
 	guidance := GuidanceForError(string(run.request.Operation), err)
-	if _, ok := errors.AsType[*statepaths.AccountOwnerWaitError](err); ok {
-		retryable = guidance.ReplayAllowed
+	return &BatchItemError{
+		Code: code, Message: err.Error(), Retryable: guidance.ReplayAllowed, Guidance: &guidance, Cause: err,
 	}
-	if run.request.Operation == BatchOperationAttachmentSave {
-		retryable = guidance.ReplayAllowed
-	}
-	return &BatchItemError{Code: code, Message: err.Error(), Retryable: retryable, Guidance: &guidance}
 }
 
 func hasBatchMessageEvidence(message Message) bool {

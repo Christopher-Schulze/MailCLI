@@ -183,6 +183,80 @@ sha256_string() {
   printf '%s\n' "$digest"
 }
 
+# absent PATH succeeds when nothing is at PATH, not even a dangling link.
+absent() {
+  [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+# inspect_receipt PATH sets receipt_mode, receipt_binary and receipt_skill from
+# a valid receipt of the caller that is stored under the key of its binary.
+inspect_receipt() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  _meta="$(stat -c '%u:%a:%h:%s' -- "$1")" || return 1
+  [ "${_meta%:*}" = "$OWNER:600:1" ] && [ "${_meta##*:}" -le 16384 ] || return 1
+  {
+    IFS= read -r receipt_version && IFS= read -r receipt_mode && IFS= read -r receipt_binary &&
+      IFS= read -r receipt_skill && IFS= read -r _ && ! IFS= read -r _
+  } <"$1" || return 1
+  [ "$receipt_version" = 2 ] && [ "${1##*/}" = "linux-update-skill-$(sha256_string "$receipt_binary")" ]
+}
+
+# stale_receipt PATH succeeds when everything the receipt names is gone and no
+# skill update is pending. An installation publishes its receipt last, so a
+# running one never looks stale.
+stale_receipt() {
+  inspect_receipt "$1" && absent "$1-pending" && absent "$receipt_binary" || return 1
+  case "$receipt_mode" in
+    opt_out) ;;
+    managed) absent "$receipt_skill" ;;
+    *) return 1 ;;
+  esac
+}
+
+# stale_claim PATH succeeds when the installation that published the owner
+# claim is gone. A running or interrupted one still has its receipt stage.
+stale_claim() {
+  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%u:%a' -- "$1")" = "$OWNER:700" ] || return 1
+  [ -f "$1/journal" ] && [ ! -L "$1/journal" ] || return 1
+  {
+    IFS= read -r claim_version && IFS= read -r claim_binary && IFS= read -r _ && IFS= read -r claim_skill &&
+      IFS= read -r _ && IFS= read -r _ && IFS= read -r _ && IFS= read -r _ && IFS= read -r claim_stage
+  } <"$1/journal" || return 1
+  [ "$claim_version" = 1 ] && [ "${1##*/}" = "linux-update-skill-owner-$(sha256_string "$claim_skill")" ] || return 1
+  absent "$claim_binary" && absent "$claim_skill" && absent "$claim_stage"
+}
+
+# discard_stale CHECK PATH moves PATH into the private receipt stage, which the
+# exit cleanup deletes, if CHECK finds it stale. Keeping it there until then
+# keeps its inode in use: an object that a parallel run publishes at PATH
+# meanwhile has another one, goes back and stops this run.
+discard_stale() {
+  _stale_id="$(stat -c '%d:%i' -- "$2" 2>/dev/null)" || return 0
+  "$1" "$2" || return 0
+  _discarded="$RECEIPT_STAGE/stale/${2##*/}"
+  mv -T -- "$2" "$_discarded" 2>/dev/null || return 0
+  [ "$(stat -c '%d:%i' -- "$_discarded")" != "$_stale_id" ] || return 0
+  mv -T -n -- "$_discarded" "$2"
+  printf 'Another MailCLI installation is running and just published %s; run the installer again after it has finished\n' "$2" >&2
+  exit 1
+}
+
+# refuse_half_deleted BINARY stops when only the binary or only the skill of
+# the managed installation at the resolved BINARY is left.
+refuse_half_deleted() {
+  _own="$state_base/mailcli/linux-update-skill-$(sha256_string "$1")"
+  inspect_receipt "$_own" && [ "$receipt_mode" = managed ] && absent "$_own-pending" || return 0
+  if absent "$1" && ! absent "$receipt_skill"; then
+    printf 'MailCLI is missing at %s, but its skill %s is still there; delete or move the skill, then run the installer again; accounts, mail and drafts stay\n' "$1" "$receipt_skill" >&2
+    exit 1
+  fi
+  if ! absent "$1" && absent "$receipt_skill"; then
+    printf 'MailCLI is installed at %s, but its skill %s is missing; delete %s and run the installer again; accounts, mail and drafts stay\n' "$1" "$receipt_skill" "$1" >&2
+    exit 1
+  fi
+}
+
+# check_conflicting_skill_owner ignores the receipt of a deleted installation.
 check_conflicting_skill_owner() {
   _state_dir="$1"
   _own_receipt="$2"
@@ -195,6 +269,7 @@ check_conflicting_skill_owner() {
       *-pending|linux-update-skill-owner-*|"$_own_receipt") continue ;;
     esac
     [ -f "$_cand" ] && [ ! -L "$_cand" ] || continue
+    ! stale_receipt "$_cand" || continue
     if MAILCLI_WANT="$_skill_target" awk '
       NR == 1 { v = $0 }
       NR == 2 { m = $0 }
@@ -385,6 +460,7 @@ if [ "$INSTALL_BINARY" -eq 1 ]; then
           printf 'MailCLI %s is already installed at %s without the skill; add the skill with --skill-only\n' "${existing% *}" "$installed" >&2
           exit 1
         fi
+        [ "$INSTALL_SKILL" -eq 0 ] || refuse_half_deleted "$installed"
         # The requested end state exists: report it and succeed.
         printf 'MailCLI %s is already installed at %s; run mailcli update to update it\n' "${existing% *}" "$installed"
         exit 0
@@ -403,6 +479,7 @@ if [ "$INSTALL_BINARY" -eq 1 ]; then
 else
   BINARY="$(destination "$BINARY" check allow_existing_file)"
 fi
+refuse_half_deleted "$BINARY"
 if [ "$INSTALL_SKILL" -eq 1 ]; then
   if ! prepare_destination "$SKILL" check absent; then
     printf 'Skill destination is occupied or unsafe (%s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path, or if no installer is running and this is leftover from an interrupted attempt, inspect the destination and the claims in %s and remove only verified leftovers before retrying\n' "$SKILL" "$STATE_HINT" >&2
@@ -426,19 +503,19 @@ if [ -e "$PENDING" ] || [ -L "$PENDING" ]; then
   printf 'An earlier MailCLI skill update for %s requires recovery; preserving %s\n' "$BINARY" "$PENDING" >&2
   exit 1
 fi
-if [ "$EXPLICIT_SKILL_ONLY" -eq 1 ] && { [ -e "$RECEIPT" ] || [ -L "$RECEIPT" ]; }; then
-  if ! is_matching_opt_out_receipt "$RECEIPT" "$BINARY" "$SKILL"; then
-    printf 'Existing skill policy at %s cannot be replaced by --skill-only\n' "$RECEIPT" >&2
-    exit 1
-  fi
+if [ "$EXPLICIT_SKILL_ONLY" -eq 1 ] && is_matching_opt_out_receipt "$RECEIPT" "$BINARY" "$SKILL"; then
   REPLACE_OPT_OUT_RECEIPT=1
-elif [ -e "$RECEIPT" ] || [ -L "$RECEIPT" ]; then
-  printf 'Existing skill policy already occupies %s\n' "$RECEIPT" >&2
+elif ! absent "$RECEIPT" && ! stale_receipt "$RECEIPT"; then
+  if [ "$EXPLICIT_SKILL_ONLY" -eq 1 ]; then
+    printf 'Existing skill policy at %s cannot be replaced by --skill-only\n' "$RECEIPT" >&2
+  else
+    printf 'Existing skill policy already occupies %s\n' "$RECEIPT" >&2
+  fi
   exit 1
 fi
 if [ "$INSTALL_SKILL" -eq 1 ]; then
   check_conflicting_skill_owner "$STATE_DIR" "$RECEIPT_NAME" "$SKILL"
-  if [ -e "$OWNER_CLAIM" ] || [ -L "$OWNER_CLAIM" ]; then
+  if ! absent "$OWNER_CLAIM" && ! stale_claim "$OWNER_CLAIM"; then
     printf 'Another MailCLI installation already manages %s (claim %s); pass --no-skill or set MAILCLI_SKILL_DESTINATION to a different private path, or if no installer is running and this is leftover from an interrupted attempt, inspect the claim and skill path and remove only verified leftovers before retrying\n' "$SKILL" "$OWNER_CLAIM" >&2
     exit 1
   fi
@@ -466,6 +543,23 @@ OWNER_CLAIM="$STATE_DIR/$OWNER_CLAIM_NAME"
   exit 1
 }
 RECEIPT_STAGE="$(mktemp -d "$STATE_DIR/.mailcli-skill-receipt.XXXXXXXX")"
+# The package is verified: discard what a deleted installation at this binary
+# or skill path left. The claim goes before its receipt, so that a hard stop in
+# between leaves a receipt that the next run discards.
+mkdir -m 0700 -- "$RECEIPT_STAGE/stale"
+for stale in "$STATE_DIR"/linux-update-skill-*; do
+  case "${stale##*/}" in *-pending|linux-update-skill-owner-*) continue ;; esac
+  stale_receipt "$stale" || continue
+  if [ "$stale" = "$RECEIPT" ]; then
+    [ "$REPLACE_OPT_OUT_RECEIPT" -eq 0 ] || continue
+  elif [ "$INSTALL_SKILL" -eq 0 ] || [ "$receipt_mode" != managed ] || [ "$receipt_skill" != "$SKILL" ]; then
+    continue
+  fi
+  [ "$receipt_mode" != managed ] || discard_stale stale_claim "$STATE_DIR/linux-update-skill-owner-$(sha256_string "$receipt_skill")"
+  discard_stale stale_receipt "$stale"
+  printf 'Removed the receipt %s of a deleted MailCLI installation\n' "$stale" >&2
+done
+[ "$INSTALL_SKILL" -eq 0 ] || discard_stale stale_claim "$OWNER_CLAIM"
 if [ "$INSTALL_SKILL" -eq 1 ]; then
   SKILL="$(destination "$SKILL" create absent)"
   SKILL_STAGE="$(mktemp -d "${SKILL%/*}/.mailcli-skill.XXXXXXXX")"

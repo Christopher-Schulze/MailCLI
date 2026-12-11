@@ -138,8 +138,8 @@ func TestDiscoverVersionRootRejectsNewerLayout(t *testing.T) {
 	if err := os.WriteFile(path, []byte("database"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	if _, err := discoverVersionRoot(root); errorCodeForTest(err) != "unsupported_mail_store_schema" {
-		t.Fatalf("discoverVersionRoot() error = %v, want unsupported_mail_store_schema", err)
+	if _, err := discoverVersionRoot(root); errorCodeForTest(err) != "mail_store_version_unsupported" {
+		t.Fatalf("discoverVersionRoot() error = %v, want mail_store_version_unsupported", err)
 	}
 }
 
@@ -339,8 +339,8 @@ func TestDiscoverVersionRootRejectsActiveNewerStore(t *testing.T) {
 	writePersistenceInfo(t, root, "V11")
 
 	_, err := discoverVersionRoot(root)
-	if errorCodeForTest(err) != "unsupported_mail_store_schema" {
-		t.Fatalf("discoverVersionRoot() error = %v, want unsupported_mail_store_schema", err)
+	if errorCodeForTest(err) != "mail_store_version_unsupported" {
+		t.Fatalf("discoverVersionRoot() error = %v, want mail_store_version_unsupported", err)
 	}
 	if !strings.Contains(err.Error(), "V11") || !strings.Contains(err.Error(), "`mailcli update`") {
 		t.Fatalf("discoverVersionRoot() error = %v, want active V11 detail and the update step", err)

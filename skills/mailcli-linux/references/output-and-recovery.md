@@ -4,7 +4,7 @@ For `raw_source_invalid_utf8`, pipe original RFC bytes with `mailcli messages ra
 
 Use structured output when consuming refs, revisions, cursor, coverage or effects. Prefer a bounded field selection for multiple reads. A complete or uncertain write forbids replay. An attachment or source export requires a new absolute output path. Verify the emitted evidence before treating the write as complete.
 
-For `batch`, use one schema-valid request with unique item IDs and a uniform operation. Local read and attachment batches accept `--offline`. Inspect each item's outcome after a partial result. Preserve completed writes and compare their target identities before any further change.
+For `batch`, use one schema-valid request with unique item IDs and a uniform operation. Local read and attachment batches accept `--offline`. Inspect each item's outcome after a partial result. Follow each item's `error.guidance.recovery`, resubmit only items with `retryable:true`, and after a cancellation by the user only when the user asks for it. Preserve completed writes and compare their target identities before any further change.
 
 Follow `next.do` and the supplied recovery arguments. Correct known pre-effect refusals, preserve observed effects and inspect unknown outcomes. Use `capabilities --errors CODE --json` for the command's recovery contract. A read retry needs observed transient evidence and the original scope.
 

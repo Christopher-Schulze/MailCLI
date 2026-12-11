@@ -25,7 +25,7 @@ var preEffectCorrectionCodes = map[string]bool{
 	"ambiguous_mailbox": true, "stale_reference": true, "attachment_changed": true,
 	"safe_write_unavailable": true, "send_transport_unavailable": true, "signature_config_invalid": true,
 	"signature_config_unavailable": true, "signature_config_unsafe": true, "signature_not_found": true, "smtp_credentials_missing": true,
-	"unsupported_mail_store_schema":      true,
+	"mail_store_version_unsupported":     true,
 	transport.CodeIMAPAmbiguousMessageID: true, transport.CodeIMAPMessageUIDUnknown: true,
 	transport.CodeLocalOnlyMailbox: true, transport.CodeUnsupportedProvider: true,
 }
@@ -35,7 +35,7 @@ var preEffectCorrectionCodes = map[string]bool{
 var preEffectInspectionCodes = map[string]bool{
 	"account_reference_corrupt": true, "ambiguous_message_source": true, "attachment_resource_limit": true,
 	"mail_store_not_read_only": true, "mail_store_path_mismatch": true, "mime_resource_limit": true,
-	transport.CodeMessageAlreadyTrashed: true,
+	"unsupported_mail_store_schema": true, transport.CodeMessageAlreadyTrashed: true,
 }
 
 // preEffectRetryCodes are transient contention or network failures before any

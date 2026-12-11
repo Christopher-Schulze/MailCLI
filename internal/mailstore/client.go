@@ -313,9 +313,8 @@ func (c *Client) ListMailboxes(
 	if c.loadStore() != nil {
 		return c.loadStore().ListMailboxes(ctx, request)
 	}
-	switch nestedErrorCode(c.openError()) {
-	case "mail_store_not_initialized", "unsupported_mail_store_schema":
-		return nil, c.openError()
+	if err := c.namedOpenError(); err != nil {
+		return nil, err
 	}
 	return nil, operationError(
 		"safe_mailbox_listing_unavailable",
@@ -334,8 +333,8 @@ func (c *Client) ListMessages(
 		return mail.MessagePage{}, c.openError()
 	}
 	if !strings.HasPrefix(request.MailboxRef, "mbx_") || request.AccountRef != "" {
-		if nestedErrorCode(c.openError()) == "unsupported_mail_store_schema" {
-			return mail.MessagePage{}, c.openError()
+		if err := c.namedOpenError(); err != nil {
+			return mail.MessagePage{}, err
 		}
 		return mail.MessagePage{}, operationErrorWithCause("safe_message_listing_unavailable",
 			"unified inbox and mailbox selectors require the supported local Mail store; no Apple Events global scan was attempted", c.readUnavailableError())
@@ -351,9 +350,8 @@ func (c *Client) SearchMessages(
 	query mail.PreparedQuery,
 ) (mail.SearchPage, error) {
 	if c.loadStore() == nil {
-		switch nestedErrorCode(c.openError()) {
-		case "mail_store_not_initialized", "unsupported_mail_store_schema":
-			return mail.SearchPage{}, c.openError()
+		if err := c.namedOpenError(); err != nil {
+			return mail.SearchPage{}, err
 		}
 		return mail.SearchPage{}, operationError(
 			"safe_search_unavailable",
@@ -869,7 +867,7 @@ func (c *Client) MessageThreadSource(ctx context.Context, ref string) (mail.Thre
 		if err := c.unavailableMessageRefError(ref); err != nil {
 			return mail.ThreadSource{}, err
 		}
-		return mail.ThreadSource{}, c.readUnavailableError()
+		return mail.ThreadSource{}, c.safeWriteUnavailableError()
 	}
 	localCtx, cancelLocal := localReadOrResolveContext(ctx)
 	_, source, localErr := c.loadStore().openMessageSource(localCtx, ref)
@@ -948,7 +946,7 @@ func (c *Client) OpenForwardSource(
 		return nil, err
 	}
 	if c.loadStore() == nil {
-		return nil, c.readUnavailableError()
+		return nil, c.safeWriteUnavailableError()
 	}
 
 	var local localForwardMessage
@@ -1226,18 +1224,33 @@ func (c *Client) readUnavailableError() error {
 	return operationError("mail_store_unavailable", "local Mail store is unavailable")
 }
 
+// namedOpenError returns the store open failure when its code names the cause.
+// Missing access returns nil: the caller's own safe_*_unavailable error asks
+// for the same repair.
+func (c *Client) namedOpenError() error {
+	switch nestedErrorCode(c.openError()) {
+	case "", "mail_store_unavailable":
+		return nil
+	}
+	return c.openError()
+}
+
 func (c *Client) writeUnavailableError() error {
 	return operationError("mail_automation_unavailable", "Mail.app automation backend is unavailable")
 }
 
+// safeWriteUnavailableError returns the store open failure. After a dispatched
+// write store_changed and unsafe_message_source leave its effect unknown, so a
+// failed open, which dispatched nothing, reports them as safe_write_unavailable.
 func (c *Client) safeWriteUnavailableError() error {
-	if nestedErrorCode(c.openError()) == "mail_store_not_initialized" {
-		return c.openError()
+	switch nestedErrorCode(c.openError()) {
+	case "", "store_changed", "unsafe_message_source":
+		return operationError(
+			"safe_write_unavailable",
+			"verified message mutation requires the supported read-only local Mail store; no unverified write was attempted",
+		)
 	}
-	return operationError(
-		"safe_write_unavailable",
-		"verified message mutation requires the supported read-only local Mail store; no unverified write was attempted",
-	)
+	return c.openError()
 }
 
 func safeTargetedFallback(err error) bool {
