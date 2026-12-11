@@ -137,7 +137,7 @@ jobs:
           TOOLCHAIN="$(mktemp -d "$RUNNER_TEMP/mailcli-zig.XXXXXXXX")"
           trap 'rm -rf -- "$TOOLCHAIN"' EXIT
           curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 \
-            --max-filesize 65000000 --output "$TOOLCHAIN/$COMPILER.tar.xz" "https://ziglang.org/download/$VERSION/$COMPILER.tar.xz"
+            --retry 2 --retry-all-errors --max-filesize 65000000 --output "$TOOLCHAIN/$COMPILER.tar.xz" "https://ziglang.org/download/$VERSION/$COMPILER.tar.xz"
           printf '%s  %s\n' "$DIGEST" "$TOOLCHAIN/$COMPILER.tar.xz" | sha256sum --check
           tar -xJf "$TOOLCHAIN/$COMPILER.tar.xz" -C "$TOOLCHAIN"
           export MAILCLI_ZIG="$TOOLCHAIN/$COMPILER/zig" ZIG_GLOBAL_CACHE_DIR="$TOOLCHAIN/cache"
