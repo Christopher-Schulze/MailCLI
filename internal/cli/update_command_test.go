@@ -764,10 +764,15 @@ func newUpdateTestServerFixture(
 	encodedSignature := []byte(base64.StdEncoding.EncodeToString(signature) + "\n")
 	archiveName := "mailcli_" + releaseVersion + "_darwin_arm64.tar.gz"
 	var server *httptest.Server
-	server = httptest.NewServer(updateTestHandler(
+	// The in-memory network keeps parallel archive downloads off the loopback
+	// interface, where macOS can run out of kernel buffers and cut a body short.
+	server = httptest.NewTestServer(t, updateTestHandler(
 		func() string { return server.URL }, releaseVersion, archiveName, archive, checksums, encodedSignature,
 		beforeArchiveWrite,
 	))
+	// Client starts the in-memory network and sets server.URL, which the
+	// handler and every update environment read.
+	_ = server.Client()
 	return &updateTestServer{Server: server, publicKey: publicKey}
 }
 
