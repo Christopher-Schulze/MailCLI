@@ -15,12 +15,17 @@ on:
         description: Build and upload the unsigned Linux release archives for this version (X.Y.Z of the checkout)
         type: string
         default: ''
+      published_release:
+        description: Only install this published latest release (X.Y.Z) with the README Linux command and compare it with its archive
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   platform:
+    if: inputs.published_release == ''
     strategy:
       fail-fast: false
       matrix:
@@ -177,3 +182,70 @@ jobs:
           path: ${{ runner.temp }}/mailcli-linux-release/
           if-no-files-found: error
           retention-days: 3
+
+  published-release:
+    if: inputs.published_release != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            machine: x86_64
+            archive: amd64
+          - runner: ubuntu-24.04-arm
+            machine: aarch64
+            archive: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the published release with the README Linux command
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          ARCHIVE_ARCH: ${{ matrix.archive }}
+          RELEASE_VERSION: ${{ inputs.published_release }}
+          OTHER_INPUTS: ${{ inputs.release_version != '' || inputs.performance || inputs.coverage }}
+        run: |
+          set -euo pipefail
+          if [[ "$OTHER_INPUTS" == true ]]; then
+            printf 'published_release runs alone; dispatch release_version, performance and coverage separately\n' >&2
+            exit 2
+          fi
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'published_release must be X.Y.Z: %s\n' "$RELEASE_VERSION" >&2
+            exit 2
+          fi
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          # The first line of the code block under "### Install for Linux", as users copy it.
+          install_command="$(awk 'block { print; exit } $0 == "### Install for Linux" { section = 1; next } section && $0 == "```sh" { block = 1; next } section && /^#/ { exit }' README.md)"
+          if [[ -z "$install_command" ]]; then
+            printf 'README.md has no Linux install command\n' >&2
+            exit 1
+          fi
+          work="$(mktemp -d "$RUNNER_TEMP/mailcli-published.XXXXXXXX")"
+          mkdir "$work/home" "$work/release"
+          cd "$work"
+          env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME HOME="$work/home" sh -c "$install_command"
+          installed="$work/home/.local/bin/mailcli"
+          reported="$(MAILCLI_OUTPUT=human "$installed" version)"
+          if [[ "$reported" != "mailcli $RELEASE_VERSION" ]]; then
+            printf 'The README command installed "%s", not mailcli %s; published_release must be the latest release\n' "$reported" "$RELEASE_VERSION" >&2
+            exit 1
+          fi
+          archive_root="mailcli_${RELEASE_VERSION}_linux_${ARCHIVE_ARCH}"
+          for name in SHA256SUMS "$archive_root.tar.gz"; do
+            curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 \
+              --retry 2 --retry-all-errors --output "$work/release/$name" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/v$RELEASE_VERSION/$name"
+          done
+          entry="$(awk -v name="$archive_root.tar.gz" 'NF == 2 && ($2 == name || $2 == "*" name)' "$work/release/SHA256SUMS")"
+          if [[ -z "$entry" || "$entry" == *$'\n'* ]]; then
+            printf 'SHA256SUMS of v%s must list %s.tar.gz exactly once\n' "$RELEASE_VERSION" "$archive_root" >&2
+            exit 1
+          fi
+          (cd "$work/release" && printf '%s\n' "$entry" | sha256sum --check --strict)
+          tar -xzf "$work/release/$archive_root.tar.gz" -C "$work/release"
+          cmp "$installed" "$work/release/$archive_root/bin/mailcli"
+          diff -r "$work/home/.agents/skills/mailcli" "$work/release/$archive_root/skills/mailcli"
+          printf 'The README command installed mailcli %s identical to %s.tar.gz\n' "$RELEASE_VERSION" "$archive_root"
