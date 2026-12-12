@@ -811,12 +811,14 @@ func updateTestEnvironment(t *testing.T, server *updateTestServer, currentVersio
 	t.Helper()
 	testRoot := t.TempDir()
 	policy := testUpdateURLPolicy(t, server.URL)
-	client := server.Client()
+	// httptest returns the same client on every call, and parallel subtests
+	// share one server, so each environment changes only its own copy.
+	client := *server.Client()
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		return secureUpdateRedirectWithPolicy(request, via, policy)
 	}
 	environment := updateEnvironment{
-		client: client, metadataURL: server.URL + "/latest", currentVersion: currentVersion,
+		client: &client, metadataURL: server.URL + "/latest", currentVersion: currentVersion,
 		readInstalledVersion: readInstalledBinaryVersion,
 		executablePath:       filepath.Join(testRoot, "bin", "mailcli"), homeDirectory: filepath.Join(testRoot, "home"),
 		operatingSystem: "darwin", architecture: "arm64",

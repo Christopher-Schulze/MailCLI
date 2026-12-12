@@ -153,6 +153,7 @@ func TestDocumentationAndToolingRoutes(t *testing.T) {
 		{path: "scripts/tests/report-skill-drift.sh", check: "scripts/tests/test-skill-drift.sh"},
 		{path: "scripts/benchmarks/summarize-performance-evidence.sh", check: "scripts/tests/test-benchmark-summary.sh"},
 		{path: "scripts/benchmarks/run-performance-evidence.sh", check: "scripts/tests/test-benchmark-summary.sh"},
+		{path: "scripts/tests/run-linux-platform-tests.sh", check: "scripts/tests/test-benchmark-summary.sh"},
 		{path: "scripts/release/install.sh", check: "scripts/tests/test-install-skill-ownership.sh"},
 		{path: "scripts/release/install.sh", check: "scripts/tests/test-install-local.sh"},
 		{path: "scripts/release/install-latest.sh", check: "scripts/tests/test-bootstrap.sh"},

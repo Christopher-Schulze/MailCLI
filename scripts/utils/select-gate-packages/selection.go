@@ -308,6 +308,10 @@ func routeTooling(path string, plan *checkPlan, checks map[string]bool) {
 	case strings.HasPrefix(path, "scripts/benchmarks/"):
 		// The summary test runs the summarizer the evidence runner calls.
 		checks["scripts/tests/test-benchmark-summary.sh"] = true
+	case path == "scripts/tests/run-linux-platform-tests.sh":
+		// The summary test counts this script's Secret Service fixture run as
+		// the one runner of BenchmarkSecretServiceNativeReads.
+		checks["scripts/tests/test-benchmark-summary.sh"] = true
 	case strings.HasPrefix(path, "scripts/release/"):
 		checks["scripts/tests/test-release-authority.sh"] = true
 		if path == "scripts/release/install.sh" {
