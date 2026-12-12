@@ -257,6 +257,10 @@ func routePath(root, path string, plan *checkPlan, checks map[string]bool) {
 	if strings.HasPrefix(path, "internal/") && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
 		plan.ErrorCatalog = true
 	}
+	if (strings.HasPrefix(path, "cmd/") || strings.HasPrefix(path, "internal/")) && strings.HasSuffix(path, "_test.go") {
+		// A benchmark declared there needs exactly one runner.
+		checks["scripts/tests/test-benchmark-summary.sh"] = true
+	}
 	if path == "README.md" {
 		// The bootstrap test pins the README's signed install script.
 		checks["scripts/tests/test-bootstrap.sh"] = true

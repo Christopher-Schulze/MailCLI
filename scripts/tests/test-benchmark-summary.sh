@@ -75,10 +75,13 @@ if [[ "${NOTATION}" != *' ratio=0.1' ]]; then
   exit 1
 fi
 
-# Every benchmark function in the product belongs to exactly one listed group
-# of its own package, so --complete runs all of them. The declaration pattern
-# accepts any parameter name.
+# Every benchmark function in the product has exactly one runner: a listed
+# group of its own package, so --complete runs it, or, for a benchmark that
+# needs the disposable Secret Service session, a run under its exact name in
+# run-linux-platform-tests.sh. The declaration pattern accepts any parameter
+# name.
 BENCHMARK_DECLARATION='^func Benchmark[A-Za-z0-9_]*\([A-Za-z0-9_]+ \*testing\.B\)'
+PLATFORM_TESTS="${MAILCLI_ROOT}/scripts/tests/run-linux-platform-tests.sh"
 grep -qE "${BENCHMARK_DECLARATION}" <<<'func BenchmarkFixture(bench *testing.B) {' || {
   printf 'Benchmark declaration pattern misses a parameter named bench\n' >&2
   exit 1
@@ -95,8 +98,10 @@ while IFS=: read -r FILE _ DECLARATION; do
       MATCHES=$((MATCHES + 1))
     fi
   done <<<"${GROUPS_LIST}"
-  if [[ "${MATCHES}" != 1 ]]; then
-    printf 'Benchmark %s in %s belongs to %d performance evidence groups, want 1\n' "${NAME}" "${PACKAGE}" "${MATCHES}" >&2
+  FIXTURE_RUNS="$(grep -cF -- "-test.bench '^${NAME}\$'" "${PLATFORM_TESTS}" || true)"
+  if [[ "$((MATCHES + FIXTURE_RUNS))" != 1 ]]; then
+    printf 'Benchmark %s in %s belongs to %d performance evidence groups and %d platform fixture runs, want 1 in all\n' \
+      "${NAME}" "${PACKAGE}" "${MATCHES}" "${FIXTURE_RUNS}" >&2
     exit 1
   fi
   BENCHMARK_COUNT=$((BENCHMARK_COUNT + 1))

@@ -283,7 +283,8 @@ run_group \
 
 # --complete adds every remaining deterministic benchmark; a named group runs
 # without the flag. The benchmark summary test checks that each benchmark
-# function belongs to exactly one listed group.
+# function belongs to exactly one listed group, or runs in the Secret Service
+# fixture of run-linux-platform-tests.sh instead.
 if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; then
   run_group \
     cli-dispatch \
@@ -376,6 +377,15 @@ if [[ "${COMPLETE}" == true || "${LIST}" == true || -n "${SELECTED_GROUP}" ]]; t
     '^BenchmarkResolveMailboxPath$' \
     5x \
     5
+  if [[ "$(uname -s)" == Linux || "${LIST}" == true ]]; then
+    run_group \
+      linux-mirror-extended \
+      'generated mirrors of MAILCLI_BENCH_MIRROR_MESSAGES messages (default 512): search with and without a usable FTS term, the hit-driven start against the date walk, short terms, header and flag filters, inventory write, unread totals and storage size; two unchanged index passes against catalogs of 1, 3 and 10 accounts' \
+      ./internal/mailstore \
+      '^BenchmarkLinuxMirror(Scale|ScaleMetadata|HitThresholds|ShortTerms|ProfileVerifications)$' \
+      1x \
+      3
+  fi
 fi
 
 if [[ -n "${SELECTED_GROUP}" && "${SELECTED_GROUP_FOUND}" != true ]]; then

@@ -33,7 +33,10 @@ func TestWaitLockDeadlineAndTakeover(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if err := unix.Flock(int(holder.Fd()), unix.LOCK_EX); err != nil {
+	// The unlocking goroutine below uses this descriptor number and never reads
+	// holder, whose fields the deferred Close changes.
+	holderFD := int(holder.Fd())
+	if err := unix.Flock(holderFD, unix.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Now()
@@ -47,7 +50,7 @@ func TestWaitLockDeadlineAndTakeover(t *testing.T) {
 	go func() {
 		time.Sleep(45 * time.Millisecond)
 		released <- time.Now()
-		_ = unix.Flock(int(holder.Fd()), unix.LOCK_UN)
+		_ = unix.Flock(holderFD, unix.LOCK_UN)
 	}()
 	lock, err := acquireLock(t.Context(), directory, "probe", 2*time.Second)
 	if err != nil {

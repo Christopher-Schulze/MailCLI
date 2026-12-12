@@ -197,6 +197,26 @@ func TestProductionGoChangesSelectTheErrorCatalog(t *testing.T) {
 	}
 }
 
+// A test file under cmd/ or internal/, which the benchmark summary test
+// scans for benchmarks, selects that test; other files do not.
+func TestProductTestFileChangesSelectTheBenchmarkSummary(t *testing.T) {
+	for _, test := range []struct {
+		path string
+		want bool
+	}{
+		{path: "internal/mailstore/mirror_scale_linux_test.go", want: true},
+		{path: "cmd/mailcli/main_test.go", want: true},
+		{path: "internal/mailstore/mirror.go", want: false},
+		{path: "scripts/utils/select-gate-packages/selection_test.go", want: false},
+		{path: "docs/documentation.md", want: false},
+	} {
+		plan, err := selectChecks(t.TempDir(), fixtureGraph(), fixtureGraph(), []byte(test.path+"\x00"))
+		if got := slices.Contains(plan.ShellChecks, "scripts/tests/test-benchmark-summary.sh"); err != nil || got != test.want {
+			t.Fatalf("%s: benchmark summary selection = %t, %v; want %t", test.path, got, err, test.want)
+		}
+	}
+}
+
 // A shell test deleted by the patch leaves the registry with it, so the plan
 // never selects it.
 func TestDeletedShellTestIsNotSelected(t *testing.T) {

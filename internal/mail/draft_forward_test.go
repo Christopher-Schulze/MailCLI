@@ -15,6 +15,7 @@ import (
 	stdmail "net/mail"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -84,6 +85,7 @@ type forwardTestGateway struct {
 	rawSource      []byte
 	rawSourceErr   error
 	writeRawFn     func(ctx context.Context, ref string, w io.Writer) error
+	mu             sync.Mutex // guards the call records below, which concurrent forwards update
 	openCalls      int
 	threadCalls    int
 	rawCalls       int
@@ -91,17 +93,23 @@ type forwardTestGateway struct {
 	lastIncludeAtt bool
 }
 
+// ListAccounts returns a new slice per call, as the real gateways do: the
+// service completes the listed accounts in place.
 func (g *forwardTestGateway) ListAccounts(context.Context) ([]Account, error) {
-	return g.accounts, nil
+	return slices.Clone(g.accounts), nil
 }
 
 func (g *forwardTestGateway) MessageThreadSource(context.Context, string) (ThreadSource, error) {
+	g.mu.Lock()
 	g.threadCalls++
+	g.mu.Unlock()
 	return g.thread, nil
 }
 
 func (g *forwardTestGateway) WriteRawSource(ctx context.Context, ref string, w io.Writer) error {
+	g.mu.Lock()
 	g.rawCalls++
+	g.mu.Unlock()
 	if g.writeRawFn != nil {
 		return g.writeRawFn(ctx, ref, w)
 	}
@@ -113,9 +121,11 @@ func (g *forwardTestGateway) WriteRawSource(ctx context.Context, ref string, w i
 }
 
 func (g *forwardTestGateway) OpenForwardSource(_ context.Context, _ string, includeOriginal, includeAttachments bool) (ForwardSource, error) {
+	g.mu.Lock()
 	g.openCalls++
 	g.lastIncludeOrg = includeOriginal
 	g.lastIncludeAtt = includeAttachments
+	g.mu.Unlock()
 	return g.source, nil
 }
 

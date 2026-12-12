@@ -198,8 +198,9 @@ func TestStreamedRawJSONAllocatesFixedBuffers(t *testing.T) {
 	})
 	// The streaming buffers stay below 1 MiB; the memory spool's doubling
 	// growth up to rawSpoolMemoryCeiling before the spill adds at most twice
-	// that ceiling.
-	if bound := int64(1<<20 + 2*rawSpoolMemoryCeiling); int64(allocated) > bound {
+	// that ceiling. A race-instrumented binary allocates beyond that on its
+	// own, so only an uninstrumented run checks the bound.
+	if bound := int64(1<<20 + 2*rawSpoolMemoryCeiling); !raceDetectorEnabled && int64(allocated) > bound {
 		t.Fatalf("streaming an %d-byte source allocated %d bytes, want at most %d", len(raw), allocated, bound)
 	}
 }
