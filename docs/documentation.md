@@ -1535,7 +1535,7 @@ Renewal reuses a vault that the invocation already unlocked through `--unlock-fd
 
 Local mail and drafts remain available during reauthorization. For online OAuth capabilities, the token service appears under `oauth-provider` with condition `if-oauth-online`. Generic password and app-password accounts continue to use `accounts setup`.
 
-Provider availability depends on a registered public client and the provider's consent policy. Use the packaged registration or place a mode-0600 `oauth-registrations.json` in the MailCLI configuration directory, normally `~/.config/mailcli` or `$XDG_CONFIG_HOME/mailcli`, with mode 0700. Set `schema_version` to `1` and supply `google.client_id`, `microsoft.client_id` or both. Use a Google Desktop app client ID or a Microsoft public application ID. The optional `microsoft.directory` accepts `common`, `consumers`, `organizations` or a tenant UUID. A configured provider entry takes precedence over its packaged ID. The file carries registration metadata only. It is read for authorization and later refreshes. Changing the effective client ID or tenant requires a fresh grant. For Microsoft refresh, valid client and tenant UUIDs that differ only in ASCII hex case identify the same registration. Refresh preserves the saved spelling, and the authority and tenant aliases must still match exactly. A missing or invalid registration reports `oauth_registration_unavailable` before any request to the provider. Release builders can use the [public registration build settings](#release-steps) for approved packaged registrations.
+Provider availability depends on a registered public client and the provider's consent policy. Release archives contain no packaged registration. Place a mode-0600 `oauth-registrations.json` in the MailCLI configuration directory, normally `~/.config/mailcli` or `$XDG_CONFIG_HOME/mailcli`, with mode 0700. Set `schema_version` to `1` and supply `google.client_id`, `microsoft.client_id` or both. Use a Google Desktop app client ID or a Microsoft public application ID. The optional `microsoft.directory` accepts `common`, `consumers`, `organizations` or a tenant UUID. A configured provider entry takes precedence over its packaged ID. The file carries registration metadata only. It is read for authorization and later refreshes. Changing the effective client ID or tenant requires a fresh grant. For Microsoft refresh, valid client and tenant UUIDs that differ only in ASCII hex case identify the same registration. Refresh preserves the saved spelling, and the authority and tenant aliases must still match exactly. A missing or invalid registration reports `oauth_registration_unavailable` before any request to the provider. A custom Linux build can embed a packaged registration through the [public registration build settings](#release-steps).
 
 Gmail IMAP and SMTP require the full mail scope and the associated Google verification for a public application. A deployment that accesses restricted data on or through a third-party server must also meet Google's security-assessment requirements. Microsoft uses delegated IMAP or SMTP submission scopes with offline access. Tenant policy may permit IMAP and block SMTP AUTH for the same profile. [Google mail OAuth](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol) · [Google restricted-scope requirements](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification) · [Microsoft mail OAuth](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)
 
@@ -1749,31 +1749,26 @@ The three final paths do not form one filesystem-atomic transaction.
 
 Releases are published only on an explicit owner instruction naming the exact version and action.
 Committing, building, packaging into an isolated directory, installing into an isolated home and reading release state never authorize a version change, push, tag, GitHub release or asset upload.
-The repository has no publication script or release workflow.
+The repository has no publication script or publishing workflow; the Linux workflow builds only unsigned release inputs.
 
 ### Release steps
 
 1. On the Mac, run `scripts/release/build-release.sh VERSION`. It writes the macOS archive with its own signed `SHA256SUMS`. `MAILCLI_RELEASE_SIGNING_KEY` selects the signing key; the default is `~/Library/Application Support/MailCLI/release-signing-key`. Keep a copy of the key outside that folder, because [Uninstall](#uninstall) deletes the folder.
-2. On Linux, build the Linux archives and one list for all three. The Linux build refuses to run while `MAILCLI_RELEASE_SIGNING_KEY` is set, because the key stays on the Mac.
+2. Push the release commit and start the Linux workflow on it with `gh workflow run linux-platform.yml --ref main -f release_version=VERSION`. The Ubuntu amd64 and arm64 runners each run the Linux checks and package tests on their own CPU. Each then builds both Linux archives, checks that the archive for its CPU is the one its package tests installed, and uploads `linux-release-x86_64` or `linux-release-aarch64`. Every Linux archive is thus built twice, on different CPUs. The signing key stays on the Mac.
+3. When both jobs are green, download both uploads and assemble the release from the clean release checkout on the Mac. The macOS directory is the output of step 1, `dist` by default:
 
    ```sh
-   MAILCLI_ZIG=/absolute/path/zig \
+   gh run download RUN_ID --name linux-release-x86_64 --dir /absolute/path/linux-x86_64
+   gh run download RUN_ID --name linux-release-aarch64 --dir /absolute/path/linux-aarch64
    MAILCLI_RELEASE_DIRECTORY=/absolute/new/directory \
-   MAILCLI_DARWIN_RELEASE_ARCHIVE=/absolute/path/mailcli_VERSION_darwin_arm64.tar.gz \
-     scripts/release/build-linux-release.sh VERSION
+     scripts/release/assemble-release.sh VERSION /absolute/path/dist /absolute/path/linux-x86_64 /absolute/path/linux-aarch64
    ```
 
-3. Compare the archive and executable digests with a second build and inspect the Linux packages. Copy the output to the Mac, check it with `shasum -a 256 -c SHA256SUMS` and sign the list from the trusted checkout:
-
-   ```sh
-   go run -mod=readonly ./cmd/mailcli-release-sign sign --private KEY --input /absolute/path/SHA256SUMS --output /absolute/path/SHA256SUMS.sig
-   go run -mod=readonly ./cmd/mailcli-release-sign verify --input /absolute/path/SHA256SUMS --signature /absolute/path/SHA256SUMS.sig
-   ```
-
+   `assemble-release.sh` verifies the signed macOS build. It accepts the Linux uploads only if both were built from the checked-out commit on different platforms and list identical archives. It then writes the three archives, one `SHA256SUMS` for all three and its signature with the key of step 1, and verifies them. A failed run leaves no output directory.
 4. Publish the three archives, this `SHA256SUMS` and its signature. Never publish the `SHA256SUMS` of the macOS build. It lists only the macOS archive, so the Linux installer would build from source and `mailcli update` would fail on Linux.
 
-The Linux build needs a clean Git checkout, the Go toolchain pinned by `go.mod`, Zig 0.17.1, GNU tar and binutils. It uses `CGO_ENABLED=1`, SQLite FTS5, conservative CPU targets and a static musl external link. The packaged ELF uses the external linker's content-derived GNU build ID. Append `amd64` or `arm64` to the command to build one target. `BUILD-INPUTS` records the source, compiler, architecture and output identities needed for the comparison. [Zig toolchain downloads and checksums](https://ziglang.org/download/index.json)
-`MAILCLI_PUBLIC_GOOGLE_CLIENT_ID`, `MAILCLI_PUBLIC_MICROSOFT_CLIENT_ID` and `MAILCLI_PUBLIC_MICROSOFT_DIRECTORY` can supply public OAuth registration values for the Linux build.
+The workflow builds the Linux archives with `scripts/release/build-linux-release.sh VERSION all`, which writes them unsigned with their `SHA256SUMS` and `BUILD-INPUTS` into the new absolute `MAILCLI_RELEASE_DIRECTORY`. The script needs Linux, a clean Git checkout, the Go toolchain pinned by `go.mod`, Zig 0.17.1 (`MAILCLI_ZIG`), GNU tar and binutils, and refuses to run while `MAILCLI_RELEASE_SIGNING_KEY` is set. It uses `CGO_ENABLED=1`, SQLite FTS5, conservative CPU targets and a static musl external link. The packaged ELF uses the external linker's content-derived GNU build ID. `amd64` or `arm64` in place of `all` builds one target. `BUILD-INPUTS` records the source, compiler, architecture and output identities. [Zig toolchain downloads and checksums](https://ziglang.org/download/index.json)
+`MAILCLI_PUBLIC_GOOGLE_CLIENT_ID`, `MAILCLI_PUBLIC_MICROSOFT_CLIENT_ID` and `MAILCLI_PUBLIC_MICROSOFT_DIRECTORY` can embed public OAuth registration values in a custom Linux build. The workflow sets none, so release archives contain no packaged registration.
 
 Run `scripts/tests/run-linux-distribution-tests.sh` on each supported CPU to verify the packaged ELF, signature, clean installation, linked SQLite FTS5, real local TLS mail flows and update preservation. The manual GitHub Linux workflow runs those package checks on native Ubuntu amd64 and arm64 and runs the installer with BusyBox inside an Alpine musl userspace.
 

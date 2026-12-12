@@ -11,6 +11,10 @@ on:
         description: Upload merged native coverage profiles (coverage-linux-ARCH.out.gz)
         type: boolean
         default: false
+      release_version:
+        description: Build and upload the unsigned Linux release archives for this version (X.Y.Z of the checkout)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -120,11 +124,9 @@ jobs:
           for group in linux-mirror linux-mirror-sync linux-fts-detail; do
             scripts/benchmarks/run-performance-evidence.sh --group "$group"
           done
-      - name: Verify signed native Linux distribution and Alpine userspace
+      - name: Install the pinned Zig toolchain
         env:
           EXPECTED_MACHINE: ${{ matrix.machine }}
-          MAILCLI_TEST_ALPINE_ROOTFS: "1"
-          MAILCLI_TEST_MIRROR_SYSCALLS: "1"
         run: |
           set -euo pipefail
           VERSION=0.17.1
@@ -135,12 +137,17 @@ jobs:
           esac
           COMPILER="zig-${EXPECTED_MACHINE}-linux-${VERSION}"
           TOOLCHAIN="$(mktemp -d "$RUNNER_TEMP/mailcli-zig.XXXXXXXX")"
-          trap 'rm -rf -- "$TOOLCHAIN"' EXIT
           curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 \
             --retry 2 --retry-all-errors --max-filesize 65000000 --output "$TOOLCHAIN/$COMPILER.tar.xz" "https://ziglang.org/download/$VERSION/$COMPILER.tar.xz"
           printf '%s  %s\n' "$DIGEST" "$TOOLCHAIN/$COMPILER.tar.xz" | sha256sum --check
           tar -xJf "$TOOLCHAIN/$COMPILER.tar.xz" -C "$TOOLCHAIN"
-          export MAILCLI_ZIG="$TOOLCHAIN/$COMPILER/zig" ZIG_GLOBAL_CACHE_DIR="$TOOLCHAIN/cache"
+          printf 'MAILCLI_ZIG=%s\nZIG_GLOBAL_CACHE_DIR=%s\n' "$TOOLCHAIN/$COMPILER/zig" "$TOOLCHAIN/cache" >> "$GITHUB_ENV"
+      - name: Verify signed native Linux distribution and Alpine userspace
+        env:
+          MAILCLI_TEST_ALPINE_ROOTFS: "1"
+          MAILCLI_TEST_MIRROR_SYSCALLS: "1"
+        run: |
+          set -euo pipefail
           export MAILCLI_TEST_LINUX_BUILD_EVIDENCE="$RUNNER_TEMP/mailcli-linux-evidence"
           if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
           bash scripts/tests/run-linux-distribution-tests.sh
@@ -151,5 +158,22 @@ jobs:
             ${{ runner.temp }}/mailcli-linux-evidence/mailcli
             ${{ runner.temp }}/mailcli-linux-evidence/BUILD-INPUTS
             ${{ runner.temp }}/mailcli-linux-evidence/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
+      - name: Build the unsigned Linux release archives
+        if: inputs.release_version != ''
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          if [[ "${GOTOOLCHAIN:-}" == local ]]; then unset GOTOOLCHAIN; fi
+          MAILCLI_RELEASE_DIRECTORY="$RUNNER_TEMP/mailcli-linux-release" bash scripts/release/build-linux-release.sh "$RELEASE_VERSION" all
+          # The archive for this CPU must be the one the distribution tests installed and checked.
+          grep -Fxq -- "$(<"$RUNNER_TEMP/mailcli-linux-evidence/SHA256SUMS")" "$RUNNER_TEMP/mailcli-linux-release/SHA256SUMS"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: inputs.release_version != ''
+        with:
+          name: linux-release-${{ matrix.machine }}
+          path: ${{ runner.temp }}/mailcli-linux-release/
           if-no-files-found: error
           retention-days: 3

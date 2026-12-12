@@ -136,16 +136,6 @@ for ARCH in "${ARCHITECTURES[@]}"; do
     "${MACHINE}" "${ARCH}" "$(sha256sum "${PACKAGE}/bin/mailcli" | cut -d ' ' -f 1)" >>"${STAGING}/assets/BUILD-INPUTS"
 done
 
-if [[ -n "${MAILCLI_DARWIN_RELEASE_ARCHIVE:-}" ]]; then
-  DARWIN_NAME="mailcli_${VERSION}_darwin_arm64.tar.gz"
-  if [[ "${MAILCLI_DARWIN_RELEASE_ARCHIVE}" != /* || "${MAILCLI_DARWIN_RELEASE_ARCHIVE##*/}" != "${DARWIN_NAME}" ||
-    ! -f "${MAILCLI_DARWIN_RELEASE_ARCHIVE}" || -L "${MAILCLI_DARWIN_RELEASE_ARCHIVE}" ]]; then
-    printf 'Expected an independently built Darwin archive named %s\n' "${DARWIN_NAME}" >&2
-    exit 2
-  fi
-  cp "${MAILCLI_DARWIN_RELEASE_ARCHIVE}" "${STAGING}/assets/${DARWIN_NAME}"
-  ASSETS+=("${DARWIN_NAME}")
-fi
 (
   cd "${STAGING}/assets"
   sha256sum "${ASSETS[@]}" >SHA256SUMS

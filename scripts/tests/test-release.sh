@@ -335,6 +335,69 @@ go run -mod=readonly "${MAILCLI_ROOT}/cmd/mailcli-release-sign" verify \
   --public "${TEST_PUBLIC_KEY}" \
   --input "${CHECKSUMS}" \
   --signature "${SIGNATURE}"
+
+run_test_release_assembly() {
+  local OUTPUT="$1"
+  shift
+  env \
+    MAILCLI_RELEASE_DIRECTORY="${OUTPUT}" \
+    MAILCLI_RELEASE_SIGNING_KEY="${TEST_SIGNING_KEY}" \
+    MAILCLI_RELEASE_EXPECTED_PUBLIC_KEY="${TEST_PUBLIC_KEY}" \
+    "${MAILCLI_ROOT}/scripts/release/assemble-release.sh" "${TEST_VERSION}" "$@"
+}
+
+# Assembly signs one manifest for the signed macOS build and matching Linux
+# inputs that two producer platforms built from the release commit.
+test_release_assembly() {
+  local INPUTS="${TEST_ROOT}/linux-inputs"
+  local ASSEMBLED="${TEST_ROOT}/assembled"
+  local LINUX_NAMES=("mailcli_${TEST_VERSION}_linux_amd64.tar.gz" "mailcli_${TEST_VERSION}_linux_arm64.tar.gz")
+  local MACHINE LABEL MACOS FIRST SECOND MESSAGE
+  mkdir "${INPUTS}"
+  for MACHINE in x86_64 aarch64; do
+    mkdir "${INPUTS}/${MACHINE}"
+    printf 'linux amd64 fixture\n' >"${INPUTS}/${MACHINE}/${LINUX_NAMES[0]}"
+    printf 'linux arm64 fixture\n' >"${INPUTS}/${MACHINE}/${LINUX_NAMES[1]}"
+    (cd "${INPUTS}/${MACHINE}" && shasum -a 256 "${LINUX_NAMES[@]}" >SHA256SUMS)
+    printf 'source_commit=%s\nproducer_platform=Linux %s\n' "${COMMIT_A}" "${MACHINE}" >"${INPUTS}/${MACHINE}/BUILD-INPUTS"
+  done
+  cp -R "${INPUTS}/aarch64" "${INPUTS}/divergent"
+  printf 'other linux arm64 fixture\n' >"${INPUTS}/divergent/${LINUX_NAMES[1]}"
+  (cd "${INPUTS}/divergent" && shasum -a 256 "${LINUX_NAMES[@]}" >SHA256SUMS)
+  cp -R "${INPUTS}/aarch64" "${INPUTS}/foreign-commit"
+  printf 'source_commit=%s\nproducer_platform=Linux aarch64\n' "${SOURCE_PARENT}" >"${INPUTS}/foreign-commit/BUILD-INPUTS"
+  cp -R "${RELEASE_DIRECTORY}" "${TEST_ROOT}/changed-macos"
+  printf 'changed\n' >>"${TEST_ROOT}/changed-macos/mailcli_${TEST_VERSION}_darwin_arm64.tar.gz"
+  while IFS='|' read -r LABEL MACOS FIRST SECOND MESSAGE; do
+    if run_test_release_assembly "${TEST_ROOT}/assembly-${LABEL}" "${MACOS}" "${FIRST}" "${SECOND}" \
+      </dev/null >"${TEST_ROOT}/assembly-${LABEL}.log" 2>&1; then
+      printf 'Release assembly accepted %s inputs\n' "${LABEL}" >&2
+      return 1
+    fi
+    grep -Fq "${MESSAGE}" "${TEST_ROOT}/assembly-${LABEL}.log"
+    [[ ! -e "${TEST_ROOT}/assembly-${LABEL}" ]]
+  done <<EOF
+divergent|${RELEASE_DIRECTORY}|${INPUTS}/x86_64|${INPUTS}/divergent|The two Linux producers built different archives
+single-producer|${RELEASE_DIRECTORY}|${INPUTS}/x86_64|${INPUTS}/x86_64|Compare Linux release inputs from two different producer platforms
+foreign-commit|${RELEASE_DIRECTORY}|${INPUTS}/x86_64|${INPUTS}/foreign-commit|were not built from ${COMMIT_A}
+changed-macos|${TEST_ROOT}/changed-macos|${INPUTS}/x86_64|${INPUTS}/aarch64|The macOS archive does not match its signed checksum
+EOF
+  run_test_release_assembly "${ASSEMBLED}" "${RELEASE_DIRECTORY}" "${INPUTS}/x86_64" "${INPUTS}/aarch64" >"${TEST_ROOT}/assembly.log"
+  if run_test_release_assembly "${ASSEMBLED}" "${RELEASE_DIRECTORY}" "${INPUTS}/x86_64" "${INPUTS}/aarch64" \
+    >"${TEST_ROOT}/assembly-existing.log" 2>&1; then
+    printf 'Release assembly wrote into an existing directory\n' >&2
+    return 1
+  fi
+  grep -Fq 'Set MAILCLI_RELEASE_DIRECTORY to a new absolute directory' "${TEST_ROOT}/assembly-existing.log"
+  [[ "$(LC_ALL=C ls -A "${ASSEMBLED}")" == "$(printf '%s\n' SHA256SUMS SHA256SUMS.sig \
+    "mailcli_${TEST_VERSION}_darwin_arm64.tar.gz" "${LINUX_NAMES[@]}")" ]]
+  cat "${INPUTS}/x86_64/SHA256SUMS" "${CHECKSUMS}" | cmp -s - "${ASSEMBLED}/SHA256SUMS"
+  (cd "${ASSEMBLED}" && shasum -a 256 -c SHA256SUMS >/dev/null)
+  go run -mod=readonly "${MAILCLI_ROOT}/cmd/mailcli-release-sign" verify --public "${TEST_PUBLIC_KEY}" \
+    --input "${ASSEMBLED}/SHA256SUMS" --signature "${ASSEMBLED}/SHA256SUMS.sig"
+  printf 'Release assembly contracts passed\n'
+}
+test_release_assembly
 UNPACKED_ARCHIVE="${TEST_ROOT}/unpacked-archive"
 mkdir "${UNPACKED_ARCHIVE}"
 tar -xzf "${ARCHIVE}" -C "${UNPACKED_ARCHIVE}"
