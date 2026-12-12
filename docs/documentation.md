@@ -1781,7 +1781,7 @@ The macOS first-install bootstrap in the README uses system tools and trusts Git
 To check the release signature yourself before the first run, download `mailcli_VERSION_darwin_arm64.tar.gz`, `SHA256SUMS` and `SHA256SUMS.sig` from the release into one directory and run these steps there with OpenSSL 3 (the macOS `/usr/bin/openssl` is LibreSSL and cannot load the key). They are the steps the Linux bootstrap runs, with the pinned release key:
 
 ```sh
-VERSION=1.5.8
+VERSION=2.0.0
 OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl
 printf '%s' 'VjVSufeZlmmMshZYeMB9u1xKoMvRavstpFqByv8Vzqg=' | base64 -d > key.raw
 printf '\060\052\060\005\006\003\053\145\160\003\041\000' > key.der

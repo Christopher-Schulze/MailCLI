@@ -20,7 +20,7 @@ import (
 
 const (
 	name          = "mailcli"
-	version       = "1.5.8"
+	version       = "2.0.0"
 	schemaVersion = 1
 )
 
