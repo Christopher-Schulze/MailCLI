@@ -187,7 +187,7 @@ func TestIMAPCredentialFailureStopsNetworkDispatch(t *testing.T) {
 			switch route {
 			case "targeted":
 				refs := mutationTargetReferences(t, store, fixture.searchFixtureData, 1)
-				_, err := client.resolveImapTargetForMutation(context.Background(), refs[0])
+				_, err := client.resolveImapTargetForMutation(context.Background(), refs[0], true)
 				if !errors.Is(err, denied) || transport.ErrorCode(err) != keychain.CodeLoadFailed {
 					t.Fatalf("targeted failure changed: %v", err)
 				}

@@ -67,6 +67,8 @@ type AppendEvidence struct {
 	UIDValidity uint32 // SELECT-time UIDVALIDITY of the verified Sent message
 	UID         uint32 // UID of the verified Sent message
 	AppendUID   bool   // the tagged APPENDUID directly binds the submitted literal to this live UID and generation
+	// Listed is the LIST entry that selected Mailbox; nil when the caller pinned the mailbox.
+	Listed *MailboxInfo
 }
 
 // MailboxEncoding identifies the character encoding negotiated for mailbox

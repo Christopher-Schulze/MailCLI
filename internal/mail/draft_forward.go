@@ -19,12 +19,11 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/unicode/norm"
-	"mailcli/internal/mailref"
 )
 
-// CreateForwardDraft builds a reviewed local forward draft from a store-bound
-// source message. When neither IncludeOriginal nor IncludeAttachments is set,
-// legacy forward behavior is preserved unchanged.
+// CreateForwardDraft builds a reviewed local forward draft from a source message
+// (see derivationSource). When neither IncludeOriginal nor IncludeAttachments is
+// set, legacy forward behavior is preserved unchanged.
 func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardDraftRequest) (result Draft, resultErr error) {
 	if err := draftContextError(ctx, "forward"); err != nil {
 		return Draft{}, err
@@ -32,9 +31,8 @@ func (s *Service) CreateForwardDraft(ctx context.Context, request CreateForwardD
 	if strings.TrimSpace(request.SourceRef) == "" {
 		return Draft{}, validationError("reply and forward drafts require a source message ref")
 	}
-	decodedRef, err := mailref.DecodeMessage(request.SourceRef)
-	if err != nil || !decodedRef.IsStoreBound() {
-		return Draft{}, validationError("reply and forward drafts require a store-bound source message ref")
+	if err := validateDerivationSource(request.SourceRef); err != nil {
+		return Draft{}, err
 	}
 	if len(request.Input.To)+len(request.Input.CC)+len(request.Input.BCC) == 0 {
 		return Draft{}, validationError("forward drafts require at least one explicit recipient")

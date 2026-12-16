@@ -3,6 +3,7 @@ package mailstore
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
@@ -13,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"mailcli/internal/cli"
 	"mailcli/internal/mail"
 	"mailcli/internal/mailref"
 	"mailcli/internal/transport"
@@ -372,31 +374,95 @@ func TestServerRefRawSourceAndAttachmentSave(t *testing.T) {
 	}
 }
 
-func TestServerRefIsRejectedByEveryWriteAndLocalOnlyCommand(t *testing.T) {
-	client, _ := serverReadFixture(t, "srv-write@gmail.com")
+func TestServerRefIsRejectedByLocalOnlyCommands(t *testing.T) {
+	client, _ := serverReadFixture(t, "srv-local-only@gmail.com")
 	ref := serverRefFor(t, 5003)
 	ctx := context.Background()
 	checks := map[string]error{}
-	_, checks["mark"] = client.MarkMessage(ctx, mail.MarkMessageRequest{Ref: ref})
-	_, checks["copy"] = client.TransferMessage(ctx, mail.TransferMessageRequest{Ref: ref, DestinationMailbox: "mbx_x", Copy: true})
-	_, checks["delete"] = client.DeleteMessage(ctx, mail.DeleteMessageRequest{Ref: ref})
-	_, checks["state"] = client.MessageState(ctx, ref)
 	_, checks["thread"] = client.MessageThread(ctx, mail.MessageThreadRequest{Ref: ref, Limit: 5})
 	_, checks["open draft"] = client.OpenDraft(ctx, ref)
-	_, checks["reply source"] = client.MessageThreadSource(ctx, ref)
-	_, checks["forward source"] = client.OpenForwardSource(ctx, ref, true, false)
 	for name, err := range checks {
-		if err == nil || (!strings.Contains(err.Error(), "server ref") && !strings.Contains(err.Error(), "read-only server evidence") &&
-			!strings.Contains(err.Error(), "store-bound source message ref")) {
+		var typed interface{ ErrorCode() string }
+		if !errors.As(err, &typed) || typed.ErrorCode() != "invalid_reference" || !strings.Contains(err.Error(), "server ref") {
 			t.Errorf("%s accepted or mis-reported a server ref: %v", name, err)
-		}
-		if typed, ok := err.(interface{ ErrorCode() string }); ok && typed.ErrorCode() != "invalid_reference" {
-			t.Errorf("%s error code = %s, want invalid_reference", name, typed.ErrorCode())
 		}
 	}
 }
 
-func TestServerRefWorksInBatchReadAndAttachmentSaveButNotInBatchMutations(t *testing.T) {
+// Mail that Mail.app has not loaded yet has a server ref only; the source of
+// its reply and forward drafts comes over IMAP.
+func TestServerRefSourcesReplyAndForwardDrafts(t *testing.T) {
+	const address = "srv-derive@gmail.com"
+	for _, test := range []struct {
+		name            string
+		args            []string
+		wantTo          string
+		wantSubject     string
+		wantBody        []string
+		wantAttachments map[string]string
+	}{
+		{
+			name: "reply", args: []string{"reply", "--body", "Answer"},
+			wantTo: "j@example.com", wantSubject: "Re: Überraschung", wantBody: []string{"Answer"},
+		},
+		{
+			name: "forward", args: []string{"forward", "--to", "bob@example.com", "--body", "FYI"},
+			wantTo: "bob@example.com", wantSubject: "Fwd: Überraschung", wantBody: []string{"FYI"},
+		},
+		{
+			name: "forward with the original", args: []string{
+				"forward", "--to", "bob@example.com", "--body", "FYI", "--include-original", "--include-attachments",
+			},
+			wantTo: "bob@example.com", wantSubject: "Fwd: Überraschung", wantBody: []string{"FYI", "Fresh from the server"},
+			wantAttachments: map[string]string{"invoice.pdf": "invoice-bytes"},
+		},
+		{
+			name: "forward as attachment", args: []string{"forward", "--to", "bob@example.com", "--body", "FYI", "--as-attachment"},
+			wantTo: "bob@example.com", wantSubject: "Fwd: Überraschung", wantBody: []string{"FYI"},
+			wantAttachments: map[string]string{"Überraschung.eml": serverMessageRaw},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, _ := serverReadFixture(t, address)
+			service := mail.NewServiceWithTransport(client, filepath.Join(t.TempDir(), "drafts"), mail.SendTransport{})
+			ref := serverRefFor(t, 5003)
+			var stdout, stderr bytes.Buffer
+			args := append(append([]string{"messages"}, test.args...), "--ref", ref, "--no-signature", "--json")
+			code := cli.Run(context.Background(), service, args, &stdout, &stderr)
+			var response struct {
+				Data struct {
+					Draft struct {
+						Ref string `json:"ref"`
+					} `json:"draft"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil || code != 0 || stderr.Len() != 0 {
+				t.Fatalf("code=%d stdout=%s stderr=%s: %v", code, stdout.String(), stderr.String(), err)
+			}
+			draft, err := service.GetDraft(context.Background(), response.Data.Draft.Ref)
+			if err != nil || draft.SourceRef != ref || draft.SourceMessageID != "<srv-1@example.com>" || draft.From != address ||
+				draft.Subject != test.wantSubject || len(draft.To) != 1 || draft.To[0].Address != test.wantTo {
+				t.Fatalf("draft = %+v, %v", draft, err)
+			}
+			for _, part := range test.wantBody {
+				if !strings.Contains(draft.Body, part) {
+					t.Fatalf("draft body %q misses %q", draft.Body, part)
+				}
+			}
+			if len(draft.Attachments) != len(test.wantAttachments) {
+				t.Fatalf("attachments = %+v, want %d", draft.Attachments, len(test.wantAttachments))
+			}
+			for _, attachment := range draft.Attachments {
+				content, err := os.ReadFile(attachment.Path)
+				if want, known := test.wantAttachments[attachment.Filename]; err != nil || !known || string(content) != want {
+					t.Fatalf("attachment %q = %q, %v", attachment.Filename, content, err)
+				}
+			}
+		})
+	}
+}
+
+func TestServerRefWorksInBatchReadAndAttachmentSave(t *testing.T) {
 	client, _ := serverReadFixture(t, "srv-batch@gmail.com")
 	service := mail.NewService(client)
 	ref := serverRefFor(t, 5003)
@@ -420,18 +486,6 @@ func TestServerRefWorksInBatchReadAndAttachmentSaveButNotInBatchMutations(t *tes
 	saved, readErr := os.ReadFile(output)
 	if err != nil || len(save.Items) != 1 || save.Items[0].State != mail.BatchItemCompleted || readErr != nil || string(saved) != "invoice-bytes" {
 		t.Fatalf("batch attachment save = %+v, %v; file = %q, %v", save, err, saved, readErr)
-	}
-	for _, operation := range []mail.BatchOperation{mail.BatchOperationMark, mail.BatchOperationDelete} {
-		item := mail.BatchItem{ID: "write", Ref: ref}
-		if operation == mail.BatchOperationMark {
-			read := true
-			item.Read = &read
-		}
-		_, err := service.ExecuteBatch(ctx, mail.BatchRequest{Operation: operation, Items: []mail.BatchItem{item}})
-		var validation *mail.ValidationError
-		if err == nil || !errors.As(err, &validation) || validation.Code != "invalid_reference" {
-			t.Errorf("batch %s with a server ref: error = %v, want invalid_reference", operation, err)
-		}
 	}
 }
 

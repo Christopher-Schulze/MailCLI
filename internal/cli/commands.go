@@ -915,8 +915,11 @@ func writeFlagUsage(flags *flag.FlagSet, writer io.Writer) {
 	for _, option := range options {
 		writeFormat(writer, "  %-*s  %s\n", width, option.synopsis, option.description)
 	}
-	if flags.Name() == "send setup" {
+	switch flags.Name() {
+	case "send setup":
 		writeFormat(writer, "\n%s\n", transport.ProviderSupportDescription())
+	case "sync":
+		writeRaw(writer, platformSyncHelpNote)
 	}
 }
 

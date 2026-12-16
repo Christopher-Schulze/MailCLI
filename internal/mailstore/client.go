@@ -823,6 +823,8 @@ func (c *Client) sourceAttachmentFingerprints(
 	return attachments, nil
 }
 
+// rejectUnconfirmedDraftMutation protects the draft behind a local ref; a
+// server ref is checked by completeServerMutationTarget.
 func (c *Client) rejectUnconfirmedDraftMutation(ctx context.Context, ref string, allowed bool) error {
 	if allowed {
 		return nil
@@ -834,6 +836,10 @@ func (c *Client) rejectUnconfirmedDraftMutation(ctx context.Context, ref string,
 	if !isDraft {
 		return nil
 	}
+	return draftMutationConfirmationRequired()
+}
+
+func draftMutationConfirmationRequired() error {
 	return &Error{
 		Code:    "draft_mutation_confirmation_required",
 		Message: "source message is in Drafts; repeat with --allow-draft only after closing any editor for that draft",
@@ -850,8 +856,16 @@ func (c *Client) Sync(ctx context.Context, accountRef string) error {
 
 // MessageThreadSource resolves the reply/forward derivation inputs from the
 // source message's header block (header-only read, no body scan). The
-// message's current membership is revalidated as part of the source open.
+// message's current membership is revalidated as part of the source open. The
+// headers of a server ref are read over IMAP.
 func (c *Client) MessageThreadSource(ctx context.Context, ref string) (mail.ThreadSource, error) {
+	if mailref.IsServerRef(ref) {
+		headers, _, err := c.hydrateMessageHeaders(ctx, ref)
+		if err != nil {
+			return mail.ThreadSource{}, err
+		}
+		return threadSourceFromHeaders(headers)
+	}
 	if c.loadStore() == nil {
 		if err := c.unavailableMessageRefError(ref); err != nil {
 			return mail.ThreadSource{}, err
@@ -918,7 +932,8 @@ func threadSourceFromHeaders(headers sourceHeaders) (mail.ThreadSource, error) {
 
 // OpenForwardSource opens one source-bound forwarding session for ref. It uses
 // local content and locally materialized attachments first and performs at most
-// one targeted IMAP hydration reused across quote and attachment extraction.
+// one targeted IMAP hydration reused across quote and attachment extraction. A
+// server ref always takes that hydration.
 func (c *Client) OpenForwardSource(
 	ctx context.Context,
 	ref string,
@@ -926,10 +941,7 @@ func (c *Client) OpenForwardSource(
 	includeAttachments bool,
 ) (mail.ForwardSource, error) {
 	if mailref.IsServerRef(ref) {
-		return nil, &mail.ValidationError{
-			Code:    "invalid_reference",
-			Message: "reply and forward derivation requires a store-bound source message ref",
-		}
+		return c.openServerForwardSource(ctx, ref, includeOriginal, includeAttachments)
 	}
 	if err := c.unavailableMessageRefError(ref); err != nil {
 		return nil, err

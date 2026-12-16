@@ -24,23 +24,10 @@ func (s *Store) messageInSpecialMailbox(ctx context.Context, messageRef string, 
 	if flaggedDraft {
 		return true, nil
 	}
-	records, err := s.mailboxRecords(ctx)
+	identifiers, err := s.accountMailboxIDsWithAttribute(
+		ctx, resolved.Reference.AccountID, resolved.PhysicalLocation.Scheme, attribute,
+	)
 	if err != nil {
-		return false, err
-	}
-	byPath := make(map[string]mailboxRecord, len(records))
-	for _, record := range records {
-		byPath[mailboxPathKey(record.Location.AccountID, record.Location.VisiblePath)] = record
-	}
-	cached, err := s.loadMailboxCache(ctx, resolved.Reference.AccountID)
-	if err != nil {
-		return false, fmt.Errorf("inspect Drafts mailbox identity: %w", err)
-	}
-	identifiers := make(map[int64]struct{})
-	if err := collectMailboxIDs(
-		cached.Mailboxes, nil, resolved.Reference.AccountID, resolved.PhysicalLocation.Scheme,
-		attribute, byPath, identifiers, 1,
-	); err != nil {
 		return false, err
 	}
 	_, protected := identifiers[resolved.Record.StoreMailboxID]
@@ -55,6 +42,52 @@ func (s *Store) messageInSpecialMailbox(ctx context.Context, messageRef string, 
 	}
 	_, protected = identifiers[sourceMailbox.RowID]
 	return protected, nil
+}
+
+// mailboxHasAttribute reports whether Mail's mailbox catalog gives the mailbox
+// at path this special use. A mailbox without a local record has none.
+func (s *Store) mailboxHasAttribute(ctx context.Context, accountID string, path []string, attribute int) (bool, error) {
+	records, err := s.mailboxRecords(ctx)
+	if err != nil {
+		return false, err
+	}
+	mailbox, found := findMailboxRecord(records, accountID, path)
+	if !found {
+		return false, nil
+	}
+	identifiers, err := s.accountMailboxIDsWithAttribute(ctx, accountID, mailbox.Location.Scheme, attribute)
+	if err != nil {
+		return false, err
+	}
+	_, marked := identifiers[mailbox.RowID]
+	return marked, nil
+}
+
+// accountMailboxIDsWithAttribute returns the account's mailboxes that Mail's
+// mailbox catalog gives this special use.
+func (s *Store) accountMailboxIDsWithAttribute(
+	ctx context.Context,
+	accountID string,
+	scheme string,
+	attribute int,
+) (map[int64]struct{}, error) {
+	records, err := s.mailboxRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byPath := make(map[string]mailboxRecord, len(records))
+	for _, record := range records {
+		byPath[mailboxPathKey(record.Location.AccountID, record.Location.VisiblePath)] = record
+	}
+	cached, err := s.loadMailboxCache(ctx, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("inspect Drafts mailbox identity: %w", err)
+	}
+	identifiers := make(map[int64]struct{})
+	if err := collectMailboxIDs(cached.Mailboxes, nil, accountID, scheme, attribute, byPath, identifiers, 1); err != nil {
+		return nil, err
+	}
+	return identifiers, nil
 }
 
 func (s *Store) mailboxRecordForRef(

@@ -517,7 +517,7 @@ func mapAccessGateError(ctx context.Context, err error) error {
 	if _, ok := errors.AsType[*mailNotRunningError](err); ok {
 		return &OperationError{
 			Code:    "mail_not_running",
-			Message: "Mail.app is not running; open it once, allow it to finish loading, then retry this same operation",
+			Message: "Mail.app is not running and this operation works only through it; nothing was started. Sending mail and `mailcli messages new` work without Mail.app; ask the user before opening it, then retry this same operation",
 		}
 	}
 	return fmt.Errorf("acquire Mail.app access gate: %w", err)

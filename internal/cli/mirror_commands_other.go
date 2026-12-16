@@ -14,6 +14,7 @@ import (
 const (
 	linuxMirrorAvailable  = false
 	platformSyncCheckHelp = "check server vs local message counts over IMAP without launching Mail.app"
+	platformSyncHelpNote  = "\nThis refresh needs the running Mail.app. List new mail with mailcli messages new;\nreading, changing and sending mail work without Mail.app.\n"
 )
 
 func parseReadFlags(ctx context.Context, flags *flag.FlagSet, args []string, _ *bool, stdout, stderr io.Writer) (context.Context, int) {

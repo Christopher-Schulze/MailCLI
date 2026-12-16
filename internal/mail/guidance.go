@@ -103,6 +103,9 @@ func GuidanceForError(command string, err error) OperationGuidance {
 			return guidanceForForwardPublication("", "")
 		}
 	}
+	if isFailedDerivationRead(command, code) {
+		command = "messages.get"
+	}
 	var waiting *statepaths.AccountOwnerWaitError
 	if errors.As(err, &waiting) && code != transport.CodeIMAPAccountBusy {
 		phase := OperationPhaseMutation
@@ -435,7 +438,7 @@ func guidanceForAccessGatePreflight(command string, code string) (OperationGuida
 		action = RecoveryInspect
 		instruction = "No Mail.app action was dispatched. Inspect the existing MailCLI access directory and lock ownership, type, link count, and identity; preserve the lock and use a verified recovery plan before retrying. Never delete or replace mail-access.lock."
 	case "mail_not_running":
-		instruction = "Open Mail.app, allow it to finish loading, then retry this same operation; no action was dispatched."
+		instruction = "This refresh of Mail.app's local copy needs the running app; no action was dispatched. List new mail with `mailcli messages new --json`; reading, changing and sending mail work without Mail.app. Retry this same operation only after the user has opened Mail.app."
 	}
 	return OperationGuidance{
 		Phase: phase, EffectCertainty: EffectNone,
@@ -536,7 +539,7 @@ func guidanceForReadAccessError(code string) (string, bool) {
 	case "mail_automation_denied":
 		return "Allow the calling app to control Mail in System Settings > Privacy & Security > Automation, then retry the read.", true
 	case "mail_not_running":
-		return "Open Mail.app and allow its account catalog to finish loading, then retry the read.", true
+		return "Open Mail.app only after asking the user, let its account catalog finish loading, then retry the read. Sending mail and `mailcli messages new` do not need the running app.", true
 	case "mail_recovery_required":
 		return "Quit and reopen Mail.app to resolve its retained operation state, then retry this read; inspect any prior effectful operation before replaying it.", true
 	default:
@@ -561,7 +564,7 @@ func guidanceForReadSourceError(code string) (string, bool) {
 	case "store_bound_reference_required":
 		return "Resolve a current store-bound message reference from this Mail store, then retry the read.", true
 	case transport.CodeMailboxUIDValidityChanged:
-		return "Resolve a fresh message reference after Mail.app synchronizes the changed mailbox identity, then retry the read.", true
+		return "Resolve a fresh message reference, then retry the read. `mailcli messages new` returns current server refs at once; local refs follow after Mail.app synchronizes the changed mailbox.", true
 	case "stale_reference", transport.CodeIMAPMailboxNotFound, transport.CodeIMAPMessageNotFound,
 		transport.CodeIMAPAmbiguousMailbox:
 		return "Correct the mailbox or message reference, then retry this read.", true
@@ -710,6 +713,14 @@ func ContextErrorCode(err error) string {
 		return "operation_timeout"
 	}
 	return ""
+}
+
+// isFailedDerivationRead reports an IMAP failure of a reply or forward. Both
+// use IMAP only to read the source message, before a draft exists, so the
+// failure is that of a read.
+func isFailedDerivationRead(command, code string) bool {
+	return (command == "messages.reply" || command == "messages.forward") &&
+		(code == "hydration_failed" || strings.HasPrefix(code, "imap_") || strings.HasPrefix(code, "mailbox_uidvalidity_"))
 }
 
 func isInputErrorCode(code string) bool {

@@ -51,7 +51,7 @@ var preEffectRetryCodes = map[string]bool{
 // state file that failed an integrity check. Repeating cannot help.
 var preEffectTerminalCodes = map[string]bool{
 	"account_binding_unsafe": true, "capability_schema_invalid": true, "compose_automation_unsupported": true,
-	"list_identity_invalid": true, "send_receipt_expired": true, "send_receipt_unavailable": true, "unsupported_platform": true,
+	"imap_flag_read_unsupported": true, "list_identity_invalid": true, "send_receipt_expired": true, "send_receipt_unavailable": true, "unsupported_platform": true,
 	"update_checksum_invalid": true, "update_checksum_mismatch": true, "update_host_untrusted": true,
 	"update_lock_failed": true, "update_package_invalid": true, "update_package_missing": true,
 	"update_redirect_invalid": true, "update_redirect_limit": true, "update_signature_invalid": true,

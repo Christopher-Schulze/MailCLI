@@ -375,6 +375,56 @@ func TestResolveMailboxPathNormalizesRoleAliasesAndFallbackNames(t *testing.T) {
 	}
 }
 
+// A ref built from a LIST entry must resolve back to the same mailbox, for
+// reading and for mutations.
+func TestAccountMailboxPathResolvesBackToItsMailbox(t *testing.T) {
+	boxes := []MailboxInfo{
+		{WireName: "INBOX", DisplayName: "INBOX", DisplayPath: []string{"INBOX"}, Delimiter: "/"},
+		{WireName: "[Gmail]/Sent Mail", DisplayName: "[Gmail]/Sent Mail", DisplayPath: []string{"[Gmail]", "Sent Mail"}, Delimiter: "/", Flags: []string{"\\Sent"}},
+		{WireName: "[Gmail]/Entw&APw-rfe", DisplayName: "[Gmail]/Entw\u00fcrfe", DisplayPath: []string{"[Gmail]", "Entw\u00fcrfe"}, Delimiter: "/", Flags: []string{"\\Drafts"}},
+		{WireName: "Projects/Sent Mail", DisplayName: "Projects/Sent Mail", DisplayPath: []string{"Projects", "Sent Mail"}, Delimiter: "/"},
+		{WireName: "Plain"},
+	}
+	for index, want := range [][]string{{"INBOX"}, {"Sent Mail"}, {"Entw\u00fcrfe"}, {"Projects", "Sent Mail"}, {"Plain"}} {
+		path := AccountMailboxPath(boxes[index])
+		if !equalMailboxPath(path, want) {
+			t.Fatalf("AccountMailboxPath(%q) = %q, want %q", boxes[index].WireName, path, want)
+		}
+		read, readErr := ResolveMailboxPath(boxes, path)
+		mutation, mutationErr := ResolveMailboxPathForMutation(boxes, path)
+		if read != boxes[index].WireName || mutation != boxes[index].WireName || readErr != nil || mutationErr != nil {
+			t.Fatalf("path %q resolves to %q, %v and %q, %v; want %q", path, read, readErr, mutation, mutationErr, boxes[index].WireName)
+		}
+	}
+	if path := AccountMailboxPath(MailboxInfo{}); path != nil {
+		t.Fatalf("unnamed entry has path %q", path)
+	}
+	if sent, err := ResolveSentMailboxInfo(boxes); err != nil || sent.WireName != "[Gmail]/Sent Mail" || len(sent.DisplayPath) != 2 {
+		t.Fatalf("ResolveSentMailboxInfo() = %+v, %v", sent, err)
+	}
+	if sent, err := ResolveSentMailboxInfo([]MailboxInfo{{Name: "Sent"}}); err != nil || sent.WireName != "Sent" {
+		t.Fatalf("ResolveSentMailboxInfo() of a name-only entry = %+v, %v", sent, err)
+	}
+}
+
+func TestIsDraftsMailboxUsesTheFlagOrAKnownName(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		mailbox MailboxInfo
+		want    bool
+	}{
+		{"special-use flag", MailboxInfo{WireName: "Server", DisplayName: "Server", Flags: []string{"\\drafts"}}, true},
+		{"known name", MailboxInfo{WireName: "Drafts", DisplayName: "Drafts"}, true},
+		{"localized name", MailboxInfo{WireName: "Entw&APw-rfe", DisplayName: "Entwu\u0308rfe"}, true},
+		{"name-only entry", MailboxInfo{Name: "drafts"}, true},
+		{"other mailbox", MailboxInfo{WireName: "INBOX", DisplayName: "INBOX", Flags: []string{"\\HasNoChildren"}}, false},
+	} {
+		if got := IsDraftsMailbox(test.mailbox); got != test.want {
+			t.Errorf("%s: IsDraftsMailbox() = %t, want %t", test.name, got, test.want)
+		}
+	}
+}
+
 func TestResolveMailboxPathDoesNotInventHierarchyForNILDelimiter(t *testing.T) {
 	mailboxes := []MailboxInfo{{
 		Name: "A/B", WireName: "A/B", DisplayName: "A/B", DisplayPath: []string{"A/B"},

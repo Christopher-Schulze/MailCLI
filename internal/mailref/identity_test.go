@@ -28,6 +28,48 @@ func TestTokenPayloadRequiresCanonicalBase64(t *testing.T) {
 	}
 }
 
+// A batch rejects two items that name one message, so a macOS server ref needs
+// the account, the mailbox, the UIDVALIDITY and the UID in its identity.
+func TestServerRefIdentityNamesOneServerMessage(t *testing.T) {
+	const account = "11111111-1111-4111-8111-111111111111"
+	base := Server{AccountID: account, MailboxPath: []string{"Projekte", "Caf\u00e9"}, UIDValidity: 700, UID: 42}
+	identity := func(t *testing.T, change func(*Server)) MessageIdentity {
+		t.Helper()
+		ref := base
+		if change != nil {
+			change(&ref)
+		}
+		token, err := EncodeServer(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := MessageIdentityKey(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*Server)
+		equal  bool
+	}{
+		{name: "decomposed mailbox name", change: func(ref *Server) { ref.MailboxPath = []string{"Projekte", "Cafe\u0301"} }, equal: true},
+		{name: "another UID", change: func(ref *Server) { ref.UID = 43 }},
+		{name: "another UIDVALIDITY", change: func(ref *Server) { ref.UIDValidity = 701 }},
+		{name: "another mailbox", change: func(ref *Server) { ref.MailboxPath = []string{"Projekte"} }},
+		{name: "joined mailbox path", change: func(ref *Server) { ref.MailboxPath = []string{"Projekte/Caf\u00e9"} }},
+		{name: "another account", change: func(ref *Server) { ref.AccountID = "22222222-2222-4222-8222-222222222222" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			first, second := identity(t, nil), identity(t, test.change)
+			if (first == second) != test.equal {
+				t.Fatalf("identities %+v and %+v: equal = %t, want %t", first, second, first == second, test.equal)
+			}
+		})
+	}
+}
+
 func TestMailboxIdentityNormalizesWithoutComponentCollisions(t *testing.T) {
 	for _, test := range []struct {
 		name  string

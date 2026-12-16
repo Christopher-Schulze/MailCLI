@@ -159,7 +159,7 @@ func TestClientResolvesLabelMailboxUIDByMessageID(t *testing.T) {
 	client := &Client{store: store, send: mail.SendTransport{
 		Imap: operator, Credentials: stubCredentials{"label-identity@gmail.com": "secret"},
 	}}
-	target, err := client.resolveImapTargetForMutation(context.Background(), ref)
+	target, err := client.resolveImapTargetForMutation(context.Background(), ref, true)
 	if err != nil || target.imapMailbox != "INBOX" || target.uid != 41751 || operator.searchCalls != 1 {
 		t.Fatalf("label target = %+v, search calls = %d, error = %v", target, operator.searchCalls, err)
 	}
@@ -167,7 +167,7 @@ func TestClientResolvesLabelMailboxUIDByMessageID(t *testing.T) {
 	if err != nil || resolvedRef.ExpectedIMAPUID != 0 || resolvedRef.ExpectedMessageID != "101@example.com" {
 		t.Fatalf("returned label ref = %+v, error = %v", resolvedRef, err)
 	}
-	reused, err := client.resolveImapTargetForMutation(context.Background(), target.summary.Ref)
+	reused, err := client.resolveImapTargetForMutation(context.Background(), target.summary.Ref, true)
 	if err != nil || reused.uid != 41751 || operator.searchCalls != 2 {
 		t.Fatalf("reused label ref target = %+v, search calls = %d, error = %v", reused, operator.searchCalls, err)
 	}
@@ -178,7 +178,7 @@ func TestClientResolvesLabelMailboxUIDByMessageID(t *testing.T) {
 	if err := os.Remove(base + ".emlx"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.resolveImapTargetForMutation(context.Background(), ref); transport.ErrorCode(err) != transport.CodeIMAPMessageUIDUnknown {
+	if _, err := client.resolveImapTargetForMutation(context.Background(), ref, true); transport.ErrorCode(err) != transport.CodeIMAPMessageUIDUnknown {
 		t.Fatalf("missing label source error = %v, want unresolved identity", err)
 	}
 	if operator.searchCalls != 2 {

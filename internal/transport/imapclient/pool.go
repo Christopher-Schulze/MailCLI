@@ -67,6 +67,8 @@ type Client struct {
 	maxConnectionsPerAccount int
 	mutationLockDir          string
 	mutationLockSetupErr     error
+	// sentRecheckDelays overrides defaultSentRecheckDelays when not nil.
+	sentRecheckDelays []time.Duration
 }
 
 type sessionIdentity struct {

@@ -163,7 +163,7 @@ func EncodeMessage(ref Message) (string, error) {
 func DecodeMessage(value string) (Message, error) {
 	if IsServerRef(value) {
 		return Message{}, &invalidReferenceError{err: fmt.Errorf(
-			"a server ref is read-only server evidence; use the local ref once the message is synchronized locally")}
+			"a server ref does not work here; use the local ref (msg_) once the message is synchronized locally")}
 	}
 	payload, err := DecodeTokenPayload("msg_", value)
 	if err != nil {

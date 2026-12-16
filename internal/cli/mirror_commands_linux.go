@@ -29,6 +29,7 @@ import (
 const (
 	linuxMirrorAvailable  = true
 	platformSyncCheckHelp = "compare server and local mailbox counts and UIDs without fetching bodies"
+	platformSyncHelpNote  = ""
 )
 
 type LinuxMirrorBackend interface {

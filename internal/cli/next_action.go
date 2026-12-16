@@ -180,7 +180,7 @@ var environmentRepairWhy = map[string]string{
 	"initialization_failed":              "MailCLI could not start; fix the path or permission named in error.message, then retry.",
 	"environment_unhealthy":              "Run `mailcli doctor --json`, fix each failing check it reports, then retry.",
 	"imap_mutation_lock_unavailable":     "Create or permit the IMAP mutation lock directory named in error.message, then retry.",
-	"mail_not_running":                   "Open Mail.app and let it finish loading, then retry the same command.",
+	"mail_not_running":                   "This command needs the running Mail.app; sending and `mailcli messages new` do not. Ask the user to open it, then retry.",
 	"mail_automation_denied":             "Ask the user to allow Mail control in System Settings > Privacy & Security > Automation, then retry.",
 	"mail_recovery_required":             "Ask the user to quit and reopen Mail.app, then retry; inspect prior writes before replaying them.",
 	"mail_access_gate_corrupt":           "Quit Mail.app and retry while it is stopped; never delete or replace mail-access.lock.",
@@ -391,7 +391,7 @@ func pendingNextAction(data responseData) *nextAction {
 		case !result.Complete:
 			return &nextAction{Do: "ask_user", Why: "Discovery is incomplete; inspect failures and mailbox reasons for account, credential, network or generation problems."}
 		case result.NewCount > 0:
-			return &nextAction{Do: "check_state", Why: "Read the returned server refs directly; sync is only needed to obtain local refs."}
+			return &nextAction{Do: "check_state", Why: "Use the returned server refs directly to read and change mail; sync is only needed to obtain local refs."}
 		}
 	}
 	if data.Complete != nil && !*data.Complete {

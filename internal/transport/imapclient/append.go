@@ -8,6 +8,7 @@ import (
 	mail "net/mail"
 	"strings"
 	"sync"
+	"time"
 
 	"mailcli/internal/transport"
 )
@@ -60,15 +61,17 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 	defer stopCancellation()
 
 	sentBox := cfg.SentMailbox
+	var listed *transport.MailboxInfo
 	if sentBox == "" {
 		mailboxes, err := c.doList(ctx, sess, sess.nextTag())
 		if err != nil {
 			return empty, err
 		}
-		sentBox, err = pickSent(mailboxes)
+		selected, err := pickSent(mailboxes)
 		if err != nil {
 			return empty, err
 		}
+		sentBox, listed = selected.WireName, &selected
 	}
 
 	selected, err := c.doSelectInfo(ctx, sess, sess.nextTag(), sentBox)
@@ -89,7 +92,7 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 		_ = c.doLogout(ctx, sess, sess.nextTag())
 		return transport.AppendEvidence{
 			Mailbox: sentBox, Appended: false, MatchCount: matchCount,
-			UIDValidity: selected.uidvalidity, UID: uid,
+			UIDValidity: selected.uidvalidity, UID: uid, Listed: listed,
 		}, nil
 	}
 
@@ -122,7 +125,7 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 			}, nil
 		}
 	}
-	uid, matchCount, err = c.exactSentMatch(ctx, sess, sentBox, messageID)
+	uid, matchCount, err = c.appendedSentMatch(ctx, sess, sentBox, messageID, selected.uidvalidity)
 	if err != nil {
 		if transport.ErrorCode(err) == transport.CodeIMAPAmbiguousMessageID {
 			return empty, err
@@ -138,8 +141,45 @@ func (c *Client) AppendToSentReader(ctx context.Context, cfg transport.ImapConfi
 	_ = c.doLogout(ctx, sess, sess.nextTag())
 	return transport.AppendEvidence{
 		Mailbox: sentBox, Appended: true, MatchCount: 1,
-		UIDValidity: selected.uidvalidity, UID: uid,
+		UIDValidity: selected.uidvalidity, UID: uid, Listed: listed,
 	}, nil
+}
+
+// defaultSentRecheckDelays returns the waits before each repeated search for a
+// message that a completed APPEND stored but the Sent mailbox does not show yet.
+func defaultSentRecheckDelays() []time.Duration {
+	return []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+}
+
+// appendedSentMatch finds the message that was just appended. Some servers
+// show a new message a moment later, so while there is no exact match it waits,
+// selects the mailbox again and repeats the search. It never appends again; a
+// copy that is visible at once costs no wait and no extra command.
+func (c *Client) appendedSentMatch(ctx context.Context, sess *session, mailbox, messageID string, uidValidity uint32) (uint32, int, error) {
+	delays := c.sentRecheckDelays
+	if delays == nil {
+		delays = defaultSentRecheckDelays()
+	}
+	uid, matches, err := c.exactSentMatch(ctx, sess, mailbox, messageID)
+	for _, delay := range delays {
+		if err != nil || matches != 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
+		case <-time.After(delay):
+		}
+		live, selectErr := c.doSelectInfo(ctx, sess, sess.nextTag(), mailbox)
+		if selectErr != nil {
+			return 0, 0, selectErr
+		}
+		if validityErr := checkUIDValidity(uidValidity, live.uidvalidity); validityErr != nil {
+			return 0, 0, validityErr
+		}
+		uid, matches, err = c.exactSentMatch(ctx, sess, mailbox, messageID)
+	}
+	return uid, matches, err
 }
 
 func taggedAppendUID(completion string) (uint32, uint32, error) {

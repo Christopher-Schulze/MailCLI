@@ -222,7 +222,7 @@ func submissionAcceptedForAttempt(attempt SendAttempt) bool {
 }
 
 func resultForAttempt(ref string, attempt SendAttempt, draftRetained bool) SendResult {
-	return SendResult{
+	result := SendResult{
 		DraftRef: ref, AttemptID: attempt.ID, Outcome: attempt.Outcome,
 		Accepted:           attempt.AcceptedByMail,
 		SubmissionAccepted: submissionAcceptedForAttempt(attempt),
@@ -231,6 +231,10 @@ func resultForAttempt(ref string, attempt SendAttempt, draftRetained bool) SendR
 		ObservedMessageRef: attempt.ObservedMessageRef,
 		DraftRetained:      draftRetained,
 	}
+	if attempt.Transport != nil {
+		result.SentRef = attempt.Transport.MirrorRef
+	}
+	return result
 }
 
 func finishObservedSend(

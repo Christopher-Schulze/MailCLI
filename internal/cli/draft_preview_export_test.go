@@ -169,10 +169,10 @@ func TestHumanReceiptAndExportOutputIsSanitized(t *testing.T) {
 	writeSendReceiptResponse(&stdout, "drafts.receipt", mail.SendReceipt{
 		DraftRef: "draft_receipt", AttemptID: "attempt", Outcome: mail.SendOutcome("sent"),
 		DraftRevision: "rev" + hostile, MessageID: "<id@example.com>" + hostile,
-		ServerResponse: "250 OK" + hostile, SentMailbox: "Sent" + hostile,
+		ServerResponse: "250 OK" + hostile, SentMailbox: "Sent" + hostile, SentRef: "srv_ref" + hostile,
 	}, false)
 	output := stdout.String()
-	if strings.ContainsAny(output, "\x1b\x07\r ") || strings.Count(output, "\n") != 12 || strings.Contains(output, "\nInjected") {
+	if strings.ContainsAny(output, "\x1b\x07\r ") || strings.Count(output, "\n") != 13 || strings.Contains(output, "\nInjected") {
 		t.Fatalf("receipt output = %q", output)
 	}
 	service, ref := createPreviewExportDraft(t, "plain", "Body")

@@ -42,6 +42,7 @@ MailCLI reads accounts configured in Apple Mail on macOS. On Linux, it connects 
 
 - On macOS, reads, searches, raw source and attachments come from Mail's Envelope Index and `.emlx` sources without Apple Events.
   Complete local reads need no Mail.app process, no network and no provider credentials.
+- On macOS, Mail.app can stay closed: reading, finding new mail, changing, drafting and sending mail work without it. Only the `sync` refresh, `doctor --live`, the fallback listing and the visible handoff use it (see [Mail.app integration](#mailapp-integration)).
 - Missing content can require targeted IMAP hydration; local inbox coverage does not prove remote freshness.
 - Mark, move, copy and delete run over IMAP and return typed server evidence.
 - Reviewed drafts are sent over SMTP with a Sent copy over IMAP; an accepted submission is never repeated.
@@ -63,6 +64,7 @@ Help remains human text; machines discover the contract through `capabilities`.
    `mailcli capabilities --outputs --json` exports the output contract of every command. The error catalog comes separately from `--errors all`.
 5. Reply matching: `mailcli messages search --after 2026-09-01 --with-threading --json`, follow `data.page.next_cursor`, and match each sent Message-ID against `summary.in_reply_to[]` and `summary.references[]`. Add `--with-excerpt` only when the IDs leave a relation open or content is requested.
    The sender domain is only a candidate; `threading_complete:false` means unknown.
+6. On macOS, never open Mail.app yourself and never call it a requirement for sending. List new mail with `mailcli messages new --json`; its server refs serve reading, replying, forwarding and mailbox changes. Only the `sync` refresh, `doctor --live` and the fallback listing report `mail_not_running`; ask the user before opening Mail.app for one of them.
 
 Never invent refs, attachment IDs, cursors or reviewed revisions; obtain them from MailCLI output.
 Follow `schema_ref.resolve` with the same executable for exact parameter contracts, or add `--schemas` to inline them.
@@ -157,7 +159,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
   Example: `mailcli doctor --json`. Output: `checks`, `timings`.
 - `update`: verifies the Ed25519 signature and checksum, then installs the binary with rollback. On macOS it also refreshes the canonical skill and stops before any change when that skill is not MailCLI-managed. The main flags are `--check` and `--json`. A check reports `update_available` and leaves `updated` false.
   Example: `mailcli update --check --json`. Output: `update_result`.
-- `sync`: ask Mail.app to synchronize on macOS or advance the standalone mirror on Linux. The `--check` mode compares local and server observations over IMAP. The main flags are `--account`, `--check` and `--require-complete`. See [Linux synchronization](#linux-synchronization) for inventory evidence and index-only work.
+- `sync`: ask Mail.app to synchronize on macOS or advance the standalone mirror on Linux. On macOS this refresh needs the running Mail.app; `messages new` lists new mail without it. The `--check` mode compares local and server observations over IMAP. The main flags are `--account`, `--check` and `--require-complete`. See [Linux synchronization](#linux-synchronization) for inventory evidence and index-only work.
   Example: `mailcli sync --check --account ACCOUNT_REF --json`.
   Output: `sync_check` or `sync_result`.
 - `restore.begin`: initialize a new reference epoch in a verified Linux cold copy. The main flags are `--data-root`, `--expected-store-id` and `--confirm`. See [Linux backup and recovery](#linux-backup-and-recovery).
@@ -292,7 +294,7 @@ All commands share the [Output contract](#output-contract); the selected capabil
 
 - `drafts.send`: submit the exact reviewed revision over SMTP and mirror it to Sent over IMAP; main flags `--ref`, `--expected-revision`, `--confirm`.
   Example: `mailcli drafts send --ref DRAFT_REF --expected-revision REVIEWED_REVISION --confirm --json`.
-  Output: `send_receipt`, `send_result`.
+  Output: `send_receipt`, `send_result`; both name the proven Sent copy in `sent_ref` (see [Sent mirror and evidence](#sent-mirror-and-evidence)).
 - `drafts.reconcile`: recover retained transport claims over IMAP, recheck legacy send claims against Sent, or observe a historical native save claim, never sending again; main flag `--ref`.
   Example: `mailcli drafts reconcile --ref DRAFT_REF --json`.
   Output: `send_receipt`, `send_result`, or `saved_draft`.
@@ -340,6 +342,7 @@ Evaluate only the selected command's conditional dependencies, keep page scope u
 4. Reply: create a reply draft, inspect the full result and its revision, apply authorized updates, then send that reviewed revision only after approval.
 5. Send: set up credentials locally, create and fully review a draft, retain `data.draft.revision`, then send with `--expected-revision` and `--confirm`.
    Reconcile uncertain outcomes instead of submitting again.
+   To keep the sent message as evidence, pass `data.send_result.sent_ref` to `mailcli messages raw --ref SENT_REF --export /absolute/new/sent.eml --json`. This needs neither Mail.app nor `sync`.
 6. Replies: search `--after DATE --with-threading`, follow `data.page.next_cursor`, and match each stored sent Message-ID against both `summary.in_reply_to[]` and `summary.references[]`. IDs decide most cases; `--with-excerpt` reads up to 256 KiB of local source or a 64 KiB IMAP prefix per message, so add it only when IDs leave the relation open or content is requested.
    Treat the domain of `summary.from.address` only as a candidate and `threading_complete:false` as unknown.
    All steps are read-only.
@@ -468,7 +471,7 @@ Each `dependencies` entry is `{kind,target,condition}`; every published value is
 | `always` | condition | Every successful invocation. |
 | `if-online` | condition | A Linux mailbox mutation or `messages.state` reaches the server (not a local-only result). |
 | `if-online-and-local-source-incomplete` | condition | A Linux read needs content the local mirror does not hold yet. |
-| `if-local-source-incomplete` | condition | The local message source is incomplete and targeted IMAP hydration runs. |
+| `if-local-source-incomplete` | condition | The local message source is incomplete, or a server ref has none, and targeted IMAP hydration runs. |
 | `if-enrichment-source-incomplete` | condition | List, filter and search with `--with-threading` or `--with-excerpt` hydrate missing local sources. |
 | `if-local-attachment-bytes-unavailable` | condition | Attachment bytes are missing locally and are fetched over IMAP. |
 | `if-local-store-unavailable` | condition | The Mail store cannot answer and Mail.app supplies the data. |
@@ -577,7 +580,8 @@ Origin-ambiguous read errors such as `imap_mutation_failed`, `imap_sent_mailbox_
 Retained submission, mutation, APPEND or partial-effect evidence always takes precedence over read classifications.
 
 References and cursors:
-`invalid_reference` means a malformed opaque ref; obtain a current ref from the matching listing and never edit tokens.
+`invalid_reference` means a malformed opaque ref, or a server ref for a command that needs a local one; obtain a current ref from the matching listing and never edit tokens.
+`stale_reference` means that the ref no longer names its message: the local store changed or, for a change through a server ref, the server moved, deleted or renumbered the message. Nothing was changed; resolve a fresh ref, for server mail with `messages new`. On macOS, reads of an outdated server ref report `imap_message_not_found`, `mailbox_uidvalidity_changed` or `imap_mailbox_not_found` instead.
 Message reads decode the ref before reporting an unavailable store, so a malformed ref returns `invalid_reference` with exit `2` and `fix_input`, not a Full Disk Access request.
 `next.why` for `fix_input` names a flag only when the error identifies exactly that flag as the one to change (`Fix --ref; error.message has the detail.`), never by reading `error.message`, and otherwise says `Fix the input.`; `error.message` retains the detailed diagnostic. An invalid or stale cursor (`invalid_cursor`, `search_cursor_stale`) on a listing adds that listing as `next.command`, to rerun with its original filters and without `--cursor`; a stale or invalid draft ref on a draft command adds `drafts.list`. A stale message ref gets no command, because its mailbox is not known. Default `stop` quotes `error.message`, selected terminal codes name their outcome (for example `message_already_trashed`: nothing to do), and `check_state` with a recovery command says `Do not replay. Inspect the state with next.command and next.args.`
 Unknown flags name the flag as written and list the command's valid flags; canceled and timed-out operations without a more specific code are `operation_canceled` and `operation_timeout`, and validation failures carry no `data.store_profile`. The first SIGINT or SIGTERM cancels the running command, which then finishes its cleanup and reports `operation_canceled`; MailCLI stops capturing signals at that point, so a second SIGINT or SIGTERM ends the process at once.
@@ -604,6 +608,7 @@ Revision conflicts require reviewing and merging the competing versions, never c
 
 Accounts and Mail.app:
 `account_binding_stale` requires inspecting `accounts.list --json` and correcting the binding to an enabled account through `send setup` before retry.
+`mail_not_running` comes only from the `sync` refresh, `doctor --live` and the fallback listing. Nothing was started; ask the user before opening Mail.app, then retry the same operation. For new mail use `messages new` instead, and send, read and change mail without Mail.app.
 `mail_recovery_required` from Mail.app-gated operations such as default `sync` requires the user to quit and reopen Mail.app; MailCLI has no restart command.
 
 Delivery:
@@ -665,7 +670,7 @@ The degraded state grants no write access, no mutation relaxation and no trust i
 A user reported in [issue #2](https://github.com/Christopher-Schulze/MailCLI/issues/2#issuecomment-6811600561) that listing, filtering, searching and reading work on macOS 27.2.1. Saving attachments was not tested there.
 
 Capability discovery, `version`, `update`, help, unknown commands and subcommands, local draft create/list/inspect/preview/edit/update/discard/prune, sending, credential setup with `--account` or `--remove`, direct transport-claim reconciliation and visible handoff bypass Mail-store configuration, SQLite, the preference read and Mail.app initialization.
-Reply and forward creation read the source header block from the Mail store and write only local draft files; `drafts open` and `drafts adopt` use the local store with targeted IMAP hydration and no Mail Automation; legacy baseline reconciliation uses the Mail store while direct claims do not.
+Reply and forward creation read the source header block from the Mail store, or over IMAP for a server ref, and write only local draft files; `drafts open` and `drafts adopt` use the local store with targeted IMAP hydration and no Mail Automation; legacy baseline reconciliation uses the Mail store while direct claims do not.
 
 ### References and cursors
 
@@ -772,6 +777,7 @@ Complete, partial or unknown publication outcomes always forbid replay while kee
 It resolves the reference through the same identity, credential, mailbox and UIDVALIDITY path as mutations, then issues one bounded `UID FETCH <uid> (UID FLAGS)` on a shared read session.
 `data.state` separates `server_flags` and `server_state` (`observed` or `missing`) from `local_index_flags` (which may lag until Mail.app syncs) and reports `flags_agree` plus a `staleness_note`.
 A missing target is `server_state:"missing"` without an error; stale references, unsupported providers without binding endpoints and transports lacking flag reads fail before network access.
+On macOS a server ref also reads the message headers to find its local copy. Without one, `staleness_note` says so, `local_index_flags` carry no information and `flags_agree` stays false.
 
 `mailcli messages thread --ref MSG_REF` lists local conversation members without network access.
 `conversation_id` is Mail.app's opaque grouping key, not RFC References threading; `data.thread` includes the seed `ref`, `conversation_id` (zero when ungrouped), `messages`, `truncated` and available `next_cursor`/`prev_cursor`.
@@ -868,10 +874,11 @@ They are server evidence, not local messages: a `server_ref` (`srv_` prefix) is 
 A full-source read requests FLAGS in the same `UID FETCH` as `BODY.PEEK[]`, so it needs one round trip; a header-only read fetches FLAGS separately.
 The result qualifies `summary.read`, `summary.flagged` and `summary.deleted` with `summary.flags_state`: `observed` means FLAGS was fetched in the referenced UID generation (an empty FLAGS list verifies false); `missing` means the UID was absent; `unverified` means optional flag access, identity resolution or transport failed. Missing and unverified retain useful content, but their default false booleans do not prove unset flags. The existing `staleness_note` remains; this evidence does not verify `junk`, and local-only summaries omit `flags_state`. Detail and batch-read summaries retain the qualification under every projection. Detail subject/sender values use the complete bounded decoded headers with safe single-line presentation; discovery triage keeps its 200-rune limit.
 Caller cancellation or deadline expiry during a separate optional flag observation returns an error with the already-read message evidence. An optional flag timeout while the caller remains live still yields useful content with unverified flags.
-`summary.local_ref` appears once the local counterpart is verified; from then on the local ref gives the full command set. A local ref shown through a label resolves its IMAP UID in that label's mailbox by Message-ID, never by the physical All Mail UID.
-Batch `read` and `attachment_save` items accept a server ref like the commands they mirror. `reply`, `forward`, `thread` and the draft commands reject a server ref with `invalid_reference` on both platforms. `state`, `mark`, `move`, `copy` and `delete`, also as batch items, reject it on macOS; on Linux they accept a server ref bound to the Linux store (see [Linux mailbox mutations](#linux-mailbox-mutations)). Nothing converts a server ref into a local one.
+`summary.local_ref` appears once the local counterpart is verified; `messages thread`, `drafts open` and `drafts adopt` need that local ref. A local ref shown through a label resolves its IMAP UID in that label's mailbox by Message-ID, never by the physical All Mail UID.
+The server ref also serves `messages reply`, `messages forward`, `messages state`, `messages mark`, `messages move`, `messages copy` and `messages delete`, so a message can be answered or changed before Mail.app has loaded it (see [Server refs on macOS](#server-refs-on-macos)). Batch items accept it like the commands they mirror. `messages thread`, `drafts open` and `drafts adopt` reject it with `invalid_reference` on both platforms. On Linux, `reply` and `forward` reject it too, and mailbox changes need a server ref bound to the Linux store (see [Linux mailbox mutations](#linux-mailbox-mutations)). Nothing converts a server ref into a local one.
+`drafts send` and `drafts reconcile` return the same kind of ref for the Sent copy as `sent_ref` (see [Sent mirror and evidence](#sent-mirror-and-evidence)).
 An account without credentials, without network or in a degraded state is listed under `failures` and keeps the call successful with `complete:false`; local accounts are listed under `skipped`.
-Incomplete comparison takes precedence in `next`: `ask_user` points to failures and unresolved mailbox reasons even when valid new messages were found. On a complete comparison with new messages, `next` is `check_state` without a command and identifies direct server-ref reads; optional `sync` asks Mail.app to fetch them into the local store for local refs and does not repair inaccessible accounts.
+Incomplete comparison takes precedence in `next`: `ask_user` points to failures and unresolved mailbox reasons even when valid new messages were found. On a complete comparison with new messages, `next` is `check_state` without a command and points to the returned server refs for reading and changing the mail. The optional `sync` only asks the running Mail.app to load it into the local store for local refs and does not repair inaccessible accounts.
 
 ### Mailbox resolution
 
@@ -948,7 +955,7 @@ Structures that need HTML5 repair after filtering, such as removed table caption
 
 ### Replies and forwards
 
-Reply and forward drafts derive from the source message's stored header block without a body scan. A safely missing local source uses the existing targeted IMAP header fetch with verified UID and UIDVALIDITY; a bound Message-ID must match. Unsafe or stale sources fail closed, and an operator without header-only fetching never falls back to a full-body fetch for derivation.
+Reply and forward drafts derive from the source message's stored header block without a body scan. A safely missing local source uses the existing targeted IMAP header fetch with verified UID and UIDVALIDITY; a bound Message-ID must match. Unsafe or stale sources fail closed, and an operator without header-only fetching never falls back to a full-body fetch for derivation. On macOS a server ref reads the same header block over IMAP; a failed read creates no draft.
 The subject becomes `Re: <subject>` or `Fwd: <subject>` with stacked common localized and numbered prefixes collapsed; leading list tags and display case are preserved.
 For automatic reply targets, every valid Reply-To address becomes a recipient in header order, and From is used only when Reply-To is absent; a malformed, empty, repeated or partially parsed Reply-To fails with `invalid_message_source`. Explicit To recipients and forwards do not require unused From or Reply-To fields to be valid. Automatic reply-all CC still requires complete source To/CC evidence and excludes final To recipients and verified own identities.
 Reply-all moves the other To and CC recipients into CC, excluding reply targets, any final To address and the usable source account's email addresses, configured aliases and discovered sender identities. Own identities are excluded only from automatic CC, never from explicit recipient input. Malformed source To or CC fails automatic reply-all with `invalid_message_source` before a draft is created; ordinary reply and an explicit CC override remain usable.
@@ -962,7 +969,7 @@ Reply-all CC is deduplicated against final To before validation. Recipient compa
 Automatic reply targeting requires a single unambiguous From author when no Reply-To list is available. Multiple authors, malformed From fields and incompatible duplicate From fields fail source validation; a valid Reply-To list or explicit To recipients remain authoritative.
 The draft stores a canonical source Message-ID and thread chain: valid entries in first-seen order without duplicates, the direct parent once at the end, capped at the newest 20 entries. Empty References and In-Reply-To headers count as absent (applicant-tracking systems send them). When References is absent and the source has exactly one valid In-Reply-To ID, that ancestor precedes the direct parent. Nonempty References take precedence; multiple In-Reply-To IDs supply no fallback chain, and a malformed nonempty relevant header fails source validation.
 Sending emits that `In-Reply-To` and `References` chain; metadata and composition share the same msg-id parser, including comments, adjacent IDs, legacy comma separators and UTF-8 IDs. Malformed atoms/domains, incomplete chains and raw CR/LF are rejected before a draft is created ([RFC 5322 section 3.6.4](https://www.rfc-editor.org/rfc/rfc5322.html#section-3.6.4), [RFC 6532 section 3.2](https://www.rfc-editor.org/rfc/rfc6532.html#section-3.2)).
-Both commands require a fresh store-bound message ref and the Mail store.
+Both commands require the Mail store and a fresh message ref: a store-bound one or, on macOS, a server ref of `messages new`.
 Sending a forward needs at least one explicit recipient, and SMTP success does not guarantee conversation grouping.
 
 `messages forward` accepts `--include-original` (`"include_original": true` in JSON input) to append a frozen quote of the source message and `--include-attachments` (`"include_attachments": true`) to copy verified source attachments into draft-owned storage. Both flags work separately or together, preserve an empty preface (`--body ''` or `"body": ""`), reject contradictory flag and JSON values, and keep legacy forward behavior unchanged when both are absent.
@@ -973,7 +980,7 @@ mailcli messages forward --ref MESSAGE_REF --to recipient@example.com --body "Se
 mailcli drafts preview --ref DRAFT_REF --json
 ```
 
-Only the requested portions are fetched; unrequested missing parts do not fail the request. When targeted hydration is allowed and needed, MailCLI performs at most one full hydration per forward operation and reuses it across quote rendering and attachment extraction. On Linux, `--offline` reads only complete local mirror sources without network, keyring or OAuth access and returns `offline_source_unavailable` when a requested source is missing; incomplete requested content fails with `forward_source_incomplete` without publishing a draft.
+Only the requested portions are fetched; unrequested missing parts do not fail the request. When targeted hydration is allowed and needed, MailCLI performs at most one full hydration per forward operation and reuses it across quote rendering and attachment extraction; a server ref always takes that hydration. On Linux, `--offline` reads only complete local mirror sources without network, keyring or OAuth access and returns `offline_source_unavailable` when a requested source is missing; incomplete requested content fails with `forward_source_incomplete` without publishing a draft.
 
 The quote snapshot copies decoded `From`, `Date`, `Subject`, `To` and optional `Cc` headers (never `Bcc` or private transport headers) in fixed order: plain drafts emit `---------- Forwarded message ----------` followed by those header lines, one blank line and normalized source text; rich drafts emit the same escaped header block in `<p>` with `<br>` separators followed by one `<blockquote>` containing sanitized source HTML or escaped text. Inline `cid:` `<img>` elements are replaced before sanitization with a single `[image: NAME]` text node when the verified source identifies a safe filename or `[image]` otherwise, dropping `alt` text and leaving remote URLs to the generic sanitizer allowlist. Updates, edits, previews and sends reuse the frozen quote snapshot without re-fetching the original.
 
@@ -1082,6 +1089,7 @@ Pure lookups (draft inspection, preview, send observation and receipt reads) nev
 Each operation keeps a descriptor-backed root tied to the lock's parent identity and performs every draft, claim, spool, receipt, temporary and cleanup operation through it, so renaming or replacing the configured root cannot redirect the operation; a changed identity fails as `draft_lock_unsafe` or `draft_lock_changed`.
 Draft JSON publication holds the exclusive ref lease from before temporary creation until publication or verified cleanup.
 Mark, move and delete reject messages identified as drafts unless `--allow-draft` is explicit; close any Mail editor for that draft first, because Mail can recreate it when the editor later saves.
+For a server ref on macOS, the server's `\Draft` flag, its Drafts mailbox or Mail's mailbox catalog identifies the draft.
 Copy leaves the source draft unchanged and needs no draft flag.
 
 ### Native compose boundary
@@ -1169,13 +1177,15 @@ Every Sent APPEND is preceded by a durable mirror-attempt marker with a unique a
 Each Sent check issues one `UID SEARCH HEADER Message-ID` (a case-insensitive substring match) and verifies every candidate's exact Message-ID header: no exact match appends, one is existing evidence, more than one returns `imap_ambiguous_message_id`, and an incomplete verification aborts without APPEND.
 Only one complete SEARCH response with unique positive 32-bit message identities, or a tagged OK without any SEARCH response (iCloud omits an empty one), proves absence or candidates; repeated or malformed SEARCH evidence blocks APPEND. Malformed post-APPEND evidence retains `imap_append_outcome_unknown` and its underlying cause, never authorization to repeat the write.
 A literal copy, source-length, deadline or flush failure before the terminating CRLF returns `imap_append_incomplete` and discards the session; reconcile searches Sent, then retries only that APPEND.
+Some servers show a stored message a moment later. After a completed APPEND, a search without a match is therefore repeated after 1, 2 and 4 seconds; the APPEND itself is never repeated, and a copy that is visible at once costs no wait. A copy that stays invisible returns `imap_append_outcome_unknown`.
 After the terminating CRLF, a failed write or unreadable reply returns `imap_append_outcome_unknown`; reconciliation searches and verifies Sent but never retries automatically, and a duplicate or unprovable result stays `send_mirror_outcome_unknown`.
 Missing or changed recovery-spool bytes block APPEND and keep the draft.
 Recovery compares the current target with the retained original identity before credential lookup or IMAP contact. Account, endpoint or username changes return `send_identity_unverifiable`, retaining the claim and spool; inspect `send_attempt.recovery_identity` and restore the original target before reconciliation. Password rotation for an unchanged target remains supported.
 After SMTP acceptance every mirror rejection requires `drafts.reconcile`; never rerun `drafts.send`.
 
 After terminal evidence, MailCLI writes a private `<REF>.send-receipt` before removing the draft, claim and spool.
-The receipt keeps the reviewed `draft_revision`, attempt and completion times, final outcome, `submission_accepted`, `sent_copy_observed`, SMTP response, Message-ID, Sent mailbox, optional UIDVALIDITY and UID, and append state.
+The receipt keeps the reviewed `draft_revision`, attempt and completion times, final outcome, `submission_accepted`, `sent_copy_observed`, SMTP response, Message-ID, Sent mailbox, optional UIDVALIDITY, UID and `sent_ref`, and append state.
+`sent_ref` in `data.send_result` and `data.send_receipt` is the server ref of the proven Sent copy. `messages raw --ref SENT_REF --export /absolute/new/path --json` saves its exact bytes as evidence at once, without Mail.app and without a `sync`; the other commands that take a server ref accept it too. The field is absent while no Sent copy is proven, when the sender has no bound account, and in results recorded by earlier versions. The retained claim holds the same value as `send_attempt.transport.mirror_ref`.
 Repeating `drafts send` with the same revision, or `drafts reconcile`, on a consumed ref returns that receipt without network writes, and `drafts inspect` shows it under `data.send_receipt`.
 
 Crash recovery closes the submit-to-record window.
@@ -1220,9 +1230,17 @@ A prepared retry rechecks the exact attempt ID and requires `prepared` state wit
 ## Mailbox mutations and batch
 
 Mutations (`messages mark`, `messages move`, `messages copy`, `messages delete`) execute over IMAP directly and return typed server-truth evidence.
-On macOS they use store-bound identity with the locally verified RFC Message-ID when present. Mail's local index reflects those server changes after Mail synchronizes.
+On macOS they take a store-bound ref, whose identity includes the locally verified RFC Message-ID when present, or a [server ref](#server-refs-on-macos). Mail's local index reflects those server changes after Mail synchronizes.
 On macOS, mutation identity resolution loads the referenced active account with the same bounded Sent-history evidence as account listing, falls back to the complete catalog for inactive-account errors, shares one binding snapshot per invocation and reloads credentials per attempt.
 Resolution errors are `account_reference_corrupt`, `account_reference_version_unsupported`, mixed `account_reference_invalid`, `account_disabled`, `account_identity_missing` and `account_degraded`; messages expose only short SHA-256 fingerprints of invalid references.
+
+### Server refs on macOS
+
+`messages mark`, `messages move`, `messages copy` and `messages delete` accept the server ref of `messages new` or `sent_ref`, so a message can be changed before Mail.app has loaded it.
+The server ref replaces the local index row. Before the change MailCLI reads the message's flags and header block over IMAP: they prove that the ref still names a message, protect drafts and supply the Message-ID that guards the destination of COPY, MOVE and DELETE.
+An outdated server ref fails with `stale_reference` before any change; take a current ref from `messages new`.
+MOVE ends the source UID. When the destination UID is known, `data.message_state.ref` is the server ref of the moved message; otherwise it stays the source ref.
+The result's summary comes from the server headers and flags, and Mail's local copy follows with its next synchronization.
 
 ### Mark
 
@@ -1279,12 +1297,12 @@ Mailboxes with modification sequences use CONDSTORE for flag changes. Each STORE
 ### Batch
 
 `mailcli batch --input FILE|-` accepts one JSON object with an `operation` (`read`, `attachment_save`, `mark`, `move`, `copy` or `delete`) and an ordered `items` array.
-Each item has a unique trimmed `id` and a store-bound `ref`; attachment saves also need `attachment_id` and an absolute `output_path`, marks at least one of `read`, `flagged` or `junk`, and moves and copies a `mailbox` ref.
+Each item has a unique trimmed `id` and a message `ref`, either store-bound or a server ref; attachment saves also need `attachment_id` and an absolute `output_path`, marks at least one of `read`, `flagged` or `junk`, and moves and copies a `mailbox` ref.
 `move` and `delete` items accept `allow_draft_mutation`; `copy` rejects it.
 A `delete` batch requires the invocation's `--confirm`, which every other operation rejects, and `--concurrency` overrides the request's worker limit.
 The request is capped at 16 MiB, 100 items, and eight workers (default two).
 Capabilities publish these bounds as `limits.batch_operations`, `default_batch_concurrency`, `maximum_batch_concurrency`, `maximum_batch_items` and `maximum_batch_input_bytes`.
-Before dispatch, every item, duplicate ID, attachment destination and operation-specific ref is validated. Mark, move and delete need unique sources. macOS compares decoded store identity. Linux compares the account, store epoch, exact mailbox path, UIDVALIDITY and UID. Copy may repeat a source across distinct destinations compared by account and NFC-normalized path. Conflict errors name item IDs without ref values.
+Before dispatch, every item, duplicate ID, attachment destination and operation-specific ref is validated. Mark, move and delete need unique sources. macOS compares decoded store identity, and for server refs the account, mailbox path, UIDVALIDITY and UID. A local ref and a server ref of the same message are not recognized as duplicates, so name each message by one ref. Linux compares the account, store epoch, exact mailbox path, UIDVALIDITY and UID. Copy may repeat a source across distinct destinations compared by account and NFC-normalized path. Conflict errors name item IDs without ref values.
 Items then run on the invocation's single store and transport graph through the same single-operation paths.
 On Linux, `--offline` applies to read and attachment-save batches. Online items share credential resolution for the same account revision and use the same account lock and journal as their single-command equivalents.
 Compatible Linux batch items share the writable mirror handle and authenticated IMAP pool for the invocation. Each item still validates the live profile revision, store and restore epoch, and the source and target UID generations before dispatch.
@@ -1347,8 +1365,9 @@ Recovery is read-only `mailcli accounts list --json` followed by an explicit set
 ## Mail.app integration
 
 Mail.app is involved only in `sync` without `--check`, `doctor --live`, targeted fallback listing when the store cannot open, and visible handoff.
+Everything else works while Mail.app is closed: reading and searching local mail, `messages new`, replying, forwarding, mailbox changes, sending and Sent reconciliation.
 Every Apple Events caller acquires one BSD advisory lock at `~/Library/Application Support/MailCLI/mail-access.lock`; acquisition is capped at two seconds and concurrent callers return `mail_busy` before contacting Mail.
-The gate requires an already-running Mail process with bundle identity `com.apple.mail` and binds the bridge to that exact PID.
+The gate requires an already-running Mail process with bundle identity `com.apple.mail` and binds the bridge to that exact PID. Without one the command returns `mail_not_running`, and nothing is dispatched.
 MailCLI never starts, activates, quits, kills or restarts Mail.
 Before a potentially mutating Apple Event, the gate writes and synchronizes an exact-PID recovery marker under the lock; a failed write prevents the event, a definite completion clears it, and an incomplete call leaves it so later live operations fail with `mail_recovery_required` until that Mail process has been replaced. The bridge checks for cancellation immediately before dispatching `synchronize` or `checkForNewMail`: a cancellation seen there returns `operation_canceled` or `operation_timeout` and clears the marker, while a bridge failure after the dispatch counts as incomplete.
 Each bridge call owns one private `osascript` process group, terminates remaining members and verifies group absence before releasing the gate; large requests pass through a private temporary file rather than process arguments.
@@ -1696,12 +1715,13 @@ The Keychain requires Darwin with CGO; other builds return `keychain_unsupported
 | New-message discovery in local list/search | No | Mail.app must update its local store; complete local coverage does not certify server freshness |
 | `messages new` server view | No | Keychain credentials and IMAP; compares the newest 100 server headers without updating the local store |
 | Local drafts and direct SMTP send/Sent reconciliation | No | Local draft state plus macOS Keychain for direct SMTP/IMAP credentials; no Mail-store startup for the direct path |
-| IMAP mark/move/copy/delete and sync --check | No | Keychain credentials and store-bound account/message identity or local counts; server writes do not update the local read index |
-| Targeted IMAP hydration | No | A locally resolved message reference and Keychain credentials; fetches missing content rather than discovering an unindexed inbox |
+| Reply and forward drafts | No | The Mail store and a local or server ref; a server ref also needs Keychain credentials and IMAP |
+| IMAP mark/move/copy/delete, messages state and sync --check | No | Keychain credentials, the Mail store's account identity, and a local or server ref (local counts for sync --check); server writes do not update the local read index |
+| Targeted IMAP hydration | No | A local or server message reference and Keychain credentials; fetches missing content rather than discovering an unindexed inbox |
 | sync without --check, doctor --live, supported read fallback | Yes | Exact already-running Mail process and Automation permission; sync triggers refresh, it does not prove completion |
 | Visible new-compose handoff | Native Mail UI | AppKit and Mail.app as the default email application; acceptance never proves sending, saving or closing |
 
-If Mail.app is closed, complete downloaded content stays readable, but MailCLI does not advance the local index itself.
+If Mail.app is closed, complete downloaded content stays readable and `messages new` lists newer mail with server refs, but MailCLI does not advance the local index itself.
 A new macOS or Mail release may need an adapter update; unsupported store versions fail closed instead of guessing.
 
 ### Providers and authentication

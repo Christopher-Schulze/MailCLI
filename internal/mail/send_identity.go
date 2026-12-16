@@ -19,10 +19,12 @@ type resolvedSendIdentity struct {
 }
 
 // ProfileSendRoute holds the current transport inputs for one protected profile.
-// Only Recovery is serialized to the local send claim.
+// Only Recovery is serialized to the local send claim. SentMailbox is the LIST
+// entry of the mailbox that Sent pins.
 type ProfileSendRoute struct {
 	Submit      transport.SubmitConfig
 	Sent        transport.ImapConfig
+	SentMailbox transport.MailboxInfo
 	Recovery    SendRecoveryIdentity
 	Verify      func(context.Context) error
 	LockAccount func(context.Context, func() error) error
@@ -91,6 +93,36 @@ func (s *Service) resolveRecoveryRoute(ctx context.Context, draft Draft, attempt
 	}
 	config.Password = password
 	return ProfileSendRoute{Sent: config}, nil
+}
+
+// SentCopyReferencer names a proven Sent copy with the server ref that the
+// gateway's own read commands accept. Linux binds its server refs to the local
+// store; without this interface the ref is the unbound macOS form.
+type SentCopyReferencer interface {
+	SentCopyRef(ctx context.Context, accountID string, mailbox transport.MailboxInfo, uidValidity, uid uint32) (string, error)
+}
+
+// sentCopyRef returns the server ref of a proven Sent copy, or "" if the claim
+// names no account or the ref cannot be built. The ref is a convenience: the
+// recorded mailbox, UIDVALIDITY and UID stay the evidence either way.
+func (s *Service) sentCopyRef(ctx context.Context, attempt SendAttempt, mailbox *transport.MailboxInfo, uidValidity, uid uint32) string {
+	if mailbox == nil || attempt.RecoveryIdentity == nil || attempt.RecoveryIdentity.AccountID == "" {
+		return ""
+	}
+	accountID := attempt.RecoveryIdentity.AccountID
+	var ref string
+	var err error
+	if referencer, ok := s.reads.(SentCopyReferencer); ok {
+		ref, err = referencer.SentCopyRef(ctx, accountID, *mailbox, uidValidity, uid)
+	} else {
+		ref, err = mailref.EncodeServer(mailref.Server{
+			AccountID: accountID, MailboxPath: transport.AccountMailboxPath(*mailbox), UIDValidity: uidValidity, UID: uid,
+		})
+	}
+	if err != nil {
+		return ""
+	}
+	return ref
 }
 
 func (s *Service) loadDraftSendPassword(ctx context.Context, sender, credential string) (string, error) {

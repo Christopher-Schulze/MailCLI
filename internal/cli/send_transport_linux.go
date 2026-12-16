@@ -139,10 +139,11 @@ func resolveLinuxSendProfile(ctx context.Context, paths statepaths.Paths, client
 	if err != nil {
 		return mail.ProfileSendRoute{}, err
 	}
-	mailbox, err := linuxSentMailbox(ctx, client, imap, profile.MailboxPolicy.Roles.Sent)
+	sentMailbox, err := linuxSentMailbox(ctx, client, imap, profile.MailboxPolicy.Roles.Sent)
 	if err != nil {
 		return mail.ProfileSendRoute{}, err
 	}
+	mailbox := sentMailbox.WireName
 	status, err := client.CheckStatus(ctx, imap, mailbox)
 	if err != nil {
 		return mail.ProfileSendRoute{}, err
@@ -152,7 +153,7 @@ func resolveLinuxSendProfile(ctx context.Context, paths statepaths.Paths, client
 	}
 	identity.SentMailbox, identity.SentUIDValidity = mailbox, status.UIDValidity
 	imap.SentMailbox, imap.SentUIDValidity = mailbox, status.UIDValidity
-	route := mail.ProfileSendRoute{Sent: imap, Recovery: identity, Verify: verify}
+	route := mail.ProfileSendRoute{Sent: imap, SentMailbox: sentMailbox, Recovery: identity, Verify: verify}
 	route.LockAccount = func(ctx context.Context, effect func() error) error {
 		return paths.WithAccountOwner(ctx, profile.ID, func() error {
 			if err := verify(ctx); err != nil {
@@ -172,15 +173,15 @@ func linuxUnverifiableSend(ref string) error {
 		Message: "the receiving profile or Sent mailbox differs from the retained attempt; inspect Sent manually before taking further action"}
 }
 
-func linuxSentMailbox(ctx context.Context, client *imapclient.Client, config transport.ImapConfig, override string) (string, error) {
+func linuxSentMailbox(ctx context.Context, client *imapclient.Client, config transport.ImapConfig, override string) (transport.MailboxInfo, error) {
 	boxes, err := client.ListMirrorMailboxes(ctx, config)
 	if err != nil {
-		return "", err
+		return transport.MailboxInfo{}, err
 	}
 	if override == "" {
-		return transport.ResolveSentMailbox(boxes)
+		return transport.ResolveSentMailboxInfo(boxes)
 	}
-	var selected string
+	var selected transport.MailboxInfo
 	for _, box := range boxes {
 		if override != box.WireName && override != box.DisplayName && override != strings.Join(box.DisplayPath, box.Delimiter) {
 			continue
@@ -190,13 +191,13 @@ func linuxSentMailbox(ctx context.Context, client *imapclient.Client, config tra
 		}) {
 			continue
 		}
-		if selected != "" {
-			return "", &transport.TransportError{Code: transport.CodeIMAPAmbiguousMailbox, Message: "the configured Sent role matches several selectable mailboxes"}
+		if selected.WireName != "" {
+			return transport.MailboxInfo{}, &transport.TransportError{Code: transport.CodeIMAPAmbiguousMailbox, Message: "the configured Sent role matches several selectable mailboxes"}
 		}
-		selected = box.WireName
+		selected = box
 	}
-	if selected == "" {
-		return "", &transport.TransportError{Code: transport.CodeIMAPSentMailboxNotFound, Message: "the configured Sent mailbox is unavailable"}
+	if selected.WireName == "" {
+		return transport.MailboxInfo{}, &transport.TransportError{Code: transport.CodeIMAPSentMailboxNotFound, Message: "the configured Sent mailbox is unavailable"}
 	}
 	return selected, nil
 }

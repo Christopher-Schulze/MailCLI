@@ -206,7 +206,8 @@ func TestClientDoesNotRunScriptWhenMailIsStopped(t *testing.T) {
 	}
 	_, err := client.ListAccounts(context.Background())
 	var operationError *OperationError
-	if !errors.As(err, &operationError) || operationError.Code != "mail_not_running" {
+	if !errors.As(err, &operationError) || operationError.Code != "mail_not_running" ||
+		!strings.Contains(operationError.Message, "Sending mail and `mailcli messages new` work without Mail.app; ask the user before opening it") {
 		t.Fatalf("ListAccounts() error = %v", err)
 	}
 	if runner.request != "" {

@@ -260,7 +260,7 @@ func appendServerOnlySyncStatusResult(
 		)
 		return
 	}
-	path := syncServerMailboxPath(job.server)
+	path := transport.AccountMailboxPath(job.server)
 	result.Mailboxes = append(result.Mailboxes, mail.MailboxDelta{
 		MailboxRef:              syncServerMailboxRef(accountRef, path),
 		AccountRef:              accountRef,
@@ -570,7 +570,7 @@ func serverMailboxDelta(
 	mailbox transport.MailboxInfo,
 	state mail.MailboxDeltaState,
 ) mail.MailboxDelta {
-	path := syncServerMailboxPath(mailbox)
+	path := transport.AccountMailboxPath(mailbox)
 	return mail.MailboxDelta{
 		MailboxRef: syncServerMailboxRef(accountRef, path), AccountRef: accountRef,
 		State: state, Name: syncServerMailboxName(mailbox, path), Path: path,
@@ -583,24 +583,6 @@ func syncServerMailboxWireName(mailbox transport.MailboxInfo) string {
 		return mailbox.WireName
 	}
 	return mailbox.Name
-}
-
-func syncServerMailboxPath(mailbox transport.MailboxInfo) []string {
-	path := append([]string(nil), mailbox.DisplayPath...)
-	if len(path) > 1 && path[0] == "[Gmail]" {
-		path = path[1:]
-	}
-	if len(path) > 0 {
-		return path
-	}
-	name := mailbox.DisplayName
-	if name == "" {
-		name = syncServerMailboxWireName(mailbox)
-	}
-	if name == "" {
-		return nil
-	}
-	return []string{name}
 }
 
 func syncServerMailboxName(mailbox transport.MailboxInfo, path []string) string {

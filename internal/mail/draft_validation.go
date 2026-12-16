@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"mailcli/internal/mailref"
 )
 
 // Send blocker codes.
@@ -52,9 +50,8 @@ func prepareDraftWithAttachmentsObserverContext(
 		return Draft{}, validationError("reply and forward drafts require a source message ref")
 	}
 	if request.Kind != DraftKindNew {
-		ref, err := mailref.DecodeMessage(request.SourceRef)
-		if err != nil || !ref.IsStoreBound() {
-			return Draft{}, validationError("reply and forward drafts require a store-bound source message ref")
+		if err := validateDerivationSource(request.SourceRef); err != nil {
+			return Draft{}, err
 		}
 		if err := validateThreadSource(request.SourceMessageID, request.SourceReferences); err != nil {
 			return Draft{}, err

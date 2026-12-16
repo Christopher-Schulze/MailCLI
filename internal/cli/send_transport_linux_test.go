@@ -119,6 +119,11 @@ func TestLinuxMirrorReviewedSubmissionUsesExactSentBytes(t *testing.T) {
 	if len(box.messages) != 1 || box.messages[0].source != delivery.rfc822 {
 		t.Fatal("IMAP did not retain the same complete RFC bytes as SMTP")
 	}
+	exported := filepath.Join(root, "sent-copy.eml")
+	run(0, nil, "messages", "raw", sent.SentRef, "--export", exported)
+	if source, err := os.ReadFile(exported); err != nil || string(source) != delivery.rfc822 {
+		t.Fatalf("sent_ref did not export the exact Sent copy before a synchronization: %d bytes, %v", len(source), err)
+	}
 	restarted := run(0, nil, "drafts", "reconcile", draft.Ref).Data.SendResult
 	assertFixtureSentResult(t, restarted, draft.Revision, true, true)
 	if data, _ := smtp.snapshot(); data != 1 || len(imap.snapshot("Sent").messages) != 1 {
@@ -595,7 +600,8 @@ func newLinuxReviewedSendFixture(t *testing.T) (string, *linuxMirrorFixture, *li
 		args = append(slices.Clone(args), "--json")
 		var descriptors []string
 		if args[0] == "sync" || args[0] == "doctor" && slices.Contains(args, "--live") ||
-			len(args) >= 2 && args[0] == "drafts" && (args[1] == "send" || args[1] == "reconcile") {
+			args[0] == "drafts" && (args[1] == "send" || args[1] == "reconcile") ||
+			args[0] == "messages" && args[1] == "raw" && !slices.Contains(args, "--offline") {
 			args = append(args, "--unlock-fd", "3")
 			descriptors = []string{private}
 		}
@@ -668,6 +674,11 @@ func assertFixtureSentResult(t *testing.T, result *mail.SendResult, revision str
 		result.SubmissionAccepted != submissionAccepted || result.DraftRetained || result.Receipt.DraftRevision != revision ||
 		result.Receipt.SentMailbox != "Sent" || result.Receipt.UIDValidity != 26 || result.Receipt.UID == 0 || result.Receipt.SentAppended != appended {
 		t.Fatalf("unexpected reviewed send receipt: %+v", result)
+	}
+	ref, err := mailref.DecodeServer(result.SentRef)
+	if err != nil || result.Receipt.SentRef != result.SentRef || ref.Scope == nil || ref.Scope.MailboxName != "Sent" ||
+		!slices.Equal(ref.MailboxPath, []string{"Sent"}) || ref.UIDValidity != 26 || ref.UID != result.Receipt.UID {
+		t.Fatalf("sent_ref %q (receipt %q) decodes to %+v, %v", result.SentRef, result.Receipt.SentRef, ref, err)
 	}
 }
 

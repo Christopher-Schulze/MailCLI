@@ -355,7 +355,10 @@ func TestCapabilityDependenciesMatchAuditedInventory(t *testing.T) {
 		},
 		"drafts.discard": {},
 		"drafts.prune":   {},
-		"messages.reply": {},
+		"messages.reply": {
+			{Kind: dependencyKindCredential, Target: dependencyTargetKeychain, Condition: dependencyConditionIfLocalSourceIncomplete},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfLocalSourceIncomplete},
+		},
 		"messages.forward": {
 			{Kind: dependencyKindCredential, Target: dependencyTargetKeychain, Condition: dependencyConditionIfLocalSourceIncomplete},
 			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfLocalSourceIncomplete},

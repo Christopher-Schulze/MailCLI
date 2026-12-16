@@ -28,10 +28,31 @@ type ThreadSource struct {
 }
 
 // ThreadSourceProvider resolves a source message's thread headers from the
-// local Mail store. The durable store gateway implements it; the Mail.app
-// fallback does not, so reply/forward derivation requires the store.
+// local Mail store, or over IMAP for a server ref. The durable store gateway
+// implements it; the Mail.app fallback does not, so reply/forward derivation
+// requires the store.
 type ThreadSourceProvider interface {
 	MessageThreadSource(ctx context.Context, ref string) (ThreadSource, error)
+}
+
+// derivationSource returns the account that holds the source message of a
+// reply or forward, and whether a draft can be derived from this kind of ref:
+// from a store-bound message ref or a macOS server ref. A Linux server ref
+// carries a scope and stays excluded, because Linux derives from its mirror.
+func derivationSource(ref string) (accountID string, usable bool) {
+	if mailref.IsServerRef(ref) {
+		server, err := mailref.DecodeServer(ref)
+		return server.AccountID, err == nil && server.Scope == nil
+	}
+	message, err := mailref.DecodeMessage(ref)
+	return message.AccountID, err == nil && message.IsStoreBound()
+}
+
+func validateDerivationSource(ref string) error {
+	if _, usable := derivationSource(ref); !usable {
+		return validationError("reply and forward drafts require a store-bound source message ref; on macOS a server ref works too")
+	}
+	return nil
 }
 
 // maximumThreadReferences bounds the References chain written into new drafts.
@@ -64,8 +85,8 @@ func (s *Service) ThreadSource(ctx context.Context, ref string) (ThreadSource, e
 // value carries the usable source account's own identities even when its
 // sender is ambiguous.
 func (s *Service) InferDerivedSender(ctx context.Context, messageRef string, source ThreadSource) (string, string, []string) {
-	message, err := mailref.DecodeMessage(messageRef)
-	if err != nil {
+	sourceAccountID, _ := derivationSource(messageRef)
+	if sourceAccountID == "" {
 		return "", "", nil
 	}
 	accounts, err := s.ListAccounts(ctx)
@@ -74,7 +95,7 @@ func (s *Service) InferDerivedSender(ctx context.Context, messageRef string, sou
 	}
 	for _, account := range accounts {
 		decoded, err := mailref.DecodeAccount(account.Ref)
-		if err != nil || !strings.EqualFold(decoded.AccountID, message.AccountID) {
+		if err != nil || !strings.EqualFold(decoded.AccountID, sourceAccountID) {
 			continue
 		}
 		if account.State == "disabled" || account.State == "degraded" || (account.Linux != nil && !account.Linux.Enabled) {

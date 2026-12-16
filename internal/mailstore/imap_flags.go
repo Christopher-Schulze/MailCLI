@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"mailcli/internal/mail"
+	"mailcli/internal/mailref"
 	"mailcli/internal/transport"
 )
 
@@ -14,11 +15,7 @@ func (c *Client) MarkMessage(ctx context.Context, request mail.MarkMessageReques
 		return mail.MessageSummary{}, c.safeWriteUnavailableError()
 	}
 	ctx = c.WithAccountBindingSnapshot(ctx)
-	if err := c.rejectUnconfirmedDraftMutation(ctx, request.Ref, request.AllowDraftMutation); err != nil {
-		return mail.MessageSummary{}, err
-	}
-
-	target, err := c.resolveImapTargetForMutation(ctx, request.Ref)
+	target, err := c.resolveImapTargetForMutation(ctx, request.Ref, request.AllowDraftMutation)
 	if err != nil {
 		return mail.MessageSummary{}, err
 	}
@@ -34,7 +31,7 @@ func (c *Client) MarkMessage(ctx context.Context, request mail.MarkMessageReques
 	addFlags, removeFlags := imapFlagChanges(request)
 	ev, err := imapOp.SetFlags(ctx, target.cfg, target.imapMailbox, target.uid, target.uidvalidity, addFlags, removeFlags)
 	if shouldRetryFlagMutation(err, ev) {
-		retried, retryErr := c.resolveImapTargetForMutation(ctx, request.Ref)
+		retried, retryErr := c.resolveImapTargetForMutation(ctx, request.Ref, request.AllowDraftMutation)
 		if retryErr != nil {
 			return mail.MessageSummary{}, retryErr
 		}
@@ -91,7 +88,10 @@ func (c *Client) MarkMessage(ctx context.Context, request mail.MarkMessageReques
 	}
 	summary.StalenessNote = "flags observed on IMAP server at command completion; concurrent clients may change them; local metadata updates on the next Mail.app sync"
 	if ev.FlagsState != transport.FlagObservationObserved {
-		summary.StalenessNote = "server flags are not verified; summary booleans retain local cached values"
+		summary.StalenessNote = "server flags are not verified; " + retainedFlagsNote(request.Ref)
+	}
+	if mailref.IsServerRef(request.Ref) {
+		summary.FlagsState = string(ev.FlagsState)
 	}
 	return summary, err
 }

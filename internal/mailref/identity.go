@@ -1,7 +1,6 @@
 package mailref
 
 import (
-	"errors"
 	"strconv"
 	"strings"
 
@@ -29,7 +28,9 @@ func MessageIdentityKey(token string) (MessageIdentity, error) {
 			return MessageIdentity{}, err
 		}
 		if ref.Scope == nil {
-			return MessageIdentity{}, &invalidReferenceError{err: errors.New("server message reference lacks a Linux store binding")}
+			// macOS resolves canonically equivalent mailbox paths to one mailbox.
+			return MessageIdentity{AccountID: ref.AccountID, Path: mailboxIdentityPath(ref.MailboxPath, true),
+				Validity: ref.UIDValidity, UID: ref.UID}, nil
 		}
 		return MessageIdentity{AccountID: ref.AccountID, StoreUUID: ref.Scope.StoreUUID,
 			LibraryID: LinuxReferenceLibraryPrefix + ref.Scope.ReferenceEpoch, Path: mailboxIdentityPath(ref.MailboxPath, false),

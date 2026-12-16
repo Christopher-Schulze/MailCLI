@@ -24,11 +24,7 @@ func (c *Client) DeleteMessage(ctx context.Context, request mail.DeleteMessageRe
 		return mail.DeleteResult{}, c.safeWriteUnavailableError()
 	}
 	ctx = c.WithAccountBindingSnapshot(ctx)
-	if err := c.rejectUnconfirmedDraftMutation(ctx, request.Ref, request.AllowDraftMutation); err != nil {
-		return mail.DeleteResult{}, err
-	}
-
-	target, err := c.resolveImapTargetForDelete(ctx, request.Ref)
+	target, err := c.resolveImapTargetForDelete(ctx, request.Ref, request.AllowDraftMutation)
 	if err != nil {
 		return mail.DeleteResult{}, err
 	}
@@ -43,7 +39,7 @@ func (c *Client) DeleteMessage(ctx context.Context, request mail.DeleteMessageRe
 
 	ev, err := imapOp.DeleteMessage(ctx, target.cfg, target.imapMailbox, target.uid, target.uidvalidity, target.messageID)
 	if isUIDValidityChangedError(err) {
-		retried, retryErr := c.resolveImapTargetForDelete(ctx, request.Ref)
+		retried, retryErr := c.resolveImapTargetForDelete(ctx, request.Ref, request.AllowDraftMutation)
 		if retryErr != nil {
 			return mail.DeleteResult{}, retryErr
 		}

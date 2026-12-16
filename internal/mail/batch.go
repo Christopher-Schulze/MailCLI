@@ -74,9 +74,10 @@ type BatchReadAdmission struct {
 // decision. It may run concurrently; shared admission state must be synchronized.
 type BatchReadAdmissionFunc func(content, headers string, retainContent, retainHeaders bool) BatchReadAdmission
 
-// BatchItem identifies one request. Ref is a store-bound message reference for
-// every operation; attachment fields are used only by attachment_save, state
-// fields only by mark, Mailbox by move/copy, and view/fields by read.
+// BatchItem identifies one request. Ref is a store-bound message reference or a
+// server reference for every operation; attachment fields are used only by
+// attachment_save, state fields only by mark, Mailbox by move/copy, and
+// view/fields by read.
 type BatchItem struct {
 	ID                 string            `json:"id"`
 	Ref                string            `json:"ref"`

@@ -162,7 +162,7 @@ func TestMappedFlagIdentitySkipsHeaderReads(t *testing.T) {
 	if err := source.Close(); err != nil {
 		t.Fatal(err)
 	}
-	target, err := client.resolveImapTargetForMutation(context.Background(), ref)
+	target, err := client.resolveImapTargetForMutation(context.Background(), ref, true)
 	if err != nil || target.uid != 5001 || target.messageID != "" || operator.headers != 0 {
 		t.Fatalf("flag identity=%+v error=%v headers=%d", target, err, operator.headers)
 	}

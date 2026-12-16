@@ -354,6 +354,7 @@ func receiptFromAttempt(ref string, attempt SendAttempt) SendReceipt {
 		receipt.SentMailbox = attempt.Transport.MirrorMailbox
 		receipt.UIDValidity = attempt.Transport.MirrorUIDValidity
 		receipt.UID = attempt.Transport.MirrorUID
+		receipt.SentRef = attempt.Transport.MirrorRef
 		receipt.SentAppended = attempt.Transport.MirrorAppended
 	}
 	if receipt.MessageID == "" {
@@ -379,7 +380,7 @@ func resultForReceipt(receipt SendReceipt) SendResult {
 		Accepted: receipt.Accepted, SubmissionAccepted: receipt.SubmissionAccepted,
 		InvocationStarted: true, AcceptedByMail: receipt.Accepted,
 		SentStoreObserved: receipt.SentCopyObserved, SentCopyObserved: receipt.SentCopyObserved,
-		DraftRetained: false, Replayed: true,
+		SentRef: receipt.SentRef, DraftRetained: false, Replayed: true,
 		Receipt: &receipt,
 	}
 }
@@ -481,7 +482,7 @@ func sendReceiptsEqual(left SendReceipt, right SendReceipt) bool {
 		left.MessageID == right.MessageID &&
 		left.ServerResponse == right.ServerResponse && left.SentMailbox == right.SentMailbox &&
 		left.UIDValidity == right.UIDValidity && left.UID == right.UID &&
-		left.SentAppended == right.SentAppended
+		left.SentRef == right.SentRef && left.SentAppended == right.SentAppended
 }
 
 // persistSendReceipt records terminal send evidence, which must persist even

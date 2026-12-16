@@ -155,6 +155,52 @@ func ResolveSentMailbox(mailboxes []MailboxInfo) (string, error) {
 	return resolveRoleMailbox(mailboxes, mailboxRoleSent, CodeIMAPSentMailboxNotFound)
 }
 
+// ResolveSentMailboxInfo is ResolveSentMailbox with the complete LIST entry;
+// its WireName is always set.
+func ResolveSentMailboxInfo(mailboxes []MailboxInfo) (MailboxInfo, error) {
+	wireName, err := ResolveSentMailbox(mailboxes)
+	if err != nil {
+		return MailboxInfo{}, err
+	}
+	selected, _ := MailboxByWireName(mailboxes, wireName)
+	selected.WireName = wireName
+	return selected, nil
+}
+
+// MailboxByWireName returns the listed mailbox with exactly this server name.
+func MailboxByWireName(mailboxes []MailboxInfo, wireName string) (MailboxInfo, bool) {
+	for _, mailbox := range mailboxes {
+		if mailboxWireName(mailbox) == wireName {
+			return mailbox, true
+		}
+	}
+	return MailboxInfo{}, false
+}
+
+// AccountMailboxPath returns the account-relative path that Mail's local store
+// uses for a listed mailbox: without Gmail's "[Gmail]" parent, and the mailbox
+// name alone if the server reported no path. It is nil for an unnamed entry.
+func AccountMailboxPath(mailbox MailboxInfo) []string {
+	path := append([]string(nil), mailbox.DisplayPath...)
+	if len(path) > 1 && path[0] == "[Gmail]" {
+		path = path[1:]
+	}
+	if len(path) > 0 {
+		return path
+	}
+	if name := mailboxDisplayName(mailbox); name != "" {
+		return []string{name}
+	}
+	return nil
+}
+
+// IsDraftsMailbox reports whether the server marks the mailbox as Drafts or,
+// without that flag, whether its name is a known Drafts name.
+func IsDraftsMailbox(mailbox MailboxInfo) bool {
+	return hasMailboxFlag(mailbox, mailboxRoleFlags[mailboxRoleDrafts]) ||
+		containsMailboxName(mailboxRoleFallbacks[mailboxRoleDrafts], mailbox)
+}
+
 // ResolveTrashMailbox selects one Trash mailbox and preserves ambiguity evidence.
 func ResolveTrashMailbox(mailboxes []MailboxInfo) (string, error) {
 	selected, err := resolveRoleMailbox(mailboxes, mailboxRoleTrash, CodeIMAPMailboxNotFound)

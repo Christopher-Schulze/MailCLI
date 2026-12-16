@@ -517,6 +517,7 @@ func TestGuidanceForKnownReadErrorsHasExplicitPolicy(t *testing.T) {
 		{code: "account_binding_stale", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "enabled account"},
 		{code: "mail_automation_denied", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "Privacy & Security > Automation"},
 		{code: "mail_not_running", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "Open Mail.app"},
+		{code: "mail_not_running", command: "doctor", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "only after asking the user"},
 		{code: "mail_recovery_required", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "Quit and reopen Mail.app"},
 		{code: transport.CodeIMAPAuthFailed, phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true},
 		{code: "ambiguous_reference", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "current reference"},
@@ -534,6 +535,7 @@ func TestGuidanceForKnownReadErrorsHasExplicitPolicy(t *testing.T) {
 		{code: "local_only_mailbox", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "local store"},
 		{code: "store_bound_reference_required", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "store-bound message reference"},
 		{code: "mailbox_uidvalidity_changed", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "fresh message reference"},
+		{code: "mailbox_uidvalidity_changed", phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true, instructionContains: "`mailcli messages new` returns current server refs"},
 		{code: transport.CodeIMAPMailboxNotFound, phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true},
 		{code: transport.CodeIMAPMessageNotFound, phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true},
 		{code: transport.CodeIMAPAmbiguousMailbox, phase: OperationPhaseRead, retryability: RetryUserInputRequired, recovery: RecoveryCorrect, instruction: true},
@@ -635,6 +637,55 @@ func TestAccessGatePreflightGuidanceProvesNoEffectForMutations(t *testing.T) {
 				t.Fatalf("access-gate guidance = %+v", guidance)
 			}
 		})
+	}
+}
+
+// A stopped Mail.app blocks only the refresh: its guidance leads to the server
+// listing instead of opening the app or calling it a condition for sending.
+func TestStoppedMailAppGuidanceOfSyncNamesTheServerListing(t *testing.T) {
+	got := GuidanceForError("sync", &OperationError{Code: "mail_not_running", Message: "stopped"})
+	if got.EffectCertainty != EffectNone || got.Retryability != RetryUserInputRequired || got.ReplayAllowed {
+		t.Fatalf("sync guidance = %+v", got)
+	}
+	for _, want := range []string{"no action was dispatched", "`mailcli messages new --json`", "sending mail work without Mail.app", "only after the user has opened Mail.app"} {
+		if !strings.Contains(got.Recovery.Instruction, want) {
+			t.Errorf("sync instruction lacks %q: %s", want, got.Recovery.Instruction)
+		}
+	}
+}
+
+// A reply or forward reads its source over IMAP before a draft exists, so an
+// IMAP failure proves that nothing was written. Publishing the draft does not.
+func TestFailedSourceReadsOfReplyAndForwardHaveNoEffect(t *testing.T) {
+	tests := []struct {
+		code          string
+		retryability  Retryability
+		replayAllowed bool
+		recovery      RecoveryAction
+	}{
+		{code: transport.CodeIMAPTimeout, retryability: RetrySafe, replayAllowed: true, recovery: RecoveryRetry},
+		{code: transport.CodeIMAPDisconnected, retryability: RetrySafe, replayAllowed: true, recovery: RecoveryRetry},
+		{code: transport.CodeIMAPMessageNotFound, retryability: RetryUserInputRequired, recovery: RecoveryCorrect},
+		{code: transport.CodeMailboxUIDValidityChanged, retryability: RetryUserInputRequired, recovery: RecoveryCorrect},
+		{code: transport.CodeIMAPResponseMalformed, retryability: RetryTerminal, recovery: RecoveryInspect},
+		{code: "hydration_failed", retryability: RetryObserveRequired, recovery: RecoveryInspect},
+	}
+	for _, command := range []string{"messages.reply", "messages.forward"} {
+		for _, test := range tests {
+			t.Run(command+"/"+test.code, func(t *testing.T) {
+				got := GuidanceForError(command, &transport.TransportError{Code: test.code, Message: "injected source read failure"})
+				if got.Phase != OperationPhaseRead || got.EffectCertainty != EffectNone || got.Retryability != test.retryability ||
+					got.ReplayAllowed != test.replayAllowed || got.Recovery.Action != test.recovery {
+					t.Fatalf("GuidanceForError(%s, %s) = %+v", command, test.code, got)
+				}
+			})
+		}
+		if got := GuidanceForError(command, &OperationError{Code: "operation_timeout", Message: "timeout"}); got.EffectCertainty != EffectUnknown || got.ReplayAllowed {
+			t.Errorf("%s timeout outside the source read = %+v, want an unknown effect", command, got)
+		}
+	}
+	if got := GuidanceForError("messages.forward", &OperationError{Code: "draft_adopt_failed", Message: "publication"}); got.EffectCertainty != EffectUnknown || got.ReplayAllowed {
+		t.Errorf("failed forward publication = %+v, want an unknown effect", got)
 	}
 }
 

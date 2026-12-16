@@ -675,7 +675,8 @@ type SendAttempt struct {
 // submission and its Sent-mailbox mirror. ServerResponse is the final SMTP
 // response line, SubmissionAccepted records that final 2yz response after
 // DATA, MessageID the submitted Message-ID, MirrorMailbox the Sent
-// mailbox holding the message, MirrorAttemptID identifies the latest durable
+// mailbox holding the message, MirrorRef the server ref of that message if it
+// could be named, MirrorAttemptID identifies the latest durable
 // mirror boundary, MirrorAttempted records that boundary, and
 // MirrorOutcomeUnknown forbids replay after an ambiguous APPEND.
 type TransportEvidence struct {
@@ -686,6 +687,7 @@ type TransportEvidence struct {
 	MirrorMailbox        string `json:"mirror_mailbox,omitempty"`
 	MirrorUIDValidity    uint32 `json:"mirror_uidvalidity,omitempty"`
 	MirrorUID            uint32 `json:"mirror_uid,omitempty"`
+	MirrorRef            string `json:"mirror_ref,omitempty"`
 	MirrorAttemptID      string `json:"mirror_attempt_id,omitempty"`
 	MirrorAppended       bool   `json:"mirror_appended,omitempty"`
 	MirrorAttempted      bool   `json:"mirror_attempted,omitempty"`
@@ -732,6 +734,7 @@ type SendReceipt struct {
 	SentMailbox        string      `json:"sent_mailbox,omitempty"`
 	UIDValidity        uint32      `json:"uidvalidity,omitempty"`
 	UID                uint32      `json:"uid,omitempty"`
+	SentRef            string      `json:"sent_ref,omitempty"`
 	SentAppended       bool        `json:"sent_appended,omitempty"`
 	restoreEpoch       string
 }
@@ -756,7 +759,8 @@ type DraftSaveEvidence struct {
 }
 
 // SendResult keeps the legacy Accepted/AcceptedByMail aliases while exposing
-// the separate SMTP submission and Sent-copy evidence boundaries.
+// the separate SMTP submission and Sent-copy evidence boundaries. SentRef is
+// the server ref of the proven Sent copy; the read commands accept it.
 type SendResult struct {
 	DraftRef           string       `json:"draft_ref"`
 	AttemptID          string       `json:"attempt_id"`
@@ -767,6 +771,7 @@ type SendResult struct {
 	AcceptedByMail     bool         `json:"accepted_by_mail"`
 	SentStoreObserved  bool         `json:"sent_store_observed"`
 	SentCopyObserved   bool         `json:"sent_copy_observed"`
+	SentRef            string       `json:"sent_ref,omitempty"`
 	ObservedMessageRef string       `json:"observed_message_ref,omitempty"`
 	DraftRetained      bool         `json:"draft_retained"`
 	Replayed           bool         `json:"replayed"`

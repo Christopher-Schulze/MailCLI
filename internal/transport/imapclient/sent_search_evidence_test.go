@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -173,8 +174,11 @@ func TestSentAppendVerifiesEverySearchCandidateExactly(t *testing.T) {
 func TestSentAppendOmittedSearchAfterAppendStaysUnknown(t *testing.T) {
 	messageID := "<search-proof@example.com>"
 	message := []byte("Message-ID: " + messageID + "\r\n\r\nBody\r\n")
+	// The first search runs before APPEND; the copy stays invisible in the
+	// search after it and in every repeated one.
+	omitted := []string{"<tag> OK SEARCH completed"}
 	srv := newFakeServer(t, fakeServerConfig{authOK: true, sentMboxes: []string{"Sent"}, appendOK: true,
-		searchResponses: [][]string{nil, {"<tag> OK SEARCH completed"}}})
+		searchResponses: [][]string{nil, omitted, omitted, omitted, omitted}})
 	client, cfg := newFakeClient(t, srv)
 	t.Cleanup(func() {
 		if err := client.Close(); err != nil {
@@ -185,6 +189,9 @@ func TestSentAppendOmittedSearchAfterAppendStaysUnknown(t *testing.T) {
 	if transport.ErrorCode(err) != transport.CodeIMAPAppendOutcomeUnknown || evidence != (transport.AppendEvidence{}) {
 		t.Fatalf("APPEND = %+v, %v; want %s", evidence, err, transport.CodeIMAPAppendOutcomeUnknown)
 	}
+	if calls := srv.SearchCalls(); calls != 5 {
+		t.Fatalf("SEARCH calls = %d, want one before and four after APPEND", calls)
+	}
 	appendCommands := 0
 	for _, command := range srv.Commands() {
 		if command == "APPEND" {
@@ -193,5 +200,90 @@ func TestSentAppendOmittedSearchAfterAppendStaysUnknown(t *testing.T) {
 	}
 	if called, _, _, data := srv.AppendRecord(); !called || appendCommands != 1 || !bytes.Equal(data, message) {
 		t.Fatalf("APPEND committed=%t dispatched %d times", called, appendCommands)
+	}
+}
+
+// A server may show the appended message a moment later. The repeated search
+// completes the send; every other answer keeps its outcome, and no case sends
+// a second APPEND.
+func TestSentAppendRepeatsTheSearchUntilTheCopyIsVisible(t *testing.T) {
+	messageID := "<late-copy@example.com>"
+	message := []byte("Message-ID: " + messageID + "\r\n\r\nBody\r\n")
+	hidden := []string{"* SEARCH", "<tag> OK SEARCH completed"}
+	for _, test := range []struct {
+		name       string
+		searches   [][]string
+		validities uint32 // UIDVALIDITY of every SELECT after the first; zero keeps it
+		code       string
+		cause      string
+		after      []string
+	}{
+		{name: "visible on the second repetition", searches: [][]string{nil, hidden, hidden},
+			after: []string{"UID SEARCH", "SELECT", "UID SEARCH", "SELECT", "UID SEARCH", "UID FETCH"}},
+		{name: "two copies on the repetition", searches: [][]string{nil, hidden, {"* SEARCH 42 43", "<tag> OK SEARCH completed"}},
+			code: transport.CodeIMAPAmbiguousMessageID, after: []string{"UID SEARCH", "SELECT", "UID SEARCH", "UID FETCH"}},
+		{name: "rebuilt mailbox", searches: [][]string{nil, hidden}, validities: 999,
+			code: transport.CodeIMAPAppendOutcomeUnknown, cause: transport.CodeMailboxUIDValidityChanged,
+			after: []string{"UID SEARCH", "SELECT"}},
+		{name: "malformed repetition", searches: [][]string{nil, hidden, {"* SEARCH garbage", "<tag> OK SEARCH completed"}},
+			code: transport.CodeIMAPAppendOutcomeUnknown, cause: transport.CodeIMAPResponseMalformed,
+			after: []string{"UID SEARCH", "SELECT", "UID SEARCH"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := fakeServerConfig{authOK: true, sentMboxes: []string{"Sent"}, appendOK: true, searchResponses: test.searches}
+			if test.validities != 0 {
+				config.changedUIDValidityAfter, config.changedUIDValidityValue = 1, test.validities
+			}
+			srv := newFakeServer(t, config)
+			client, cfg := newFakeClient(t, srv)
+			evidence, err := client.AppendToSent(context.Background(), cfg, message, messageID)
+			if closeErr := client.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
+			if transport.ErrorCode(err) != test.code || test.cause != "" && transport.ErrorCode(errors.Unwrap(err)) != test.cause {
+				t.Fatalf("APPEND = %+v, %v; want code %q with cause %q", evidence, err, test.code, test.cause)
+			}
+			if test.code == "" && (!evidence.Appended || evidence.UID != 42 || evidence.UIDValidity != 12345 || evidence.MatchCount != 1) {
+				t.Fatalf("evidence of the late copy = %+v", evidence)
+			}
+			if test.code != "" && evidence != (transport.AppendEvidence{}) {
+				t.Fatalf("a failed check returned evidence %+v", evidence)
+			}
+			// The client does not wait for the server to process LOGOUT.
+			commands := slices.DeleteFunc(srv.Commands(), func(command string) bool { return command == "LOGOUT" })
+			position := slices.Index(commands, "APPEND")
+			if position < 0 || !slices.Equal(commands[position+1:], test.after) {
+				t.Fatalf("commands = %v, want one APPEND followed by %v", commands, test.after)
+			}
+		})
+	}
+}
+
+func TestSentAppendRepetitionStopsWithTheContext(t *testing.T) {
+	messageID := "<late-copy@example.com>"
+	message := []byte("Message-ID: " + messageID + "\r\n\r\nBody\r\n")
+	srv := newFakeServer(t, fakeServerConfig{authOK: true, sentMboxes: []string{"Sent"}, appendOK: true,
+		searchResponses: [][]string{nil, {"* SEARCH", "<tag> OK SEARCH completed"}}})
+	client, cfg := newFakeClient(t, srv)
+	client.sentRecheckDelays = []time.Duration{10 * time.Second}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for srv.SearchCalls() < 2 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	started := time.Now()
+	evidence, err := client.AppendToSent(ctx, cfg, message, messageID)
+	if transport.ErrorCode(err) != transport.CodeIMAPAppendOutcomeUnknown || !errors.Is(err, context.Canceled) || evidence != (transport.AppendEvidence{}) {
+		t.Fatalf("canceled repetition = %+v, %v; want %s", evidence, err, transport.CodeIMAPAppendOutcomeUnknown)
+	}
+	if waited := time.Since(started); waited > 5*time.Second {
+		t.Fatalf("the canceled repetition still waited %s", waited)
+	}
+	if calls := srv.SearchCalls(); calls != 2 {
+		t.Fatalf("SEARCH calls = %d, want none after the cancellation", calls)
 	}
 }

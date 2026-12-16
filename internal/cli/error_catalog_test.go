@@ -331,6 +331,9 @@ func TestErrorCatalogReclassifiedCodes(t *testing.T) {
 		{"special_use_mailbox_unresolved", "accounts.list", "ask_user"},
 		{"imap_quota_exceeded", "messages.get", "fix_input"},
 		{"imap_command_rejected", "messages.get", "stop"},
+		{"imap_timeout", "messages.reply", "retry"},
+		{"imap_message_not_found", "messages.forward", "fix_input"},
+		{"imap_flag_read_unsupported", "messages.move", "stop"},
 	}
 	for _, test := range tests {
 		if !catalogTestCommandAvailable(t, test.command) || (nativePlatformContract().isLinux() && slices.Contains(macOSOnlyErrorCodes, test.code)) {

@@ -16,13 +16,11 @@ func (c *Client) TransferMessage(ctx context.Context, request mail.TransferMessa
 		return mail.MessageSummary{}, c.safeWriteUnavailableError()
 	}
 	ctx = c.WithAccountBindingSnapshot(ctx)
-	if !request.Copy {
-		if err := c.rejectUnconfirmedDraftMutation(ctx, request.Ref, request.AllowDraftMutation); err != nil {
-			return mail.MessageSummary{}, err
-		}
+	options := imapTargetOptions{
+		rejectDraft:     !request.Copy && !request.AllowDraftMutation,
+		rejectDuplicate: true, forMutation: true, readTransferIdentity: true,
 	}
-
-	target, err := c.resolveImapTargetWithOptions(ctx, request.Ref, imapTargetOptions{rejectDuplicate: true, forMutation: true, readTransferIdentity: true})
+	target, err := c.resolveImapTargetWithOptions(ctx, request.Ref, options)
 	if err != nil {
 		return mail.MessageSummary{}, err
 	}
@@ -114,7 +112,7 @@ func (c *Client) TransferMessage(ctx context.Context, request mail.TransferMessa
 		if request.Copy {
 			c.forgetCopyAttempt(copyKey)
 		}
-		retried, retryErr := c.resolveImapTargetWithOptions(ctx, request.Ref, imapTargetOptions{rejectDuplicate: true, forMutation: true, readTransferIdentity: true})
+		retried, retryErr := c.resolveImapTargetWithOptions(ctx, request.Ref, options)
 		if retryErr != nil {
 			return mail.MessageSummary{}, retryErr
 		}
@@ -180,6 +178,9 @@ func (c *Client) TransferMessage(ctx context.Context, request mail.TransferMessa
 	summary := target.summary
 	if !request.Copy && err == nil {
 		summary.MailboxRef = request.DestinationMailbox
+		if mailref.IsServerRef(request.Ref) {
+			summary.Ref, summary.LocalRef = movedServerRef(request.Ref, dstRef, ev), ""
+		}
 	}
 	summary.ServerTruth = &mail.ServerMutationEvidence{
 		OperationID:            ev.OperationID,
@@ -208,7 +209,7 @@ func (c *Client) TransferMessage(ctx context.Context, request mail.TransferMessa
 	}
 	summary.StalenessNote = stalenessExplanation
 	if err != nil {
-		summary.StalenessNote = "MOVE is incomplete; retained source flags and COPY effects are in server_truth; summary booleans retain local cached values"
+		summary.StalenessNote = "MOVE is incomplete; retained source flags and COPY effects are in server_truth; " + retainedFlagsNote(request.Ref)
 	}
 	return summary, err
 }

@@ -4,7 +4,7 @@ Human output sanitizes control characters; JSON keeps decoded values. Exports go
 
 ## Batch input
 
-`mailcli batch --input - --json` takes one exact-schema object of at most 16 MiB with refs and unique IDs. Duplicate, aliased, unknown or trailing keys fail before dispatch. Move and copy need a mailbox ref, move and delete accept `allow_draft_mutation`, and only delete accepts and requires `--confirm`. Results keep their order and effects, and a successful or uncertain write is never replayed.
+`mailcli batch --input - --json` takes one exact-schema object of at most 16 MiB with `msg_` or `srv_` refs and unique IDs; never name one message by both refs. Duplicate, aliased, unknown or trailing keys fail before dispatch. Move and copy need a mailbox ref, move and delete accept `allow_draft_mutation`, and only delete accepts and requires `--confirm`. Results keep their order and effects, and a successful or uncertain write is never replayed.
 
 Reads default metadata. An item's `view` or `fields` overrides the read-only `defaults.view` or `defaults.fields`, never both. Output obeys `--max-bytes`; an overflow reports `data.required_bytes`, `data.limit_bytes` and `data.measured` (`exact` or `lower_bound`), stops read admission, keeps completed outcomes, marks unstarted items `skipped_budget`, and keeps the first 10 item IDs and states; correct selectors or budget before any replay. Mutation effects stay and get `replay_allowed:false`.
 
@@ -22,7 +22,7 @@ Retry an attachment save only when its output is absent and the error is a typed
 
 Never edit tokens; resolve ambiguity uniquely. A UID or Message-ID needs a verified mapping and UIDVALIDITY.
 
-For a corrupt access gate quit Mail, retry the stopped operation (a verified cleanup returns `mail_not_running` without dispatch), then reopen Mail and retry. A running Mail or a failed lookup preserves the corruption. For an unsafe gate inspect owner, type, link count and identity, and keep the inode. Never delete or replace `mail-access.lock` or expire its ownership by age.
+For a corrupt access gate ask the user to quit Mail, retry the stopped operation (a verified cleanup returns `mail_not_running` without dispatch), then ask them to reopen Mail and retry. A running Mail or a failed lookup preserves the corruption. For an unsafe gate inspect owner, type, link count and identity, and keep the inode. Never delete or replace `mail-access.lock` or expire its ownership by age.
 
 `confirmation_required`: ask the user before adding `--confirm`. Effects, uncertainty and acceptance outrank cleanup and rejection; never invent args or replay an accepted or uncertain write.
 

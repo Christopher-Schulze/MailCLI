@@ -14,19 +14,19 @@ type errorCodeDefinition struct {
 var (
 	errorScopeAll       = []string{"*"}
 	errorScopeStoreRead = []string{"messages.new", "accounts.list", "mailboxes.list", "mailboxes.resolve", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "messages.thread", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.reply", "messages.forward", "batch"}
-	errorScopeDetail    = []string{"messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.forward", "batch"}
+	errorScopeDetail    = []string{"messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.reply", "messages.forward", "batch"}
 	errorScopeSearch    = []string{"messages.filter", "messages.search"}
 	errorScopeMutation  = []string{"messages.mark", "messages.move", "messages.copy", "messages.delete", "batch"}
-	errorScopeIMAPRead  = []string{"messages.new", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.state", "sync", "batch"}
-	errorScopeIMAP      = []string{"messages.new", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "drafts.send", "drafts.reconcile", "batch"}
-	errorScopeIdentity  = []string{"messages.new", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "drafts.send", "drafts.reconcile", "batch"}
-	errorScopeBinding   = []string{"messages.new", "send.setup", "accounts.list", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "drafts.send", "drafts.reconcile", "batch"}
+	errorScopeIMAPRead  = []string{"messages.new", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.reply", "messages.forward", "messages.state", "sync", "batch"}
+	errorScopeIMAP      = []string{"messages.new", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.reply", "messages.forward", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "drafts.send", "drafts.reconcile", "batch"}
+	errorScopeIdentity  = []string{"messages.new", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.reply", "messages.forward", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "drafts.send", "drafts.reconcile", "batch"}
+	errorScopeBinding   = []string{"messages.new", "send.setup", "accounts.list", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.reply", "messages.forward", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "drafts.send", "drafts.reconcile", "batch"}
 	errorScopeDraft     = []string{"drafts.create", "drafts.list", "drafts.inspect", "drafts.preview", "drafts.edit", "drafts.update", "drafts.discard", "drafts.prune", "drafts.adopt", "drafts.send", "drafts.reconcile", "drafts.handoff", "drafts.handoff-reconcile", "messages.reply", "messages.forward"}
 	errorScopeSignature = []string{"signatures.set", "signatures.show", "signatures.remove", "drafts.create", "drafts.update", "messages.reply", "messages.forward", "doctor"}
 	errorScopeSend      = []string{"drafts.send", "drafts.reconcile"}
 	errorScopeHandoff   = []string{"drafts.handoff", "drafts.handoff-reconcile"}
 	errorScopeMailApp   = []string{"doctor", "sync", "accounts.list", "mailboxes.list", "messages.list"}
-	errorScopeKeychain  = []string{"messages.new", "send.setup", "drafts.send", "drafts.reconcile", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "batch"}
+	errorScopeKeychain  = []string{"messages.new", "send.setup", "drafts.send", "drafts.reconcile", "messages.list", "messages.filter", "messages.search", "messages.get", "messages.raw", "attachments.list", "attachments.save", "drafts.open", "drafts.adopt", "messages.reply", "messages.forward", "messages.state", "messages.mark", "messages.move", "messages.copy", "messages.delete", "sync", "batch"}
 	errorScopeEditor    = []string{"drafts.edit"}
 	errorScopeUpdate    = []string{"update"}
 	// errorScopeMailStore lists the commands that open Mail's store.
@@ -74,7 +74,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"account_reference_corrupt", "A stored account reference is corrupt.", errorScopeIdentity},
 	{"account_reference_invalid", "An account reference is malformed or mixes incompatible forms.", append([]string{"send.setup"}, errorScopeIdentity...)},
 	{"account_reference_version_unsupported", "An account reference uses a version this build cannot decode.", errorScopeIdentity},
-	{"adopt_source_incomplete", "The store draft is not fully downloaded; open it in Mail.app first.", []string{"drafts.adopt"}},
+	{"adopt_source_incomplete", "The store draft is not fully downloaded; ask the user to open it in Mail.app first.", []string{"drafts.adopt"}},
 	{"ambiguous_attachment", "The attachment identifier matches more than one part.", []string{"attachments.save", "batch"}},
 	{"ambiguous_mail_store_generation", "Several Mail store generations exist without an active-generation marker.", errorScopeMailStore},
 	{"ambiguous_mailbox", "The mailbox selector matches several mailboxes; choose a returned ref.", []string{"messages.list", "messages.filter", "messages.search", "mailboxes.resolve", "messages.new"}},
@@ -144,7 +144,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"imap_credentials_missing", "No IMAP password or credential store is configured; run send setup.", append([]string{"messages.list", "messages.filter", "messages.search"}, errorScopeIMAP...)},
 	{"imap_disconnected", "The IMAP connection dropped.", errorScopeIMAP},
 	{"imap_fetch_failed", "An IMAP FETCH failed.", errorScopeIMAPRead},
-	{"imap_flag_read_unsupported", "The configured transport cannot read server flags.", []string{"messages.state"}},
+	{"imap_flag_read_unsupported", "The configured transport cannot read server flags.", append([]string{"messages.state"}, errorScopeMutation...)},
 	{"imap_flags_mismatch", "Observed server flags contradict the requested change.", []string{"messages.mark", "batch"}},
 	{"imap_flags_outcome_unknown", "Flag changes could not be verified after STORE.", []string{"messages.mark", "messages.move", "messages.delete", "batch"}},
 	{"imap_flags_partial", "Only some flag phases were applied.", []string{"messages.mark", "batch"}},
@@ -189,7 +189,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"mail_access_gate_unsafe", "The access-gate path is unsafe; nothing was dispatched.", errorScopeMailApp},
 	{"mail_automation_unavailable", "The Mail.app automation backend is unavailable.", errorScopeMailApp},
 	{"mail_busy", "Another MailCLI operation holds the Mail.app gate; this request did not start.", errorScopeMailApp},
-	{"mail_not_running", "Mail.app is not running; open it and retry.", errorScopeMailApp},
+	{"mail_not_running", "The command needs the running Mail.app; sending and messages new do not.", errorScopeMailApp},
 	{"mail_recovery_required", "A previous Mail.app operation may still be running; quit and reopen Mail.app.", errorScopeMailApp},
 	{"mail_service_unavailable", "The mail service is not available to the batch.", []string{"batch"}},
 	{"mail_store_not_initialized", "Mail's store directory is absent or has no generation; open Mail.app and configure an account.", errorScopeMailStore},
@@ -273,7 +273,7 @@ var errorCodeDefinitions = []errorCodeDefinition{
 	{"smtp_transfer_timeout", "The SMTP DATA transfer exceeded its budget.", []string{"drafts.send"}},
 	{"smtp_utf8_unsupported", "The server lacks SMTPUTF8/8BITMIME for internationalized addresses or headers.", []string{"drafts.send"}},
 	{"special_use_mailbox_unresolved", "An account's special-use mailbox could not be resolved (degraded_reason).", []string{"accounts.list"}},
-	{"stale_reference", "The ref no longer matches the store; resolve a fresh ref.", errorScopeMailStoreRefs},
+	{"stale_reference", "The ref no longer matches the store or, for a server ref, the server; resolve a fresh ref.", errorScopeMailStoreRefs},
 	{"store_bound_reference_required", "The command needs a store-bound message ref from the local store.", []string{"messages.reply", "messages.forward", "messages.get", "batch"}},
 	{"store_changed", "The Mail store or an attachment changed during the operation.", errorScopeStoreObservation},
 	{"store_profile_unverified", "The store framework version is unverified; reads continue (data.store_profile.code).", errorScopeStoreRead},

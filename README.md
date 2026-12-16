@@ -113,13 +113,13 @@ flowchart LR
     Both -->|Send a reviewed draft| SMTP
 ```
 
-On macOS, MailCLI reads Apple Mail's local store. It talks to Mail.app only for `sync` without `--check`, `doctor --live`, a fallback listing when the mail store can't be opened, and to open a draft in a compose window. On Linux, it reads its own local copy, which `sync` updates. Server checks, mailbox changes and sending go directly to your mail provider. [Architecture and data flow](docs/documentation.md#data-flow)
+On macOS, MailCLI reads Apple Mail's local store. It talks to Mail.app only for `sync` without `--check`, `doctor --live`, a fallback listing when the mail store can't be opened, and to open a draft in a compose window. Everything else, including sending, works while Mail.app is closed. On Linux, it reads its own local copy, which `sync` updates. Server checks, mailbox changes and sending go directly to your mail provider. [Architecture and data flow](docs/documentation.md#data-flow)
 
 MailCLI has no telemetry. [Which servers it contacts](docs/documentation.md#network-connections)
 
 ## Compatibility
 
-- **macOS:** macOS 15 or later on Apple silicon. Local search sees new mail after Apple Mail downloads it. [Supported Mail stores](docs/documentation.md#store-access)
+- **macOS:** macOS 15 or later on Apple silicon. Local search sees new mail after Apple Mail downloads it. `mailcli messages new` lists newer mail straight from the server. [Supported Mail stores](docs/documentation.md#store-access)
 - **Linux:** AMD64 and ARM64. Offline reads cover messages and attachments already synced to the machine. [Offline reading](docs/documentation.md#linux-offline-reading)
 - **Providers:** Reading from the server uses IMAP and sending uses SMTP. Gmail and iCloud work directly. Other domains may need their server settings. Outlook.com and Microsoft 365 need OAuth, which MailCLI supports on Linux with a registered application ID. On macOS you can read these accounts through Apple Mail, but not send from them with MailCLI. [Providers and authentication](docs/documentation.md#providers-and-authentication)
 

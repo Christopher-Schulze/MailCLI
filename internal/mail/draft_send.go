@@ -297,6 +297,7 @@ func (s *Service) SendDraft(ctx context.Context, request SendDraftRequest) (resu
 	attempt.Transport.MirrorMailbox = appendEvidence.Mailbox
 	attempt.Transport.MirrorUIDValidity = appendEvidence.UIDValidity
 	attempt.Transport.MirrorUID = appendEvidence.UID
+	attempt.Transport.MirrorRef = s.sentCopyRef(ctx, attempt, appendEvidence.Listed, appendEvidence.UIDValidity, appendEvidence.UID)
 	attempt.Transport.MirrorAppended = appendEvidence.Appended
 	attempt.Transport.MirrorOutcomeUnknown = false
 	attempt.Outcome = SendOutcomeSent
@@ -321,7 +322,7 @@ func (s *Service) adoptObservedSentMessage(
 	attempt SendAttempt,
 	imap transport.ImapOperator,
 	cfg transport.ImapConfig,
-	sentBox string,
+	sentMailbox transport.MailboxInfo,
 	uid uint32,
 	uidValidity uint32,
 	matchCount int,
@@ -338,7 +339,7 @@ func (s *Service) adoptObservedSentMessage(
 			Message: "the Sent Message-ID match did not include a usable UID",
 		}
 	}
-	source, size, fetchErr := fetchSentMessageSource(ctx, imap, cfg, sentBox, uid, uidValidity)
+	source, size, fetchErr := fetchSentMessageSource(ctx, imap, cfg, sentMailbox.WireName, uid, uidValidity)
 	if fetchErr != nil {
 		return result, mirrorPendingError(fetchErr)
 	}
@@ -346,9 +347,10 @@ func (s *Service) adoptObservedSentMessage(
 		return result, identityErr
 	}
 	attempt.SentStoreObserved = true
-	attempt.Transport.MirrorMailbox = sentBox
+	attempt.Transport.MirrorMailbox = sentMailbox.WireName
 	attempt.Transport.MirrorUIDValidity = uidValidity
 	attempt.Transport.MirrorUID = uid
+	attempt.Transport.MirrorRef = s.sentCopyRef(ctx, attempt, &sentMailbox, uidValidity, uid)
 	attempt.Transport.MirrorAppended = appended
 	attempt.Transport.MirrorAttempted = true
 	attempt.Transport.MirrorOutcomeUnknown = false
@@ -646,7 +648,7 @@ func (s *Service) reconcileUnknownViaImap(
 	}
 	if observeOnly {
 		result := resultForReconcile(ref, attempt)
-		result.SentStoreObserved, result.SentCopyObserved = true, true
+		result.SentStoreObserved, result.SentCopyObserved, result.SentRef = true, true, sentCopy.ref
 		return result, nil
 	}
 	return finalizeObservedSentCopy(ctx, lease, root, ref, draft.restoreEpoch, attempt, sentCopy)
@@ -676,11 +678,13 @@ func (s *Service) reconcileRestoredSend(
 	return finalizeObservedSentCopy(ctx, lease, root, ref, epoch, attempt, sentCopy)
 }
 
-// observedSentCopy locates the verified Sent copy of a claimed submission.
+// observedSentCopy locates the verified Sent copy of a claimed submission; ref
+// is its server ref, see sentCopyRef.
 type observedSentCopy struct {
 	mailbox     string
 	uidValidity uint32
 	uid         uint32
+	ref         string
 }
 
 // observeExactSentCopy proves over IMAP that the Sent mailbox holds exactly one
@@ -713,13 +717,14 @@ func (s *Service) observeExactSentCopy(ctx context.Context, draft Draft, attempt
 		return observedSentCopy{}, err
 	}
 	cfg := route.Sent
-	sentBox, resolveErr := resolveAttemptSentMailbox(ctx, imap, cfg)
+	sentMailbox, resolveErr := resolveAttemptSentMailbox(ctx, imap, route)
 	if resolveErr != nil {
 		if transport.IsSentMailboxNotFound(resolveErr) {
 			return observedSentCopy{}, unverifiableSendError(attempt, draft, "no Sent mailbox found on the IMAP server")
 		}
 		return observedSentCopy{}, resolveErr
 	}
+	sentBox := sentMailbox.WireName
 	uid, uidValidity, matchCount, err := imap.SearchUID(ctx, cfg, sentBox, attempt.MessageID)
 	if err != nil && !transport.IsMessageNotFound(err) {
 		return observedSentCopy{}, err
@@ -741,7 +746,8 @@ func (s *Service) observeExactSentCopy(ctx context.Context, draft Draft, attempt
 	if identityErr := verifyFetchedSentIdentity(ctx, source, size, draft, attempt); identityErr != nil {
 		return observedSentCopy{}, identityErr
 	}
-	return observedSentCopy{mailbox: sentBox, uidValidity: uidValidity, uid: uid}, nil
+	return observedSentCopy{mailbox: sentBox, uidValidity: uidValidity, uid: uid,
+		ref: s.sentCopyRef(ctx, attempt, &sentMailbox, uidValidity, uid)}, nil
 }
 
 // finalizeObservedSentCopy records the verified Sent copy and retires the
@@ -753,7 +759,7 @@ func finalizeObservedSentCopy(ctx context.Context, lease *draftLease, root, ref,
 	attempt.Outcome = SendOutcomeSent
 	attempt.Transport = &TransportEvidence{
 		MessageID: attempt.MessageID, MirrorMailbox: sentCopy.mailbox,
-		MirrorUIDValidity: sentCopy.uidValidity, MirrorUID: sentCopy.uid,
+		MirrorUIDValidity: sentCopy.uidValidity, MirrorUID: sentCopy.uid, MirrorRef: sentCopy.ref,
 	}
 	attempt.UpdatedAt = time.Now().UTC()
 	result := resultForReconcile(ref, attempt)
@@ -832,12 +838,12 @@ func (s *Service) reconcileMirrorPending(
 func (s *Service) completeSentMirror(ctx context.Context, lease *draftLease, root, ref string, draft Draft,
 	attempt SendAttempt, route ProfileSendRoute, reconciled bool) (SendResult, error) {
 	if route.LockAccount == nil {
-		return s.settleSentMirror(ctx, lease, root, ref, draft, attempt, route.Sent, reconciled)
+		return s.settleSentMirror(ctx, lease, root, ref, draft, attempt, route, reconciled)
 	}
 	result := resultForAttempt(ref, attempt, true)
 	err := route.LockAccount(ctx, func() error {
 		var err error
-		result, err = s.settleSentMirror(ctx, lease, root, ref, draft, attempt, route.Sent, reconciled)
+		result, err = s.settleSentMirror(ctx, lease, root, ref, draft, attempt, route, reconciled)
 		return err
 	})
 	if waiting, ok := errors.AsType[*statepaths.AccountOwnerWaitError](err); ok {
@@ -851,7 +857,7 @@ func (s *Service) completeSentMirror(ctx context.Context, lease *draftLease, roo
 }
 
 func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root, ref string, draft Draft,
-	attempt SendAttempt, sentConfig transport.ImapConfig, reconciled bool) (result SendResult, resultErr error) {
+	attempt SendAttempt, route ProfileSendRoute, reconciled bool) (result SendResult, resultErr error) {
 	defer func() { result.Reconciled = reconciled }()
 	result = resultForAttempt(ref, attempt, true)
 	if err := ctx.Err(); err != nil {
@@ -859,15 +865,15 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 	}
 	outcomeUnknown := attempt.Transport.MirrorOutcomeUnknown
 	imap := s.send.ImapClient()
-	sentBox := sentConfig.SentMailbox
+	sentConfig, sentMailbox := route.Sent, route.SentMailbox
 	if imap != nil {
-		if sentBox == "" {
+		if sentConfig.SentMailbox == "" {
 			mailboxes, listErr := imap.ListMailboxes(ctx, sentConfig)
 			if listErr != nil {
 				return result, mirrorPendingError(listErr)
 			}
 			var resolveErr error
-			sentBox, resolveErr = transport.ResolveSentMailbox(mailboxes)
+			sentMailbox, resolveErr = transport.ResolveSentMailboxInfo(mailboxes)
 			if resolveErr != nil {
 				if transport.IsSentMailboxNotFound(resolveErr) {
 					return result, &OperationError{Code: "send_reconcile_unavailable", Message: "no Sent mailbox is available to verify the accepted message before mirroring"}
@@ -878,7 +884,7 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 		uid, uidValidity, matchCount, searchErr := imap.SearchUID(
 			ctx,
 			sentConfig,
-			sentBox,
+			sentMailbox.WireName,
 			attempt.MessageID,
 		)
 		if searchErr != nil && !transport.IsMessageNotFound(searchErr) {
@@ -901,7 +907,7 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 				attempt,
 				imap,
 				sentConfig,
-				sentBox,
+				sentMailbox,
 				uid,
 				uidValidity,
 				matchCount,
@@ -948,7 +954,7 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 		uid, uidValidity, matchCount, searchErr := imap.SearchUID(
 			ctx,
 			sentConfig,
-			sentBox,
+			sentMailbox.WireName,
 			attempt.MessageID,
 		)
 		if searchErr != nil && !transport.IsMessageNotFound(searchErr) {
@@ -967,7 +973,7 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 				attempt,
 				imap,
 				sentConfig,
-				sentBox,
+				sentMailbox,
 				uid,
 				uidValidity,
 				matchCount,
@@ -977,10 +983,15 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 		}
 		return result, mirrorOutcomeUnknownError(attempt)
 	}
+	listed := appendEvidence.Listed
+	if listed == nil && sentConfig.SentMailbox != "" {
+		listed = &sentMailbox
+	}
 	attempt.SentStoreObserved = true
 	attempt.Transport.MirrorMailbox = appendEvidence.Mailbox
 	attempt.Transport.MirrorUIDValidity = appendEvidence.UIDValidity
 	attempt.Transport.MirrorUID = appendEvidence.UID
+	attempt.Transport.MirrorRef = s.sentCopyRef(ctx, attempt, listed, appendEvidence.UIDValidity, appendEvidence.UID)
 	attempt.Transport.MirrorAppended = appendEvidence.Appended
 	attempt.Transport.MirrorOutcomeUnknown = false
 	attempt.Outcome = SendOutcomeSent
@@ -995,15 +1006,17 @@ func (s *Service) settleSentMirror(ctx context.Context, lease *draftLease, root,
 	return finishObservedSend(ctx, lease, root, ref, draft.restoreEpoch, attempt, reconciled)
 }
 
-func resolveAttemptSentMailbox(ctx context.Context, imap transport.ImapOperator, config transport.ImapConfig) (string, error) {
-	if config.SentMailbox != "" {
-		return config.SentMailbox, nil
+// resolveAttemptSentMailbox returns the Sent mailbox that the route pins, or
+// the one the server lists.
+func resolveAttemptSentMailbox(ctx context.Context, imap transport.ImapOperator, route ProfileSendRoute) (transport.MailboxInfo, error) {
+	if route.Sent.SentMailbox != "" {
+		return route.SentMailbox, nil
 	}
-	mailboxes, err := imap.ListMailboxes(ctx, config)
+	mailboxes, err := imap.ListMailboxes(ctx, route.Sent)
 	if err != nil {
-		return "", err
+		return transport.MailboxInfo{}, err
 	}
-	return transport.ResolveSentMailbox(mailboxes)
+	return transport.ResolveSentMailboxInfo(mailboxes)
 }
 
 func persistMirrorAttemptBeforeDispatch(ctx context.Context, root string, ref string, attempt *SendAttempt, storage *draftStorage) error {

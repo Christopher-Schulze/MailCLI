@@ -22,7 +22,7 @@ func TestPlatformHelpGoldens(t *testing.T) {
 	}{
 		{
 			platformContract{operatingSystem: "darwin", architecture: "arm64"},
-			"f6acbea73027c687c5ff4f4ef21c368cd977e4612e3b8aaf8b8b50edaf8477cb",
+			"9937b4247110ced4e8cb7537f92f8941e76e79adac22b52dee091d86d2002b7a",
 			"eac38ac8288c684dabc4e98e525982bbc321e63f0149b64be8b8bdf4e752725c",
 		},
 		{
@@ -259,6 +259,20 @@ func TestSyncHelpDocumentsRequireComplete(t *testing.T) {
 	if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "--require-complete") ||
 		!strings.Contains(stdout.String(), "exit 3") {
 		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+}
+
+// The refresh is the one everyday macOS command that needs the running app, so
+// its help names the commands that do not. Linux never uses Mail.app.
+func TestSyncHelpNamesWhatWorksWithoutMailApp(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), newTestService(), []string{"sync", "--help"}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr.String())
+	}
+	for _, want := range []string{"This refresh needs the running Mail.app", "mailcli messages new", "sending mail work without Mail.app"} {
+		if strings.Contains(stdout.String(), want) != (runtime.GOOS != "linux") {
+			t.Fatalf("sync help on %s: %q; contains %q is wrong", runtime.GOOS, stdout.String(), want)
+		}
 	}
 }
 

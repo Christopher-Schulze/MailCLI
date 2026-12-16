@@ -1521,6 +1521,102 @@ func TestReconcileMirrorRetryUsesResolvedSentMailbox(t *testing.T) {
 	}
 }
 
+type sentCopyReferencerStub struct {
+	ReadGateway
+	err error
+}
+
+func (s sentCopyReferencerStub) SentCopyRef(_ context.Context, accountID string, mailbox transport.MailboxInfo, uidValidity, uid uint32) (string, error) {
+	return fmt.Sprintf("%s/%s/%d/%d", accountID, mailbox.WireName, uidValidity, uid), s.err
+}
+
+// The server ref of the Sent copy must reach every result that proves the
+// copy: the send, its replay, each reconciliation path and an observation.
+func TestSendResultsNameTheSentCopyByServerRef(t *testing.T) {
+	const accountID = "4DAECC64-B1EC-4509-B039-96C16587102F"
+	unbound, err := mailref.EncodeServer(mailref.Server{
+		AccountID: accountID, MailboxPath: []string{"Sent Mail"}, UIDValidity: 77, UID: 42,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := transport.MailboxInfo{
+		WireName: "[Gmail]/Sent Mail", DisplayName: "[Gmail]/Sent Mail", DisplayPath: []string{"[Gmail]", "Sent Mail"},
+		Delimiter: "/", Flags: []string{"\\Sent"},
+	}
+	unknownSubmission := &transport.SubmissionError{
+		Stage: "final_reply", Err: &transport.TransportError{Code: transport.CodeSMTPTimeout, Message: "SMTP final reply timed out"},
+	}
+	failedAppend := &transport.TransportError{Code: transport.CodeIMAPAppendFailed, Message: "NO mailbox"}
+	for _, test := range []struct {
+		name            string
+		withoutAccount  bool
+		submitErr       error
+		mirrorErr       error
+		searches        []int
+		observe         bool
+		reads           ReadGateway
+		want            string
+		wantMirrorCalls int
+	}{
+		{name: "append evidence", want: unbound, wantMirrorCalls: 1},
+		{name: "copy found after a failed append", mirrorErr: failedAppend, searches: []int{1}, want: unbound, wantMirrorCalls: 1},
+		{name: "copy found after a repeated append", mirrorErr: failedAppend, searches: []int{0, 1}, want: unbound, wantMirrorCalls: 2},
+		{name: "unknown submission", submitErr: unknownSubmission, want: unbound},
+		{name: "observation only", submitErr: unknownSubmission, observe: true, want: unbound},
+		{name: "ref of the read gateway", reads: sentCopyReferencerStub{}, want: accountID + "/[Gmail]/Sent Mail/77/42", wantMirrorCalls: 1},
+		{name: "read gateway cannot name the copy", reads: sentCopyReferencerStub{err: errors.New("no store")}, wantMirrorCalls: 1},
+		{name: "sender without an account", withoutAccount: true, wantMirrorCalls: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			submitter, mirror := sendTransportStubs()
+			submitter.err, mirror.err = test.submitErr, test.mirrorErr
+			mirror.evidence = transport.AppendEvidence{
+				Mailbox: sent.WireName, UID: 42, UIDValidity: 77, Appended: true, Listed: &sent,
+			}
+			service := newTransportService(filepath.Join(t.TempDir(), "drafts"), submitter, mirror, &stubCredentials{password: "secret"})
+			service.reads = test.reads
+			if !test.withoutAccount {
+				service.send.AccountBindings = &memoryAccountBindingStore{document: AccountBindingFile{
+					Version: AccountBindingVersion,
+					Bindings: []AccountBinding{{
+						AccountID: accountID, SenderAliases: []string{"sender@icloud.com"}, CredentialAccount: "sender@icloud.com",
+					}},
+				}}
+			}
+			imap := &reconcileImapStub{mailboxes: []transport.MailboxInfo{sent}, uid: 42, searchResults: test.searches}
+			service.send.Imap = imap
+			draft := createTransportDraft(t, service)
+			request := SendDraftRequest{Ref: draft.Ref, ExpectedRevision: draft.Revision}
+			result, err := service.SendDraft(context.Background(), request)
+			if test.submitErr != nil || test.mirrorErr != nil {
+				retained, getErr := service.GetDraft(context.Background(), draft.Ref)
+				if err == nil || getErr != nil || retained.SendAttempt == nil || result.SentRef != "" {
+					t.Fatalf("SendDraft() = %+v, error = %v; GetDraft() error = %v", result, err, getErr)
+				}
+				imap.fetchRaw = []byte("From: sender@icloud.com\r\nTo: recipient@example.com\r\nMessage-ID: " +
+					retained.SendAttempt.MessageID + "\r\nSubject: Send test\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nBody\r\n")
+				mirror.err = nil
+				settle := service.ReconcileDraft
+				if test.observe {
+					settle = service.ObserveDraftSend
+				}
+				result, err = settle(context.Background(), draft.Ref)
+			}
+			if err != nil || !result.SentCopyObserved || result.SentRef != test.want || mirror.calls != test.wantMirrorCalls {
+				t.Fatalf("result = %+v, error = %v, mirror calls = %d; want ref %q after %d", result, err, mirror.calls, test.want, test.wantMirrorCalls)
+			}
+			if test.observe {
+				return
+			}
+			replayed, err := service.SendDraft(context.Background(), request)
+			if err != nil || !replayed.Replayed || replayed.SentRef != test.want || replayed.Receipt == nil || replayed.Receipt.SentRef != test.want {
+				t.Fatalf("replayed SendDraft() = %+v, error = %v, want ref %q", replayed, err, test.want)
+			}
+		})
+	}
+}
+
 func TestReconcileDraftMirrorFailureKeepsClaim(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "drafts")
 	submitter, mirror := sendTransportStubs()

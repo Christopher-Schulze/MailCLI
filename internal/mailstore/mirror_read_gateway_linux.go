@@ -276,6 +276,29 @@ WHERE account_id = ? AND mailbox_id = ? AND uid_validity = ? AND uid = ?)`, ref.
 	return target, err
 }
 
+// SentCopyRef names one message of the listed Sent mailbox with the bound
+// server ref that NewAccountMessages issues for it, so the read commands accept
+// it before the next synchronization.
+func (gateway *LinuxReadGateway) SentCopyRef(ctx context.Context, accountID string, mailbox transport.MailboxInfo,
+	uidValidity, uid uint32) (string, error) {
+	if err := gateway.load(ctx); err != nil {
+		return "", err
+	}
+	profile, err := gateway.profiles.Find(accountID)
+	if err != nil {
+		return "", err
+	}
+	return mailref.EncodeServer(mailref.Server{
+		AccountID:   accountID,
+		MailboxPath: mirrorRefPath(mirrorCatalogEntry{ServerName: mailbox.WireName, DisplayPath: mailbox.DisplayPath}),
+		UIDValidity: uidValidity, UID: uid,
+		Scope: &mailref.ServerScope{
+			StoreUUID: gateway.identity.StoreID, ReferenceEpoch: gateway.identity.ReferenceEpoch,
+			MailboxName: mailbox.WireName, Endpoint: mirrorReceivingScope(profile.IMAP),
+		},
+	})
+}
+
 func (gateway *LinuxReadGateway) remoteReadConfig(ctx context.Context, target mirrorReadTarget) (transport.ImapConfig, error) {
 	if mail.OfflineRead(ctx) {
 		return transport.ImapConfig{}, errOfflineSource

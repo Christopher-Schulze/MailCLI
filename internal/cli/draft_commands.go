@@ -531,6 +531,9 @@ func writeSendReceiptResponse(stdout io.Writer, command string, receipt mail.Sen
 	if receipt.UIDValidity != 0 || receipt.UID != 0 {
 		writeFormat(stdout, "Sent UIDVALIDITY/UID: %d/%d\n", receipt.UIDValidity, receipt.UID)
 	}
+	if receipt.SentRef != "" {
+		writeFormat(stdout, "Sent ref: %s\n", oneLine(receipt.SentRef))
+	}
 	return 0
 }
 
@@ -632,8 +635,12 @@ func runDraftSend(ctx context.Context, service *mail.Service, args []string, std
 }
 
 func writeHumanSendResult(stdout io.Writer, result mail.SendResult) {
-	writeFormat(stdout, "%s\t%s\tsubmission_accepted=%t\tsent_copy_observed=%t\n",
+	writeFormat(stdout, "%s\t%s\tsubmission_accepted=%t\tsent_copy_observed=%t",
 		result.Outcome, result.DraftRef, result.SubmissionAccepted, result.SentCopyObserved)
+	if result.SentRef != "" {
+		writeFormat(stdout, "\tsent_ref=%s", oneLine(result.SentRef))
+	}
+	writeLine(stdout, "")
 }
 
 func runDraftDiscard(ctx context.Context, service *mail.Service, args []string, stdout io.Writer, stderr io.Writer) int {
@@ -668,8 +675,8 @@ func runMessageForward(ctx context.Context, service *mail.Service, args []string
 }
 
 // runDerivedDraft resolves the source message's thread headers from the Mail
-// store, derives subject/recipients/thread chain (explicit input wins), and
-// creates the local review draft.
+// store or, for a server ref, over IMAP, derives subject/recipients/thread
+// chain (explicit input wins), and creates the local review draft.
 func runDerivedDraft(ctx context.Context, service *mail.Service, kind mail.DraftKind, args []string, stdout io.Writer, stderr io.Writer) int {
 	flags := newFlagSet("messages "+string(kind), stderr)
 	ref := flags.String("ref", "", "source message ref")

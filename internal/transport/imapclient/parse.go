@@ -179,19 +179,7 @@ func parseQuoted(s string) (string, string, error) {
 	return "", s, fmt.Errorf("unterminated quoted string")
 }
 
-func pickSent(mailboxes []mailbox) (string, error) {
-	infos := make([]transport.MailboxInfo, len(mailboxes))
-	for index, candidate := range mailboxes {
-		wireName := candidate.wireName
-		if wireName == "" {
-			wireName = candidate.name
-		}
-		infos[index] = transport.MailboxInfo{
-			Name: wireName, WireName: wireName,
-			DisplayName: candidate.displayName, DisplayPath: append([]string(nil), candidate.displayPath...),
-			Delimiter: candidate.delimiter, Encoding: candidate.encoding,
-			Flags: append([]string(nil), candidate.flags...),
-		}
-	}
-	return transport.ResolveSentMailbox(infos)
+// pickSent selects the Sent mailbox and returns its LIST entry.
+func pickSent(mailboxes []mailbox) (transport.MailboxInfo, error) {
+	return transport.ResolveSentMailboxInfo(listMailboxInfo(mailboxes))
 }

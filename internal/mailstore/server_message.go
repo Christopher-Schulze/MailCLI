@@ -18,8 +18,8 @@ import (
 )
 
 // Server refs name a message by account, mailbox path, UIDVALIDITY and UID and
-// are read over IMAP only; they never touch the local store's message rows
-// except to look for the local counterpart of the same message.
+// are read and changed over IMAP only; they never touch the local store's
+// message rows except to look for the local counterpart of the same message.
 
 const serverRefStalenessNote = "read state comes from the IMAP server"
 
@@ -31,6 +31,13 @@ func (c *Client) resolveReadTarget(ctx context.Context, ref string) (imapTarget,
 }
 
 func (c *Client) resolveServerTarget(ctx context.Context, value string) (imapTarget, error) {
+	return c.resolveServerTargetWithOptions(ctx, value, imapTargetOptions{})
+}
+
+// resolveServerTargetWithOptions resolves a server ref. The ref itself names
+// the UID, so a read needs no message lookup; completeServerMutationTarget
+// adds the evidence a change needs.
+func (c *Client) resolveServerTargetWithOptions(ctx context.Context, value string, options imapTargetOptions) (imapTarget, error) {
 	server, err := mailref.DecodeServer(value)
 	if err != nil {
 		return imapTarget{}, &mail.ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("invalid server ref: %v", err)}
@@ -53,14 +60,18 @@ func (c *Client) resolveServerTarget(ctx context.Context, value string) (imapTar
 	if err != nil {
 		return imapTarget{}, err
 	}
-	imapMailbox, err := transport.ResolveMailboxPath(boxes, server.MailboxPath)
+	target := imapTarget{
+		cfg: cfg, uid: server.UID, uidvalidity: server.UIDValidity,
+		duplicateMatches: 1, accountID: server.AccountID, summary: mail.MessageSummary{Ref: value},
+	}
+	if options.forMutation {
+		return c.completeServerMutationTarget(ctx, server, target, boxes, options)
+	}
+	target.imapMailbox, err = transport.ResolveMailboxPath(boxes, server.MailboxPath)
 	if err != nil {
 		return imapTarget{}, err
 	}
-	return imapTarget{
-		cfg: cfg, imapMailbox: imapMailbox, uid: server.UID, uidvalidity: server.UIDValidity,
-		duplicateMatches: 1, accountID: server.AccountID, summary: mail.MessageSummary{Ref: value},
-	}, nil
+	return target, nil
 }
 
 // readServerMessage reads the complete message of a server ref.
@@ -253,6 +264,27 @@ func (c *Client) saveServerAttachment(
 	}
 	evidence, saveErr := extractMIMEAttachmentWithEvidence(ctx, source, attachmentID, outputPath)
 	return evidence, errors.Join(saveErr, source.Close())
+}
+
+// openServerForwardSource opens a forwarding session on the fetched source of a
+// server ref; the session owns the source.
+func (c *Client) openServerForwardSource(
+	ctx context.Context, ref string, includeOriginal, includeAttachments bool,
+) (mail.ForwardSource, error) {
+	source, size, summary, err := c.hydrateMessageSource(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if size <= 0 {
+		return nil, errors.Join(serverMessageNotFound(), source.Close())
+	}
+	forward, err := c.buildHydratedForwardSource(
+		ctx, ref, localForwardMessage{}, false, summary, source, includeOriginal, includeAttachments,
+	)
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	return forward, nil
 }
 
 // messageRecordByHeaderIdentity verifies the RFC Message-ID of a candidate

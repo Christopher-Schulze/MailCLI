@@ -2,9 +2,9 @@
 
 The GitHub installer installs binary and skill together and changes no Mail accounts or permissions.
 
-Run `mailcli doctor --json` first and follow its `next`. `mail_store_not_initialized` means the user must open Mail.app, configure the account and let its initial download finish; never create Apple's store. For access failures, request Full Disk Access for the actual calling app in System Settings > Privacy & Security > Full Disk Access. Rerun doctor only after the user reports the step done, then run `mailcli accounts list --json`; ask which account to use when intent is ambiguous. Working installations need no setup rerun. Configure credentials only when a requested direct operation needs them.
+Run `mailcli doctor --json` first and follow its `next`. `mail_store_not_initialized` means the user must open Mail.app, configure the account and let its initial download finish; never create Apple's store. For access failures, request Full Disk Access for the actual calling app in System Settings > Privacy & Security > Full Disk Access. Rerun doctor only after the user reports the step done, then run `mailcli accounts list --json`; ask which account to use when intent is ambiguous. Configure credentials only when a requested direct operation needs them.
 
-Obey conditional dependencies; an empty list means none. Rerun `mailcli doctor --json` after a store, permission, schema, account or read failure. Never cache `doctor --live`; run it before Apple Events or a read fallback, with Mail running and Automation permission granted. Store reads need Full Disk Access and no Automation; direct send needs neither Mail nor Full Disk Access.
+Rerun `mailcli doctor --json` after a store, permission, schema, account or read failure. Never cache `doctor --live`; it serves only `sync` and a read fallback and needs the running Mail and Automation permission. Store reads need Full Disk Access and no Automation; direct send needs neither Mail nor Full Disk Access.
 
 Codex ~/.agents/skills/mailcli; Claude Code ~/.claude/skills/mailcli can link verified default. Create only if absent; inspect existing/dangling entries. Links follow updates; copies use original installer/same MAILCLI_SKILL_DESTINATION, ignored by self-update. Other hosts/cloud: documented paths.
 

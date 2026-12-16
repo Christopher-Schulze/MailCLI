@@ -145,6 +145,7 @@ func TestAppendToSent(t *testing.T) {
 
 			client := New()
 			client.TLSConfig = &tls.Config{InsecureSkipVerify: true}
+			client.sentRecheckDelays = []time.Duration{time.Millisecond}
 			cfg := transport.ImapConfig{Host: host, Port: port, Username: "user", Password: "pass"}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -169,6 +170,10 @@ func TestAppendToSent(t *testing.T) {
 			}
 			if got.Mailbox != tt.wantMailbox {
 				t.Fatalf("mailbox: got %q, want %q", got.Mailbox, tt.wantMailbox)
+			}
+			if got.Listed == nil || got.Listed.WireName != tt.wantMailbox ||
+				!slices.Equal(got.Listed.DisplayPath, strings.Split(tt.wantMailbox, "/")) {
+				t.Fatalf("listed mailbox: got %+v, want the LIST entry of %q", got.Listed, tt.wantMailbox)
 			}
 			if got.Appended != tt.wantAppended {
 				t.Fatalf("Appended: got %v, want %v", got.Appended, tt.wantAppended)
@@ -812,8 +817,8 @@ func TestPickSent(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := pickSent(c.mboxes)
-			if got != c.want {
-				t.Fatalf("pickSent: got %q, want %q", got, c.want)
+			if got.WireName != c.want {
+				t.Fatalf("pickSent: got %q, want %q", got.WireName, c.want)
 			}
 			if c.want == "" && transport.ErrorCode(err) != transport.CodeIMAPSentMailboxNotFound {
 				t.Fatalf("pickSent() error = %v, want %s", err, transport.CodeIMAPSentMailboxNotFound)
@@ -1761,6 +1766,7 @@ func newFakeClient(t *testing.T, srv *fakeServer) (*Client, transport.ImapConfig
 	}
 	client := New()
 	client.TLSConfig = &tls.Config{InsecureSkipVerify: true}
+	client.sentRecheckDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 	return client, transport.ImapConfig{Host: host, Port: port, Username: "user", Password: "pass"}
 }
 

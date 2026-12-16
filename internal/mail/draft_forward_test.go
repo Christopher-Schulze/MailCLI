@@ -1636,3 +1636,57 @@ func TestCreateForwardDraftFallbackEnforcesRemainingBudget(t *testing.T) {
 		}
 	}
 }
+
+// A macOS server ref is read and binds its account like a local ref. Linux
+// derives drafts from its mirror, so a server ref bound to a Linux store is
+// refused before any source read.
+func TestCreateForwardDraftAcceptsOnlyTheMacOSServerRef(t *testing.T) {
+	const accountID = "33333333-3333-3333-3333-333333333333"
+	accountRef, err := mailref.EncodeAccount(accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		scope    *mailref.ServerScope
+		accepted bool
+	}{
+		{name: "macOS", accepted: true},
+		{name: "Linux", scope: &mailref.ServerScope{
+			StoreUUID:      "11111111-1111-1111-1111-111111111111",
+			ReferenceEpoch: "22222222-2222-2222-2222-222222222222",
+			MailboxName:    "INBOX",
+			Endpoint:       sha256.Sum256([]byte("imap.example.com")),
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			serverRef, err := mailref.EncodeServer(mailref.Server{
+				AccountID: accountID, MailboxPath: []string{"INBOX"}, UIDValidity: 7, UID: 42, Scope: test.scope,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gateway := &forwardTestGateway{
+				accounts: []Account{{Ref: accountRef, EmailAddresses: []string{"sender@example.com"}}},
+				thread: ThreadSource{
+					Subject: "Plan", From: "orig@example.com", MessageID: "<orig@example.com>",
+					To: []Recipient{{Address: "sender@example.com"}},
+				},
+			}
+			service := NewServiceWithDraftRoot(gateway, filepath.Join(canonicalTempDir(t), "drafts"))
+			draft, err := service.CreateForwardDraft(context.Background(), CreateForwardDraftRequest{
+				SourceRef: serverRef, NoSignature: true,
+				Input: DraftInput{To: []Recipient{{Address: "bob@example.com"}}, Body: "Hi"},
+			})
+			if !test.accepted {
+				if errorCode(err) != "invalid_argument" || gateway.threadCalls+gateway.openCalls != 0 {
+					t.Fatalf("forward = %v after %d source reads, want a refusal before any read", err, gateway.threadCalls+gateway.openCalls)
+				}
+				return
+			}
+			if err != nil || draft.SourceRef != serverRef || draft.AccountRef != accountRef || draft.From != "sender@example.com" {
+				t.Fatalf("forward = %+v, %v; want the server ref as source and its account and sender", draft, err)
+			}
+		})
+	}
+}

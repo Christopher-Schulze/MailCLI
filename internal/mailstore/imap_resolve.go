@@ -15,6 +15,9 @@ import (
 )
 
 type imapTargetOptions struct {
+	// rejectDraft refuses a draft source: set for every change of the source
+	// that the caller did not confirm with --allow-draft.
+	rejectDraft          bool
 	rejectTrash          bool
 	rejectDuplicate      bool
 	forMutation          bool
@@ -36,14 +39,18 @@ func (c *Client) resolveImapTargetForExcerpt(ctx context.Context, messageRef str
 	return c.resolveImapTargetWithOptions(ctx, messageRef, imapTargetOptions{rejectDuplicate: true, localUIDWithoutValidity: true})
 }
 
-func (c *Client) resolveImapTargetForMutation(ctx context.Context, messageRef string) (imapTarget, error) {
-	return c.resolveImapTargetWithOptions(ctx, messageRef, imapTargetOptions{rejectDuplicate: true, forMutation: true})
+func (c *Client) resolveImapTargetForMutation(ctx context.Context, messageRef string, allowDraft bool) (imapTarget, error) {
+	return c.resolveImapTargetWithOptions(ctx, messageRef, imapTargetOptions{rejectDraft: !allowDraft, rejectDuplicate: true, forMutation: true})
 }
 
-func (c *Client) resolveImapTargetForDelete(ctx context.Context, messageRef string) (imapTarget, error) {
-	return c.resolveImapTargetWithOptions(ctx, messageRef, imapTargetOptions{rejectTrash: true, rejectDuplicate: true, forMutation: true, readTransferIdentity: true})
+func (c *Client) resolveImapTargetForDelete(ctx context.Context, messageRef string, allowDraft bool) (imapTarget, error) {
+	return c.resolveImapTargetWithOptions(ctx, messageRef, imapTargetOptions{
+		rejectDraft: !allowDraft, rejectTrash: true, rejectDuplicate: true, forMutation: true, readTransferIdentity: true,
+	})
 }
 
+// resolveImapTargetWithOptions resolves a local ref through its index row and
+// a server ref (see resolveServerTargetWithOptions) to one server message.
 func (c *Client) resolveImapTargetWithOptions(
 	ctx context.Context,
 	messageRef string,
@@ -53,6 +60,12 @@ func (c *Client) resolveImapTargetWithOptions(
 	var target imapTarget
 	if c.loadStore() == nil {
 		return target, c.safeWriteUnavailableError()
+	}
+	if mailref.IsServerRef(messageRef) {
+		return c.resolveServerTargetWithOptions(ctx, messageRef, options)
+	}
+	if err := c.rejectUnconfirmedDraftMutation(ctx, messageRef, !options.rejectDraft); err != nil {
+		return target, err
 	}
 
 	resolved, err := c.loadStore().resolveMessage(ctx, messageRef)

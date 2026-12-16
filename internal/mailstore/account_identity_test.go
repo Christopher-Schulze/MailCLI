@@ -221,7 +221,7 @@ func TestMutationAccountResolutionLoadsOnlyTargetAccount(t *testing.T) {
 			bindings.loadCalls.Store(0)
 			credentials.loadCalls.Store(0)
 			for _, messageRef := range messageRefs[:test.items] {
-				target, err := client.resolveImapTargetForMutation(invocationCtx, messageRef)
+				target, err := client.resolveImapTargetForMutation(invocationCtx, messageRef, true)
 				if err != nil || target.accountID != testAccountID || target.uid == 0 || target.uidvalidity == 0 {
 					t.Fatalf("resolve mutation target: target=%+v error=%v", target, err)
 				}

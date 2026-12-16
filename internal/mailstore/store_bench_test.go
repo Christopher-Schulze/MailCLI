@@ -1502,7 +1502,7 @@ func benchmarkMutationAccountResolution(
 func resolveMutationBenchmarkTargets(b *testing.B, client *Client, ctx context.Context, messageRefs []string) {
 	b.Helper()
 	for _, messageRef := range messageRefs {
-		target, err := client.resolveImapTargetForMutation(ctx, messageRef)
+		target, err := client.resolveImapTargetForMutation(ctx, messageRef, true)
 		if err != nil || target.accountID != testAccountID || target.uid == 0 || target.uidvalidity == 0 {
 			b.Fatalf("resolve generated mutation target: target=%+v error=%v", target, err)
 		}

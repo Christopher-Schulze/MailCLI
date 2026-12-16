@@ -687,9 +687,13 @@ var commandContracts = []commandContract{
 		limitRefs:   []string{"maximum_draft_input_bytes", "maximum_draft_subject_bytes", "maximum_draft_body_bytes", "maximum_draft_recipients", "maximum_draft_attachments", "maximum_draft_attachment_bytes"},
 		effectClass: "local-write", confirmation: "none",
 		storeDependency: "mail-store",
-		resultStates:    []string{"created"},
-		mailService:     mailServiceAlwaysRequired,
-		published:       true,
+		dependencies: []commandDependency{
+			{Kind: dependencyKindCredential, Target: dependencyTargetKeychain, Condition: dependencyConditionIfLocalSourceIncomplete},
+			{Kind: dependencyKindNetwork, Target: dependencyTargetIMAP, Condition: dependencyConditionIfLocalSourceIncomplete},
+		},
+		resultStates: []string{"created"},
+		mailService:  mailServiceAlwaysRequired,
+		published:    true,
 	},
 	{
 		ID: "messages.forward", handler: runMessageForward,
@@ -760,7 +764,7 @@ var commandContracts = []commandContract{
 		published:    true,
 	},
 	{
-		ID: "sync", handler: runSync, helpDescription: "Sync Mail.app; --check observes IMAP",
+		ID: "sync", handler: runSync, helpDescription: "Refresh local mail via Mail.app; new mail: messages new",
 		linuxHelp:   "Sync local mail over IMAP; --check compares",
 		limitRefs:   []string{"imap_connections_per_account", "maximum_imap_connections_per_account"},
 		effectClass: "mail-write", confirmation: "none",
