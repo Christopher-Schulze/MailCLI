@@ -1,7 +1,6 @@
 package mailstore
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -287,62 +286,26 @@ func (c *Client) openServerForwardSource(
 	return forward, nil
 }
 
-// messageRecordByHeaderIdentity verifies the RFC Message-ID of a candidate
-// local row before publishing a local ref for a label-backed server message.
+// messageRecordByHeaderIdentity returns the one visible row of a label mailbox
+// that holds the server message, or nil unless exactly one does.
 func (s *Store) messageRecordByHeaderIdentity(ctx context.Context, mailboxRowID int64, accountID string, mailboxPath []string, headers []byte) (*messageRecord, error) {
 	identity, ok := mail.ParseHeaderIdentity(headers)
 	if !ok {
 		return nil, nil
 	}
-	serverID, err := messageIDFromSource(bytes.NewReader(headers))
-	if err != nil || serverID == "" {
-		return nil, err
-	}
-	rows, err := s.database.QueryContext(ctx, `
-		SELECT m.ROWID, COALESCE(subject.subject, ''), COALESCE(sender.address, '') FROM messages m
-		LEFT JOIN subjects subject ON subject.ROWID = m.subject
-		LEFT JOIN addresses sender ON sender.ROWID = m.sender
-		WHERE m.deleted = 0 AND m.date_sent = ?
-		  AND (m.mailbox = ? OR m.ROWID IN (`+labelMembersSQL("= ?")+`))
-		ORDER BY m.ROWID DESC
-	`, identity.SentUnix, mailboxRowID, mailboxRowID)
+	candidates, err := s.labelCandidates(ctx, mailboxRowID, []int64{identity.SentUnix})
 	if err != nil {
-		return nil, fmt.Errorf("read local header identities: %w", err)
-	}
-	var candidates []int64
-	for rows.Next() {
-		var candidate int64
-		var subject, address string
-		if err := rows.Scan(&candidate, &subject, &address); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("scan local header identity: %w", err)
-		}
-		if mail.NormalizeIdentityAddress(address) == identity.Address && mail.NormalizeIdentitySubject(subject) == identity.Subject {
-			candidates = append(candidates, candidate)
-		}
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	var rowID int64 = -1
-	for _, candidate := range candidates {
-		localID, err := s.localRFCMessageID(ctx, candidate, accountID, mailboxPath)
-		if err != nil {
-			return nil, err
-		}
-		if localID == serverID {
-			if rowID >= 0 {
-				return nil, nil
-			}
-			rowID = candidate
-		}
-	}
-	if rowID < 0 {
-		return nil, nil
+	rows, err := rowsHoldingMessage(ctx, candidates[labelCandidateKeyOf(identity)], identity, headers, func(rowID int64) (localMessageIdentity, error) {
+		return s.localMessageIdentity(ctx, rowID, accountID, mailboxPath)
+	})
+	if err != nil || len(rows) != 1 {
+		return nil, err
 	}
 	record, err := scanMessageRecord(s.database.QueryRowContext(ctx, messageRecordSelectSQL+`
 		WHERE m.ROWID = ? AND m.deleted = 0
-	`, rowID))
+	`, rows[0]))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -352,23 +315,38 @@ func (s *Store) messageRecordByHeaderIdentity(ctx context.Context, mailboxRowID 
 	return &record, nil
 }
 
-func (s *Store) localRFCMessageID(ctx context.Context, rowID int64, accountID string, mailboxPath []string) (string, error) {
+// localMessageIdentity is what the source of a local row states about its
+// message. Without a Message-ID the ID is empty; without a sender address or
+// Date the header is the zero value, which no server message has.
+type localMessageIdentity struct {
+	messageID string
+	header    mail.HeaderIdentity
+}
+
+func (s *Store) localMessageIdentity(ctx context.Context, rowID int64, accountID string, mailboxPath []string) (localMessageIdentity, error) {
 	record, err := scanMessageRecord(s.database.QueryRowContext(ctx, messageRecordSelectSQL+`
 		WHERE m.ROWID = ? AND m.deleted = 0
 	`, rowID))
 	if err != nil {
-		return "", err
+		return localMessageIdentity{}, err
 	}
 	ref, err := encodeMessageReference(record, accountID, mailboxPath, s.storeUUID)
 	if err != nil {
-		return "", err
+		return localMessageIdentity{}, err
 	}
 	_, source, err := s.openMessageSource(ctx, ref)
 	if err != nil {
-		return "", err
+		return localMessageIdentity{}, err
 	}
-	messageID, readErr := messageIDFromSource(source.Reader())
-	return messageID, errors.Join(readErr, source.Close())
+	headers, readErr := sourceHeadersFromReader(source.Reader())
+	if err := errors.Join(readErr, source.Close()); err != nil {
+		return localMessageIdentity{}, err
+	}
+	identity := localMessageIdentity{messageID: headers.MessageID}
+	if header, ok := mail.ParseHeaderIdentity([]byte(headers.Raw)); ok {
+		identity.header = header
+	}
+	return identity, nil
 }
 
 // localRefForServerMessage finds the local row that holds the server message

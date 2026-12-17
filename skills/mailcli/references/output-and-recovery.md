@@ -4,7 +4,7 @@ Human output sanitizes control characters; JSON keeps decoded values. Exports go
 
 ## Batch input
 
-`mailcli batch --input - --json` takes one exact-schema object of at most 16 MiB with `msg_` or `srv_` refs and unique IDs; never name one message by both refs. Duplicate, aliased, unknown or trailing keys fail before dispatch. Move and copy need a mailbox ref, move and delete accept `allow_draft_mutation`, and only delete accepts and requires `--confirm`. Results keep their order and effects, and a successful or uncertain write is never replayed.
+`mailcli batch --input - --json` takes one exact-schema object of at most 16 MiB with `msg_` or `srv_` refs and unique IDs; a change that names one message by both refs is rejected. Duplicate, aliased, unknown or trailing keys fail before dispatch. Move and copy need a mailbox ref, move and delete accept `allow_draft_mutation`, and only delete accepts and requires `--confirm`. Results keep their order and effects, and a successful or uncertain write is never replayed.
 
 Reads default metadata. An item's `view` or `fields` overrides the read-only `defaults.view` or `defaults.fields`, never both. Output obeys `--max-bytes`; an overflow reports `data.required_bytes`, `data.limit_bytes` and `data.measured` (`exact` or `lower_bound`), stops read admission, keeps completed outcomes, marks unstarted items `skipped_budget`, and keeps the first 10 item IDs and states; correct selectors or budget before any replay. Mutation effects stay and get `replay_allowed:false`.
 

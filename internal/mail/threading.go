@@ -219,19 +219,11 @@ func DeriveReplyInput(source ThreadSource, kind DraftKind, replyAll bool, input 
 
 // threadSubject normalizes the source subject to exactly one prefix.
 func threadSubject(subject string, kind DraftKind) string {
-	trimmed := strings.TrimSpace(subject)
-	for {
-		match := subjectPrefix.FindStringSubmatchIndex(trimmed)
-		if match == nil {
-			break
-		}
-		trimmed = strings.TrimSpace(trimmed[match[2]:match[3]] + trimmed[match[1]:])
-	}
 	prefix := "Re: "
 	if kind == DraftKindForward {
 		prefix = "Fwd: "
 	}
-	return prefix + trimmed
+	return prefix + stripSubjectPrefixes(subject)
 }
 
 func promotedReplyAllRecipients(to []Recipient, cc []Recipient, targets []Recipient, existingTo []Recipient, ownIdentities []string) []Recipient {

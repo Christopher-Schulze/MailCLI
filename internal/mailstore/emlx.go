@@ -175,11 +175,11 @@ func (s *Store) messageRecordByServerUID(ctx context.Context, mailboxRowID int64
 			return nil, err
 		}
 		for _, candidate := range candidates {
-			localID, err := s.localRFCMessageID(ctx, candidate, accountID, mailboxPath)
+			local, err := s.localMessageIdentity(ctx, candidate, accountID, mailboxPath)
 			if err != nil {
 				return nil, err
 			}
-			if localID != serverID {
+			if local.messageID != serverID {
 				continue
 			}
 			if rowID >= 0 {

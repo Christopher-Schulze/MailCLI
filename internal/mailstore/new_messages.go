@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -344,97 +345,154 @@ func (s *Store) missingByServerUID(ctx context.Context, mailboxRowID int64, mess
 	return missing, nil
 }
 
-func headerIdentityKey(identity mail.HeaderIdentity) string {
-	return fmt.Sprintf("%s\x00%d\x00%s", identity.Address, identity.SentUnix, identity.Subject)
+// labelCandidateKey narrows the rows of a label mailbox to those that can hold
+// one server message.
+type labelCandidateKey struct {
+	address  string
+	sentUnix int64
 }
 
-// missingByHeaderIdentity narrows candidates by sender, sent time and subject,
-// then verifies their RFC Message-ID from the local source. A server header
-// without sender or date cannot match; an ambiguous candidate fails closed.
+func labelCandidateKeyOf(identity mail.HeaderIdentity) labelCandidateKey {
+	return labelCandidateKey{address: identity.Address, sentUnix: identity.SentUnix}
+}
+
+// labelCandidate is a visible local row and the normalized subject that the
+// Envelope Index stores for it.
+type labelCandidate struct {
+	rowID   int64
+	subject string
+}
+
+// labelCandidates reads the visible rows of a mailbox that were sent at one of
+// the given times. Only observed times are read, so one old date among the
+// server headers cannot widen the read to the whole mailbox.
+func (s *Store) labelCandidates(ctx context.Context, mailboxRowID int64, sentTimes []int64) (map[labelCandidateKey][]labelCandidate, error) {
+	candidates := map[labelCandidateKey][]labelCandidate{}
+	if len(sentTimes) == 0 {
+		return candidates, nil
+	}
+	arguments := make([]any, 0, len(sentTimes)+2)
+	for _, sent := range sentTimes {
+		arguments = append(arguments, sent)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(sentTimes)), ",")
+	rows, err := s.database.QueryContext(ctx, `
+		SELECT m.ROWID, COALESCE(sender.address, ''), COALESCE(m.date_sent, 0), COALESCE(subject.subject, '')
+		FROM messages m
+		LEFT JOIN subjects subject ON subject.ROWID = m.subject
+		LEFT JOIN addresses sender ON sender.ROWID = m.sender
+		WHERE m.deleted = 0 AND m.date_sent IN (`+placeholders+`)
+		  AND (m.mailbox = ? OR m.ROWID IN (`+labelMembersSQL("= ?")+`))
+	`, append(arguments, mailboxRowID, mailboxRowID)...)
+	if err != nil {
+		return nil, fmt.Errorf("read local header identities: %w", err)
+	}
+	for rows.Next() {
+		var rowID, sent int64
+		var address, subject string
+		if err := rows.Scan(&rowID, &address, &sent, &subject); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan local header identity: %w", err)
+		}
+		key := labelCandidateKey{address: mail.NormalizeIdentityAddress(address), sentUnix: sent}
+		candidates[key] = append(candidates[key], labelCandidate{rowID: rowID, subject: mail.NormalizeIdentitySubject(subject)})
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return candidates, nil
+}
+
+// rowsHoldingMessage returns the candidates that hold a server message: their
+// source has its Message-ID, and the subject agrees in the Envelope Index or in
+// the source. Mail drops more from a subject it stores than
+// NormalizeIdentitySubject does, such as the prefix "Antw.:" and zero-width
+// spaces, so another stored subject does not exclude a row. It only decides
+// what a missing source or Message-ID means: with the same subject the
+// comparison fails, with another one the row does not count.
+func rowsHoldingMessage(
+	ctx context.Context, candidates []labelCandidate, server mail.HeaderIdentity, header []byte,
+	localIdentity func(rowID int64) (localMessageIdentity, error),
+) ([]int64, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	sameSubject := func(candidate labelCandidate) bool { return candidate.subject == server.Subject }
+	messageID, err := messageIDFromSource(bytes.NewReader(header))
+	if err != nil || messageID == "" {
+		if !slices.ContainsFunc(candidates, sameSubject) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("cannot compare label mailbox message without a valid Message-ID: %w", errors.Join(err, operationError("invalid_message_source", "server Message-ID is missing")))
+	}
+	var rows []int64
+	for _, candidate := range candidates {
+		local, err := localIdentity(candidate.rowID)
+		switch {
+		case err != nil:
+			err = fmt.Errorf("read local label candidate Message-ID: %w", err)
+		case local.messageID == "":
+			err = operationError("invalid_message_source", "local label candidate has no Message-ID; let Mail.app sync and retry")
+		}
+		if err != nil {
+			if sameSubject(candidate) || ctx.Err() != nil {
+				return nil, err
+			}
+			continue
+		}
+		if local.messageID == messageID && (sameSubject(candidate) || local.header == server) {
+			rows = append(rows, candidate.rowID)
+		}
+	}
+	return rows, nil
+}
+
+// missingByHeaderIdentity returns the server messages that no visible row of a
+// label mailbox holds. A server header without sender or date cannot match; two
+// rows that hold one message fail the comparison.
 func (s *Store) missingByHeaderIdentity(ctx context.Context, mailboxRowID int64, accountID string, mailboxPath []string, messages []transport.RecentMessage) ([]transport.RecentMessage, error) {
 	identities := make([]mail.HeaderIdentity, len(messages))
 	known := make([]bool, len(messages))
-	// Only the observed send times are read, so one old date among the
-	// server headers cannot widen the read to the whole mailbox. The list is
-	// bounded by newMessagesWindow.
-	seen := make(map[int64]bool, len(messages))
-	var arguments []any
+	var sentTimes []int64
 	for index, message := range messages {
-		identity, ok := mail.ParseHeaderIdentity(message.Header)
-		identities[index], known[index] = identity, ok
-		if ok && !seen[identity.SentUnix] {
-			seen[identity.SentUnix] = true
-			arguments = append(arguments, identity.SentUnix)
+		identities[index], known[index] = mail.ParseHeaderIdentity(message.Header)
+		if known[index] {
+			sentTimes = append(sentTimes, identities[index].SentUnix)
 		}
 	}
-	local := map[string][]int64{}
-	if len(arguments) > 0 {
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(arguments)), ",")
-		rows, err := s.database.QueryContext(ctx, `
-			SELECT m.ROWID, COALESCE(sender.address, ''), COALESCE(m.date_sent, 0), COALESCE(subject.subject, '')
-			FROM messages m
-			LEFT JOIN subjects subject ON subject.ROWID = m.subject
-			LEFT JOIN addresses sender ON sender.ROWID = m.sender
-			WHERE m.deleted = 0 AND m.date_sent IN (`+placeholders+`)
-			  AND (m.mailbox = ? OR m.ROWID IN (`+labelMembersSQL("= ?")+`))
-		`, append(arguments, mailboxRowID, mailboxRowID)...)
-		if err != nil {
-			return nil, fmt.Errorf("read local header identities: %w", err)
+	candidates, err := s.labelCandidates(ctx, mailboxRowID, sentTimes)
+	if err != nil {
+		return nil, err
+	}
+	// Messages of one sender and second share their candidates; every source is
+	// read once.
+	type readIdentity struct {
+		identity localMessageIdentity
+		err      error
+	}
+	read := map[int64]readIdentity{}
+	localIdentity := func(rowID int64) (localMessageIdentity, error) {
+		local, done := read[rowID]
+		if !done {
+			local.identity, local.err = s.localMessageIdentity(ctx, rowID, accountID, mailboxPath)
+			read[rowID] = local
 		}
-		for rows.Next() {
-			var rowID int64
-			var address, subject string
-			var sent int64
-			if err := rows.Scan(&rowID, &address, &sent, &subject); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan local header identity: %w", err)
-			}
-			key := headerIdentityKey(mail.HeaderIdentity{
-				Address: mail.NormalizeIdentityAddress(address), SentUnix: sent, Subject: mail.NormalizeIdentitySubject(subject),
-			})
-			local[key] = append(local[key], rowID)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return nil, err
-		}
+		return local.identity, local.err
 	}
 	var missing []transport.RecentMessage
-	localIDs := map[int64]string{}
 	for index, message := range messages {
 		if !known[index] {
 			missing = append(missing, message)
 			continue
 		}
-		candidates := local[headerIdentityKey(identities[index])]
-		if len(candidates) == 0 {
-			missing = append(missing, message)
-			continue
+		rows, err := rowsHoldingMessage(ctx, candidates[labelCandidateKeyOf(identities[index])], identities[index], message.Header, localIdentity)
+		if err != nil {
+			return nil, err
 		}
-		serverID, err := messageIDFromSource(bytes.NewReader(message.Header))
-		if err != nil || serverID == "" {
-			return nil, fmt.Errorf("cannot compare label mailbox message without a valid Message-ID: %w", errors.Join(err, operationError("invalid_message_source", "server Message-ID is missing")))
-		}
-		matches := 0
-		for _, rowID := range candidates {
-			localID, cached := localIDs[rowID]
-			if !cached {
-				localID, err = s.localRFCMessageID(ctx, rowID, accountID, mailboxPath)
-				if err != nil {
-					return nil, fmt.Errorf("read local label candidate Message-ID: %w", err)
-				}
-				localIDs[rowID] = localID
-			}
-			if localID == "" {
-				return nil, operationError("invalid_message_source", "local label candidate has no Message-ID; let Mail.app sync and retry")
-			}
-			if localID == serverID {
-				matches++
-			}
-		}
-		if matches > 1 {
+		if len(rows) > 1 {
 			return nil, operationError("invalid_message_source", "multiple local label candidates share one Message-ID")
 		}
-		if matches == 0 {
+		if len(rows) == 0 {
 			missing = append(missing, message)
 		}
 	}

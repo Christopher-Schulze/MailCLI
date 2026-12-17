@@ -177,6 +177,7 @@ func TestThreadSubjectLocalizedPrefixesPreserveOriginalOffsets(t *testing.T) {
 		{"[Kİ List] Re[12]: Sv: Vs: Tr: Odp: Res: Rv: Update", "[Kİ List] Update"},
 		{"Re: [K Team] AW: FWD: Update", "[K Team] Update"},
 		{"[First] Re: [Second] AW: Update", "[First] [Second] Update"},
+		{"\u00a0Re:\u00a0AW: Update", "Update"},
 		{"[List] Unprefixed CASE", "[List] Unprefixed CASE"},
 		{"Awareness: Keep", "Awareness: Keep"},
 	} {

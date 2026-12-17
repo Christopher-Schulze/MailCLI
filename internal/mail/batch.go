@@ -155,6 +155,9 @@ func (s *Service) ExecuteBatch(ctx context.Context, request BatchRequest) (Batch
 	if err != nil {
 		return BatchResult{}, err
 	}
+	if err := s.rejectMixedRefDuplicates(ctx, request); err != nil {
+		return BatchResult{}, err
+	}
 	request.Concurrency = concurrency
 	result := BatchResult{
 		Operation: request.Operation, Concurrency: concurrency, Total: len(request.Items),
@@ -290,12 +293,7 @@ func validateBatchRequest(request BatchRequest) (int, error) {
 	}
 	ids := make(map[string]struct{}, len(request.Items))
 	destinations := make(map[string]string)
-	mutationSources := make(map[mailref.MessageIdentity]string)
-	type copyDestination struct {
-		sourceRef mailref.MessageIdentity
-		mailbox   mailref.MailboxIdentity
-	}
-	copyDestinations := make(map[copyDestination]string)
+	targets := make(map[batchTarget]string)
 	for _, item := range request.Items {
 		if item.ID == "" || item.ID != strings.TrimSpace(item.ID) {
 			return 0, validationError("batch item id must be non-empty and trimmed")
@@ -359,37 +357,126 @@ func validateBatchRequest(request BatchRequest) (int, error) {
 				return 0, validationError(fmt.Sprintf("batch delete item %q contains unsupported fields", item.ID))
 			}
 		}
-		switch request.Operation {
-		case BatchOperationMark, BatchOperationMove, BatchOperationDelete:
-			identity, err := mailref.MessageIdentityKey(item.Ref)
-			if err != nil {
-				return 0, &ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("batch item %q has an invalid message reference", item.ID)}
-			}
-			if prior, exists := mutationSources[identity]; exists {
-				return 0, validationError(fmt.Sprintf(
-					"batch items %q and %q use the same source message ref", prior, item.ID,
-				))
-			}
-			mutationSources[identity] = item.ID
-		case BatchOperationCopy:
-			source, err := mailref.MessageIdentityKey(item.Ref)
-			if err != nil {
-				return 0, &ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("batch item %q has an invalid message reference", item.ID)}
-			}
-			mailbox, err := mailref.MailboxIdentityKey(item.Mailbox)
-			if err != nil {
-				return 0, &ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("batch item %q has an invalid mailbox reference", item.ID)}
-			}
-			key := copyDestination{sourceRef: source, mailbox: mailbox}
-			if prior, exists := copyDestinations[key]; exists {
+		if !changesMessages(request.Operation) {
+			continue
+		}
+		target, err := batchTargetOf(request.Operation, item)
+		if err != nil {
+			return 0, err
+		}
+		if prior, exists := targets[target]; exists {
+			if request.Operation == BatchOperationCopy {
 				return 0, validationError(fmt.Sprintf(
 					"batch copy items %q and %q repeat the same source and destination", prior, item.ID,
 				))
 			}
-			copyDestinations[key] = item.ID
+			return 0, validationError(fmt.Sprintf(
+				"batch items %q and %q use the same source message ref", prior, item.ID,
+			))
 		}
+		targets[target] = item.ID
 	}
 	return concurrency, nil
+}
+
+func changesMessages(operation BatchOperation) bool {
+	return operation != BatchOperationRead && operation != BatchOperationAttachmentSave
+}
+
+// batchTarget is what two changes of one batch must not share: the message and,
+// for copy, also the destination.
+type batchTarget struct {
+	message     mailref.MessageIdentity
+	destination mailref.MailboxIdentity
+}
+
+func batchTargetOf(operation BatchOperation, item BatchItem) (batchTarget, error) {
+	var target batchTarget
+	var err error
+	if target.message, err = mailref.MessageIdentityKey(item.Ref); err != nil {
+		return target, &ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("batch item %q has an invalid message reference", item.ID)}
+	}
+	if operation != BatchOperationCopy {
+		return target, nil
+	}
+	if target.destination, err = mailref.MailboxIdentityKey(item.Mailbox); err != nil {
+		return target, &ValidationError{Code: "invalid_reference", Message: fmt.Sprintf("batch item %q has an invalid mailbox reference", item.ID)}
+	}
+	return target, nil
+}
+
+// LocalCounterpartFinder is implemented by gateways whose local refs and server
+// refs of one message share no identity. It returns the local ref of the
+// message that a server ref names, or an empty string without a local copy; an
+// error means that the message could not be read.
+type LocalCounterpartFinder interface {
+	LocalCounterpartRef(ctx context.Context, serverRef string) (string, error)
+}
+
+// rejectMixedRefDuplicates rejects a change that names one message by a local
+// ref and by a server ref. Every lookup reads from the server, so it covers only
+// the accounts that the batch names with both kinds of ref. A message that
+// cannot be read is no duplicate: its item fails at the same read before it
+// changes anything. After a failed connection or login the account is not asked
+// again.
+func (s *Service) rejectMixedRefDuplicates(ctx context.Context, request BatchRequest) error {
+	finder, ok := s.reads.(LocalCounterpartFinder)
+	if !ok || !changesMessages(request.Operation) {
+		return nil
+	}
+	localItems := make(map[batchTarget]string)
+	checkedAccounts := make(map[string]bool)
+	for _, item := range request.Items {
+		if mailref.IsServerRef(item.Ref) {
+			continue
+		}
+		target, err := batchTargetOf(request.Operation, item)
+		if err != nil {
+			return err
+		}
+		localItems[target], checkedAccounts[target.message.AccountID] = item.ID, true
+	}
+	for _, item := range request.Items {
+		if !mailref.IsServerRef(item.Ref) {
+			continue
+		}
+		target, err := batchTargetOf(request.Operation, item)
+		if err != nil {
+			return err
+		}
+		accountID := target.message.AccountID
+		if !checkedAccounts[accountID] {
+			continue
+		}
+		localRef, err := finder.LocalCounterpartRef(ctx, item.Ref)
+		if ctx.Err() != nil {
+			// No item starts anymore, and the result says so for each of them.
+			return nil
+		}
+		if err != nil {
+			if transport.IsTransientReadFailure(err) || transport.IsConfigurationFailure(err) {
+				checkedAccounts[accountID] = false
+			}
+			continue
+		}
+		if localRef == "" {
+			continue
+		}
+		item.Ref = localRef
+		if target, err = batchTargetOf(request.Operation, item); err != nil {
+			return err
+		}
+		if localItem, exists := localItems[target]; exists {
+			shared := "message"
+			if request.Operation == BatchOperationCopy {
+				shared = "message and destination"
+			}
+			return validationError(fmt.Sprintf(
+				"batch items %q (local ref) and %q (server ref) name the same %s", localItem, item.ID, shared,
+			))
+		}
+	}
+	return nil
 }
 
 func (run *batchExecution) execute(item BatchItem) BatchItemResult {

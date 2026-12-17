@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +223,122 @@ func TestNewMessagesDistinguishesLabelMessagesWithTheSameHeaders(t *testing.T) {
 	if err != nil || !result.Complete || result.NewCount != 1 || len(result.Mailboxes) != 1 ||
 		len(result.Mailboxes[0].Messages) != 1 || result.Mailboxes[0].Messages[0].MessageID != "<different@example.com>" {
 		t.Fatalf("colliding header result = %+v, %v", result, err)
+	}
+}
+
+// labelMessage is a local row of the label-backed INBOX: the subject that the
+// Envelope Index stores and the header block of its source. Without a header
+// the row has no source.
+type labelMessage struct {
+	rowID  int64
+	stored string
+	header string
+}
+
+// replaceInboxByLabels makes INBOX a label mailbox that holds only the given
+// rows. All Mail keeps them, and every row was sent in the second that
+// labelHeader states.
+func replaceInboxByLabels(t *testing.T, store *Store, messages ...labelMessage) {
+	t.Helper()
+	updateFixtureMessage(t, store, `UPDATE messages SET mailbox = 2, deleted = 1, date_sent = 200 WHERE ROWID IN (102, 103)`)
+	for _, message := range messages {
+		updateFixtureMessage(t, store, fmt.Sprintf(`
+			INSERT INTO subjects(ROWID, subject) VALUES (%[1]d, '%[2]s');
+			UPDATE messages SET deleted = 0, remote_id = ROWID + 77000, subject = %[1]d WHERE ROWID = %[1]d;
+			INSERT INTO labels(message_id, mailbox_id) VALUES (%[1]d, 1)`, message.rowID, message.stored))
+		if message.header != "" {
+			writeFixtureEMLX(t, store, message.rowID, "imap://"+testAccountID+"/%5BGmail%5D/All", []byte(message.header+"Body\r\n"))
+		}
+	}
+}
+
+func labelHeader(subject, messageID string) string {
+	header := "From: Alice <alice@example.com>\r\nSubject: " + subject + "\r\nDate: Thu, 01 Jan 1970 00:03:20 +0000\r\n"
+	if messageID != "" {
+		header += "Message-ID: <" + messageID + "@example.com>\r\n"
+	}
+	return header + "\r\n"
+}
+
+// Mail stores a subject without the reply prefixes it recognizes. The local
+// source keeps the original subject, so it decides when the stored one differs.
+func TestLabelMessagesAreMatchedByTheSubjectOfTheirSource(t *testing.T) {
+	const unmatched = ""
+	plain, prefixed := labelHeader("Status Update", "a"), labelHeader("Antw.: Status Update", "a")
+	listCopy, listReply := labelHeader("[List] Status Update", "a"), labelHeader("AW: [List] RE: Status Update", "a")
+	other := labelHeader("Another Subject", "b")
+	for _, test := range []struct {
+		name   string
+		local  []labelMessage
+		server []string
+		// want is the local row of each server message; an unmatched one is new.
+		want  []string
+		fails bool
+	}{
+		{name: "prefix that only Mail recognizes", local: []labelMessage{{102, "Status Update", prefixed}},
+			server: []string{prefixed}, want: []string{"102"}},
+		{name: "prefixes around a list tag", local: []labelMessage{{102, "[List] Status Update", listReply}},
+			server: []string{listReply}, want: []string{"102"}},
+		{name: "another message of the same second", local: []labelMessage{{102, "Status Update", plain}},
+			server: []string{plain, other}, want: []string{"102", unmatched}},
+		{name: "list copy on the server only", local: []labelMessage{{102, "Status Update", plain}},
+			server: []string{plain, listCopy}, want: []string{"102", unmatched}},
+		{name: "direct and list copy", local: []labelMessage{{102, "Status Update", plain}, {103, "[List] Status Update", listCopy}},
+			server: []string{plain, listCopy}, want: []string{"102", "103"}},
+		{name: "another message has no source", local: []labelMessage{{102, "Status Update", ""}},
+			server: []string{other}, want: []string{unmatched}},
+		{name: "another message has no Message-ID", local: []labelMessage{{102, "Status Update", labelHeader("Status Update", "")}},
+			server: []string{other}, want: []string{unmatched}},
+		{name: "server message without a Message-ID", local: []labelMessage{{102, "Status Update", plain}},
+			server: []string{labelHeader("Another Subject", "")}, want: []string{unmatched}},
+		{name: "the message itself has no source", local: []labelMessage{{102, "[List] Status Update", ""}},
+			server: []string{listReply}, want: []string{unmatched}, fails: true},
+		{name: "two rows hold the message", local: []labelMessage{{102, "Status Update", plain}, {103, "Status Update", plain}},
+			server: []string{plain}, want: []string{unmatched}, fails: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, operator := newMessagesFixture(t, "new-subjects@gmail.com", nil)
+			replaceInboxByLabels(t, client.store, test.local...)
+			recent := transport.RecentMailbox{UIDValidity: 900, Exists: len(test.server)}
+			var wantNew []uint32
+			for index, header := range test.server {
+				uid := uint32(41001 + index)
+				recent.Messages = append(recent.Messages, transport.RecentMessage{UID: uid, Header: []byte(header)})
+				if test.want[index] == unmatched {
+					wantNew = append([]uint32{uid}, wantNew...)
+				}
+				ref := client.localRefForServerRef(context.Background(), serverRefFor(t, uid), []byte(header))
+				if test.want[index] == unmatched {
+					if ref != "" {
+						t.Errorf("UID %d has the local ref %q, want none", uid, ref)
+					}
+				} else if local, err := mailref.DecodeMessage(ref); err != nil || local.LibraryID != test.want[index] {
+					t.Errorf("UID %d has the local row %q, %v; want %s", uid, local.LibraryID, err, test.want[index])
+				}
+			}
+			operator.recent = map[string]transport.RecentMailbox{"INBOX": recent}
+			result, err := client.NewMessages(context.Background(), mail.NewMessagesRequest{Limit: 5})
+			if err != nil || result.Complete == test.fails {
+				t.Fatalf("result = %+v, %v; want failure=%t", result, err, test.fails)
+			}
+			if test.fails {
+				if len(result.Mailboxes) != 0 || len(result.Failures) != 1 {
+					t.Fatalf("result = %+v; want one failed mailbox", result)
+				}
+				return
+			}
+			var listed []uint32
+			for _, message := range result.Mailboxes[0].Messages {
+				server, err := mailref.DecodeServer(message.ServerRef)
+				if err != nil {
+					t.Fatal(err)
+				}
+				listed = append(listed, server.UID)
+			}
+			if !slices.Equal(listed, wantNew) {
+				t.Fatalf("new UIDs = %v, want %v", listed, wantNew)
+			}
+		})
 	}
 }
 

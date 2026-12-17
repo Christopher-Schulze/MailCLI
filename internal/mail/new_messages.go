@@ -24,8 +24,8 @@ const (
 	NewMailboxStateUIDValidityChange = "uidvalidity_changed"
 
 	// NewMatchedByUID compares server UIDs with the server UIDs of the local
-	// rows; NewMatchedByHeaders narrows by sender, subject and sent time, then
-	// verifies the RFC Message-ID for label-backed rows (Gmail).
+	// rows; NewMatchedByHeaders narrows label-backed rows (Gmail) by sender and
+	// sent time, then verifies subject and RFC Message-ID.
 	NewMatchedByUID     = "uid"
 	NewMatchedByHeaders = "headers"
 
@@ -162,9 +162,10 @@ func decodeHeaderWords(value string) string {
 	return decoded
 }
 
-// HeaderIdentity is what a local Envelope Index row and a server header both
-// state about a message: lower-case sender address, sent time and a
-// whitespace-normalized lower-case subject.
+// HeaderIdentity is what a header block states about a message: lower-case
+// sender address, sent time and a whitespace-normalized lower-case subject. An
+// Envelope Index row states the same, except that Mail drops more from a
+// subject, such as the prefix "Antw.:" and zero-width spaces.
 type HeaderIdentity struct {
 	Address  string
 	SentUnix int64
@@ -203,6 +204,21 @@ func ParseHeaderIdentity(header []byte) (HeaderIdentity, bool) {
 // prefix behind it as well.
 var subjectPrefix = regexp.MustCompile(`(?i)^((?:\[[^\]]*\]\s*)*)(?:(?:re|aw|fwd?|wg|sv|vs|tr|odp|res|rv)(?:\[\d+\])?\s*:\s*)+`)
 
+// stripSubjectPrefixes removes the prefixes in front of, between and behind
+// leading list tags, as Mail does: "AW: [List] RE: Plan" becomes "[List] Plan".
+func stripSubjectPrefixes(subject string) string {
+	var tags strings.Builder
+	rest := strings.TrimSpace(subject)
+	for {
+		match := subjectPrefix.FindStringSubmatchIndex(rest)
+		if match == nil {
+			return strings.TrimSpace(tags.String() + rest)
+		}
+		tags.WriteString(rest[match[2]:match[3]])
+		rest = strings.TrimSpace(rest[match[1]:])
+	}
+}
+
 // NormalizeIdentityAddress folds a sender address for identity comparison:
 // NFC, trimmed, Unicode lower case. Both the server header and the local
 // Envelope Index side use it; SQLite LOWER() folds ASCII only.
@@ -211,11 +227,10 @@ func NormalizeIdentityAddress(address string) string {
 }
 
 // NormalizeIdentitySubject folds a subject for identity comparison: NFC,
-// lower case, single spaces, without reply and forward prefixes (also behind
+// lower case, single spaces, without reply and forward prefixes (also around
 // leading list tags such as "[Reddit Support]").
 func NormalizeIdentitySubject(subject string) string {
-	folded := strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(subject)), " "))
-	return subjectPrefix.ReplaceAllString(folded, "$1")
+	return stripSubjectPrefixes(strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(subject)), " ")))
 }
 
 // cleanHeaderText collapses whitespace and control characters to single

@@ -120,15 +120,21 @@ func (c *Client) isServerDraft(
 	return c.loadStore().mailboxHasAttribute(ctx, server.AccountID, server.MailboxPath, mailboxAttributeDrafts)
 }
 
+// LocalCounterpartRef reads the headers of a server ref and returns the local
+// ref of the same message, or an empty string if no local copy was found.
+func (c *Client) LocalCounterpartRef(ctx context.Context, ref string) (string, error) {
+	headers, _, err := c.hydrateMessageHeaders(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	return c.localRefForServerRef(ctx, ref, []byte(headers.Raw)), nil
+}
+
 // localIndexSummaryForServerRef returns the local index row of a server
 // message, or false if none was found.
 func (c *Client) localIndexSummaryForServerRef(ctx context.Context, ref string) (mail.MessageSummary, bool) {
-	headers, _, err := c.hydrateMessageHeaders(ctx, ref)
-	if err != nil {
-		return mail.MessageSummary{}, false
-	}
-	localRef := c.localRefForServerRef(ctx, ref, []byte(headers.Raw))
-	if localRef == "" {
+	localRef, err := c.LocalCounterpartRef(ctx, ref)
+	if err != nil || localRef == "" {
 		return mail.MessageSummary{}, false
 	}
 	local, err := c.loadStore().GetMessageWithIntent(ctx, localRef, mail.MessageReadIntentIndex)

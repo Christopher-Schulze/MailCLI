@@ -90,6 +90,9 @@ func TestNormalizeIdentitySubjectDropsReplyAndForwardPrefixes(t *testing.T) {
 		"[Reddit Support] Re: Your request": "[reddit support] your request",
 		"[Reddit Support] Your request":     "[reddit support] your request",
 		"[A] [B] AW: Re: Plan":              "[a] [b] plan",
+		"AW: [Ticket 7] RE: Plan":           "[ticket 7] plan",
+		"Re: [A] WG: Fwd: [B] AW: Plan":     "[a] [b] plan",
+		"[A] Re:":                           "[a]",
 	} {
 		if got := NormalizeIdentitySubject(subject); got != want {
 			t.Errorf("NormalizeIdentitySubject(%q) = %q, want %q", subject, got, want)

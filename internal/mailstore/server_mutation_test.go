@@ -420,3 +420,55 @@ func TestServerRefWorksInBatchChanges(t *testing.T) {
 		})
 	}
 }
+
+// The local ref comes from a listing, as a caller gets it. In a label mailbox
+// its UID belongs to All Mail, so only the headers connect it to the server ref.
+func TestBatchRecognizesAListedMessageByItsServerRef(t *testing.T) {
+	flagged := true
+	archive := serverMailboxRef(t, "Archive")
+	for _, label := range []bool{false, true} {
+		t.Run(fmt.Sprintf("label=%t", label), func(t *testing.T) {
+			client, operator := serverMutationFixture(t, "srv-batch-both@gmail.com")
+			if label {
+				header := labelHeader("Antw.: Status Update", "a")
+				replaceInboxByLabels(t, client.store, labelMessage{102, "Status Update", header},
+					labelMessage{103, "Another Subject", labelHeader("Another Subject", "b")})
+				operator.raw = []byte(header + "Body\r\n")
+			}
+			page, err := client.ListMessages(context.Background(), mail.ListMessagesRequest{MailboxRef: serverMailboxRef(t, "INBOX"), Limit: 5})
+			if err != nil || len(page.Messages) != 2 {
+				t.Fatalf("ListMessages() = %+v, %v", page, err)
+			}
+			listed := map[string]string{}
+			for _, message := range page.Messages {
+				ref, err := mailref.DecodeMessage(message.Ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				listed[ref.LibraryID] = message.Ref
+			}
+			service := mail.NewService(client)
+			change := func(operation, localRef string) (mail.BatchResult, error) {
+				items := []mail.BatchItem{{ID: "listed", Ref: localRef}, {ID: "fresh", Ref: serverRefFor(t, 5001)}}
+				for index := range items {
+					switch operation {
+					case mail.BatchOperationMark:
+						items[index].Flagged = &flagged
+					case mail.BatchOperationCopy, mail.BatchOperationMove:
+						items[index].Mailbox = archive
+					}
+				}
+				return service.ExecuteBatch(context.Background(), mail.BatchRequest{Operation: operation, Items: items})
+			}
+			for _, operation := range serverRefChanges {
+				if _, err := change(operation, listed["102"]); errorCodeForTest(err) != "invalid_argument" ||
+					!strings.Contains(err.Error(), `"listed" (local ref) and "fresh" (server ref)`) || operator.mutationCalls != 0 {
+					t.Fatalf("%s of one message by both refs = %v, calls=%d; want invalid_argument before any change", operation, err, operator.mutationCalls)
+				}
+			}
+			if result, err := change(mail.BatchOperationMark, listed["103"]); err != nil || result.Completed != 2 || operator.mutationCalls != 2 {
+				t.Fatalf("mark of two messages = %+v, %v, calls=%d", result, err, operator.mutationCalls)
+			}
+		})
+	}
+}
