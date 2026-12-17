@@ -209,9 +209,20 @@ func waitForTestFile(t *testing.T, path string) {
 	}
 }
 
+// assertTestProcessGone fails for a process that keeps running. On macOS an
+// exiting process leaves its group up to about a millisecond before its process
+// ID disappears, so a stopped group may still show the ID for that long.
 func assertTestProcessGone(t *testing.T, processID int) {
 	t.Helper()
-	if err := syscall.Kill(processID, syscall.Signal(0)); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("process %d remains: %v", processID, err)
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for {
+		err := syscall.Kill(processID, syscall.Signal(0))
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("process %d remains: %v", processID, err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
